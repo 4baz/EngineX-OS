@@ -103,6 +103,8 @@ type uiCapabilities struct {
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
 	MicFX         bool `json:"micFx"`
+	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
+	StemsFX bool `json:"stemsFx"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -120,6 +122,7 @@ func boardCapabilities(board string) uiCapabilities {
 			TrackGain:        true,
 			DVS:              true,
 			OutputEQ:         true,
+			StemsFX:          true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -145,6 +148,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
+		StemsFX:          !isAZ04,
 	}
 }
 
@@ -633,6 +637,7 @@ type uiSettings struct {
 	ProfileLoadMode      string   `json:"profileLoadMode"`
 	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
+	StemsFX              bool     `json:"stemsFx"` // #511: the Stems pads' own echo-out effects (stems_fx=1, stem_fx.h; off by default)
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
 	FineTempoMode        bool     `json:"fineTempoMode"`
@@ -1103,6 +1108,8 @@ func (s *Server) loadUI() uiSettings {
 			v.APFSShadow = val == "1" || strings.EqualFold(val, "true")
 		case "hot_cue_parameter_stems":
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
+		case "stems_fx":
+			v.StemsFX = val == "1"
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
 		case "pitch_bend_beat_jump":
@@ -1529,6 +1536,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.HotCueParameterStems {
 		text += "hot_cue_parameter_stems=1\n"
+	}
+	if v.StemsFX {
+		text += "stems_fx=1\n"
 	}
 	if v.BeatJumpPads {
 		text += "beat_jump_pads=1\n"
@@ -2574,6 +2584,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.HotCueParameterStems = b
+	}
+	if q.Has("stemsFx") {
+		b, ok := parseBoolParam(q.Get("stemsFx"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StemsFX = b
 	}
 	if q.Has("beatJumpPads") {
 		b, ok := parseBoolParam(q.Get("beatJumpPads"))

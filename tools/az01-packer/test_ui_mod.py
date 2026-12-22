@@ -1188,7 +1188,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scOutputEq": "outputEq", "scOutputEqBooth": "outputEqBooth",  # #511
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
-            "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
+            "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scStemsFx": "stemsFx", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
@@ -3278,6 +3278,7 @@ assert.strictEqual(vfx.enabled, false);
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
             "Show EQ/Stems Mode Badges": ("scEqModeBadges", "eqModeBadges", bp.PLAYBACK_ENTRIES),
             "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
+            "Stems FX Pads": ("scStemsFx", "stemsFx", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
@@ -21677,6 +21678,170 @@ for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'NH08', 'NH08S', 'NH10', 'JP
 console.log('ok');
 """, GLOBAL=self.global_parts(), PARSE=parse, PLAYER=self.binding(self.main, "scIsPlayerBoard"))
         self.assertIn("ok", out)
+
+
+class StemsFxPadsTest(unittest.TestCase):
+    """#511, EngineX's own Stems FX: pads 5-8 of the Stems pad mode (Shift + pad on a four-pad deck) press the pad of their part after telling
+    the hook that it is the FX pad; they are lit and named like that pad. Off, or outside the Stems mode, every pad does what stock does.
+    Runs the files build_packs.py writes with the Beat Jump tests' QML model. The sound is test_stem_fx_hook.c and stem-fx-sandbox.sh."""
+
+    QRC, CS = PlayerBeatJumpPadModeTest.QRC, PlayerBeatJumpPadModeTest.CS
+    PRELUDE, PADS, LEDS = PlayerBeatJumpPadModeTest.PRELUDE, PlayerBeatJumpPadModeTest.PADS, PlayerBeatJumpPadModeTest.LEDS
+    STOCK_SEQUENCE = PlayerBeatJumpPadModeTest.STOCK_SEQUENCE
+    binding, function = staticmethod(PlayerBeatJumpPadModeTest.binding), staticmethod(PlayerBeatJumpPadModeTest.function)
+    node, global_parts, pads_parts, led_parts = (getattr(PlayerBeatJumpPadModeTest, n) for n in ("node", "global_parts", "pads_parts", "led_parts"))
+
+    @classmethod
+    def setUpClass(cls):
+        PlayerBeatJumpPadModeTest.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        PlayerBeatJumpPadModeTest.tearDownClass.__func__(cls)
+
+    SETUP = r"""
+const F = @FX@;
+getter(module, 'scStemsFxMode', [module, ctx], F.mode);
+module.scStemsFxPart = fn([module, { module }, ctx], F.part);
+module.scStemsFxPress = fn([module, { module }, ctx], F.press);
+module.padsCount = 8;
+const stems = on => { deckConfig.padsMode = on ? 'STEMS' : 'CUES'; deckConfig.padsModeIsStems = on };
+const taps = n => { writes = []; press(n); release(n); return writes };
+const FX = (part, deck = 1) => ['/Engine/Deck' + deck + '/Stems/AcapellaEcho state=true', '/Engine/Deck' + deck + '/Pads/Pad' + part + '/Action state=true'];
+"""
+
+    def run_pads(self, body):
+        a = self.gen["ActionPads.qml"]
+        fx = {"mode": self.binding(a, "scStemsFxMode"), "part": self.function(a, "scStemsFxPart"), "press": self.function(a, "scStemsFxPress")}
+        return self.node(self.PADS + self.SETUP + body, GLOBAL=self.global_parts(), PADS=self.pads_parts(), FX=fx)
+
+    def test_off_or_outside_the_stems_mode_every_pad_does_what_stock_does(self):
+        stock = json.loads(self.node(self.PADS + self.STOCK_SEQUENCE + "console.log(JSON.stringify(sequence()))",
+                                     GLOBAL=self.global_parts(), PADS=self.pads_parts(False)))
+        stock_stems = json.loads(self.node(self.PADS + "deckConfig.padsMode = 'STEMS'; deckConfig.padsModeIsStems = true;\n" + self.STOCK_SEQUENCE
+                                           + "console.log(JSON.stringify(sequence()))", GLOBAL=self.global_parts(), PADS=self.pads_parts(False)))
+        for count in (4, 8):
+            for on, mode in ((False, False), (True, False), (False, True)):
+                with self.subTest(pads=count, setting=on, stems=mode):
+                    got = json.loads(self.run_pads(f"module.padsCount = {count}; globalConfig.scStemsFx = {json.dumps(on)}; stems({json.dumps(mode)});\n"
+                                                   + self.STOCK_SEQUENCE + "console.log(JSON.stringify(sequence()))"))
+                    self.assertEqual(got, stock_stems if mode else stock)
+
+    def test_the_fx_pads(self):
+        out = self.run_pads(r"""
+const plain = [1, 2, 3, 4].map(n => { stems(true); globalConfig.scStemsFx = false; return taps(n) });
+globalConfig.scStemsFx = true; stems(true);
+for (let n = 1; n <= 4; n++) assert.deepEqual(taps(n), plain[n - 1], 'pad ' + n + ' stays the normal one');
+for (let n = 5; n <= 8; n++) assert.deepEqual(taps(n), FX(n - 4), 'pad ' + n);
+deckConfig.activeDeckPath = '/Engine/Deck3/';
+assert.deepEqual(taps(6), FX(2, 3), 'the deck of the active layer');
+deckConfig.activeDeckPath = '/Engine/Deck1/';
+device.shift = true;
+for (let n = 1; n <= 8; n++) assert.ok(!taps(n).some(w => /AcapellaEcho/.test(w)), 'eight pads: Shift + pad ' + n + ' is not an FX pad');
+module.padsCount = 4; // SC LIVE 2 and the Mixstreams; a PRIME GO sends pads 5-8 from its second page
+for (let n = 1; n <= 4; n++) assert.deepEqual(taps(n), FX(n), 'four pads: Shift + pad ' + n);
+// Shift let go before the pad: the release must not reach the normal pad.
+writes = []; press(2); device.shift = false; release(2);
+assert.deepEqual(writes, FX(2), 'release after Shift');
+for (let n = 1; n <= 4; n++) assert.deepEqual(taps(n), plain[n - 1], 'four pads: pad ' + n);
+module.padsCount = 8;
+device.leftParameter = true; assert.ok(!taps(5).some(w => /AcapellaEcho/.test(w)), 'Parameter + pad stays stock'); device.leftParameter = false;
+deckConfig.padsEnabled = false; assert.deepEqual(taps(5), [], 'pads disabled'); deckConfig.padsEnabled = true;
+// A pad held while the mode changes is released where it was pressed.
+writes = []; stems(false); press(5); stems(true); release(5);
+assert.ok(writes.every(w => w.startsWith('/Engine/Deck1/Pads/Pad') || /value=0$/.test(w)) && !writes.some(w => /Echo/.test(w)), writes.join());
+console.log('ok');
+""")
+        self.assertIn("ok", out)
+
+    def test_the_fx_pads_are_lit_and_named_like_their_part(self):
+        out = self.node(self.LEDS + r"""
+Object.assign(deckConfig, { padsMode: 'STEMS', padsModeIsStems: true });
+const colours = ['#ff0000', '#00ff00', '#0000ff', '#ffff00'];
+for (let n = 1; n <= 8; n++) {
+    const p = '/Engine/Deck1/Pads/Pad' + n + '/';
+    translator(p + 'Color').color = n < 5 ? colours[n - 1] : '#000000';
+    translator(p + 'State')._s = n < 5;
+}
+const row = () => leds.map(l => l.output());
+globalConfig.scStemsFx = false;
+const off = row();
+globalConfig.scStemsFx = true;
+let on = row();
+assert.deepEqual(on.slice(0, 4), off.slice(0, 4), 'pads 1-4');
+assert.deepEqual(on.slice(4), off.slice(0, 4), 'pads 5-8 as pads 1-4');
+assert.notDeepEqual(off.slice(4), off.slice(0, 4), 'they are dark while the setting is off');
+translator('/Engine/Deck1/Pads/Pad2/State')._s = false; // the part is out: both of its pads show it
+on = row();
+assert.equal(on[5], on[1]); assert.notEqual(on[5], off[1]);
+Object.assign(deckConfig, { padsMode: 'CUES', padsModeIsStems: false });
+assert.deepEqual(row(), (globalConfig.scStemsFx = false, row()), 'nothing changes in another pad mode');
+console.log('ok');
+""", GLOBAL=self.global_parts(), LEDS=self.led_parts())
+        self.assertIn("ok", out)
+        simple = self.gen["private/ActionPadSimpleLed.qml"]  # four-pad decks: the same path, the same rule
+        self.assertEqual(self.binding(simple, "padPath"), self.binding(self.gen["private/ActionPadRGBLed.qml"], "padPath"))
+        pads = self.gen["ActionPads.qml"]
+        self.assertIn('readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode', pads)
+        self.assertIn('Planck.getProperty(scPath + "Label")', pads)
+        self.assertIn('pLabel.translator.string ? " FX" : ""', pads)
+
+    def test_the_setting_reaches_the_controller_and_the_screen(self):
+        main, controller = self.main, self.gen["GlobalAssignmentConfig.qml"]
+        self.assertEqual(self.binding(main, "scStemsFx"), "false")  # off by default
+        self.assertEqual(main.count("onScStemsFxOnChanged:"), 1)
+        parse = re.search(r"function scParseSettingsConf\(text\)\s*\{[\s\S]*?\n\t\}", main).group(0)
+        self.assertLess(parse.index("root.scStemsFx = false"), parse.index("for (const line of"))
+        self.assertIn('else if (key === "stems_fx") root.scStemsFx = val === "1"', parse)
+        self.assertIn('scGlobalConfig.pStemsFx = Planck.getProperty("/GUI/Scripted/EngineXStemsFx")', controller)
+        out = self.node(r"""
+const scope = (board, own, off, saved) => {
+    const root = { scBoard: board, scStemsFx: saved, scIsAZ04: ['JP24', 'RMZ2'].includes(board), scOff: n => off && n === 'stems' };
+    const names = { Planck: { stemsFxFeature: own }, root };
+    getter(root, 'scHasStemsFx', [root, names], @HAS@);
+    getter(root, 'scStemsFxOn', [root, names], @ON@);
+    return root;
+};
+for (const b of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JC16', 'JP11', 'NH08', 'JC11S', 'JP11S', 'JP20', 'JP21', 'NH08S', 'NH10']) {
+    assert.equal(scope(b, false, false, true).scStemsFxOn, true, b);
+    assert.equal(scope(b, false, false, false).scStemsFxOn, false, b + ': off');
+    assert.equal(scope(b, true, false, true).scStemsFxOn, false, b + ': an Engine that has its own');
+    assert.equal(scope(b, false, true, true).scHasStemsFx, false, b + ': the Stems hook feature is off');
+}
+for (const b of ['JP24', 'RMZ2', '']) assert.equal(scope(b, false, false, true).scStemsFxOn, false, b); // Hardware reason: they have Engine's own
+const value = { state: null }, prop = { translator: { set state(v) { value.state = v }, get state() { return value.state } } };
+const root = { scStemsFxOn: true, scStemsFxSynced: false, scStemsFxProp: null };
+let there = false;
+const sync = fn([root, { Planck: { getProperty: () => there ? prop : null }, root }], @SYNC@);
+sync(); assert.equal(root.scStemsFxSynced, false); // tried again until Engine's property is there
+there = true; sync(); assert.equal(value.state, true); assert.equal(root.scStemsFxSynced, true);
+root.scStemsFxOn = false; sync(); assert.equal(value.state, false);
+// Leaving the Stems pad mode ends what rings on that deck, entering it does not.
+const deck = { scStemsPads: false, scDeckPath: '/Engine/Deck2/' };
+const left = fn([deck, { Planck, root }], 'function () { ' + @LEAVE@ + ' }');
+writes = []; left(); assert.deepEqual(writes, ['/Engine/Deck2/Stems/InstrumentalEcho state=true']);
+deck.scStemsPads = true; writes = []; left(); assert.deepEqual(writes, []);
+console.log('ok');
+""", GLOBAL=self.global_parts(), HAS=self.binding(main, "scHasStemsFx"), ON=self.binding(main, "scStemsFxOn"),
+                        SYNC=self.function(main, "scSyncStemsFx"), LEAVE=self.binding(main, "onScStemsPadsChanged"))
+        self.assertIn("ok", out)
+        tiles = (Path(self._tmp) / "packs/en/Skins/Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8")
+        self.assertIn('scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn', tiles)
+        self.assertIn("padViews[scFxTile ? index - 4 : index]", tiles)
+        self.assertIn('scRawLabel + (pad.scFxTile ? " FX" : "")', (Path(self._tmp) / "packs/en/Skins/EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8"))
+        entries = bp.PLAYBACK_ENTRIES
+        self.assertLess(entries.index('text: "Stems EQ Mode"'), entries.index('text: "Stems FX Pads"'))
+        self.assertLess(entries.index('text: "Stems FX Pads"'), entries.index('text: "Hot Cue Parameter Arrows"'))
+        # A type that is not where the tab looks for it leaves the deck without its whole settings screen (seen in the real Engine).
+        prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+        tab = (Path(self._tmp) / "packs/en" / prefs / "PlaybackTabContent.qml").read_text(encoding="utf-8")
+        for name in set(re.findall(r"^\s*EntryBase\.(\w+) \{", tab, re.M)):
+            self.assertTrue((self.QRC / prefs / "Entries/Base" / (name + ".qml")).is_file(), "EntryBase." + name)
+        self.assertRegex(tab, r"\n\s*PrefsHeadline \{")
+        self.assertTrue((self.QRC / prefs / "Entries/PrefsHeadline.qml").is_file())
+        rows = {r.split("\t")[0]: r.split("\t") for r in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if r and r[0] != "#"}
+        for text in ["Stems FX Pads"] + re.findall(r'"(In Stems mode, [^"]+)"', entries):
+            self.assertEqual(len([c for c in rows[text] if c]), 4, text)
 
 
 class EnginesOwnAppleMusicTest(unittest.TestCase):
