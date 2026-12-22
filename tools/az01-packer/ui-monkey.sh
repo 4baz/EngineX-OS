@@ -254,7 +254,8 @@ fi
 # The panel as Engine lays it out: every model is 1280 x 800, SYSTEM ONE stands upright.
 case "$BOARD" in RMZ2) size='"width":800,"height":1280' ;; *) size='"width":1280,"height":800' ;; esac
 printf '{"screens":[{"name":"panel","x":0,"y":0,%s,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' "$size" > "$R/tmp/lib/screen.json"
-case "$BOARD" in JC11) card="PRIME 4 Audio" ;; JC11S) card="PRIME 4+ Audio" ;; *) card=$BOARD ;; esac
+# Both PRIME 4 Engines look for "PRIME 4 Audio" (PRIME 4+ too, as dvs-sandbox.sh), with its eight inputs; without it no track loads.
+case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; *) card=$BOARD ins=2 ;; esac
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
 limit=$((420 + ${UIMONKEY_SECONDS:-240}))
 [ "$mode" != text ] || limit=1500
@@ -264,7 +265,7 @@ while :; do
     runs=$((runs + 1))
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
         QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv \
-        SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=2 SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
+        SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
         /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$runs.log" 2>&1 &
     engine=$!
     rc=0 why=exit
