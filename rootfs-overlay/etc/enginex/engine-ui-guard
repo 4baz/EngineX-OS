@@ -250,8 +250,29 @@ quarantine() {
         ! mountpoint -q "$f" || umount "$f" || :
     done
 }
+# mods_in_ui: Mods had their files in the interface of this start (the hook reads them in the Standard mode only).
+mods_in_ui() {
+    [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ] || return 1
+    ! grep -Eqx 'performance_mode=(club|minimal|ultra)' "$UI/settings.conf" 2>/dev/null || return 1
+    for _mu in "$UI" "$primary_ui"; do
+        [ -z "$(find "$_mu/mods-overlay" -type f -name '*.qml' 2>/dev/null | head -n 1)" ] || return 0
+    done
+    return 1
+}
 fallback() {
     case $1 in ui-ready-timeout|crash-loop|previous-fallback) ;; *) return 2 ;; esac
+    # #514: a Mod's interface files are not ours, and one that hangs or crashes Engine took the whole of EngineX with it.
+    # The Mods go first, once: EngineX starts again without them, and a start that fails without Mods ends in the stock
+    # Engine as before. Without the quarantine marker the console would bring the Mods back and this would never end.
+    if ! safe_mode && [ "$1" != previous-fallback ] && mods_in_ui; then
+        quarantine
+        if [ -e "$UI/mods-quarantined" ]; then
+            clear_marker last-crash boot-failures boot-window boot-token boot-ready boot-progress
+            record boot-stage mods-off || :
+            echo "engine-ui-guard: $1 with Mods in the interface: Mods are switched off, EngineX starts without them" >&2
+            return 0
+        fi
+    fi
     if ! safe_mode; then
         record boot-stage "$1"
         record safe-mode "$1" || return 1
@@ -583,7 +604,8 @@ watch)
                             if [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
                                 # #451: stream-sync keeps the log of an Engine stop nobody asked for; this
                                 # restart looks like a service stop without the line.
-                                echo "engine-ui-guard: no main view $limit s after the start: Engine restarts in safe mode" >&2
+                                how='in safe mode'; safe_mode || how='without Mods'
+                                echo "engine-ui-guard: no main view $limit s after the start: Engine restarts $how" >&2
                                 systemctl reset-failed engine.service >/dev/null 2>&1 || :
                                 systemctl restart --no-block engine.service >/dev/null 2>&1 || :
                             fi

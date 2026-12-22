@@ -163,6 +163,56 @@ done
 ENGINEX_BOOT_TIMEOUT=invalid ENGINEX_BOOT_CRASH_WINDOW=0 ENGINEX_BOOT_CRASH_LIMIT=999999999999999999999 BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine"
 echo 'PASS intentional USB/update handoffs and invalid environment do not prevent boot'
 
+# #514: a theme that hangs or crashes Engine costs the Mods, not EngineX. The step is taken once: a start that fails again
+# without Mods still ends in the stock Engine, and so does every case where the Mods were not in the interface.
+mod_theme() { mkdir -p "$ENGINEX_UI_DIR/mods-overlay/Skins"; printf 'Item {}\n' > "$ENGINEX_UI_DIR/mods-overlay/Skins/Theme.qml"; }
+fixture mods-hang
+mod_theme
+sh "$GUARD" pre; launch
+has_file "$ENGINEX_UI_DIR/boot-token"; watch
+has_file "$ENGINEX_UI_DIR/mods-quarantined"
+has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
+[ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail '#514: a theme that hangs the interface sent the deck to the stock Engine'
+[ ! -e "$ENGINEX_UI_DIR/mods-overlay" ] || fail '#514: the theme is still in the interface'
+grep -q 'engine-ui-guard: no main view 2 s after the start: Engine restarts without Mods' "$W/watch.log" || fail '#514: the restart without Mods must be logged'
+SERVICE_RESULT=success sh "$GUARD" stop; sh "$GUARD" pre
+: > "$BOOT_TEST_LOG"
+launch
+has_file "$ENGINEX_UI_DIR/safe-mode"
+has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
+grep -q '^ui-ready-timeout$' "$ENGINEX_UI_DIR/boot-stage" || fail '#514: the second timeout is not the ordinary one'
+echo 'PASS #514 a hanging theme is switched off first; a second hang still ends in stock'
+
+fixture mods-crash
+mod_theme
+sh "$GUARD" pre
+for round in 1 2; do
+    for n in 1 2 3; do
+        if BOOT_TEST_MODE=fail sh "$GUARD" launch "$W/bin/engine" > "$W/mods-crash.log" 2>&1; then fail 'fake crash lost exit status'; fi
+        [ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail "#514: stock fallback in round $round after $n crashes"
+        [ "$round" = 2 ] || [ ! -e "$ENGINEX_UI_DIR/mods-quarantined" ] || fail "#514: Mods switched off after only $n crashes"
+    done
+done
+[ -e "$ENGINEX_UI_DIR/mods-quarantined" ] || fail '#514: three crashes with a theme did not switch it off'
+BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine" > /dev/null 2>&1
+[ -e "$ENGINEX_UI_DIR/safe-mode" ] && [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail '#514: crashes without Mods no longer reach the stock Engine'
+echo 'PASS #514 three crashes switch the Mods off, three more end in stock'
+
+for kind in script-only performance no-marker explicit; do
+    fixture "mods-$kind"
+    mod_theme
+    reason=crash-loop
+    case $kind in
+    script-only) rm -r "$ENGINEX_UI_DIR/mods-overlay/Skins"; echo '{}' > "$ENGINEX_UI_DIR/mods-overlay/manifest.json" ;;
+    performance) echo performance_mode=ultra > "$ENGINEX_UI_DIR/settings.conf" ;;
+    no-marker) ln -s "$W/nowhere/marker" "$ENGINEX_UI_DIR/mods-quarantined" ;;
+    explicit) reason=previous-fallback ;;
+    esac
+    sh "$GUARD" fallback "$reason" 2>/dev/null
+    [ -e "$ENGINEX_UI_DIR/safe-mode" ] || fail "#514: $kind must go to the stock Engine at once"
+done
+echo 'PASS #514 no extra start without a theme in use, when the quarantine cannot be written, or on an explicit fallback'
+
 # #451: a restart or shutdown (systemd's SIGTERM to the launcher) is logged apart from a crash.
 fixture stopped451
 sh "$GUARD" pre
