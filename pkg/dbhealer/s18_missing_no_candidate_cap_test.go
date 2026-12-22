@@ -82,12 +82,14 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		budget := 15 * time.Second
 		maxLoop := 96
 		if s18RaceDetector {
-			// Under -race, pure-Go SQLite + filesystem checks run ~10x slower;
-			// 3,000 missing rows + 1,000 clean rows takes >500 ms inside the prefix
-			// (causing f87dc371 to sweep all 4,000 rows on Mount 1 without a cursor)
-			// while finishing cleanly in ~6-10 inserts (~6-8 s total) after the fix.
+			// A smaller library under -race, and a cap smaller by as much: how far
+			// SQLite gets in 500 ms there depends on whether it is instrumented too
+			// (with the cap ignored, f87dc371 swept all 4,000 rows on mount 1).
+			cleanPathProbeCap = 50 * time.Millisecond
+			t.Cleanup(func() { cleanPathProbeCap = 500 * time.Millisecond })
 			total = 4000
 			missingPrefix = 3000
+			maxLoop = 960 // a tenth of the time each, so ten times as many
 			budget = 60 * time.Second
 		}
 		root, libUUID := seedMissingNoCandidateMount(t, total, 50, func(id int) bool {
