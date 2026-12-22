@@ -99,6 +99,14 @@ func (g *tidalGateway) takeEngineLogin(access string) {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	a, state := g.readAuthState()
+	if state == authStoreMissing && g.refusedLogin != "" && !isSyntheticTidalToken(access) {
+		// The login before it was refused and dropped while this token was on its way: it is the DJ's login now, or the refused one after
+		// all, when TIDAL takes it again. (After a sign-out by hand nothing is taken in.)
+		if err := g.replaceRealAuthLocked(tidalAuth{AccessToken: access}, func(gen authGeneration) bool { return gen.state == authStoreMissing }); err == nil {
+			log.Print("stream-sync: a new TIDAL login from Engine took the place of the refused one")
+		}
+		return
+	}
 	if state != authStoreLoaded || a.AccessToken == access || isSyntheticTidalToken(a.AccessToken) || !g.newerFromEngineLocked(access, false) {
 		return
 	}

@@ -176,6 +176,7 @@ type tidalGateway struct {
 	takeover         tidalTakeover                        // the grant of a newer login Engine is renewing now, under refreshMu
 	loginSeen        []string                             // seenPath in memory, under authMu
 	loginSeenLoaded  bool
+	refusedLogin     string // the access token of the last login without a refresh grant that TIDAL refused, under authMu
 	browse           *browseCache
 	searches         *searchCache
 	s                *Server
@@ -187,13 +188,15 @@ type tidalGateway struct {
 	tidalRows        map[int64]int64 // numbers in tracks that TIDAL listed last (tidal_slot.go), under mu with the two below
 	slotLoads        map[int64]bool  // whose track a load got: true for TIDAL's
 	slotLoadSeen     map[int64]int64
+	listedNow        map[int64]struct{} // numbers below idFirst the gateway listed in this run
 	lists            map[string]playlistRef
 	albums           map[int64]albumRef
 	albumIDs         map[string]int64
 	next             int64
 	// ceiling is the highest track ID both copies of the ceiling reserve, under mu: no
 	// ID above it is handed out before they say so (gateway_ids.go, #335).
-	ceiling int64
+	ceiling   int64
+	idReserve int64 // how many IDs the last reservation covered
 	// idsUnknown: the IDs still in use cannot be read yet; no new ID is handed out until
 	// they can (retryBound, #335).
 	idsUnknown bool
@@ -318,7 +321,9 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	if err == nil {
 		tableMax = countID(0, v.Next)
 		for _, r := range v.Tracks {
-			tableMax = countID(tableMax, r.ID)
+			if !anotherPlayers(r.Track) {
+				tableMax = countID(tableMax, r.ID)
+			}
 		}
 		if v.Next < 0 || v.Next > maxTrackID || slices.ContainsFunc(v.Tracks, func(r savedRef) bool { return r.ID <= 0 || r.ID > maxTrackID }) {
 			log.Printf("stream-sync: the gateway file holds a track ID or counter out of range: ignored") // it bounds nothing (#335)
@@ -1184,23 +1189,24 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// unpaired TIDAL browser (#269), and a paired one plays TIDAL's track under a number both have when TIDAL listed it.
 		toTidal := tidalOpen
 		if id, load := trackRequest(r.Method, clean); load {
+			if clean == "/v1/tracks/"+strconv.FormatInt(id, 10) {
+				w = &trackInfoWriter{ResponseWriter: w, row: func() any { return g.libraryTrack(r.Context(), id) }}
+			}
 			ref, own := g.ownRow(id)
 			if own && ref.track.Provider == listNoticeProvider {
 				fail(w, 404, errors.New("list notice is not audio"))
 				return
 			}
+			own, err := g.settleRow(r.Context(), id, tidalOpen)
 			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, v.Scope, own)
 			toTidal = !own && (tidalOpen || g.hasRealAuth())
-			if toTidal && g.hasRealAuth() {
-				err := g.tidalRow(r.Context(), id, tidalOpen)
-				if a := g.realAuth(); err == nil && !tidalOpen && isSyntheticTidalToken(a.AccessToken) {
-					_, err = g.stemsLogin(r.Context(), a.AccessToken) // renewed here: prepareRealAuth would answer a failure with a 401
-				}
-				if err != nil {
-					log.Printf("stream-sync: load track=%d scope=%s step=tidal: %v", id, v.Scope, err)
-					g.failTidalLoad(w, err)
-					return
-				}
+			if a := g.realAuth(); err == nil && toTidal && !tidalOpen && isSyntheticTidalToken(a.AccessToken) {
+				_, err = g.stemsLogin(r.Context(), a.AccessToken) // renewed here: prepareRealAuth would answer a failure with a 401
+			}
+			if err != nil {
+				log.Printf("stream-sync: load track=%d scope=%s step=owner: %v", id, v.Scope, err)
+				g.failTidalLoad(w, err)
+				return
 			}
 			if own || toTidal {
 				g.noteLoad(id, toTidal)
@@ -2094,10 +2100,22 @@ func (g *tidalGateway) logPlaylistOpenFailure(r *http.Request, status int, id st
 	errText := sanitizeLogErr(err)
 	log.Printf("stream-sync: playlist open failed route=%s status=%d scope=%s playlist=%s provider=%s session=%s source_id=%s error=%s", r.URL.Path, status, g.s.scope(), id, provider, playlistOpenSession(ref), playlistOpenSourceID(ref), errText)
 }
-func (g *tidalGateway) trackJSON(id int64, t providers.Track) map[string]any {
+
+// rowJSON is trackJSON for a row of a list: Engine shows the number as the gateway's from here on (ownRow, settleRow).
+func (g *tidalGateway) rowJSON(id int64, t providers.Track) map[string]any {
 	g.mu.Lock()
-	delete(g.tidalRows, id) // listed by the gateway now (ownRow)
+	delete(g.tidalRows, id)
+	if id < idFirst {
+		if g.listedNow == nil {
+			g.listedNow = map[int64]struct{}{}
+		}
+		g.listedNow[id] = struct{}{}
+	}
 	g.mu.Unlock()
+	return g.trackJSON(id, t)
+}
+
+func (g *tidalGateway) trackJSON(id int64, t providers.Track) map[string]any {
 	// Engine shows the BPM it is given for the track and builds its grid on it. A service's
 	// tempo is metadata, often another than the audio's (Supermanera: 84 here, 140 analysed),
 	// and a shadow copy, a local file, gets Engine's own analysis: the two units showed
@@ -2143,7 +2161,7 @@ func (g *tidalGateway) refItems(refs []trackRef) []any {
 		if id == 0 {
 			continue
 		}
-		v := g.trackJSON(id, ref.track)
+		v := g.rowJSON(id, ref.track)
 		flat := map[string]any{"item": v, "type": "track"}
 		for k, f := range v {
 			flat[k] = f
@@ -3125,7 +3143,7 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		g.s.cfg.BPM.Enrich(ctx, tracks[i])
 		for _, t := range tracks[i] {
 			if id := g.addTrack(trackRef{track: t, session: v.session, guest: v.guest, listing: listing}); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, t))
+				trackItems = append(trackItems, g.rowJSON(id, t))
 			}
 		}
 		for _, p := range lists[i] {
@@ -3144,14 +3162,14 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		})
 		for _, ref := range own {
 			if id := g.addTrack(ref); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, ref.track))
+				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
 		}
 	}
 	if k, peerKey, serverID, ok := parsePeerServerScope(scope); ok {
 		for _, ref := range g.peerServerSearchOne(ctx, query, k, peerKey, serverID) {
 			if id := g.addTrack(ref); id != 0 {
-				trackItems = append(trackItems, g.trackJSON(id, ref.track))
+				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
 		}
 	}
@@ -3471,6 +3489,10 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		g.logManifestError(id, ref.track, err)
+		if anotherPlayers(ref.track) { // no service signed in here has it
+			g.failTidalLoad(w, errAnotherPlayer)
+			return false
+		}
 		g.failFetch(w, err)
 		return false
 	}
@@ -3599,6 +3621,12 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 // so the deck can stem it as a local track. Only a Stems request calls this;
 // playback keeps using stream.
 func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
+	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil && !g.tidalSignedIn() { // with a TIDAL login the row was told apart by its title (rowOfTidalSlot)
+		if _, err := g.settleRow(r.Context(), id, false); errors.Is(err, errAnotherPlayer) {
+			g.failTidalLoad(w, err)
+			return
+		}
+	}
 	_, ref, ok := g.playable(w, r, r.URL.Query().Get("id"))
 	if !ok {
 		return

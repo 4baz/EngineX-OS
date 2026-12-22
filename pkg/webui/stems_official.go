@@ -70,7 +70,7 @@ func (g *tidalGateway) stemsOfficial(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("stream-sync: stems row track=%s: %v", number, err)
 			status := http.StatusBadGateway
-			if errors.Is(err, errOtherSong) {
+			if errors.Is(err, errOtherSong) || errors.Is(err, errAnotherPlayer) {
 				status = http.StatusNotFound
 			}
 			fail(w, status, err)
@@ -92,7 +92,7 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 	if cached := j.p.Deemix.Cached(name); cached != nil {
 		return cached, nil
 	}
-	service, id, _ := strings.Cut(t.ID, "-")
+	service, id, _ := strings.Cut(t.ID, "-") // "player" is no service: a row of another player's is only matched (adoptRow)
 	dl, own := j.sameServiceDownload(ctx, service, id, t)
 	if own == nil {
 		return j.p.Deemix.LinkAs(dl, name)

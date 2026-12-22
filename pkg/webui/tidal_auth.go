@@ -462,18 +462,22 @@ func (g *tidalGateway) clearRealAuth() error {
 	defer g.authMu.Unlock()
 	gen := g.openAuthGenerationLocked()
 	defer gen.close()
+	g.refusedLogin = ""
 	_, err := g.removeAuthGenerationLocked(gen)
 	return err
 }
 
-// clearAuthWithoutRefreshGrant removes the stored login when the generation that is there
-// now holds no real refresh grant, so nothing can renew it. The check is made on the
-// generation that is removed, not on one read earlier. It reports true when no login is
+// clearAuthWithoutRefreshGrant removes the stored login with this access token when the
+// generation that is there now is still that login and holds no real refresh grant, so
+// nothing can renew it. The check is made on the generation that is removed, not on one
+// read earlier. The token counts: no login from the Engine DJ profile has a grant, so its
+// next one, stored a moment ago, looked like the one TIDAL refused, and the DJ was signed
+// out (#513). It reports true when no login is
 // stored afterwards, so the caller's "not logged in" stands. It reports false when the
 // store holds another login by now (one that arrived before or while this removed the
 // partial one), cannot be read, or could not be changed: a 401 then would log Engine out
 // of a login that may work, so the caller answers 503.
-func (g *tidalGateway) clearAuthWithoutRefreshGrant() bool {
+func (g *tidalGateway) clearAuthWithoutRefreshGrant(access string) bool {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	gen := g.openAuthGenerationLocked()
@@ -481,13 +485,14 @@ func (g *tidalGateway) clearAuthWithoutRefreshGrant() bool {
 	if gen.state == authStoreMissing {
 		return true
 	}
-	if gen.state != authStoreLoaded || !isSyntheticTidalToken(gen.auth.RefreshToken) {
+	if gen.state != authStoreLoaded || !isSyntheticTidalToken(gen.auth.RefreshToken) || gen.auth.AccessToken != access {
 		return false
 	}
 	removed, err := g.removeAuthGenerationLocked(gen)
 	if err != nil || !removed {
 		return false
 	}
+	g.refusedLogin = access
 	_, err = os.Lstat(g.authPath())
 	return errors.Is(err, os.ErrNotExist)
 }
@@ -647,6 +652,9 @@ func (g *tidalGateway) updateRealAuth(in tidalAuth, fillOnly bool) error {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
 	if fillOnly {
+		if in.AccessToken != "" && in.AccessToken == g.refusedLogin {
+			in.AccessToken = "" // a late request still carries it: the empty store waits for Engine's next one
+		}
 		// Every Engine request comes through here. The cached snapshot answers the
 		// usual case, nothing to fill, without opening the file; only a merge that
 		// writes opens the generation it then replaces.
@@ -999,7 +1007,7 @@ func (g *tidalGateway) prepareRealAuth(w http.ResponseWriter, r *http.Request, c
 			}
 			engine := form.Get("refresh_token")
 			if isSyntheticTidalToken(a.RefreshToken) {
-				if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant() {
+				if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant(a.AccessToken) {
 					// Another login is stored by now: not a logout.
 					tidalTemporarilyUnavailable(w, "temporary")
 					return false
@@ -1175,7 +1183,10 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		return a, nil // another request already rotated the failed credentials
 	}
 	if isSyntheticTidalToken(a.RefreshToken) {
-		if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant() {
+		if g.pause != nil {
+			g.pause("drop-login")
+		}
+		if state == authStoreLoaded && !g.clearAuthWithoutRefreshGrant(a.AccessToken) {
 			return tidalAuth{}, fmt.Errorf("the TIDAL login without a refresh grant is not the one stored now: %w", errTidalTransient)
 		}
 		return tidalAuth{}, errTidalNoGrant

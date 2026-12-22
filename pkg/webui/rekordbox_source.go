@@ -427,7 +427,7 @@ func (g *tidalGateway) rbxRegisterRows(ip string, slot byte, rows []prolink.Reko
 		}
 		admitted = append(admitted, ref)
 		targets = append(targets, rbxPrefetchTarget{id: id, tid: t.ID})
-		v := g.trackJSON(id, ref.track)
+		v := g.rowJSON(id, ref.track)
 		flat := map[string]any{"item": v, "type": "track"}
 		for k, f := range v {
 			flat[k] = f

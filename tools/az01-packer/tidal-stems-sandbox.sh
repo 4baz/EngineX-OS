@@ -7,7 +7,7 @@
 # Boards: JP07 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
-#   TIDAL_CASES='rows plain encrypted elsewhere loads'   cases to run (default: all, see tidal-stems-driver.py)
+#   TIDAL_CASES='rows plain encrypted loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
@@ -203,6 +203,8 @@ fi
 # The file of one of its songs is on the deck already, as after an earlier play.
 cp "$W/deezer.flac" "$R/data/enginex/Stream/7002.flac"
 printf '{"deezer:7002":"7002.flac"}' > "$R/data/enginex/Stream/.sources.json"
+# Numbers from before 1,900,000,000, as a deck keeps them after an update: a song of the Deezer list, and one that is on no list now.
+printf '{"next":60,"tracks":[{"id":57,"track":{"id":"7002","provider":"deezer","title":"Charted Track","artist":"Deezer Artist","durationMs":24000}},{"id":58,"track":{"id":"7003","provider":"deezer","title":"This Deck Song","artist":"Bob","durationMs":24000}}]}' > "$R/data/enginex/state/gateway-tracks.json"
 printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data/enginex/state/deezer-owner.json"
 
 python3 -I "$HERE/tidal-stems-mock.py" $PORT "$W/plain.flac" "$O/tidal.log" $SONG 2> "$O/mock.err" &
