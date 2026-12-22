@@ -112,7 +112,7 @@ func TestRowOfTheTidalSlotWithoutAnAnswer_513(t *testing.T) {
 }
 
 // #513, seen in the real Engine: a playlist on a stick, Deezer open, Stems made of its TIDAL track, and loading it said "Track not found".
-// A number the gateway has told to be TIDAL's loads; one it knows nothing of stays unknown.
+// It loads from TIDAL, before its Stems and after (tidal_slot_test.go has every other case).
 func TestToldTidalTrackLoadsWhileAnotherServiceIsOpen_513(t *testing.T) {
 	f, s, _ := tidalStems(t, true)
 	if err := os.WriteFile(filepath.Join(s.cfg.UIDir, "settings.conf"), []byte("sources=tidal,deezer\nscope=deezer\n"), 0o600); err != nil {
@@ -127,35 +127,29 @@ func TestToldTidalTrackLoadsWhileAnotherServiceIsOpen_513(t *testing.T) {
 		return w
 	}
 	const load = "/v1/tracks/77640617/playbackinfopostpaywall?playbackmode=STREAM&assetpresentation=FULL&audioquality=HIGH"
-	if w := engine(load); w.Code != http.StatusNotFound {
-		t.Fatalf("a number nobody has told apart yet: %d %s", w.Code, w.Body)
-	}
-	if _, status, _ := tapStems(s, "streaming://TIDAL/Track/77640617", "Song", "A", "3:20"); status != http.StatusOK {
-		t.Fatalf("no Stems source: %d", status)
-	}
 	var track struct {
 		ID    int64
 		Title string
 	}
-	if w := engine("/v1/tracks/77640617"); json.Unmarshal(w.Body.Bytes(), &track) != nil || track.ID != 77640617 || track.Title != "Song" {
-		t.Fatalf("the track Engine asked for: %d %s", w.Code, w.Body)
+	loads := func(when string) {
+		t.Helper()
+		if w := engine("/v1/tracks/77640617"); json.Unmarshal(w.Body.Bytes(), &track) != nil || track.ID != 77640617 || track.Title != "Song" {
+			t.Fatalf("%s: the track Engine asked for: %d %s", when, w.Code, w.Body)
+		}
+		var info struct{ Manifest string }
+		w := engine(load)
+		json.Unmarshal(w.Body.Bytes(), &info)
+		raw, _ := base64.StdEncoding.DecodeString(info.Manifest)
+		var m struct{ URLs []string }
+		if json.Unmarshal(raw, &m) != nil || len(m.URLs) != 1 || m.URLs[0] != f.url+"/flac" {
+			t.Fatalf("%s: the load: %d %s %s", when, w.Code, w.Body, raw)
+		}
 	}
-	var info struct{ Manifest string }
-	if w := engine(load); json.Unmarshal(w.Body.Bytes(), &info) != nil || w.Code != http.StatusOK {
-		t.Fatalf("the load: %d %s", w.Code, w.Body)
+	loads("without Stems")
+	if _, status, _ := tapStems(s, "streaming://TIDAL/Track/77640617", "Song", "A", "3:20"); status != http.StatusOK {
+		t.Fatalf("no Stems source: %d", status)
 	}
-	raw, _ := base64.StdEncoding.DecodeString(info.Manifest)
-	var m struct{ URLs []string }
-	if json.Unmarshal(raw, &m) != nil || len(m.URLs) != 1 {
-		t.Fatalf("manifest %s", raw)
-	}
-	u, err := url.Parse(m.URLs[0])
-	if err != nil || !strings.HasPrefix(u.Path, "/v1/stream/77640617.") {
-		t.Fatalf("stream address %q", m.URLs[0])
-	}
-	if w := engine(u.Path); w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "fLaC") {
-		t.Fatalf("the audio: %d, %d bytes", w.Code, w.Body.Len())
-	}
+	loads("with Stems")
 	// The deck still finds the stemmed copy by the track's address, not as a row of the gateway's.
 	if w := engine("/v1/enginex/stems/local?id=77640617"); w.Code != http.StatusNotFound || w.Header().Get(providerHeader) != "" {
 		t.Errorf("named as a gateway row: %d %q", w.Code, w.Header().Get(providerHeader))

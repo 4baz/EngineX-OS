@@ -10,6 +10,7 @@ Its catalogue (numbers in the range of real ones):
   77640618  Versioned Track      version "Extended Mix", two artists, a plain FLAC
   77640619  Encrypted Track      the manifest says encrypted; its file must never be fetched
   77640620  Second Plain Track   a plain FLAC
+  1-999999  Wrong Song           TIDAL has a song at nearly every number, also at those the gateway gives its own rows
 
 The probe (tidal-stems-probe.qml) reads /agent/next, does what it is told in the real UI and posts the answer to /agent/done;
 the driver posts to /agent/run and gets that answer. /log is every TIDAL request so far, /agent/state is whether the probe is up.
@@ -33,8 +34,9 @@ TRACKS = {
     77640619: ("Encrypted Track", None, ["Mock Artist"], "CENC_CENC"),
     77640620: ("Second Plain Track", None, ["Other Artist"], "NONE"),
 }
+WRONG = ("Wrong Song", None, ["Wrong Artist"], "NONE")
 PLAYLIST = "5c5a0f61-0000-4000-8000-000000000513"
-DEEZER = {7001: ("Deezer Song", "Deezer Artist"), 7002: ("Deezer Song Two", "Deezer Artist")}
+DEEZER = {7001: ("Deezer Song", "Deezer Artist"), 7002: ("Charted Track", "Deezer Artist")}  # the deck holds the file of 7002
 NOW = "2026-12-22T00:00:00.000+0000"
 
 port, flac_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -48,8 +50,12 @@ probe_seen = [0.0]
 serial = [0]
 
 
+def track(number):
+    return TRACKS.get(number) or (WRONG if number < 1000000 else None)
+
+
 def track_json(number):
-    title, version, artists, _ = TRACKS[number]
+    title, version, artists, _ = track(number)
     people = [{"id": 900 + i, "name": n, "type": "FEATURED" if i else "MAIN", "picture": None} for i, n in enumerate(artists)]
     return {"id": number, "title": title, "duration": duration, "replayGain": -7.0, "peak": 0.99, "allowStreaming": True, "streamReady": True,
             "premiumStreamingOnly": False, "trackNumber": 1, "volumeNumber": 1, "version": version, "popularity": 10, "copyright": "Mock",
@@ -177,12 +183,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/v1/tracks/(\d+)(/.*)?", path)
         if m:
             number, rest = int(m[1]), m[2] or ""
-            if number not in TRACKS:
+            if not track(number):
                 return self.answer({"status": 404, "subStatus": 2001, "userMessage": "Track not found"}, 404)
             if rest == "":
                 return self.answer(track_json(number))
             if rest.startswith("/playbackinfopostpaywall"):
-                encryption = TRACKS[number][3]
+                encryption = track(number)[3]
                 name = "plain.flac" if encryption == "NONE" else "encrypted.bin"
                 manifest = {"mimeType": "audio/flac", "codecs": "flac", "encryptionType": encryption,
                             "urls": ["http://127.0.0.1:%d/media/%s?track=%d" % (port, name, number)]}

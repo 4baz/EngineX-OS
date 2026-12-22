@@ -7220,8 +7220,8 @@ SERVICES_MAIN = """
 	}
 	// #305: every service rides Engine's TIDAL slot, so a deck's track reports the source "TIDAL" whoever it comes from, and Engine passes
 	// nothing else about a loaded track to QML. scSwapStemmed records a service per deck as the track loads: the slot's own backend (the
-	// selected service then; real TIDAL under the tidal scope while a TIDAL account is paired, whatever the gateway would say of a
-	// coinciding id), which the gateway's answer to the lookup scSwapStemmed makes then replaces with the track's own (the gateway also
+	// selected service then; real TIDAL under the tidal scope while a TIDAL account is paired, unless the gateway says the load is its own,
+	// #513), which the gateway's answer to the lookup scSwapStemmed makes then replaces with the track's own (the gateway also
 	// plays its known tracks in the tidal scope when no TIDAL account is paired, so there its valid answer counts). The deck header draws that service's mark (the same
 	// icons as the Source list and the login dialogs); only a deck with no record (a track already loaded when the UI started) falls back to
 	// the selected service.
@@ -11153,8 +11153,9 @@ SERVICES_MAIN = """
 		const load = root.scLoadSeq[deck] = (root.scLoadSeq[deck] || 0) + 1
 		const m = /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(uri)
 		const slot = root.scScope || "tidal" // what the slot's backend is as this track loads
-		// Real TIDAL's tracks: a gateway track of the same number is not this one. The scope must really be tidal: with no scope selected
-		// (TIDAL disabled in Sources keeps the pairing) the gateway can still be what plays, and "tidal" above is only the mark's default.
+		// Real TIDAL's tracks: a gateway track of the same number is not this one, unless the gateway says this load is its own (a row of
+		// another service in a playlist, #513). The scope must really be tidal: with no scope selected (TIDAL disabled in Sources keeps the
+		// pairing) the gateway can still be what plays, and "tidal" above is only the mark's default.
 		const real = root.scScope === "tidal" && root.scTidalLoggedIn
 		root.scNoteService(deck, m ? slot : "") // the last track's service must not outlive it
 		if (m && typeof root !== "undefined" && root && root.scStemRows && root.scStemRows[m[1]] === "fail") { if (root.scStemMark) root.scStemMark([m[1]], ""); if (root.scStemFailSweep) root.scStemFailSweep() }
@@ -11172,10 +11173,11 @@ SERVICES_MAIN = """
 			if (x.readyState !== 4 || root.scLoadSeq[deck] !== load) return
 			const cur = Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deck)) // the deck may have no listener (four-deck roles) while its track changes
 			if (!cur || !cur.translator || cur.translator.string !== uri) return
-			if (!real) root.scNoteService(deck, root.scServiceOf(x) || slot) // 404 (no stemmed copy) names the service too
+			const whose = x.getResponseHeader("X-Enginex-Load"), ours = !real || whose === "own"
+			if (ours) root.scNoteService(deck, whose === "tidal" ? "tidal" : root.scServiceOf(x) || slot) // 404 (no stemmed copy) names the service too
 			// No row of ours: a track of TIDAL's own offline library, loaded while another service is open (#513).
 			if (!real && x.status === 404 && !root.scServiceOf(x) && root.scSwapOfficial) root.scSwapOfficial(deck, uri, load)
-			if (x.status !== 200 || real || Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state) return
+			if (x.status !== 200 || !ours || Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state) return
 			const info = JSON.parse(x.responseText)
 			if (info.ready === false) return
 			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
