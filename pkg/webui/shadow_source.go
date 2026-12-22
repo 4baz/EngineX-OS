@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ type shadowSourceEntry struct {
 	at             time.Time
 	// The worker's place in the file, for the receiver's progress ring.
 	read, size atomic.Int64
+	part       *enginedb.DisplayWave // under the cache's lock: what the worker has so far, from the start of the track
 }
 
 type shadowSourceCache struct {
@@ -62,9 +64,14 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 	if e := c.entries[stableKey]; e != nil && e.req == reqKey {
 		e.at = time.Now()
 		a := e.asset
-		if size := e.size.Load(); a.DetailPending && size > 0 {
+		if size := e.size.Load(); a.DetailPending && (size > 0 || e.part != nil) {
 			copyAsset := *a
-			copyAsset.DetailProgress = min(1, math.Round(float64(e.read.Load())/float64(size)*100)/100)
+			if size > 0 {
+				copyAsset.DetailProgress = min(1, math.Round(float64(e.read.Load())/float64(size)*100)/100)
+			}
+			if e.part != nil {
+				copyAsset.Part = &enginedb.DisplayWave{Bands: e.part.Bands, SamplesPerBin: e.part.SamplesPerBin * a.SampleRate}
+			}
 			a = &copyAsset
 		}
 		c.mu.Unlock()
@@ -169,6 +176,39 @@ type shadowSourceTicker struct {
 // Progress is analyzer.ShadowProgress: the bytes of the file read so far.
 func (t *shadowSourceTicker) Progress(read int64) { t.job.read.Store(read) }
 
+// Part is analyzer.ShadowPart: the envelope so far, for a peer that shows the picture as it grows. SamplesPerBin is
+// kept in seconds here; the asset has its own sample rate.
+func (t *shadowSourceTicker) Part(rate int, perBin float64, bands []byte) {
+	w := &enginedb.DisplayWave{Bands: slices.Clone(bands), SamplesPerBin: perBin / float64(rate)}
+	c := &t.s.shadow.sourceDisplay
+	c.mu.Lock()
+	t.job.part = w
+	c.mu.Unlock()
+}
+
+// The worker's burst and rest: a quarter of one core while a deck of this unit plays, a tenth while one loads its track,
+// four fifths while none does (a track is usually loaded with time before it plays; at a quarter, a peer waited minutes
+// for it, #433). The thread is niced to 19 on the last core either way, below everything of Engine's.
+const (
+	shadowSourceBurst     = 5 * time.Millisecond
+	shadowSourceRest      = 15 * time.Millisecond
+	shadowSourceYield     = 45 * time.Millisecond // a deck reads its track, perhaps this one from the same stick
+	shadowSourceIdleBurst = 20 * time.Millisecond
+	shadowSourceIdleRest  = 5 * time.Millisecond
+)
+
+func (sh *shadowState) sourcePace() (burst, rest time.Duration) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if slices.ContainsFunc(sh.own, func(d deckState) bool { return d.SongLoading }) {
+		return shadowSourceBurst, shadowSourceYield
+	}
+	if slices.ContainsFunc(sh.own, func(d deckState) bool { return d.Playing }) {
+		return shadowSourceBurst, shadowSourceRest
+	}
+	return shadowSourceIdleBurst, shadowSourceIdleRest
+}
+
 func (t *shadowSourceTicker) Tick() error {
 	if time.Now().After(t.deadline) {
 		return context.DeadlineExceeded
@@ -176,10 +216,9 @@ func (t *shadowSourceTicker) Tick() error {
 	if !t.s.shadowSourceLoaded(t.key) {
 		return context.Canceled
 	}
-	// At most a 5 ms work burst followed by 15 ms yielded time: <=25% of one
-	// core on average, with bounded checks in the streaming decoder.
-	if time.Since(t.window) >= 5*time.Millisecond {
-		timer := time.NewTimer(15 * time.Millisecond)
+	// Bounded checks in the streaming decoder: a burst of work, then yielded time.
+	if burst, rest := t.s.shadow.sourcePace(); time.Since(t.window) >= burst {
+		timer := time.NewTimer(rest)
 		select {
 		case <-t.s.closed:
 			timer.Stop()
@@ -253,7 +292,7 @@ func (s *Server) shadowSourceWorker() {
 			}
 		}
 		if c.entries[job.key] == job {
-			job.working = false
+			job.working, job.part = false, nil
 			if errors.Is(err, context.Canceled) {
 				delete(c.entries, job.key)
 			} else {

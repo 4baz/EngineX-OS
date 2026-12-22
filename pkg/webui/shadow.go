@@ -196,6 +196,8 @@ type deckState struct {
 	// DisplayDetail (display compose only): the detail waveform of this deck's
 	// display data is ready here, so the QML re-reads it once instead of polling.
 	DisplayDetail bool `json:"displayDetail,omitempty"`
+	// DisplayTiles, while that waveform is still coming: how many of its pictures are here, from the start of the track.
+	DisplayTiles int `json:"displayTiles,omitempty"`
 	// rbx: a track from the rekordbox source, as our player's status reports it.
 	rbx prolink.ExportDeck
 	// rbxAnalysis: that track's analysis as the rekordbox load leaves it for Engine
@@ -3816,7 +3818,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	// display cache (stale, loading, the placed slot and key) goes in a digest.
 	h := fnv.New64a()
 	for _, d := range out {
-		fmt.Fprintf(h, "%d|%s|%t|%t|%t|%t|%.2f;", d.Deck, d.Key, d.Loading, d.Stale, d.MetadataOnly, d.DisplayDetail, d.Progress)
+		fmt.Fprintf(h, "%d|%s|%t|%t|%t|%t|%d|%.2f;", d.Deck, d.Key, d.Loading, d.Stale, d.MetadataOnly, d.DisplayDetail, d.DisplayTiles, d.Progress)
 	}
 	for _, c := range conflict {
 		fmt.Fprintf(h, "C%d;", c)
