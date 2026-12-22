@@ -13005,10 +13005,14 @@ static unsigned shadow_analyze(void *obj, const void *prefs);
 static unsigned shadow_loaded_on_deck(void *obj);
 
 #define STREAM_OV_RESET_CAP 8
-static struct {
+struct stream_ov_reset {
     const void *obj;
     int64_t track_id;
-} stream_ov_reset_ring[STREAM_OV_RESET_CAP];
+    int forwarded;           // the overview comes from another object of the same track (stream_ov_forward)
+    int have_peaks;
+    unsigned char peaks[12]; // that object's peaks
+};
+static struct stream_ov_reset stream_ov_reset_ring[STREAM_OV_RESET_CAP];
 static unsigned stream_ov_reset_next;
 
 #define STREAM_OV_ID_CAP 16
@@ -13026,14 +13030,17 @@ static int64_t stream_ov_read_tid(const unsigned char *track) {
     return tid;
 }
 
+// QMetaObject::invokeMethodImpl(QObject *, const char *member, Qt::ConnectionType, qsizetype count, args, type names,
+// types; entry 0 is the return value) and QByteArray's type: Qt keeps the bytes until the call is made on the object's
+// own thread, and drops the call when the object goes first.
+static _Bool (*stream_ov_invoke)(void *, const char *, int, int, const void *const *, const char *const *, const void *const *);
+static const void *stream_ov_bytes_type;
+
 static void stream_ov_ltd_forget(const void *obj) {
     if (!obj) return;
     pthread_mutex_lock(&shadow_regrid_mu);
     for (unsigned i = 0; i < STREAM_OV_RESET_CAP; i++) {
-        if (stream_ov_reset_ring[i].obj == obj) {
-            stream_ov_reset_ring[i].obj = NULL;
-            stream_ov_reset_ring[i].track_id = 0;
-        }
+        if (stream_ov_reset_ring[i].obj == obj) stream_ov_reset_ring[i] = (struct stream_ov_reset){0};
     }
     for (unsigned i = 0; i < STREAM_OV_ID_CAP; i++) {
         if (stream_ov_id_ring[i].live_obj == obj) stream_ov_id_ring[i].live_obj = NULL;
@@ -13051,59 +13058,66 @@ static void *stream_ov_ltd_dtor_d0(void *self) {
     return stream_ov_ltd_dtor_d0_original(self);
 }
 
+// Caller holds shadow_regrid_mu. The mark an object already has is replaced.
+static struct stream_ov_reset *stream_ov_mark_locked(const void *obj, int64_t tid) {
+    struct stream_ov_reset *slot = NULL;
+    for (unsigned i = 0; i < STREAM_OV_RESET_CAP && !slot; i++)
+        if (stream_ov_reset_ring[i].obj == obj) slot = &stream_ov_reset_ring[i];
+    if (!slot) slot = &stream_ov_reset_ring[stream_ov_reset_next++ % STREAM_OV_RESET_CAP];
+    *slot = (struct stream_ov_reset){.obj = obj, .track_id = tid};
+    return slot;
+}
+
 static void stream_ov_mark_reset(const void *obj) {
     if (!obj) return;
-    const unsigned char *self = obj;
-    const unsigned char *track = *(const unsigned char *const *)(self + 0x48);
+    const unsigned char *track = *(const unsigned char *const *)((const unsigned char *)obj + 0x48);
     int64_t tid = stream_ov_read_tid(track);
     pthread_mutex_lock(&shadow_regrid_mu);
-    for (unsigned i = 0; i < STREAM_OV_RESET_CAP; i++) {
-        if (stream_ov_reset_ring[i].obj == obj) {
-            stream_ov_reset_ring[i].track_id = tid;
-            pthread_mutex_unlock(&shadow_regrid_mu);
-            return;
-        }
-    }
-    unsigned slot = stream_ov_reset_next++ % STREAM_OV_RESET_CAP;
-    stream_ov_reset_ring[slot].obj = obj;
-    stream_ov_reset_ring[slot].track_id = tid;
+    stream_ov_mark_locked(obj, tid);
     pthread_mutex_unlock(&shadow_regrid_mu);
 }
 
-static int stream_ov_consume_reset(const void *obj) {
+// Takes obj's mark for the track it holds now; its copy in *mark.
+static int stream_ov_consume_reset(const void *obj, struct stream_ov_reset *mark) {
     if (!obj) return 0;
-    const unsigned char *self = obj;
-    const unsigned char *track = *(const unsigned char *const *)(self + 0x48);
+    const unsigned char *track = *(const unsigned char *const *)((const unsigned char *)obj + 0x48);
     int64_t tid = stream_ov_read_tid(track);
     int hit = 0;
     pthread_mutex_lock(&shadow_regrid_mu);
-    for (unsigned i = 0; i < STREAM_OV_RESET_CAP; i++) {
-        if (stream_ov_reset_ring[i].obj == obj && stream_ov_reset_ring[i].track_id == tid) {
-            stream_ov_reset_ring[i].obj = NULL;
-            stream_ov_reset_ring[i].track_id = 0;
-            hit = 1;
-            break;
-        }
+    for (unsigned i = 0; i < STREAM_OV_RESET_CAP && !hit; i++) {
+        if (stream_ov_reset_ring[i].obj != obj || stream_ov_reset_ring[i].track_id != tid) continue;
+        *mark = stream_ov_reset_ring[i];
+        stream_ov_reset_ring[i] = (struct stream_ov_reset){0};
+        hit = 1;
     }
     pthread_mutex_unlock(&shadow_regrid_mu);
     return hit;
 }
 
-static unsigned stream_ov_lookup_live_objs(int64_t tid, const void *exclude, void **out, unsigned cap) {
-    unsigned n = 0;
-    if (tid <= 0 || !out || !cap) return 0;
+// Gives src's finished overview to the decks that hold the same track. src may be the analysis queue's own object, which
+// lives on the queue's thread, while a deck's lives on EMain, is read there and by the drawing, and is deleted there when
+// the DJ loads something else. So nothing of a deck's object is touched here: Qt makes the call on its thread. The lock
+// is the one its destructor takes first (stream_ov_ltd_forget), so the object is whole while the call is queued.
+static void stream_ov_forward(int64_t tid, const void *src, const void *qba) {
+    static const char slot[] = "onNewOverviewWaveChunk";
+    static const unsigned char none[12] = {0};
+    if (tid <= 0 || !stream_ov_invoke || !stream_ov_bytes_type) return;
+    const unsigned char *peaks = (const unsigned char *)src + 0x130;
+    const void *const args[2] = {NULL, qba}, *const types[2] = {NULL, stream_ov_bytes_type};
+    const char *const names[2] = {NULL, "QByteArray"};
     pthread_mutex_lock(&shadow_regrid_mu);
-    for (unsigned i = 0; i < STREAM_OV_ID_CAP && n < cap; i++) {
-        void *cand = stream_ov_id_ring[i].live_obj;
-        if (stream_ov_id_ring[i].track_id != tid || !cand || cand == exclude) continue;
-        int dup = 0;
-        for (unsigned j = 0; j < n; j++) {
-            if (out[j] == cand) { dup = 1; break; }
-        }
-        if (!dup) out[n++] = cand;
+    for (unsigned i = 0; i < STREAM_OV_ID_CAP; i++) {
+        void *deck = stream_ov_id_ring[i].live_obj;
+        int seen = !deck || deck == src || stream_ov_id_ring[i].track_id != tid;
+        for (unsigned j = 0; j < i && !seen; j++) seen = stream_ov_id_ring[j].live_obj == deck && stream_ov_id_ring[j].track_id == tid;
+        if (seen) continue;
+        struct stream_ov_reset *mark = stream_ov_mark_locked(deck, tid);
+        mark->forwarded = 1;
+        mark->have_peaks = memcmp(peaks, none, sizeof none) != 0;
+        memcpy(mark->peaks, peaks, sizeof mark->peaks);
+        if (!stream_ov_invoke(deck, slot, 2 /* Qt::QueuedConnection */, 2, args, names, types)) *mark = (struct stream_ov_reset){0};
     }
     pthread_mutex_unlock(&shadow_regrid_mu);
-    return n;
 }
 
 static void stream_ov_reset_vec(void *obj) {
@@ -13130,54 +13144,43 @@ static int stream_ov_is_download_obj(const void *obj) {
     return sc_stream_ov_match_download(text, NULL, 0, &supported) && supported;
 }
 
-// Engine's OverviewWaveformData::append (0xc3b304 on 5.3.0, 0xc44ad4 on 5.3.0-sclive4,
-// called from LibrarianTrackData::onNewOverviewWaveChunk on EMain) refuses to overwrite
-// bins already present at self+0x80. Reset the vector end pointer before append in two
-// cases, both on EMain with zero per-frame cost:
-//  1. Stage 2b replay (armed by shadow_loaded_on_deck): reset the replay object (for
-//     Engine's DB save) and forward to any live loaded deck LibrarianTrackData sharing
-//     that track ID so signal 15 refreshes the deck in place.
+// Engine's OverviewWaveformData::append (0xd11ce4 on 5.4.0), called from LibrarianTrackData::onNewOverviewWaveChunk on
+// the object's own thread, refuses to overwrite bins already present at self+0x80. Reset the vector end pointer before
+// append in three cases, all with zero per-frame cost:
+//  1. Stage 2b replay (armed by shadow_loaded_on_deck): the analysis queue's object, on the queue's thread, for Engine's
+//     DB save; its overview then goes to every deck that holds the track (stream_ov_forward).
 //  2. Stage 2 end-of-analysis swap: progressive stock chunks already populated self+0x80
 //     during analysis, and oa_activate_stream_ov emits a full 3099-byte peak overview
 //     right before OA_DONE when a sidecar exists.
+//  3. The deck's object of 1 or 2, on its own thread: signal 15 refreshes the deck in place.
 static void stream_ov_on_overview(void *obj, const void *qba) {
-    void *live_objs[4];
-    unsigned n_live = 0;
     int64_t replay_tid = 0;
     if (obj && qba && (stream_ov_replay_enabled || stream_ov_swap_enabled)) {
         const struct oa_bytes *b = (const struct oa_bytes *)qba;
         if (b->size == (ssize_t)SC_STREAM_OV_RAW_LEN && b->ptr) {
-            int armed_replay = stream_ov_replay_enabled && stream_ov_consume_reset(obj);
-            int stage2_swap = !armed_replay && stream_ov_swap_enabled && !sc_rgb_waveform() &&
+            unsigned char *self = obj;
+            struct stream_ov_reset mark = {0};
+            int armed = stream_ov_replay_enabled && stream_ov_consume_reset(obj, &mark);
+            if (armed && mark.forwarded) {
+                if (!self[0xc8] || sc_rgb_waveform()) return; // unloaded, or RGB chosen, since it was sent
+                if (mark.have_peaks) memcpy(self + 0x130, mark.peaks, sizeof mark.peaks);
+                stream_ov_reset_vec(obj);
+                stream_ov_on_overview_original(obj, qba);
+                return;
+            }
+            int stage2_swap = !armed && stream_ov_swap_enabled && !sc_rgb_waveform() &&
                               stream_ov_has_bins(obj) &&
                               sc_ov_be64((const unsigned char *)b->ptr) == SC_STREAM_OV_BINS &&
                               sc_ov_be64((const unsigned char *)b->ptr + 8) == SC_STREAM_OV_BINS &&
                               stream_ov_is_download_obj(obj);
-            if (armed_replay || stage2_swap) {
+            if (armed || stage2_swap) {
                 stream_ov_reset_vec(obj);
-                if (stream_ov_replay_enabled) {
-                    const unsigned char *self = obj;
-                    const unsigned char *track = *(const unsigned char *const *)(self + 0x48);
-                    replay_tid = stream_ov_read_tid(track);
-                    if (replay_tid > 0) n_live = stream_ov_lookup_live_objs(replay_tid, obj, live_objs, 4);
-                }
+                if (stream_ov_replay_enabled) replay_tid = stream_ov_read_tid(*(const unsigned char *const *)(self + 0x48));
             }
         }
     }
     stream_ov_on_overview_original(obj, qba);
-    if (n_live && !sc_rgb_waveform()) {
-        static const unsigned char z12[12] = {0};
-        const unsigned char *src = obj;
-        int have_peaks = memcmp(src + 0x130, z12, sizeof z12) != 0;
-        for (unsigned i = 0; i < n_live; i++) {
-            unsigned char *dst = live_objs[i];
-            const unsigned char *dtrack = *(const unsigned char *const *)(dst + 0x48);
-            if (!dst[0xc8] || stream_ov_read_tid(dtrack) != replay_tid) continue;
-            if (have_peaks) memcpy(dst + 0x130, src + 0x130, sizeof z12);
-            stream_ov_reset_vec(dst);
-            stream_ov_on_overview_original(dst, qba);
-        }
-    }
+    if (replay_tid > 0 && !sc_rgb_waveform()) stream_ov_forward(replay_tid, obj, qba);
 }
 
 // Stock WaveformOverviewItem::setTrackData connects detectionFinished(double) to
@@ -13630,6 +13633,8 @@ static int stream_ov_replay_a32_impl(uintptr_t base, size_t page) {
         shadow_aq_vtable_installed = 1;
     }
     if (!stream_ov_attach_swap_hooks(base, page)) return 0;
+    if (!stream_ov_invoke) stream_ov_invoke = dlsym(RTLD_DEFAULT, "_ZN11QMetaObject16invokeMethodImplEP7QObjectPKcN2Qt14ConnectionTypeEiPKPKvPKS3_PKPKN9QtPrivate18QMetaTypeInterfaceE");
+    if (!stream_ov_bytes_type) stream_ov_bytes_type = dlsym(RTLD_DEFAULT, "_ZN9QtPrivate25QMetaTypeInterfaceWrapperI10QByteArrayE8metaTypeE");
     if (!stream_ov_ltd_dtor_installed) {
         uintptr_t *ltd_d1_slot = (uintptr_t *)(base + sg->ltd_d1_slot);
         uintptr_t *ltd_d0_slot = (uintptr_t *)(base + sg->ltd_d0_slot);
