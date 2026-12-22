@@ -59,6 +59,16 @@ func TestLibraryBackupLeavesNoPartialCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	// A copy a pull left under its temporary name does not stay on the drive.
+	cut := dbPath + BeatgridRepairBackupSuffix + ".tmp-1"
+	if err := os.WriteFile(cut, []byte("part"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := os.Stat(cut); !os.IsNotExist(err) {
+			t.Errorf("cut copy still there: %v", err)
+		}
+	}()
 	for _, backup := range []func(context.Context, *sql.DB, string) (string, error){relocateBackup, beatgridBackup} {
 		p, err := backup(context.Background(), db, dbPath)
 		if err != nil {

@@ -164,8 +164,17 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 
 // vacuumInto writes a copy of db to dst. SQLite leaves an incomplete file behind a VACUUM INTO
 // cut by a full drive or a pull, so the copy is made under another name and renamed when whole:
-// a backup name never names a partial copy.
+// a backup name never names a partial copy. A copy a pull left behind goes first: each is as
+// large as the library. The caller holds the volume's lock.
 func vacuumInto(ctx context.Context, db *sql.DB, dst string) error {
+	// The mount label is taken literally, brackets included: no glob.
+	if entries, err := os.ReadDir(filepath.Dir(dst)); err == nil {
+		for _, ent := range entries {
+			if ent.Type().IsRegular() && strings.HasPrefix(ent.Name(), filepath.Base(dst)+".tmp-") {
+				_ = os.Remove(filepath.Join(filepath.Dir(dst), ent.Name()))
+			}
+		}
+	}
 	tmp := fmt.Sprintf("%s.tmp-%d", dst, time.Now().UnixNano())
 	_, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp)
 	if err == nil {
