@@ -12413,6 +12413,28 @@ setTimeout(dump, 25000);
         self.assertEqual(len([cell for cell in row if cell.strip()]), 4)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
+    def test_the_maestro_page_belongs_to_the_control_center(self):
+        """The tab view's `views` is an ObjectModel, which has no contentItem: created with that, the page had no parent, Qt warned at
+        each time the Mod came on, and only the model it sat in kept JavaScript's collector from ending it."""
+        block = bp.MAESTRO_CONTROL_CENTER
+        fn = "function scUpdateMaestroTab() {" + block.split("function scUpdateMaestroTab() {", 1)[1].split("\n    Component {", 1)[0]
+        script = r"""
+const assert = require('node:assert/strict');
+const ControlCenterTabNameControlCenter = "Control Center", scMaestroMod = "dmx";
+let parent = "not asked";
+const controlCenter = {
+    tabIndex() { return -1; }, selectTab() {}, tabs: { append() {}, remove() {} },
+    views: { append() {}, get() {}, remove() {} },  // an ObjectModel: no contentItem
+};
+const scMaestroPage = { createObject(p) { parent = p; return {}; } };
+""" + fn + r"""
+scUpdateMaestroTab();
+assert.equal(parent, controlCenter);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
     def test_maestro_tab_follows_the_enabled_maestro_mod_id(self):
         block = bp.MAESTRO_CONTROL_CENTER
         fn = "function scUpdateMaestroTab() {" + block.split("function scUpdateMaestroTab() {", 1)[1].split("\n    Component {", 1)[0]

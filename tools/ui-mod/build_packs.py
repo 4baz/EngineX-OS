@@ -17580,7 +17580,9 @@ MAESTRO_CONTROL_CENTER = r'''    // The MaestroDMX tab (#361) belongs to an opt-
             index = -1
         }
         if (modId && index < 0) {
-            const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+            // `views` is a model, not an item (stock's `views.contentItem` is undefined): with it the page had no parent and was left to
+            // JavaScript's collector.
+            const page = scMaestroPage.createObject(controlCenter, { modId: modId })
             if (!page) return
             controlCenter.tabs.append({ display: "MaestroDMX" })
             controlCenter.views.append(page)
