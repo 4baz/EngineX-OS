@@ -135,7 +135,7 @@ class Probe(unittest.TestCase):
             out, replay = Path(tmp) / "p.qml", Path(tmp) / "r.json"
             replay.write_text(json.dumps({"start": STATE, "acts": [["type", "é\"", 1, 20]]}))
             bs.probe(HERE / "ui-monkey-probe.qml", HERE / "browse-storm-probe.qml.inc", out, str(replay),
-                     dict(BOARD="JP07", UI="enginex", MODE="storm", SEED="3", SECONDS="9", BURST="0", PAGES="", SHOTS="0"))
+                     dict(BOARD="JP07", UI="enginex", MODE="storm", SEED="3", SECONDS="9", BURST="0", PAGES="", SHOTS="0", LOADS="0"))
             text = out.read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"@[A-Z]+@", text), [])
         self.assertEqual(text.count("function stormMore("), 1)
