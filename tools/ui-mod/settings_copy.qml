@@ -96,7 +96,7 @@
         return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")
     }
     function scCopyNotice(message) {
-        PlanckGUI.views.prompts.post({title: scT("Settings copy"), message: scCopyEscape(scT(message)), options: Prompt.Ok})
+        PlanckGUI.views.prompts.post({title: scT("Settings copy"), message: scCopyEscape(scT(message)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
     }
     function scCopyRequest(action, fields, done) {
         const x = new XMLHttpRequest()
@@ -177,7 +177,7 @@
                      scT("Engine will restart and playback will stop.") + "\n" +
                      scT("Player number, role, colours and identity stay on this deck.")
         scCopyOfferExtras(preview)
-        const prompt = PlanckGUI.views.prompts.post({title: scT(undo ? "Undo last copy" : "Copy settings"), message: scCopyEscape(text), options: Prompt.Cancel | Prompt.Ok})
+        const prompt = PlanckGUI.views.prompts.post({title: scT(undo ? "Undo last copy" : "Copy settings"), message: scCopyEscape(text), options: [{text: scT("Cancel"), role: Prompt.RejectRole}, {text: scT("OK"), role: Prompt.AcceptRole}]})
         if (scCopyViewsFound || scCopyMidiFound) prompt.extras = scCopyExtrasChecks
         prompt.finished.connect(function(role) {
             if (role !== Prompt.AcceptRole) {
@@ -203,7 +203,7 @@
     function scCopySourcePrompt(incoming) {
         scCopySeenIncoming = incoming.token
         const prompt = PlanckGUI.views.prompts.post({title: scT("Allow settings copy?"),
-            message: scCopyEscape(scT("Allow this deck to read your preferences once?") + "\n" + incoming.peer), options: Prompt.No | Prompt.Yes})
+            message: scCopyEscape(scT("Allow this deck to read your preferences once?") + "\n" + incoming.peer), options: [{text: scT("No"), role: Prompt.RejectRole}, {text: scT("Yes"), role: Prompt.AcceptRole}]})
         prompt.finished.connect(function(role) {
             const body = role === Prompt.AcceptRole ? scCopyCapture() : {}
             body.token = incoming.token
@@ -365,7 +365,7 @@
         scShareRequest({action: "pull", peer: String(peer || ""), code: String(code || "")}, function(res, error) {
             scShareBusy = false
             if (!res) {
-                PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
+                PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                 return
             }
             scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: res.summary || null})
@@ -374,18 +374,18 @@
             // Logins and servers this deck already had are listed as skipped, not copied.
             const sum = res.summary || {}
             const copied = (sum.copied || []).length + (sum.webdav || []).length + (sum.nas || []).length
-            PlanckGUI.views.prompts.post({title: scT(copied ? "Logins copied" : "Nothing copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: Prompt.Ok})
+            PlanckGUI.views.prompts.post({title: scT(copied ? "Logins copied" : "Nothing copied"), message: scCopyEscape(scShareSummaryText(res.summary)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
         })
     }
     function scShareUndo() {
         const sum = scShareState.lastCopy ? scShareSummaryText(scShareState.lastCopy) : ""
-        const prompt = PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(sum || scT("Undo copied logins")), options: Prompt.Cancel | Prompt.Ok})
+        const prompt = PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(sum || scT("Undo copied logins")), options: [{text: scT("Cancel"), role: Prompt.RejectRole}, {text: scT("OK"), role: Prompt.AcceptRole}]})
         prompt.finished.connect(function(role) {
             if (role !== Prompt.AcceptRole) return
             scShareRequest({action: "undo"}, function(res, error) {
                 if (!res) {
                     scSharePoll()
-                    PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: Prompt.Ok})
+                    PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                     return
                 }
                 scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: null})
@@ -395,7 +395,7 @@
                 // account, a changed server) and were left as they are.
                 const kept = res.kept && res.kept.length ? scT("Skipped") + ": " + res.kept.join(", ") : ""
                 const done = res.restored || !kept ? scT("Previous logins restored") : ""
-                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(done + (done && kept ? "\n" : "") + kept), options: Prompt.Ok})
+                PlanckGUI.views.prompts.post({title: scT("Undo copied logins"), message: scCopyEscape(done + (done && kept ? "\n" : "") + kept), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
             })
         })
     }

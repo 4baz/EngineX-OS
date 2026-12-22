@@ -77,7 +77,7 @@ Features	功能	功能	Funciones
 Fetching more content..	正在加载更多内容…	正在載入更多內容…	Cargando más contenido…
 Fetching more tracks...	正在加载更多曲目…	正在載入更多曲目…	Cargando más pistas…
 Fetching...	正在加载…	正在載入…	Cargando…
-File Type	文件类型	檔案類型	Tipo de archivo
+File Type	文件类型	檔案類型	Formato
 File unavailable.	文件不可用。	檔案無法使用。	Archivo no disponible.
 Files	文件	檔案	Archivos
 Filters	筛选	篩選	Filtros
@@ -689,6 +689,7 @@ Settings copy	复制设置	複製設定	Copia de ajustes
 Copy settings from another deck	从另一台设备复制设置	從另一台裝置複製設定	Copiar ajustes de otro deck
 Select a deck	选择设备	選擇裝置	Selecciona un deck
 Copy settings	复制设置	複製設定	Copiar ajustes
+Undo	撤销	復原	Deshacer
 Undo last copy	撤销上次复制	復原上次複製	Deshacer última copia
 Stock preferences	原厂偏好设置	原廠偏好設定	Preferencias de fábrica
 EngineX settings	EngineX 设置	EngineX 設定	Ajustes de EngineX
@@ -788,7 +789,7 @@ Please ensure your internal drive has been formatted to exFAT	请确认内置硬
 Please reboot to activate.	请重启以启用。	請重新啟動以啟用。	Reinicia para activarlo.
 Please shutdown device	请关闭设备	請關閉裝置	Apaga el dispositivo
 Recording error	录音出错	錄音錯誤	Error de grabación
-Release	发行	發行	Lanzamiento
+Release	发行	發行	Edición
 Remove All Tracks	移除全部曲目	移除全部曲目	Quitar todas las pistas
 Remove Offline Tracks	移除离线曲目	移除離線曲目	Quitar pistas sin conexión
 Retry	重试	重試	Reintentar

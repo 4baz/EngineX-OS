@@ -4,16 +4,21 @@
  * ("repeated 2 times"), so a QML warning loses its end and its count. Preloaded, this file stands in front of
  * qInstallMessageHandler: Engine's handler still gets every message, and each one is also appended to UIMONKEY_LOG as
  *   <ms since start> TAB <type: D I W C F> TAB <thread name> TAB <category> TAB <message, \n \t \\ escaped>
+ * A segfault also leaves "UIMK CRASH|<signal>|pc=<module>+0x<offset>|lr=<module>+0x<offset>|<thread>", so a crash is
+ * pinned on Engine, the hook or a library before anyone replays it; the fault then happens again and ends Engine as before.
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o ui-monkey-log.so ui-monkey-log.c -ldl -lpthread */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <time.h>
+#include <ucontext.h>
 
 /* Qt 6 (6.7.2 in Engine 5.4.0): QMessageLogContext and QString (QArrayDataPointer<char16_t>). */
 struct context { int version, line; const char *file, *function, *category; };
@@ -47,11 +52,66 @@ static void put(uint32_t c) {
     fputc((int)(0x80 | (c & 0x3F)), out);
 }
 
+/* Not async-signal-safe (stdio); the process is lost anyway and this runs once. */
+static void where(FILE *to, const char *name, uintptr_t at) {
+    char line[512];
+    FILE *maps = fopen("/proc/self/maps", "r");
+    while (maps && fgets(line, sizeof line, maps)) {
+        unsigned long long from, end, off;
+        char path[384] = "";
+        if (sscanf(line, "%llx-%llx %*s %llx %*s %*s %383s", &from, &end, &off, path) < 3 || at < from || at >= end) continue;
+        const char *base = strrchr(path, '/');
+        fprintf(to, "|%s=%s+0x%llx", name, path[0] ? (base ? base + 1 : path) : "anonymous", (unsigned long long)(at - from + off));
+        fclose(maps);
+        return;
+    }
+    if (maps) fclose(maps);
+    fprintf(to, "|%s=0x%llx", name, (unsigned long long)at);
+}
+
+static void crashed(int sig, siginfo_t *info, void *context) {
+    const ucontext_t *u = context;
+    char thread[17] = "";
+    signal(sig, SIG_DFL);
+    /* A fault happens again when the handler returns; a signal somebody sent (raise, abort) must be sent again. */
+    if (info->si_code <= 0) raise(sig);
+    prctl(PR_GET_NAME, thread);
+    if (!out) return;
+    fprintf(out, "0\tF\t%s\tdefault\tUIMK CRASH|%d", thread, sig);
+#if defined(__aarch64__)
+    where(out, "pc", (uintptr_t)u->uc_mcontext.pc);
+    where(out, "lr", (uintptr_t)u->uc_mcontext.regs[30]);
+#elif defined(__arm__)
+    where(out, "pc", (uintptr_t)u->uc_mcontext.arm_pc);
+    where(out, "lr", (uintptr_t)u->uc_mcontext.arm_lr);
+#else
+    (void)u;
+#endif
+    fprintf(out, "|%s\n", thread);
+    fflush(out);
+}
+
+/* Set up at the first message of the probe, after whatever handler Engine set for itself at its start. */
+static void watch_crashes(void) {
+    struct sigaction a;
+    memset(&a, 0, sizeof a);
+    a.sa_sigaction = crashed;
+    a.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &a, NULL);
+    sigaction(SIGBUS, &a, NULL);
+    sigaction(SIGABRT, &a, NULL);
+}
+
 static void tee(int type, const struct context *c, const struct qstring *s) {
     static uint64_t t0;
     char thread[17] = "";
     prctl(PR_GET_NAME, thread);
     pthread_mutex_lock(&mu);
+    static int watching;
+    if (out && !watching && s && s->size > 5 && s->ptr[0] == 'U' && s->ptr[1] == 'I' && s->ptr[2] == 'M' && s->ptr[3] == 'K') {
+        watching = 1;
+        watch_crashes();
+    }
     if (out) {
         if (!t0) t0 = now_ms();
         fprintf(out, "%llu\t%c\t%s\t%s\t", (unsigned long long)(now_ms() - t0), type >= 0 && type <= 4 ? "DWCFI"[type] : '?',

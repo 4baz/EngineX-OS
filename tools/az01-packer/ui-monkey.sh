@@ -5,13 +5,18 @@
 # changes) looks for crashes, stuck dialogs, a screen that no longer answers and growing memory.
 #   bash tools/az01-packer/ui-monkey.sh <new-private-dir> <board> [arm ...]
 # Arms (default: stock-tour enginex-tour enginex-monkey), one after the other: <ui>-<mode>, ui = stock | enginex | ultra (the Ultra
-# mode pack), mode = tour | monkey. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# mode pack), mode = tour | monkey. enginex-text takes the pages EngineX added or changed through en, zh-Hans, zh-Hant and es,
+# with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
+# changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
+# level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines).
+# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times (the SC LIVE 2 segfault). Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
 # UIMONKEY_SETTINGS=<extra settings.conf text>. To reuse earlier builds: UIMONKEY_ROOTFS=<rootfs.ext2>,
 # UIMONKEY_PACKS=<build_packs output>, UIMONKEY_SUITE=<enginex-suite for the board>, UIMONKEY_HOOK=<hook for the board>.
-# Output: <dir>/<arm>/qt.tsv (every Qt message, whole), engine.log, memory.tsv, shots/, quit-reason; report on stdout, exit 1 on a
+# Output: <dir>/<arm>/qt.tsv (every Qt message, whole), engine.log, memory.tsv, shots/, quit-reason (UIMONKEY_KEEP=1 also keeps
+# the image and the stand-ins, which are removed at the end); report on stdout, exit 1 on a
 # finding. ui_monkey_report.py can be run again on the same directory. Run it in an enginex-run sandbox slot.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
 ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
@@ -50,7 +55,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-monkey | enginex-monkey | ultra-monkey) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -84,12 +89,13 @@ PY
     else
         (cd "$REPO" && GOOS=linux GOARCH=$goarch GOARM=7 CGO_ENABLED=0 go build -o "$W/enginex-suite" ./cmd/enginex-suite)
     fi
+    # The hook is built from the source under test: the binary in rootfs-overlay is only rebuilt for a release.
     if [ -n "${UIMONKEY_HOOK:-}" ]; then
         cp "$UIMONKEY_HOOK" "$W/libengine-ui-hook.so"
     elif [ "$KIND" = az04 ]; then
         (cd "$REPO/tools/ui-mod" && CROSS= OUT="$W/libengine-ui-hook.so" sh build.sh)
     else
-        cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/libengine-ui-hook.so"
+        (cd "$REPO/tools/ui-mod" && OUT="$W/libengine-ui-hook.so" sh build.sh)
     fi
     flags="-O2 -Wall -Wextra -Werror -shared -fPIC"
     $cc $flags -o "$W/identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
@@ -139,6 +145,10 @@ PY
     for arm in "${arms[@]}"; do
         unshare -m -n -p -f --kill-child bash "$0" "$W" "$BOARD" --inner "$arm"
     done
+    # A run keeps what the report and a person read (logs, tables, pictures); the image and the stand-ins go (up to 900 MB a board).
+    if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
+        rm -rf "$W/rootfs.ext2" "$W/music" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
+    fi
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
 fi
 
@@ -170,6 +180,16 @@ case "$KIND" in
     az04) compat="inmusic,$lower\0rockchip,rk3588" ;;
 esac
 printf "$compat\0" > "$R/sys/firmware/devicetree/base/compatible"
+# The battery models' Engine reads mains and battery state and powers off ("Poweroff" quit reason, before any page) when the
+# files are missing: mains power and a full battery, in the sandbox's own /sys.
+case "$BOARD" in
+    JP11 | JP11S | NH10)
+        supply=$R/sys/class/power_supply
+        mkdir -p "$supply/az01-ac-power" "$supply/sbs-3-000b"
+        echo Mains > "$supply/az01-ac-power/type"; echo 1 > "$supply/az01-ac-power/online"
+        echo Battery > "$supply/sbs-3-000b/type"; echo Full > "$supply/sbs-3-000b/status"
+        echo 1 > "$supply/sbs-3-000b/present"; echo 100 > "$supply/sbs-3-000b/capacity" ;;
+esac
 mount -t proc -o ro proc "$R/proc"
 # Engine insists on these interrupt lines; its affinity writes stay in the tmpfs.
 irqs='41:ttyS0'
@@ -239,19 +259,45 @@ if [ "$ui" != stock ]; then
     suite=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
 fi
+# A stand-in Icecast server for the Live Stream of the air arm, on the sandbox's own loopback.
+if [ "$mode" = air ]; then
+    python3 -I - "$O/icecast.log" <<'PY' &
+import socketserver, sys
+log = open(sys.argv[1], "a", buffering=1)
+class Source(socketserver.StreamRequestHandler):
+    def handle(self):
+        request = self.rfile.readline().decode("latin-1").strip()
+        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+            pass
+        log.write(request + "\n")
+        self.wfile.write(b"HTTP/1.0 200 OK\r\n\r\n")
+        self.wfile.flush()
+        if request.startswith(("PUT ", "SOURCE ")):
+            total = 0
+            while chunk := self.rfile.read1(65536):
+                total += len(chunk)
+            log.write("source closed after %d bytes\n" % total)
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = allow_reuse_address = True
+Server(("127.0.0.1", 18000), Source).serve_forever()
+PY
+fi
 # The panel as Engine lays it out: every model is 1280 x 800, SYSTEM ONE stands upright.
 case "$BOARD" in RMZ2) size='"width":800,"height":1280' ;; *) size='"width":1280,"height":800' ;; esac
 printf '{"screens":[{"name":"panel","x":0,"y":0,%s,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' "$size" > "$R/tmp/lib/screen.json"
-case "$BOARD" in JC11) card="PRIME 4 Audio" ;; JC11S) card="PRIME 4+ Audio" ;; *) card=$BOARD ;; esac
+# Both PRIME 4 Engines look for "PRIME 4 Audio" (PRIME 4+ too, as dvs-sandbox.sh), with its eight inputs; without it no track loads.
+# PRIME GO+'s Engine looks for PRIME GO's card, Mixstream Pro+'s for Mixstream Pro's, the SC6000 players' for SC5000's.
+case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; JP11S) card=JP11 ins=2 ;; NH08S) card=NH08 ins=2 ;; JP13 | JP14) card=JP07 ins=2 ;; *) card=$BOARD ins=2 ;; esac
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
 limit=$((420 + ${UIMONKEY_SECONDS:-240}))
+[ "$mode" != text ] || limit=1500
 start=$SECONDS runs=0
 echo -e 'seconds\tkind\tkB' > "$O/memory.tsv"
 while :; do
     runs=$((runs + 1))
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
         QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv \
-        SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=2 SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
+        SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
         /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$runs.log" 2>&1 &
     engine=$!
     rc=0 why=exit
