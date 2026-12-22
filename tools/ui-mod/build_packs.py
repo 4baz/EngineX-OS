@@ -17821,6 +17821,7 @@ def edits(dev: bool):
                 "            if (x.readyState !== XMLHttpRequest.DONE || scRead !== x) return\n"
                 "            scRead = null\n"
                 "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
+                "            if (String(x.responseText).indexOf('\"ejecting\":true') >= 0) return // the DJ ejects the stick: Engine must not open the file now\n"
                 "            previewController.togglePreview()\n"
                 "        }\n"
                 "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"

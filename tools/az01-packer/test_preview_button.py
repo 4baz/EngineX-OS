@@ -146,6 +146,12 @@ class PreviewButtonTest(unittest.TestCase):
             x.readyState = 4; x.onreadystatechange(); assert.equal(starts, 1); assert.equal(previewController.currentPath, '/media/STICK/a.mp3');
         """)
 
+    def test_a_stick_that_is_ejected_meanwhile_is_not_opened(self):
+        self.run_js(self.ours, """
+            tap(0); const x = sent[0]; x.responseText = '{"ejecting":true,"ok":false}\\n'; x.finish(200); assert.equal(starts, 0, 'Engine opens a file on the stick it ejects');
+            tap(0); const y = sent[0]; y.responseText = '{"ejecting":false,"ok":true}\\n'; y.finish(200); assert.equal(starts, 1, 'after an Eject that failed the row plays');
+        """)
+
     def test_a_tap_just_as_a_long_awaited_sound_begins_is_no_stop(self):
         self.run_js(self.ours, """
             tap(0); now += 3000; read(); now += 100; tap(0); assert.notEqual(previewController.currentPath, '');
