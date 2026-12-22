@@ -139,10 +139,23 @@ type fetched struct {
 }
 
 type downloadFlight struct {
-	done chan struct{}
-	path string
-	err  error
+	done  chan struct{}
+	path  string
+	err   error
+	first chan struct{} // closed when a deck waits for the track; nil: it is not in the downloader's row
+	once  sync.Once
 }
+
+func (f *downloadFlight) raise() {
+	if f.first != nil {
+		f.once.Do(func() { close(f.first) })
+	}
+}
+
+type forDeckKey struct{}
+
+// forDeck marks a request behind which a deck waits: its download goes before those of the Stems and the offline library.
+func forDeck(ctx context.Context) context.Context { return context.WithValue(ctx, forDeckKey{}, true) }
 
 var coverEmbedTimeout = 8 * time.Second
 
@@ -811,11 +824,14 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 				j.mu.Unlock()
 				return "", context.Canceled
 			}
-			busy = &downloadFlight{done: make(chan struct{})}
+			busy = &downloadFlight{done: make(chan struct{}), first: make(chan struct{})}
 			j.fetches[key] = busy
 			j.fetchWG.Add(1)
 		}
 		j.mu.Unlock()
+		if busy != nil && wait.Value(forDeckKey{}) != nil {
+			busy.raise()
+		}
 		if moved {
 			return "", errNASChanged
 		}
@@ -858,7 +874,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	// the cache for the next load (S24).
 	go func() {
 		defer j.fetchWG.Done()
-		path, err := j.fetchOwned(key, session, t, guest, gen, skipImport)
+		path, err := j.fetchOwned(deemixclient.WithFirst(j.ctx, ownerFlight.first), key, session, t, guest, gen, skipImport)
 		if path == "" && err == nil {
 			err = errors.New("fetch aborted")
 		}
@@ -880,8 +896,8 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
-func (j *Jobs) fetchOwned(key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
-	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
+func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, j.timeout())
 	defer cancel()
 	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
 	if err != nil {
