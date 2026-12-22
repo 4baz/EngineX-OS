@@ -74,8 +74,18 @@ static void test_board_matrix(void) {
     assert(dvs_rt_capture_pair_for_deck(2) == 1u);
     assert(dvs_rt_capture_pair_for_deck(3) == 2u);
     assert(dvs_rt_capture_pair_for_deck(4) == 3u);
-    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 3u);
-    assert(dvs_rt_capture_pair_for_board("JC11S", 3) == 2u);
+    /* PRIME 4 / 4+ (#506): CH4 is capture channels 5/6, and channels 1/2 carry the unit's own mix. The contiguous
+     * order asserted here until 5.4.0.4 was a reading of Engine's code that the field logs disproved. */
+    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 2u);
+    assert(dvs_rt_capture_pair_for_board("JC11S", 4) == 2u);
+    assert(dvs_rt_capture_pair_for_board("JC11", 3) == 1u);
+    for (unsigned d = 1u; d <= 4u; d++) {
+        assert(dvs_rt_capture_pair_for_board("JC11", d) != 0u);
+        assert(dvs_rt_capture_pair_for_board("JC11S", d) == dvs_rt_capture_pair_for_board("JC11", d));
+        for (unsigned o = 1u; o < d; o++)
+            assert(dvs_rt_capture_pair_for_board("JC11", o) != dvs_rt_capture_pair_for_board("JC11", d) ||
+                   dvs_rt_capture_pair_for_board("JC11", d) == DVS_RT_PAIR_INVALID);
+    }
     const char *single_pair_boards[] = {"JC16", "JP11", "JP11S", "NH08", "NH08S", "NH10", "JP20", "JP24", "RMZ2"};
     for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
         assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == 0u);

@@ -12,7 +12,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE /* sched_setscheduler */
 
 #include "dvs_decoder.h"
 #include "../ui-mod/dvs_rt.h"
@@ -21,14 +21,17 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -99,11 +102,21 @@ static void read_capture_refusal(char *dst, size_t cap) {
     }
 }
 
+/* Capture-side telemetry carried in the header (#333). */
+struct dvs_capture_tel {
+    uint16_t chan_peaks[DVS_RT_MAX_CHANNELS];
+    uint8_t pair[4];  /* the stereo pair each deck reads, 1..4; 0 = none */
+    uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
+    uint32_t dropped;
+    uint32_t dup_frames;
+};
+
 static void publish_status(const char *status_path,
                            uint64_t ts_ms,
                            uint32_t sample_rate,
                            int capture_bound,
                            const uint16_t pair_peaks[4],
+                           const struct dvs_capture_tel *tel,
                            const uint8_t modes[4],
                            const dvs_state_t states[4]) {
     char tmp[512];
@@ -122,11 +135,18 @@ static void publish_status(const char *status_path,
             capture_refused[0] ? ",\"captureRefused\":\"" : "",
             capture_refused[0] ? capture_refused : "");
     if (capture_refused[0]) fputc('"', fp);
-    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u],\"decks\":[",
+    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u]",
             pair_peaks ? pair_peaks[0] : 0u,
             pair_peaks ? pair_peaks[1] : 0u,
             pair_peaks ? pair_peaks[2] : 0u,
             pair_peaks ? pair_peaks[3] : 0u);
+    /* One peak per physical capture channel: shows which input a turntable
+     * actually reaches, even when its left and right land in different pairs. */
+    fputs(",\"captureChannels\":[", fp);
+    for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++)
+        fprintf(fp, "%s%u", c ? "," : "", tel ? (unsigned)tel->chan_peaks[c] : 0u);
+    fprintf(fp, "],\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",
+            tel ? (unsigned)tel->dropped : 0u, tel ? (unsigned)tel->dup_frames : 0u);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
         int active = modes[d] != 0 && st->active;
@@ -136,10 +156,14 @@ static void publish_status(const char *status_path,
         double pos = (active && isfinite(st->position_ms)) ? st->position_ms : -1.0;
         double db = (active && isfinite(st->signal_dbfs)) ? st->signal_dbfs : -120.0;
         double nms = (active && isfinite(st->needle_ms)) ? st->needle_ms : -1.0;
+        int pair = tel ? tel->pair[d] : 0;
+        unsigned peak = pair_peaks && pair >= 1 && pair <= 4 ? pair_peaks[pair - 1] : 0u;
+        /* Set once the hook has moved this deck on the audio thread; until then the UI sends jog ticks. */
+        int drive = tel && (tel->drive & (1u << d)) != 0u;
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pair\":%d,\"pairPeak\":%u,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f}",
                 d ? "," : "",
                 d + 1,
@@ -150,8 +174,10 @@ static void publish_status(const char *status_path,
                 (!active || st->stopped) ? "true" : "false",
                 (active && st->swapped_lr) ? "true" : "false",
                 prof,
-                d + 1,
-                pair_peaks ? pair_peaks[d] : 0u,
+                pair, peak,
+                drive ? "true" : "false",
+                (tel && (tel->heard & (1u << d))) ? "true" : "false",
+                active ? st->carrier_hz : 0,
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
                 nms);
@@ -199,7 +225,42 @@ static int rate_valid(uint32_t rate) {
     return rate == 44100u || rate == 48000u || rate == 88200u || rate == 96000u;
 }
 
+/* stream-sync, which starts this process, lives on CPU 3 in the background slice at idle priority. Decoding there means
+ * waiting whenever the deck is busy, so this process runs at the lowest real-time priority, below every audio thread. Its
+ * work is short (well under a millisecond per block) except for a lookup table (0.3 s on a fast host): that one stops for
+ * 4 ms in every 8, so nothing else on this CPU ever waits longer than 4 ms. */
+static void run_steady(void) {
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = 1;
+    (void)sched_setscheduler(0, SCHED_FIFO, &sp);
+}
+
+static void on_breath(int sig) {
+    int saved = errno;
+    struct timeval rest = {0, 4000};
+    (void)sig;
+    (void)select(0, NULL, NULL, NULL, &rest);
+    errno = saved;
+}
+
+static void on_building(int begin) {
+    struct itimerval every;
+    memset(&every, 0, sizeof every);
+    if (begin) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_breath;
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGALRM, &sa, NULL);
+        every.it_value.tv_usec = every.it_interval.tv_usec = 8000;
+    }
+    (void)setitimer(ITIMER_REAL, &every, NULL);
+}
+
 struct dvsd_ctx {
+    int fd;                          /* the hook, for the answer */
+    struct dvs_ipc_reply said;
     struct dvs_decoder *dec[4];
     uint8_t cur_mode[4];
     uint32_t cur_rate[4];
@@ -207,7 +268,10 @@ struct dvsd_ctx {
     uint32_t sample_rate;
     int capture_bound;
     uint16_t pair_peaks[4];
+    struct dvs_capture_tel tel;
     uint64_t last_pub_ms;
+    uint32_t next_at;                /* dvs_ipc_hdr.at of the block that should come next */
+    int at_known;
     int any_luts_used;
 };
 
@@ -230,10 +294,27 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
         ctx->any_luts_used = 0;
     }
     ctx->capture_bound = 0;
+    ctx->at_known = 0;
     uint64_t now = mono_ms();
     publish_status(status_path, now, ctx->sample_rate ? ctx->sample_rate : 44100u,
-                   0, ctx->pair_peaks, ctx->cur_mode, ctx->states);
+                   0, ctx->pair_peaks, &ctx->tel, ctx->cur_mode, ctx->states);
     ctx->last_pub_ms = now;
+}
+
+enum { DVSD_PUBLISH_MS = 16 };
+
+/* Tells the hook which record each deck reads, when that changed. */
+static void ctx_answer(struct dvsd_ctx *ctx) {
+    struct dvs_ipc_reply r;
+    memset(&r, 0, sizeof r);
+    r.magic = DVS_IPC_REPLY_MAGIC;
+    for (int d = 0; d < 4; d++) {
+        r.carrier[d] = ctx->dec[d] && ctx->cur_mode[d] ? ctx->states[d].carrier_hz : 0;
+        r.pair[d] = ctx->tel.pair[d];
+    }
+    if (ctx->fd < 0 || memcmp(&r, &ctx->said, sizeof r) == 0) return;
+    /* 24 bytes into an empty local socket: all of it, or the hook is gone and the next read says so. */
+    if (send(ctx->fd, &r, sizeof r, MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof r) ctx->said = r;
 }
 
 static void ctx_handle_packet(struct dvsd_ctx *ctx,
@@ -246,9 +327,29 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     int bound = (hdr->flags & DVS_IPC_FLAG_CAPTURE_BOUND) != 0u ? 1 : 0;
     int urgent = (bound != ctx->capture_bound);
     ctx->capture_bound = bound;
-    if (memcmp(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks) != 0) {
-        memcpy(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks);
-        urgent = 1;
+    memcpy(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks); /* changes with every packet: never urgent */
+    struct dvs_capture_tel tel;
+    memcpy(tel.chan_peaks, hdr->chan_peak, sizeof tel.chan_peaks);
+    memcpy(tel.pair, hdr->pair, sizeof tel.pair);
+    tel.drive = hdr->drive;
+    tel.heard = hdr->heard;
+    tel.dropped = hdr->dropped;
+    tel.dup_frames = hdr->dup_frames;
+    /* Another input is another record: decode it from scratch. */
+    for (int d = 0; d < 4; d++)
+        if (tel.pair[d] != ctx->tel.pair[d]) {
+            if (ctx->dec[d]) dvs_decoder_reset(ctx->dec[d]);
+            ctx->states[d].locked = false;
+            ctx->states[d].carrier_hz = 0; /* also when this packet brings no audio: the old record is not on the new input */
+            urgent = 1;
+        }
+    ctx->tel = tel;
+
+    if (hdr->frames) {
+        if (ctx->at_known && hdr->at != ctx->next_at)
+            for (int d = 0; d < 4; d++) dvs_decoder_gap(ctx->dec[d]);
+        ctx->next_at = hdr->at + hdr->frames;
+        ctx->at_known = 1;
     }
 
     int any_active = 0;
@@ -321,10 +422,11 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
         urgent = 1;
     }
 
+    ctx_answer(ctx);
     uint64_t now = mono_ms();
-    if (urgent || now - ctx->last_pub_ms >= 12u) {
+    if (urgent || now - ctx->last_pub_ms >= DVSD_PUBLISH_MS) {
         publish_status(status_path, now, rate, ctx->capture_bound, ctx->pair_peaks,
-                       ctx->cur_mode, ctx->states);
+                       &ctx->tel, ctx->cur_mode, ctx->states);
         ctx->last_pub_ms = now;
     }
 }
@@ -362,6 +464,9 @@ int main(int argc, char **argv) {
     struct dvsd_ctx ctx;
     memset(&ctx, 0, sizeof ctx);
     ctx.sample_rate = 44100u;
+    ctx.fd = -1;
+    dvs_decoder_building = on_building;
+    run_steady();
     ctx_reset_all(&ctx, status_path, 0);
 
     int cfd = -1;
@@ -392,7 +497,7 @@ int main(int argc, char **argv) {
             uint64_t now = mono_ms();
             if (now - ctx.last_pub_ms >= 20u) {
                 publish_status(status_path, now, ctx.sample_rate ? ctx.sample_rate : 44100u,
-                               ctx.capture_bound, ctx.pair_peaks, ctx.cur_mode, ctx.states);
+                               ctx.capture_bound, ctx.pair_peaks, &ctx.tel, ctx.cur_mode, ctx.states);
                 ctx.last_pub_ms = now;
             }
             continue;
@@ -411,6 +516,8 @@ int main(int argc, char **argv) {
                     ctx_reset_all(&ctx, status_path, 0);
                 }
                 cfd = nfd;
+                ctx.fd = cfd;
+                memset(&ctx.said, 0, sizeof ctx.said);
                 rxlen = 0;
             }
         }
@@ -420,7 +527,7 @@ int main(int argc, char **argv) {
                 if (rxlen >= sizeof rxbuf) {
                     /* Desynchronized stream: drop client cleanly. */
                     close(cfd);
-                    cfd = -1;
+                    cfd = ctx.fd = -1;
                     rxlen = 0;
                     ctx_reset_all(&ctx, status_path, 0);
                     break;
@@ -434,7 +541,7 @@ int main(int argc, char **argv) {
                         memcpy(&hdr, rxbuf, sizeof hdr);
                         if (hdr.magic != DVS_IPC_MAGIC || hdr.frames > DVS_IPC_MAX_FRAMES) {
                             close(cfd);
-                            cfd = -1;
+                            cfd = ctx.fd = -1;
                             rxlen = 0;
                             ctx_reset_all(&ctx, status_path, 0);
                             break;
@@ -451,7 +558,7 @@ int main(int argc, char **argv) {
                     if (cfd < 0) break;
                 } else if (r == 0) {
                     close(cfd);
-                    cfd = -1;
+                    cfd = ctx.fd = -1;
                     rxlen = 0;
                     ctx_reset_all(&ctx, status_path, 0);
                     break;
@@ -459,7 +566,7 @@ int main(int argc, char **argv) {
                     if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                     if (errno == EINTR) continue;
                     close(cfd);
-                    cfd = -1;
+                    cfd = ctx.fd = -1;
                     rxlen = 0;
                     ctx_reset_all(&ctx, status_path, 0);
                     break;

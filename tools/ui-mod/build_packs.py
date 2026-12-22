@@ -1828,8 +1828,11 @@ SERVICES_MAIN = """
 	// jog could not let go of it (maintainer, MIXSTREAM PRO, 2026-12-18: the left platter would not scratch).
 	readonly property int scDvsHandBackMs: 2000
 	function scDvsHeard(ds) {
+		// drive: the hook moves the deck on the audio thread; what it hears turning counts. Before that a record has
+		// to be recognised once (carrierHz): a level and a guessed pitch are also what music on that input gives.
+		if (ds && ds.drive) return !!(ds.active && ds.carrierHz && ds.heard)
 		const pitch = ds && typeof ds.pitch === "number" && isFinite(ds.pitch) ? ds.pitch : 0
-		return !!(ds && ds.active && ds.signal && (ds.locked || Math.abs(pitch) >= 0.015))
+		return !!(ds && ds.active && ds.signal && (ds.locked || (ds.carrierHz !== 0 && Math.abs(pitch) >= 0.015)))
 	}
 	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
 	function scDvsHandBack(d) {
@@ -1888,6 +1891,7 @@ SERVICES_MAIN = """
 				return
 			}
 		}
+		if (ds.drive) { st.frameAt = now; st.rem = 0; return } // its speed comes from the record itself, sample by sample
 		if (now - st.seekAt < 80) { st.frameAt = now; st.rem = 0; st.calTicks = 0; st.calStartPos = -1; return }
 		const pitch = typeof ds.pitch === "number" && isFinite(ds.pitch) ? ds.pitch : 0
 		if (ds.stopped || !ds.signal || Math.abs(pitch) < 0.015) {

@@ -46,6 +46,8 @@ typedef struct {
     double signal_dbfs;   /* RMS level of incoming stereo block in dBFS */
     uint32_t needle_seq;  /* increments on each confirmed needle-drop jump */
     double needle_ms;     /* target absolute position in ms of last needle drop */
+    int carrier_hz;       /* the record's carrier at playing speed once it has locked, negative when the angle of
+                           * (left, right) turns backwards on it (dvs_motion.h); 0 = not known */
     char profile[32];     /* active xwax profile name ("" while detecting or off) */
 } dvs_state_t;
 
@@ -71,11 +73,17 @@ void dvs_decoder_set_mode(struct dvs_decoder *dec,
 void dvs_decoder_set_sample_rate(struct dvs_decoder *dec, unsigned int sample_rate);
 void dvs_decoder_reset(struct dvs_decoder *dec);
 
+/* Blocks were lost before the next one: where the record stands afterwards is no needle drop. */
+void dvs_decoder_gap(struct dvs_decoder *dec);
+
 /* Feed interleaved 16-bit stereo frames (nframes * 2 int16_t values). */
 void dvs_decoder_process(struct dvs_decoder *dec,
                          const int16_t *stereo_pcm,
                          size_t nframes,
                          dvs_state_t *out_state);
+
+/* Called with 1 before and 0 after a lookup table may be built (up to 43 MB and a good part of a second). */
+extern void (*dvs_decoder_building)(int begin);
 
 /* Release all cached xwax lookup tables (call when all decks turn DVS off). */
 void dvs_decoder_free_all_luts(void);

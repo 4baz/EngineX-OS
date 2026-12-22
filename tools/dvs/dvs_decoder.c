@@ -85,6 +85,7 @@ struct dvs_decoder {
     /* Stop & needle-drop tracking. */
     unsigned int silent_samples;
     bool had_lock;
+    unsigned int resync_samples; /* after a gap: take the position as it comes */
     double expected_pos_ms;
     bool needle_pending;
     double needle_cand_ms;
@@ -213,14 +214,30 @@ static void replay_preroll(struct dvs_decoder *dec)
         submit_frames_to_tc(dec, dec->preroll, dec->preroll_count - first);
 }
 
+/* A definition's lookup table belongs to every deck that plays that record: it goes only with its last user. */
+static unsigned int def_users[DVS_MAX_DEFS];
+void (*dvs_decoder_building)(int begin);
+
+static unsigned int *users_of(const struct timecode_def *def)
+{
+    for (size_t i = 0; i < timecoder_definition_count() && i < DVS_MAX_DEFS; i++)
+        if (timecoder_definition_at(i) == def)
+            return &def_users[i];
+    return NULL;
+}
+
 static void release_active_tc(struct dvs_decoder *dec, bool free_mk2_lut)
 {
     if (dec->tc_active) {
         timecoder_clear(&dec->tc);
         dec->tc_active = false;
     }
-    if (free_mk2_lut && dec->active_def && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2)) {
-        timecoder_free_definition_lookup(dec->active_def);
+    if (dec->active_def) {
+        unsigned int *users = users_of(dec->active_def);
+        if (users && *users > 0u)
+            (*users)--;
+        if (free_mk2_lut && (!users || *users == 0u) && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2))
+            timecoder_free_definition_lookup(dec->active_def);
     }
     dec->active_def = NULL;
 }
@@ -234,9 +251,16 @@ static bool activate_profile(struct dvs_decoder *dec,
     bool free_old_mk2 = dec->active_def && strcmp(dec->active_def->name, name) != 0;
     release_active_tc(dec, free_old_mk2);
 
+    if (dvs_decoder_building)
+        dvs_decoder_building(1);
     struct timecode_def *def = timecoder_find_definition(name, lut_dir);
+    if (dvs_decoder_building)
+        dvs_decoder_building(0);
     if (!def)
         return false;
+    unsigned int *users = users_of(def);
+    if (users)
+        (*users)++;
 
     timecoder_init(&dec->tc, def, 1.0, dec->sample_rate, dec->phono, false);
     dec->tc_active = true;
@@ -486,7 +510,9 @@ void dvs_decoder_destroy(struct dvs_decoder *dec)
 {
     if (!dec)
         return;
-    release_active_tc(dec, true);
+    /* The table stays for the next decoder (a hook that reconnects builds one at once); dvs_decoder_free_all_luts()
+     * returns the memory when DVS goes off. */
+    release_active_tc(dec, false);
     free(dec);
 }
 
@@ -507,6 +533,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->traktor_b_checked = 0;
     dec->serato_recip_checked = 0;
     dec->had_lock = false;
+    dec->resync_samples = 0;
     dec->expected_pos_ms = 0.0;
     dec->needle_pending = false;
     dec->needle_cand_ms = 0.0;
@@ -558,6 +585,25 @@ void dvs_decoder_set_sample_rate(struct dvs_decoder *dec, unsigned int sample_ra
         return;
     dec->sample_rate = sample_rate;
     dvs_decoder_reset(dec);
+}
+
+/* Records whose secondary channel runs the other way, or whose channels are exchanged, turn backwards. */
+static int carrier_hz(const struct dvs_decoder *dec)
+{
+    if (!dec->active_def)
+        return 0;
+    bool back = (dec->active_def->flags & TIMECODER_SWITCH_PHASE) != 0;
+    if (dec->active_def->flags & TIMECODER_SWITCH_PRIMARY)
+        back = !back;
+    if (dec->swapped_lr)
+        back = !back;
+    return back ? -dec->active_def->resolution : dec->active_def->resolution;
+}
+
+void dvs_decoder_gap(struct dvs_decoder *dec)
+{
+    if (dec)
+        dec->resync_samples = dec->sample_rate / 4; /* the old position can still be read for a few blocks */
 }
 
 static bool try_mk2_fallback(struct dvs_decoder *dec)
@@ -754,7 +800,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
         if (pos_ms < 0.0)
             pos_ms = 0.0;
 
-        if (!dec->had_lock) {
+        if (!dec->had_lock || dec->resync_samples) {
             dec->had_lock = true;
             dec->expected_pos_ms = pos_ms;
             dec->needle_pending = false;
@@ -789,6 +835,8 @@ void dvs_decoder_process(struct dvs_decoder *dec,
         dec->needle_cand_hits = 0;
     }
 
+    dec->resync_samples -= dec->resync_samples < nframes ? dec->resync_samples : (unsigned int)nframes;
+
     dec->state.locked = locked;
     dec->state.stopped = stopped;
     dec->state.pitch = pitch;
@@ -796,6 +844,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     dec->state.swapped_lr = dec->swapped_lr;
     dec->state.needle_seq = dec->needle_seq;
     dec->state.needle_ms = dec->needle_ms;
+    dec->state.carrier_hz = dec->had_lock ? carrier_hz(dec) : 0;
 
     if (out_state)
         *out_state = dec->state;

@@ -949,6 +949,50 @@ static int dvs_requested_modes[4];
 static uint32_t dvs_capture_pair_count;
 static char dvs_deck_refusal[4][96];
 static int dvs_worker_started;
+static struct dvs_rt_mmap_cursor dvs_mmap_cursor; /* Engine's capture thread only */
+static uint32_t dvs_mmap_epoch;
+
+/* #333, #506: Engine's JogWheelScratchControl fills a buffer of platter speeds (degrees per sample) for each block its
+ * deck renders, from jog ticks it interpolates and drops to 0 after 29.5 ms without one. While a deck is held by its
+ * record (jog touch, mode 6) the hook writes the record's own movement there instead, sample by sample
+ * (dvs_motion.h); everything else about the scratch stays Engine's. Audio thread. */
+typedef void (*dvs_scratch_fill_fn)(void *self, uint32_t frames);
+static dvs_scratch_fill_fn dvs_scratch_fill_orig; /* NULL: not installed, the UI sends ticks as before */
+static uint32_t dvs_scratch_decks;                /* decks moved this way so far: only these need no ticks from the UI */
+enum { DVS_SCRATCH_HELD = 6, DVS_SCRATCH_FRAMES = 2048 };
+#if defined(__aarch64__)
+enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE = 0xa4, DVS_SC_SPEED = 0xb0,
+       DVS_SC_ANGLE = 0x40b8, DVS_SC_ANGLE_BEFORE = 0x40c0, DVS_SC_MODE = 0x40dc };
+#else
+enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
+       DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
+#endif
+
+static void hook_scratch_fill(void *self, uint32_t frames) {
+    unsigned char *o = self;
+    dvs_scratch_fill_orig(self, frames); /* takes the jog's own events off its queue: touches, ticks, release */
+    uint32_t active = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE);
+    if (!active) return;
+    const unsigned char *owner = *(unsigned char *const *)(o + DVS_SC_OWNER);
+    const unsigned char *deck = owner ? *(unsigned char *const *)(owner + DVS_SC_DECK) : NULL;
+    if (!deck) return;
+    uint32_t d = *(const uint32_t *)(deck + DVS_SC_INDEX);
+    if (d > 3u || (active & (UINT32_C(1) << d)) == 0u) return;
+    int32_t carrier = __atomic_load_n(&dvs_ring.carrier[d], __ATOMIC_ACQUIRE);
+    struct dvs_motion_queue *q = &dvs_ring.queue[d];
+    if (!carrier || *(const int *)(o + DVS_SC_MODE) != DVS_SCRATCH_HELD || !frames || frames > DVS_SCRATCH_FRAMES) {
+        dvs_motion_skip(q);
+        return;
+    }
+    float rate = *(const float *)(o + DVS_SC_RATE);
+    double moved = dvs_motion_take(q, (double *)(void *)(o + DVS_SC_SPEED), frames, DVS_DEGREES_PER_SECOND / (float)carrier,
+                                   rate > 8000.0f && rate < 200000.0f ? (unsigned)rate : 44100u,
+                                   __atomic_load_n(&dvs_ring.sample_rate, __ATOMIC_RELAXED));
+    /* Engine works out the platter's rpm from these two before the next block; only ticks move the first one. */
+    *(double *)(void *)(o + DVS_SC_ANGLE_BEFORE) = *(const double *)(const void *)(o + DVS_SC_ANGLE) - moved;
+    if ((__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED) & (UINT32_C(1) << d)) == 0u)
+        __atomic_fetch_or(&dvs_scratch_decks, UINT32_C(1) << d, __ATOMIC_RELAXED);
+}
 
 #define DVS_CAPTURE_REFUSAL_PATH "/run/enginex-dvs-capture-refused"
 struct dvs_open_diag {
@@ -1001,15 +1045,29 @@ static void dvs_publish_deck_refusals(void) {
     dvs_diag_refusal_file(buf);
 }
 
+/* #333, #506: which stereo pair each deck reads. On PRIME 4 / PRIME 4+ a deck starts on the pair of its own input and,
+ * when it hears no record there, goes to a pair that carries one (dvs_pairs_choose; the worker thread listens). */
+static pthread_mutex_t dvs_pair_mu = PTHREAD_MUTEX_INITIALIZER; /* settings, capture-open and worker threads */
+static uint32_t dvs_pair_now[4];
+static uint32_t dvs_pair_mask;       /* the set of DVS decks dvs_pair_now was started for */
+static uint8_t dvs_pair_home[4] = {0u, 1u, 2u, 3u}, dvs_pair_order[4] = {255u, 255u, 255u, 255u};
+
+static void dvs_pairs_publish(void) {
+    for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&dvs_ring.pair[d], dvs_pair_now[d], __ATOMIC_RELEASE);
+}
+
 static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
+    uint8_t home[4], order[4];
+    dvs_rt_pairs_for_board(board_code, capacity, home, order);
+    int any = order[0] != DVS_RT_PAIR_INVALID;
     uint32_t mask = 0u;
     for (unsigned d = 0u; d < 4u; d++) {
         dvs_deck_refusal[d][0] = '\0';
         int requested = dvs_requested_modes[d];
-        unsigned pair = dvs_rt_capture_pair_for_board(board_code, d + 1u);
-        if (requested && (pair == DVS_RT_PAIR_INVALID || pair >= capacity)) {
+        if (requested && home[d] == DVS_RT_PAIR_INVALID && !any) {
+            unsigned pair = dvs_rt_capture_pair_for_board(board_code, d + 1u);
             snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d],
                      "deck%u:pair%u-unavailable(capture_pairs=%u)", d + 1u,
                      pair == DVS_RT_PAIR_INVALID ? d + 1u : pair + 1u, capacity);
@@ -1019,6 +1077,15 @@ static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_
         __atomic_store_n(&dvs_deck_modes[d], requested, __ATOMIC_RELEASE);
         if (requested) mask |= UINT32_C(1) << d;
     }
+    pthread_mutex_lock(&dvs_pair_mu);
+    int start = mask != dvs_pair_mask || memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
+    memcpy(dvs_pair_home, home, sizeof home);
+    memcpy(dvs_pair_order, order, sizeof order);
+    dvs_pair_mask = mask;
+    if (start) (void)dvs_pairs_choose(home, order, mask, 0u, 0u, 1, dvs_pair_now);
+    /* Pairs first: the RT tap reads them after it sees a deck's active bit. */
+    dvs_pairs_publish();
+    pthread_mutex_unlock(&dvs_pair_mu);
     __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE);
     dvs_publish_deck_refusals();
 }
@@ -1056,15 +1123,13 @@ static void dvs_diag_close(void *pcm) {
 
 static unsigned dvs_required_capture_channels(void) {
     uint32_t mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED);
-    unsigned max_pair = 0u;
-    int have = 0;
+    unsigned need = 2u;
     for (unsigned d = 0u; d < 4u; d++) {
-        if (mask & (UINT32_C(1) << d)) {
-            max_pair = d;
-            have = 1;
-        }
+        if (!(mask & (UINT32_C(1) << d))) continue;
+        unsigned p = dvs_rt_deck_pair(&dvs_ring, d), hi = p < 4u ? p * 2u + 2u : 0u;
+        if (hi > need) need = hi;
     }
-    return have ? (max_pair * 2u + 2u) : 2u;
+    return need;
 }
 
 static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsigned channels,
@@ -1097,7 +1162,15 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
             }
         }
         if (first) fprintf(stderr, "none");
-        fprintf(stderr, " need_channels=%u\n", need_channels);
+        fprintf(stderr, " need_channels=%u pairs=", need_channels);
+        first = 1;
+        for (unsigned d = 0u; d < 4u; d++) {
+            if (!(mask & (UINT32_C(1) << d))) continue;
+            unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+            fprintf(stderr, "%sdeck%u:%u", first ? "" : ";", d + 1u, p < 4u ? p + 1u : 0u);
+            first = 0;
+        }
+        fprintf(stderr, "%s\n", first ? "none" : "");
     } else {
         fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d refused reason=%s\n",
                 log_name, channels, format, rate, access, reason ? reason : "unknown");
@@ -1709,9 +1782,25 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
             (unsigned long)(uint32_t)*frames == *frames) {
             unsigned char *mbuf = (unsigned char *)(uintptr_t)da[0].addr + da[0].first / 8u +
                                   (size_t)*offset * dvs_info.frame_bytes;
-            int muted = dvs_rt_capture_tap_and_mute(&dvs_ring, mbuf, (uint32_t)*frames,
+            /* #333: tap each frame once. Frames a previous begin already tapped
+             * (and muted) are still uncommitted; feeding them again repeated the
+             * timeline and inserted silence into the decoder. */
+            uint32_t epoch = __atomic_load_n(&dvs_capture_epoch, __ATOMIC_ACQUIRE);
+            if (epoch != dvs_mmap_epoch) {
+                dvs_rt_mmap_forget(&dvs_mmap_cursor);
+                dvs_mmap_epoch = epoch;
+            }
+            unsigned long skip = dvs_rt_mmap_begin_skip(&dvs_mmap_cursor, (uintptr_t)pcm, *offset, *frames);
+            int muted;
+            if (skip) __atomic_fetch_add(&dvs_ring.dup_frames, (uint32_t)skip, __ATOMIC_RELAXED);
+            if (skip < *frames) {
+                muted = dvs_rt_capture_tap_and_mute(&dvs_ring, mbuf + (size_t)skip * dvs_info.frame_bytes,
+                                                    (uint32_t)(*frames - skip),
                                                     dvs_info.format, dvs_info.channels,
                                                     dvs_info.frame_bytes, dvs_info.rate);
+            } else {
+                muted = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) != 0u;
+            }
             dvs_pcm_leave_capture();
             if (muted) return rc;
         } else {
@@ -1744,6 +1833,10 @@ long snd_pcm_mmap_commit(void *pcm, unsigned long offset, unsigned long frames) 
     if (!real) real = (alsa_mmap_commit_fn)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
     if (!real) return -ENOSYS;
     long rc = real(pcm, offset, frames);
+    if (dvs_mmap_cursor.pcm == (uintptr_t)pcm) {
+        if (rc < 0) dvs_rt_mmap_forget(&dvs_mmap_cursor);
+        else dvs_rt_mmap_commit(&dvs_mmap_cursor, (uintptr_t)pcm, offset, (unsigned long)rc);
+    }
     if (rc < 0) {
         if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
         return rc;
@@ -3678,6 +3771,119 @@ static int dvs_ipc_send_all(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+/* What the worker thread knows about the inputs, for the header and the pair choice. */
+struct dvs_inputs {
+    struct dvs_pair_ear ear[4];
+    unsigned pair[4];        /* the pair each deck read last time, */
+    uint32_t turned[4];      /* its motion tracker's count of a turning record, */
+    uint64_t turned_ms[4];   /* and when its record last turned */
+    int32_t reply[4];        /* enginex-dvsd's last answer: carrier, */
+    uint8_t reply_pair[4];   /* and the pair it is about (1..4) */
+    unsigned char rx[sizeof(struct dvs_ipc_reply)];
+    size_t rx_len;
+};
+
+enum { DVS_HEARD_MS = 150, DVS_HOLD_MS = 2000, DVS_KEEP_PAIR_MS = 10000 };
+
+static int dvs_turned_within(const struct dvs_inputs *in, unsigned d, uint64_t now, unsigned ms) {
+    return in->turned_ms[d] && now - in->turned_ms[d] < ms;
+}
+
+/* One captured block, by physical pair: who plays a record, and does a silent deck move to it. */
+static void dvs_inputs_listen(struct dvs_inputs *in, int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u], uint32_t frames,
+                              unsigned rate, uint64_t now) {
+    uint32_t tone = 0u, keep = 0u;
+    for (unsigned p = 0u; p < 4u; p++)
+        if (dvs_pair_listen(&in->ear[p], pcm[p], frames, rate)) tone |= UINT32_C(1) << p;
+    for (unsigned d = 0u; d < 4u; d++) {
+        unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+        uint32_t turned = __atomic_load_n(&dvs_ring.motion[d].turned, __ATOMIC_RELAXED);
+        if (p != in->pair[d]) in->turned_ms[d] = p < 4u && (tone & (UINT32_C(1) << p)) ? now : 0u;
+        else if (turned != in->turned[d]) in->turned_ms[d] = now;
+        in->pair[d] = p;
+        in->turned[d] = turned;
+    }
+    if (!tone) return;
+    pthread_mutex_lock(&dvs_pair_mu);
+    for (unsigned d = 0u; d < 4u; d++)
+        if (dvs_turned_within(in, d, now, DVS_KEEP_PAIR_MS)) keep |= UINT32_C(1) << d;
+    if (dvs_pairs_choose(dvs_pair_home, dvs_pair_order, dvs_pair_mask, tone, keep, 0, dvs_pair_now)) dvs_pairs_publish();
+    pthread_mutex_unlock(&dvs_pair_mu);
+}
+
+/* Lets the audio thread move a deck only while its record is known and was heard in the last 2 s. */
+static void dvs_inputs_publish(const struct dvs_inputs *in, uint64_t now) {
+    for (unsigned d = 0u; d < 4u; d++) {
+        unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+        int32_t c = p < 4u && in->reply_pair[d] == p + 1u && dvs_turned_within(in, d, now, DVS_HOLD_MS) ? in->reply[d] : 0;
+        if (__atomic_load_n(&dvs_ring.carrier[d], __ATOMIC_RELAXED) != c)
+            __atomic_store_n(&dvs_ring.carrier[d], c, __ATOMIC_RELEASE);
+    }
+}
+
+static void dvs_inputs_hear_daemon(struct dvs_inputs *in, int fd) {
+    for (;;) {
+        ssize_t n = recv(fd, in->rx + in->rx_len, sizeof in->rx - in->rx_len, MSG_DONTWAIT);
+        if (n <= 0) return; /* nothing new; a closed connection shows on the next send */
+        if ((in->rx_len += (size_t)n) < sizeof in->rx) continue;
+        struct dvs_ipc_reply r;
+        memcpy(&r, in->rx, sizeof r);
+        in->rx_len = 0;
+        if (r.magic != DVS_IPC_REPLY_MAGIC) return;
+        memcpy(in->reply, r.carrier, sizeof in->reply);
+        memcpy(in->reply_pair, r.pair, sizeof in->reply_pair);
+    }
+}
+
+static void dvs_inputs_forget_daemon(struct dvs_inputs *in) {
+    memset(in->reply, 0, sizeof in->reply);
+    memset(in->reply_pair, 0, sizeof in->reply_pair);
+    in->rx_len = 0;
+}
+
+/* Fill everything in a header except frames. */
+static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, const uint8_t want[4],
+                             const uint16_t pair_peaks[4], const uint16_t chan_peaks[DVS_RT_MAX_CHANNELS],
+                             const struct dvs_inputs *in, uint64_t now) {
+    memset(h, 0, sizeof *h);
+    h->magic = DVS_IPC_MAGIC;
+    h->rate = rate;
+    h->flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
+    memcpy(h->modes, want, 4);
+    memcpy(h->pair_peak, pair_peaks, sizeof h->pair_peak);
+    memcpy(h->chan_peak, chan_peaks, sizeof h->chan_peak);
+    for (unsigned d = 0u; d < 4u; d++) {
+        unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+        h->pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
+        if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
+    }
+    h->drive = (uint8_t)__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
+    h->dropped = __atomic_load_n(&dvs_ring.dropped, __ATOMIC_RELAXED);
+    h->dup_frames = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
+}
+
+/* One packet, or none: a daemon that is busy (it builds a lookup table for another deck) costs the decoder blocks, never
+ * this thread its turn, which keeps the decks that already run running. -1: the connection is gone, or stuck for 5 s. */
+static int dvs_ipc_send_packet(int fd, const struct dvs_ipc_hdr *h, int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u]) {
+    static const int16_t silence[DVS_RT_MAX_FRAMES * 2u];
+    static uint64_t full_since;
+    struct pollfd room = {.fd = fd, .events = POLLOUT, .revents = 0};
+    if (poll(&room, 1, 0) == 0) { /* POLLOUT means three quarters of the 256 KiB are free: a whole packet fits */
+        uint64_t now = mono_ms_now();
+        if (!full_since) full_since = now;
+        if (now - full_since < 5000u) return 0;
+        full_since = 0;
+        return -1;
+    }
+    full_since = 0;
+    if (dvs_ipc_send_all(fd, h, sizeof *h) != 0) return -1;
+    for (unsigned d = 0u; h->frames && d < 4u; d++) {
+        const int16_t *from = h->pair[d] ? pcm[h->pair[d] - 1u] : silence;
+        if (dvs_ipc_send_all(fd, from, (size_t)h->frames * 2u * sizeof(int16_t)) != 0) return -1;
+    }
+    return 0;
+}
+
 static void *dvs_worker_thread(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "enginex-dvs-tx", 0, 0, 0);
@@ -3691,12 +3897,14 @@ static void *dvs_worker_thread(void *arg) {
     uint8_t prev_modes[4] = {0, 0, 0, 0};
     int prev_bound = -1;
     unsigned int cur_rate = 44100u;
-    uint16_t last_pair_peaks[4] = {0, 0, 0, 0};
+    uint16_t pair_peaks[4] = {0, 0, 0, 0};
+    uint16_t chan_peaks[DVS_RT_MAX_CHANNELS] = {0};
+    struct dvs_inputs in;
+    memset(&in, 0, sizeof in);
+    uint32_t logged_decks = 0;
 
-    struct {
-        struct dvs_ipc_hdr hdr;
-        int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u];
-    } pkt;
+    static struct dvs_ipc_hdr hdr;
+    static int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u]; /* by physical pair */
 
     for (;;) {
         uint8_t want[4];
@@ -3715,30 +3923,27 @@ static void *dvs_worker_thread(void *arg) {
         uint64_t now_ms = mono_ms_now();
 
         if (!any_active) {
-            if (mode_changed && sock_fd >= 0) {
-                memset(&pkt.hdr, 0, sizeof pkt.hdr);
-                pkt.hdr.magic = DVS_IPC_MAGIC;
-                pkt.hdr.rate = cur_rate;
-                pkt.hdr.frames = 0;
-                pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-                memcpy(pkt.hdr.modes, want, 4);
-                memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
-                (void)dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
-            }
             if (sock_fd >= 0) {
+                if (mode_changed) {
+                    dvs_fill_ipc_hdr(&hdr, cur_rate, bound, want, pair_peaks, chan_peaks, &in, now_ms);
+                    (void)dvs_ipc_send_packet(sock_fd, &hdr, pcm);
+                }
                 close(sock_fd);
                 sock_fd = -1;
             }
+            memset(&in, 0, sizeof in);
+            dvs_inputs_publish(&in, now_ms);
             memcpy(prev_modes, want, 4);
             prev_bound = bound;
             uint32_t nf = 0, r = 0;
-            while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks)) {}
+            while (dvs_rt_pop_with_channels(&dvs_ring, pcm, &nf, &r, pair_peaks, chan_peaks)) {}
             usleep(50000);
             continue;
         }
 
         if (sock_fd < 0 && now_ms >= next_conn_ms) {
             sock_fd = dvs_ipc_connect(sock_path);
+            dvs_inputs_forget_daemon(&in);
             if (sock_fd < 0) {
                 next_conn_ms = now_ms + 150ULL;
             } else {
@@ -3748,27 +3953,19 @@ static void *dvs_worker_thread(void *arg) {
 
         int got_any = 0;
         uint32_t nf = 0, blk_rate = 0;
-        uint16_t pair_peaks[4] = {0, 0, 0, 0};
-        while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks)) {
+        while (dvs_rt_pop_with_channels(&dvs_ring, pcm, &nf, &blk_rate, pair_peaks, chan_peaks)) {
             got_any = 1;
-            memcpy(last_pair_peaks, pair_peaks, sizeof last_pair_peaks);
             if (blk_rate >= 8000u && blk_rate <= 192000u) cur_rate = blk_rate;
             if (nf > DVS_IPC_MAX_FRAMES) nf = DVS_IPC_MAX_FRAMES;
+            dvs_inputs_listen(&in, pcm, nf, cur_rate, now_ms);
             if (sock_fd >= 0) {
-                pkt.hdr.magic = DVS_IPC_MAGIC;
-                pkt.hdr.rate = cur_rate;
-                pkt.hdr.frames = (uint16_t)nf;
-                pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-                memcpy(pkt.hdr.modes, want, 4);
-                memcpy(pkt.hdr.pair_peak, pair_peaks, sizeof pkt.hdr.pair_peak);
-                int send_ok = dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
-                for (unsigned p = 0u; send_ok == 0 && p < 4u; p++) {
-                    send_ok = dvs_ipc_send_all(sock_fd, pkt.pcm[p],
-                                               (size_t)nf * 2u * sizeof(int16_t));
-                }
-                if (send_ok != 0) {
+                dvs_fill_ipc_hdr(&hdr, cur_rate, bound, want, pair_peaks, chan_peaks, &in, now_ms);
+                hdr.frames = (uint16_t)nf;
+                hdr.at = dvs_ring.popped_at;
+                if (dvs_ipc_send_packet(sock_fd, &hdr, pcm) != 0) {
                     close(sock_fd);
                     sock_fd = -1;
+                    dvs_inputs_forget_daemon(&in);
                     next_conn_ms = mono_ms_now() + 150ULL;
                 } else {
                     memcpy(prev_modes, want, 4);
@@ -3780,21 +3977,28 @@ static void *dvs_worker_thread(void *arg) {
         }
 
         if (sock_fd >= 0 && (mode_changed || bound != prev_bound || now_ms - last_hb_ms >= 100ULL)) {
-            pkt.hdr.magic = DVS_IPC_MAGIC;
-            pkt.hdr.rate = cur_rate;
-            pkt.hdr.frames = 0;
-            pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-            memcpy(pkt.hdr.modes, want, 4);
-            memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
-            if (dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr) != 0) {
+            dvs_fill_ipc_hdr(&hdr, cur_rate, bound, want, pair_peaks, chan_peaks, &in, now_ms);
+            if (dvs_ipc_send_packet(sock_fd, &hdr, pcm) != 0) {
                 close(sock_fd);
                 sock_fd = -1;
+                dvs_inputs_forget_daemon(&in);
                 next_conn_ms = mono_ms_now() + 150ULL;
             } else {
                 memcpy(prev_modes, want, 4);
                 prev_bound = bound;
                 last_hb_ms = now_ms;
             }
+        }
+        if (sock_fd >= 0) dvs_inputs_hear_daemon(&in, sock_fd);
+        dvs_inputs_publish(&in, now_ms);
+
+        uint32_t driven = __atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
+        if (driven != logged_decks) {
+            for (unsigned d = 0u; d < 4u; d++)
+                if ((driven & ~logged_decks) & (UINT32_C(1) << d))
+                    fprintf(stderr, "engine-ui-hook: DVS: deck %u follows its record on the audio thread (input pair %u)\n",
+                            d + 1u, dvs_rt_deck_pair(&dvs_ring, d) + 1u);
+            logged_decks = driven;
         }
 
         if (!got_any) usleep(4000);
@@ -3926,6 +4130,9 @@ struct engine_build {
     // Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
     // RecorderDsp worker-run vtable slot + thunk, and wav_write entry + prologue bytes.
     uint32_t recorder_writer_slot, recorder_writer_fn, recorder_wav_write_fn;
+    // #333, #506: JogWheelScratchControl's vtable slot that fills the platter speeds of one block, and that function
+    // (hook_scratch_fill). Its class name follows from the typeinfo in the vtable. 0: not verified, not installed.
+    uint32_t dvs_scratch_slot, dvs_scratch_fn;
     uint8_t recorder_wav_write_prefix_size;
     uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
@@ -6872,6 +7079,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
+     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
      .recorder_wav_write_prefix_size = 16,
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
@@ -7066,6 +7274,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
+     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -7128,6 +7337,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
+     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -7222,6 +7432,7 @@ static void install_drive_protect_hook(uintptr_t base, size_t page);
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
 #endif
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
+static void install_dvs_scratch(uintptr_t base, size_t page);
 static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
@@ -8191,6 +8402,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_jp24_lc6000_hook(base, page);
 #endif
     install_recorder_stop_guard(base, page);
+    install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
@@ -13727,6 +13939,21 @@ static _Bool hook_wav_write(void *wav, const void *samples, uint32_t count, uint
     _Bool ok = sc_rec_wav_write_orig(wav, samples, count, channels);
     if (dsp && sc_rec_check_abort_drain(dsp)) return 1;
     return ok;
+}
+
+// #333, #506: units with an audio input only; hook_scratch_fill does nothing until a DVS deck hears its record.
+static void install_dvs_scratch(uintptr_t base, size_t page) {
+    char board[32] = "";
+    if (!build || !build->dvs_scratch_slot || player_board() || !hf_on(HF_DSP_GUARDS) || !hf_on(HF_DVS) ||
+        !alsa_read_trimmed_line(product_code_path, board, sizeof board) || dvs_rt_board_mode(board) == DVS_BOARD_NONE)
+        return;
+    uintptr_t *slot = (uintptr_t *)(base + build->dvs_scratch_slot), stock = base + build->dvs_scratch_fn;
+    if (*slot != stock) {
+        fprintf(stderr, "engine-ui-hook: DVS: unknown scratch control, decks follow by jog ticks\n");
+        return;
+    }
+    __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)stock, __ATOMIC_RELEASE);
+    patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);
 }
 
 static void install_recorder_stop_guard(uintptr_t base, size_t page) {

@@ -158,6 +158,24 @@ static void fake_process(void *self, float *const *in, float *const *o, uint32_t
     (void)self; (void)in; (void)o; (void)frames;
 }
 
+/* JogWheelScratchControl of each deck, held by its record: hook_scratch_fill runs in the audio callback. */
+static int32_t rt_dvs_tone[48][2];
+static unsigned rt_dvs_at;
+static unsigned char rt_control[4][0x4200] __attribute__((aligned(16))), rt_owner[4][0x100] __attribute__((aligned(16))),
+    rt_deck[4][0x100] __attribute__((aligned(16)));
+static void rt_scratch_stock(void *self, uint32_t frames) { (void)self; (void)frames; }
+static void rt_scratch_decks(int frames) {
+    for (uint32_t d = 0u; d < 4u; d++) {
+        *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
+        *(unsigned char **)(void *)(rt_owner[d] + DVS_SC_DECK) = rt_deck[d];
+        *(uint32_t *)(void *)(rt_deck[d] + DVS_SC_INDEX) = d;
+        *(float *)(void *)(rt_control[d] + DVS_SC_RATE) = 48000.0f;
+        *(int *)(void *)(rt_control[d] + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+        dvs_ring.carrier[d] = 1000;
+        hook_scratch_fill(rt_control[d], (uint32_t)frames);
+    }
+}
+
 static void test_dvs_pair_gate(const char *product_path) {
     FILE *product = fopen(product_path, "w");
     assert(product && fputs("JC16\n", product) >= 0 && !fclose(product));
@@ -178,6 +196,12 @@ static void test_dvs_pair_gate(const char *product_path) {
     assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     dvs_refresh_deck_bindings("JC11", 4u);
+    memset(dvs_ring.pair, 0, sizeof dvs_ring.pair); /* the tap below: deck N on pair N, all four at once */
+    for (int i = 0; i < 48; i++) {
+        rt_dvs_tone[i][0] = (int32_t)(2.5e8 * sin(6.283185307179586 * i / 48.0));
+        rt_dvs_tone[i][1] = (int32_t)(2.5e8 * cos(6.283185307179586 * i / 48.0));
+    }
+    dvs_scratch_fill_orig = rt_scratch_stock;
 }
 /* Engine fills every output and calls its Bluetooth sender inside the callback. */
 static uint32_t fake_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
@@ -239,7 +263,8 @@ static void audio_block(int channels, int frames) {
     dvs_ring.tail = dvs_ring.head;
     dvs_ring.active_mask = (rt_dvs_blocks++ & 1u) ? UINT32_C(0xf) : UINT32_C(0x3);
     dvs_ring.packed_aux_mic = 0;
-    for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = (int32_t)(0x12340000u + (unsigned)i);
+    for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = rt_dvs_tone[(rt_dvs_at + (unsigned)i / 8u) % 48u][i & 1];
+    rt_dvs_at += (unsigned)frames;
     assert(dvs_rt_capture_tap_and_mute(&dvs_ring, rt_dvs_pcm, (uint32_t)frames,
                                        DVS_ALSA_FMT_S32_LE, 8u, 32u, 48000u) == 1);
     for (int i = 0; i < frames; i++) {
@@ -249,6 +274,7 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
+    rt_scratch_decks(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
