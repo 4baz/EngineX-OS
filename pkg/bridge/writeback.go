@@ -3542,9 +3542,10 @@ func buildCueColorEdits(row dbCandidate, deck enginedb.DeckCues, offset float64,
 	if !haveBase {
 		return out
 	}
+	noColour := [4]byte{255, 0, 0, 0} // what the import gives a named cue rekordbox has no colour for; no DJ can choose it
 	for s := 0; s < 8; s++ {
 		hc, lp := deck.HotCues[s], deck.Loops[s]
-		if !deck.QuickCuesUnknown && hc != nil && hc.Color != ([4]byte{}) && hasHot[s] && !sameDeckCueColor(baseHot[s], hc.Color) {
+		if !deck.QuickCuesUnknown && hc != nil && hc.Color != ([4]byte{}) && canonicalCueRGB(hc.Color) != noColour && hasHot[s] && !sameDeckCueColor(baseHot[s], hc.Color) {
 			out.hot[s] = true
 		}
 		if !deck.LoopsUnknown && lp != nil {
@@ -3556,7 +3557,7 @@ func buildCueColorEdits(row dbCandidate, deck enginedb.DeckCues, offset float64,
 			if !ok {
 				baseRGB, ok = baseHot[s], hasHot[s]
 			}
-			if rgb != ([4]byte{}) && ok && !sameDeckCueColor(baseRGB, rgb) {
+			if rgb != ([4]byte{}) && canonicalCueRGB(rgb) != noColour && ok && !sameDeckCueColor(baseRGB, rgb) {
 				out.loop[s] = true
 			}
 		}
