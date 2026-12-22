@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -93,7 +94,7 @@ func (l *loadRows) take(ctx context.Context, id int64) (toldRow, bool) {
 	l.waiting[id] = append(l.waiting[id], next)
 	l.mu.Unlock()
 	wait := toldWait
-	if told { // most likely the word for this load: only a newer one is waited for
+	if told && last.refused { // most likely that load again: no press, so no news
 		wait = min(wait, toldSoon)
 	}
 	timer := time.NewTimer(wait)
@@ -130,7 +131,7 @@ func (g *tidalGateway) twinLoad(ctx context.Context, id int64, ref trackRef, lis
 		return id, time.Since(l.kept[id]) <= toldLate || listed && !l.told[id].refused
 	}
 	v, told := l.take(ctx, id)
-	if told && !alike(ref.track, v.row) {
+	if told && !sameRow(ref.track, v.row) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if _, newer := l.told[id]; !newer {
@@ -154,12 +155,25 @@ func (g *tidalGateway) twinLoad(ctx context.Context, id int64, ref trackRef, lis
 	return n, true
 }
 
+// sameRow reports whether the row that the UI told is of the track: by its title, or, when the DJ edited that, by an artist and the length.
+// alike is not enough here: another song of the same artist must not get this one's number.
+func sameRow(t, row providers.Track) bool {
+	if deemixclient.SearchTitle(t.Title) == deemixclient.SearchTitle(row.Title) {
+		return true
+	}
+	off := t.DurationMS - row.DurationMS
+	return alike(t, row) && (t.DurationMS <= 0 || row.DurationMS <= 0 || max(off, -off) <= officialRowToleranceMS)
+}
+
 // newNumber gives the gateway's song under an old number one from idFirst up, or the old one when none can be given out now. The old one
 // stays the song's too, for the rows that still have it.
 func (g *tidalGateway) newNumber(id int64) int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ref := g.tracks[id]
+	ref, ok := g.tracks[id]
+	if !ok { // dropped this moment
+		return id
+	}
 	n := g.ids[refKey(ref)]
 	if _, there := g.tracks[n]; n < idFirst || !there {
 		if n = g.nextID(); n < idFirst {

@@ -57,7 +57,7 @@ func packPost(t *testing.T, s *Server, path, body string) {
 
 func tellRow(t *testing.T, s *Server, id int64, row providers.Track) {
 	t.Helper()
-	q := url.Values{"uri": {streamingTrackURI + strconv.FormatInt(id, 10)}, "title": {row.Title}, "artist": {row.Artist}, "length": {"3:20"}}
+	q := url.Values{"uri": {streamingTrackURI + strconv.FormatInt(id, 10)}, "title": {row.Title}, "artist": {row.Artist}, "length": {fmt.Sprintf("%02d:%02d", row.DurationMS/60000, row.DurationMS/1000%60)}}
 	packPost(t, s, "/v1/enginex/load-row?"+q.Encode(), "")
 }
 
@@ -218,6 +218,17 @@ func TestATwinToldTooLatePlaysWhenEngineAsksAgain_513(t *testing.T) {
 		if _, got := engineLoads(t, s, 57); got != "403" {
 			t.Fatal(got)
 		}
+	}
+}
+
+// Another song of this player's artist under the number, beside a third one: it neither plays this player's song nor gets its number.
+func TestATwinOfTheSameArtistIsNotThisPlayersSong_513(t *testing.T) {
+	s := twinPlayer(t, "", "deezer")
+	uiReady(t, s)
+	other := providers.Track{Title: "Another Song", Artist: "Bob", DurationMS: 312000}
+	tellRow(t, s, 57, other)
+	if id, got := engineLoads(t, s, 57); id != 57 || got != "403" {
+		t.Errorf("%d %s", id, got)
 	}
 }
 
