@@ -3267,7 +3267,9 @@ static void track_gain_map_feed(void) {
     int fd = open(SC_TG_FEED_PATH, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     struct stat st;
-    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)(SC_TG_RECORD_SIZE * SC_TG_CHANNELS)) {
+    /* The writer sizes the file first and fills it then. On a full RAM disk it stays a hole, and reading a mapped hole there
+     * ends Engine with SIGBUS: only a file that holds its page is mapped (all the records are in it). */
+    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)(SC_TG_RECORD_SIZE * SC_TG_CHANNELS) && st.st_blocks > 0) {
         void *m = mmap(NULL, SC_TG_RECORD_SIZE * SC_TG_CHANNELS, PROT_READ, MAP_SHARED, fd, 0);
         if (m != MAP_FAILED) tg_feed = m;
     }
@@ -4631,12 +4633,10 @@ static int install_shadow_position_hooks(uintptr_t base, size_t page) {
         mkdir(dir, 0755);
     }
     int fd = open(SHADOW_POSITION_FEED_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    void *map = fd < 0 || ftruncate(fd, (off_t)bytes) ? MAP_FAILED : mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *map = fd < 0 ? NULL : sc_shm_map(fd, bytes);
+    if (!map) fprintf(stderr, "engine-ui-hook: paused shadow deck: no position feed at " SHADOW_POSITION_FEED_PATH " (%s); shadow decks play as before\n", strerror(errno));
     if (fd >= 0) close(fd);
-    if (map == MAP_FAILED) {
-        fprintf(stderr, "engine-ui-hook: paused shadow deck: no position feed at " SHADOW_POSITION_FEED_PATH " (%s); shadow decks play as before\n", strerror(errno));
-        return 0;
-    }
+    if (!map) return 0;
 #if !defined(__aarch64__)
     if (build->shadow_capture_site) {
         const uint32_t jump[] = {0xe51ff004, (uint32_t)(uintptr_t)shadow_capture_waveform_item_stub};
@@ -6539,7 +6539,8 @@ static void ls_poll_once(const char *index_path) {
         if (fd >= 0) {
             struct stat st;
             size_t need = (size_t)LS_INDEX_DECKS * sizeof(struct ls_deck_index_entry);
-            if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)need) {
+            // Sized but not filled: a hole on a full RAM disk, which must not be read through a map (track_gain_map_feed).
+            if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)need && st.st_blocks > 0) {
                 void *map = mmap(NULL, need, PROT_READ, MAP_SHARED, fd, 0);
                 if (map != MAP_FAILED) {
                     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {

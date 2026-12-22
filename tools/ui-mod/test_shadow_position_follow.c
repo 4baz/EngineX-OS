@@ -7,8 +7,11 @@
 #define SHADOW_POSITION_FEED_PATH FEED_DIR "/shadow-position"
 #include "engine_ui_hook.c"
 #include <assert.h>
+#include <sched.h>
 #include <stddef.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 int hook_test_engine;
 
@@ -269,6 +272,36 @@ static void test_install_refuses_unverified_engines(void) {
     puts("an Engine without a verified site keeps its own function: PASS");
 }
 
+// In a child of its own: `work` with a RAM disk of 128 KiB at `dir` that is full to the last byte (a file of holes can still
+// be made there). 1: it came back, 0: it died, -1: no right to mount here (not root).
+static int on_a_full_ram_disk(const char *dir, void (*work)(void)) {
+    fflush(NULL);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) || (mkdir(dir, 0755) && errno != EEXIST) ||
+            mount("test", dir, "tmpfs", 0, "size=128k")) _exit(77);
+        char path[200], block[4096] = {1};
+        snprintf(path, sizeof path, "%s/fill", dir);
+        int fd = open(path, O_WRONLY | O_CREAT, 0644);
+        while (write(fd, block, sizeof block) > 0) {}
+        assert(errno == ENOSPC && !close(fd));
+        work();
+        fflush(NULL);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 77 ? -1 : WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+static unsigned char *full_disk_image;
+static void install_and_draw(void) {
+    items[1] = 0x202;
+    if (install_shadow_position_hooks((uintptr_t)full_disk_image, 4096)) shadow_position_original = stock_position, shadow_position_hook((void *)0x202);
+    assert(!shadow_feed);
+}
+
 // The install on an image that holds Engine 5.4.0's bytes at the sites, on the first
 // Engine start after a boot (no /run/enginex yet), and the feed as stream-sync writes it:
 // through the file.
@@ -295,6 +328,13 @@ static void test_install(void) {
     assert(access(FEED_DIR, F_OK));
 
     *b = fn;
+    full_disk_image = image;
+    int full = on_a_full_ram_disk(FEED_DIR, install_and_draw);
+    if (full < 0) puts("a full RAM disk: SKIP (root only)");
+    else {
+        assert(full && *a == fn);
+        puts("a full RAM disk: no position feed, Engine's own function, no SIGBUS: PASS");
+    }
     assert(install_shadow_position_hooks((uintptr_t)image, page));
     assert(*a == (uintptr_t)shadow_position_hook && *b == (uintptr_t)shadow_position_hook);
     uint32_t jump[2];
