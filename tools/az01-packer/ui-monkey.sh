@@ -286,8 +286,8 @@ fi
 case "$BOARD" in RMZ2) size='"width":800,"height":1280' ;; *) size='"width":1280,"height":800' ;; esac
 printf '{"screens":[{"name":"panel","x":0,"y":0,%s,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' "$size" > "$R/tmp/lib/screen.json"
 # Both PRIME 4 Engines look for "PRIME 4 Audio" (PRIME 4+ too, as dvs-sandbox.sh), with its eight inputs; without it no track loads.
-# PRIME GO+'s Engine looks for PRIME GO's card, the SC6000 players' for SC5000's.
-case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; JP11S) card=JP11 ins=2 ;; JP13 | JP14) card=JP07 ins=2 ;; *) card=$BOARD ins=2 ;; esac
+# PRIME GO+'s Engine looks for PRIME GO's card, Mixstream Pro+'s for Mixstream Pro's, the SC6000 players' for SC5000's.
+case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; JP11S) card=JP11 ins=2 ;; NH08S) card=NH08 ins=2 ;; JP13 | JP14) card=JP07 ins=2 ;; *) card=$BOARD ins=2 ;; esac
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
 limit=$((420 + ${UIMONKEY_SECONDS:-240}))
 [ "$mode" != text ] || limit=1500
