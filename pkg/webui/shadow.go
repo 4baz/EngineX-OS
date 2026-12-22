@@ -482,6 +482,8 @@ type shadowState struct {
 	model          string // this board's image prefix, read once: the Model of every deck it sends
 
 	dataRoot, mediaRoot string
+	ownFileMu           sync.Mutex // guards ownFiles; never held while a drive is asked, nor with mu
+	ownFiles            map[string]*ownFile
 	beacon              bool
 	unresolved          [5]string              // per deck: the last TrackNetworkPath logged as having no file
 	streamFiles         map[string]streamTrack // streaming uri -> Engine's download (zero = none)
@@ -3977,6 +3979,81 @@ func (sh *shadowState) ownLinkLocked(cfgLinkUUID string) string {
 	return ""
 }
 
+// findOwnFile is replaced only by a test that stands for a stick that does not answer.
+var findOwnFile = resolveNetPathFile
+
+// ownFile is the last look for a linked player's track on this player's own drives.
+type ownFile struct {
+	path  string
+	known bool
+	look  chan struct{} // closed when the look under way has its answer; nil: none is
+}
+
+// ownFileWaitMost is how long a poll waits for a new look when it has an earlier answer.
+const ownFileWaitMost = 300 * time.Millisecond
+
+// ownFilesOfPeers says for the net path of every track the linked players hold which file on this player's own drives it is, "" for none.
+// The look goes through every drive at every poll of the screen. It was made under sh.mu, which every shadow request takes: with a stick
+// that was busy or did not answer, the shadow decks, their positions and this player's own posts all stood still.
+func (sh *shadowState) ownFilesOfPeers() map[string]string {
+	sh.mu.Lock()
+	nets := make([]string, 0, 4)
+	for _, p := range sh.peerDecks {
+		if p.Net != "" && !slices.Contains(nets, p.Net) {
+			nets = append(nets, p.Net)
+		}
+	}
+	dataRoot, mediaRoot := sh.dataRoot, sh.mediaRoot
+	sh.mu.Unlock()
+
+	sh.ownFileMu.Lock()
+	defer sh.ownFileMu.Unlock()
+	maps.DeleteFunc(sh.ownFiles, func(net string, f *ownFile) bool { return f.look == nil && !slices.Contains(nets, net) })
+	if sh.ownFiles == nil {
+		sh.ownFiles = map[string]*ownFile{}
+	}
+	for _, net := range nets {
+		f := sh.ownFiles[net]
+		if f == nil {
+			f = &ownFile{}
+			sh.ownFiles[net] = f
+		}
+		if f.look == nil { // else the last look still waits for its drive: one is enough
+			look := make(chan struct{})
+			f.look = look
+			go func() {
+				path := findOwnFile(net, dataRoot, mediaRoot, false)
+				sh.ownFileMu.Lock()
+				f.path, f.known, f.look = path, true, nil
+				sh.ownFileMu.Unlock()
+				close(look)
+			}()
+		}
+	}
+	out := make(map[string]string, len(nets))
+	most := time.NewTimer(ownFileWaitMost)
+	defer most.Stop()
+	late := false
+	for _, net := range nets {
+		f := sh.ownFiles[net]
+		if look, known := f.look, f.known; look != nil && !(late && known) {
+			sh.ownFileMu.Unlock()
+			if known {
+				select {
+				case <-look:
+				case <-most.C:
+					late = true
+				}
+			} else {
+				<-look
+			}
+			sh.ownFileMu.Lock()
+		}
+		out[net] = f.path
+	}
+	return out
+}
+
 func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]int) (out []deckState, free []int, lineIn bool, display map[int]string, netDisplay map[int]peerDeck) {
 	devices := s.mergedDevices()
 	// The exporter's lock is taken before ours, never under it: closing the
@@ -3995,6 +4072,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 	}
 	sh := s.shadow
+	ownFiles := sh.ownFilesOfPeers()
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	wanted := sh.used
@@ -4103,7 +4181,10 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		d.Path = ""
 		if host, _, _ := strings.Cut(strings.TrimPrefix(d.Net, "net://"), "/"); d.Link == "" || !strings.EqualFold(host, strings.Trim(d.Link, "{}")) {
-			d.Path = resolveNetPathFile(d.Net, sh.dataRoot, sh.mediaRoot, false)
+			var known bool
+			if d.Path, known = ownFiles[d.Net]; !known { // the peer's post of this very moment
+				d.Path = findOwnFile(d.Net, sh.dataRoot, sh.mediaRoot, false)
+			}
 		}
 		// A file of this player's own is named by its path. Not by the peer's key
 		// then: that appears once the peer's Engine has cached the file, mid-track.
