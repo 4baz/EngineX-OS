@@ -11116,10 +11116,10 @@ SERVICES_MAIN = """
 		onTriggered: {
 			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
-			const x = new XMLHttpRequest()
+			const x = new XMLHttpRequest(), asked = path // several look-ups can be on their way: one about the last file must not count for the next
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
-				if (x.readyState !== 4) return
+				if (x.readyState !== 4 || path !== asked) return
 				answer = x.status
 				if (x.status === 200) {
 					const r = JSON.parse(x.responseText)
@@ -17580,7 +17580,9 @@ MAESTRO_CONTROL_CENTER = r'''    // The MaestroDMX tab (#361) belongs to an opt-
             index = -1
         }
         if (modId && index < 0) {
-            const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+            // `views` is a model, not an item (stock's `views.contentItem` is undefined): with it the page had no parent and was left to
+            // JavaScript's collector.
+            const page = scMaestroPage.createObject(controlCenter, { modId: modId })
             if (!page) return
             controlCenter.tabs.append({ display: "MaestroDMX" })
             controlCenter.views.append(page)
@@ -17672,6 +17674,47 @@ EQ_BADGES = """            Grid {
                 }
             }
 """
+
+
+# The answer "Ignore" of the import prompt, as in stock, but not from inside Engine's own signal: Engine asks while it is still taking
+# the stick in (often before the stick's playlists are there), and stock answers only when the DJ has tapped. A function of its own for
+# each stick: callLater runs a function it already waits for only once.
+REKORDBOX_IGNORE_IMPORT = (
+    "		function onRequestChanged(devicePath) {\n"
+    "			Qt.callLater(function () {\n"
+    "				Planck.librarianController.allowDeviceForNfs(devicePath)\n"
+    "				Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+    "			})\n"
+    "			return\n"
+)
+
+
+# "Remove", "Yes": the list is removed when "Removed" has slid over the row, half a second later. A drive pulled or ejected in that time
+# takes the row with it, and Engine dies on removeList() without a list. Stock's own mistake, in both lists that have the swipe.
+REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (index && index.valid) controller.removeList(index)\n")
+
+# A playlist held under the finger (edit mode) when its drive goes: the drag handle has a copy of the row, not one that follows the tree,
+# and lifting the finger gives it to Engine (deepSelect, getListPath), which dies on it. While Engine says which rows are about to go they
+# can still be followed up to the drive; after that nobody can tell the copy is dead ("valid" stays true). Stock's own mistake.
+DRAGGED_LIST_GUARD = [
+    ("        function onRowsAboutToBeRemoved(parent, first, last) {\n",
+     "        function onRowsAboutToBeRemoved(parent, first, last) {\n            scLetGoOfDragged(parent, first, last)\n"),
+    ("    onDropped: info => {\n",
+     "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
+     "    function scLetGoOfDragged(parent, first, last) {\n"
+     "        for (const handle of children) {\n"
+     "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
+     "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
+     "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
+     "                    handle.payload = model.index(-1, -1)\n"
+     "                    break\n"
+     "                }\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "    onDropped: info => {\n"
+     "        if (info.payload && info.payload.valid === false) return // scLetGoOfDragged\n"),
+]
 
 
 def edits(dev: bool):
@@ -17936,6 +17979,7 @@ def edits(dev: bool):
         # The other player's drive over Link (a network drive) offers no Stems, as in stock:
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
+            REMOVE_LIST_GUARD, *DRAGGED_LIST_GUARD,
             ("                controller.select(currentModelIndex, 1, true, updateIndexOnly)",
              "                controller.select(scStemsSelection(currentModelIndex, updateIndexOnly), 1, true, updateIndexOnly)"),
             ("    onCurrentModelIndexChanged: {", r"""    // The bridge's nested Stems rows are shortcuts, not track containers.
@@ -17960,6 +18004,7 @@ def edits(dev: bool):
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -18494,10 +18539,7 @@ def edits(dev: bool):
         # large library corrupted m.db, so always take the prompt's "Ignore" branch.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
             "		function onRequestChanged(devicePath) {\n",
-            "		function onRequestChanged(devicePath) {\n"
-            "			Planck.librarianController.allowDeviceForNfs(devicePath)\n"
-            "			Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-            "			return\n",
+            REKORDBOX_IGNORE_IMPORT,
         )],
         v + "BrowseView/Components/RetryingHint.qml": [
             (
@@ -22762,6 +22804,14 @@ def edits(dev: bool):
         "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
     ))
 
+    # An AIRTouchList keeps a bare pointer to its model. A list the DJ leaves slides out for about 0.4 s after it left the stack,
+    # so who still shows a model is asked of scLists (every list from its creation until it let go of its model), not of the
+    # stack; and a sub-list's model belongs to the stack view, not to the list above it, which may be replaced during the slide.
+    # Otherwise the end of the slide reads a freed model and Engine segfaults: another USB drive chosen right after Back, or
+    # Filters with a category open when stock resets them.
+    # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
+    # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
+    # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (
             f"{i*5}const prevModels = contentView.childModels\n"
@@ -22772,25 +22822,30 @@ def edits(dev: bool):
         rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
         return [
             (f"{i}function deepSelectRememberedLocation(",
-             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n\n"
+             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
+             f"{i}property var scLists: ({{ all: [] }})\n\n"
              f"{i}function scNotifyChildModels(cv) {{\n"
              f"{i*2}if (!cv) return\n"
              f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
              f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
              f"{i}}}\n\n"
-             f"{i}function scReleaseChildModel(m) {{\n"
+             f"{i}function scReleaseChildModel(m, wait) {{\n"
              f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
-             f"{i*2}for (let i = 0; i < stackView.depth; i++) {{\n"
-             f"{i*3}const it = stackView.get(i, StackView.DontLoad)\n"
-             f"{i*3}if (it && it.model === m) {{\n"
+             f"{i*2}for (const it of scLists.all) {{\n"
+             f"{i*3}if (it.model === m) {{\n"
              f"{i*4}it.scOwnsModel = true\n"
              f"{i*4}return\n"
              f"{i*3}}}\n"
              f"{i*2}}}\n"
-             f"{i*2}m.destroy()\n"
+             f"{i*2}m.destroy(wait || 0)\n"
+             f"{i}}}\n\n"
+             f"{i}function scForgetList(it) {{\n"
+             f"{i*2}const at = scLists.all.indexOf(it)\n"
+             f"{i*2}if (at >= 0) scLists.all.splice(at, 1)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachItem(it) {{\n"
              f"{i*2}if (!it) return\n"
+             f"{i*2}scForgetList(it)\n"
              f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
              f"{i*2}it.scOwnsModel = false\n"
              f"{i*2}if (it.model) it.model = null\n"
@@ -22798,16 +22853,27 @@ def edits(dev: bool):
              f"{i*2}if (prevModels && prevModels.length) {{\n"
              f"{i*3}it.childModels = []\n"
              f"{i*3}scNotifyChildModels(it)\n"
-             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i])\n"
+             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i], 5000)\n"
              f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy()\n"
+             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy(5000)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachAll() {{\n"
-             f"{i*2}for (let i = stackView.depth - 1; i >= 0; i--) {{\n"
-             f"{i*3}scDetachItem(stackView.get(i, StackView.DontLoad))\n"
-             f"{i*2}}}\n"
+             f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
              f"{i}}}\n\n"
              f"{i}function deepSelectRememberedLocation("),
+            (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*5}var childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}stackView,\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}stackView,\n"),
+            (f"{i*3}Component.onCompleted: updateHasChildren()\n",
+             f"{i*3}Component.onCompleted: {{\n"
+             f"{i*4}stackView.scLists.all.push(contentView)\n"
+             f"{i*4}updateHasChildren()\n"
+             f"{i*3}}}\n"),
             (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
              f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
             (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
@@ -22826,13 +22892,14 @@ def edits(dev: bool):
              f"{i*4}target: model ? model.sourceModel : null\n"),
             (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
              f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
+             f"{i*4}if (stackView) stackView.scForgetList(contentView)\n"
              f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
              f"{i*5}const scOwned = model\n"
              f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
              f"{i*6}contentView.scOwnsModel = false\n"
              f"{i*6}contentView.model = null\n"
              f"{i*5}}}\n"
-             f"{i*5}scOwned.destroy()\n"
+             f"{i*5}scOwned.destroy(5000)\n"
              f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
              f"{i*5}contentView.model = null\n"
              f"{i*4}}}\n"
@@ -24359,6 +24426,7 @@ def legacy_qml_fixes():
                 "                searchConstraints = dialog.searchConstraint\n"
                 "            })\n",
                 "            dialog.searchConstraintChanged.connect(function () {\n"
+                "                if (!search) return // the search page went away under its menu (another drive, the browser closed)\n"
                 "                if (search.scSyncingSearchFields) return\n"
                 "                searchConstraints = dialog.searchConstraint\n"
                 "                if (typeof root !== \"undefined\" && root && root.scSaveSearchFields) {\n"
@@ -24774,11 +24842,7 @@ def ultra_files(qrc: Path):
             ('source: row.modelData.albumArt ? row.modelData.albumArt : ""', 'source: ""'),
         ],
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [
-            ("\t\tfunction onRequestChanged(devicePath) {\n",
-             "\t\tfunction onRequestChanged(devicePath) {\n"
-             "\t\t\tPlanck.librarianController.allowDeviceForNfs(devicePath)\n"
-             "\t\t\tPlanck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-             "\t\t\treturn\n"),
+            ("\t\tfunction onRequestChanged(devicePath) {\n", REKORDBOX_IGNORE_IMPORT),
         ],
         ROOT + "Items/MessageBoxes/FirmwareUpdateAvailableMessageBox.qml": [
             ("\tonUpdateAvailableChanged: {\n", "\tonUpdateAvailableChanged: {\n\t\treturn\n"),

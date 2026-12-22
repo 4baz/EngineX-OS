@@ -680,6 +680,13 @@ static void test_eject_runs_cue_writeback(const char *root) {
 // so stream-sync's watcher writes the stick again, the ejecting mark stays for Pro DJ Link, and a
 // second Eject works.
 static int unmount_busy(struct libmnt_context *c){c->status=0;real_calls++;errno=EBUSY;return -EBUSY;}
+// As the decks' libmount 2.39.3 does for a mount with a line in utab: it reads the mount's record into the context anew, so the
+// string mnt_context_get_target gave before is freed, also when the unmount is then refused.
+static int unmount_busy_new_strings(struct libmnt_context *c) {
+    char *given=(char *)c->target;
+    assert((c->target=strdup(given)));memset(given,'x',strlen(given));free(given);
+    return unmount_busy(c);
+}
 static void test_eject_writeback_overrun(const char *root) {
     char vol[PATH_MAX],p[PATH_MAX],script[PATH_MAX*3],done[PATH_MAX],ejected[PATH_MAX],ejecting[PATH_MAX];
     join(vol,MEDIA_ROOT,"WB-SLOW");
@@ -706,9 +713,9 @@ static void test_eject_writeback_overrun(const char *root) {
     // 2. The same overrun with the stick still held: the unmount is refused, rb-ejected goes,
     // ejecting stays.
     unlink(wb_log);calls=real_calls;t0=now_ms();
-    struct libmnt_context busy={.target=vol};
-    assert(unmount_dispatch(&busy,unmount_busy)==-EBUSY&&real_calls==calls+1);
-    took=now_ms()-t0;assert(took>=450&&took<1900);
+    struct libmnt_context busy={.target=strdup(vol)};
+    assert(unmount_dispatch(&busy,unmount_busy_new_strings)==-EBUSY&&real_calls==calls+1);
+    free((char *)busy.target);took=now_ms()-t0;assert(took>=450&&took<1900);
     assert(access(ejected,F_OK)==-1&&errno==ENOENT);assert(!access(ejecting,F_OK));
 
     // 3. The second Eject, the pass over: write-back then unmount, the stick marked again.

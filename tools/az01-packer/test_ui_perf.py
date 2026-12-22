@@ -382,7 +382,7 @@ class SessionLongevityTest(unittest.TestCase):
                 self.assertIn("scOwnsModel: true", svh_new, f"{label}: StackViewHandler must own replaced root model")
 
                 notify_body = self._extract_js_block(bsv_new, "function scNotifyChildModels(cv)")
-                release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m)")
+                release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m, wait)")
                 destructor_new = next(
                     (new for old, new in bsv_fixes if "breadcrumbView.stackviewContentDestroyed()" in old),
                     None,
@@ -446,6 +446,7 @@ class SessionLongevityTest(unittest.TestCase):
                     "const scChildModelsSeq = { n: 0 };\n"
                     "const breadcrumbView = { stackviewContentDestroyed() { destroyedCallbacks++; } };\n"
                     "const contentContainer = {};\n"
+                    "const scLists = { all: [] };\n"
                     "function makeContentView(model, scOwnsModel) {\n"
                     "    let _childModels = [];\n"
                     "    let _rev = 0;\n"
@@ -462,6 +463,7 @@ class SessionLongevityTest(unittest.TestCase):
                     "        },\n"
                     "        set scChildModelsRev(v) { if (v !== _rev) { _rev = v; notifyProp(cv, 'scChildModelsRev'); } },\n"
                     "    };\n"
+                    "    scLists.all.push(cv);\n"
                     "    return cv;\n"
                     "}\n"
                     "function evalCurrentItemChildModel() {\n"
@@ -478,7 +480,7 @@ class SessionLongevityTest(unittest.TestCase):
                     "    if (cv === stackView.currentItem && bindingDeps.has(prop)) evalCurrentItemChildModel();\n"
                     "}\n"
                     "function runGeneratedDestructor(cv) {\n"
-                    "    const scOwnsModel = cv.scOwnsModel;\n"
+                    "    const contentView = cv, scOwnsModel = cv.scOwnsModel;\n"
                     "    const model = (cv.model && cv.model.alive) ? cv.model : null;\n"
                     + destructor_body + "\n"
                     "    // Qt QObject::~QObject also destroys direct QObject children parented to contentView.\n"
@@ -500,8 +502,9 @@ class SessionLongevityTest(unittest.TestCase):
                     "        if (old) runGeneratedDestructor(old);\n"
                     "        evalCurrentItemChildModel();\n"
                     "    },\n"
+                    "    scForgetList(it) {" + self._extract_js_block(bsv_new, "function scForgetList(it)") + "},\n"
                     "    scNotifyChildModels(cv) {" + notify_body + "},\n"
-                    "    scReleaseChildModel(m) {" + release_body + "},\n"
+                    "    scReleaseChildModel(m, wait) {" + release_body + "},\n"
                     "};\n"
                     "contentContainer.stackView = stackView;\n"
                     "function storeChildModel(contentView, rowIndex, newChildModel) {\n"
@@ -674,7 +677,7 @@ class SessionLongevityTest(unittest.TestCase):
                     ti = (pdir / root / "Items/TrackInfo.qml").read_text()
                     self.assertIn("scOwnsModel: true", svh)
                     self.assertIn("function scNotifyChildModels(cv)", bsv)
-                    self.assertIn("function scReleaseChildModel(m)", bsv)
+                    self.assertIn("function scReleaseChildModel(m", bsv)
                     self.assertIn("scChildModelsRev", bv)
                     self.assertEqual(ti.count("sourceSize: Qt.size(144, 144)"), 2)
                     self.assertEqual(ti.count("asynchronous: true"), 2)
@@ -724,7 +727,7 @@ class SessionLongevityTest(unittest.TestCase):
         self.assertIn("if (rowIndex == -1 || !contentView.model)", bsv_new)
 
         notify_body = self._extract_js_block(bsv_new, "function scNotifyChildModels(cv)")
-        release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m)")
+        release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m, wait)")
         detach_item_body = self._extract_js_block(bsv_new, "function scDetachItem(it)")
         detach_all_body = self._extract_js_block(bsv_new, "function scDetachAll()")
         destructor_new = next(
@@ -754,26 +757,30 @@ class SessionLongevityTest(unittest.TestCase):
             "    };\n"
             "}\n"
             "const allViews = [];\n"
+            "const scLists = { all: [] };\n"
             "const stack = [];\n"
             "const scChildModelsSeq = { n: 0 };\n"
             "const breadcrumbView = { stackviewContentDestroyed() {} };\n"
             "function makeView(name, model, scOwnsModel) {\n"
             "    const cv = { name, model, scOwnsModel, childModels: [], scChildModelsRev: 0 };\n"
             "    allViews.push(cv);\n"
+            "    scLists.all.push(cv);\n"
             "    return cv;\n"
             "}\n"
             "const stackView = {\n"
             "    get depth() { return stack.length; },\n"
             "    get(i, mode) { assert.equal(mode, StackView.DontLoad); return stack[i]; },\n"
+            "    scForgetList(it) {" + self._extract_js_block(bsv_new, "function scForgetList(it)") + "},\n"
             "    scNotifyChildModels(cv) {" + notify_body + "},\n"
-            "    scReleaseChildModel(m) {" + release_body + "},\n"
+            "    scReleaseChildModel(m, wait) {" + release_body + "},\n"
             "    scDetachItem(it) {" + detach_item_body + "},\n"
             "    scDetachAll() {" + detach_all_body + "},\n"
             "};\n"
             "// Bind standalone helpers called unqualified inside scDetachItem / scDetachAll.\n"
             "const scNotifyChildModels = cv => stackView.scNotifyChildModels(cv);\n"
-            "const scReleaseChildModel = m => stackView.scReleaseChildModel(m);\n"
+            "const scReleaseChildModel = (m, wait) => stackView.scReleaseChildModel(m, wait);\n"
             "const scDetachItem = it => stackView.scDetachItem(it);\n"
+            "const scForgetList = it => stackView.scForgetList(it);\n"
             "\n"
             "// 1. 3-deep Apple Music stack: root -> Library -> Playlists, then switch to Beatport.\n"
             "const mRoot = makeModel('root');\n"
@@ -825,6 +832,131 @@ class SessionLongevityTest(unittest.TestCase):
         )
         result = subprocess.run(["node"], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_list_sliding_out_never_reads_a_freed_model(self):
+        """A list the DJ leaves has left the stack for about 0.4 s before StackView removes it, and AIRTouchList keeps a bare
+        pointer to its model. Fails before: with a filter category open, stock's Filters.reset() (another source, or Search
+        opened again) closes it and rebuilds the rows at once; the release looked for users in the stack only, freed the
+        model under the sliding list, and onRemoved read it: Engine segfaulted in QObjectWrapper::wrap (SC LIVE 2)."""
+        ed = self._edits_for("Skins/Embedded/")
+        fixes = ed["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"]
+        text = self._join_replacements(fixes)
+        names = {name: re.search(r"function " + name + r"\(([\w, ]*)\)", text) for name in
+                 ("scNotifyChildModels", "scReleaseChildModel", "scForgetList", "scDetachItem", "scDetachAll")}
+        functions = "".join("function %s(%s) {%s}\n" % (n, m.group(1), self._extract_js_block(text, m.group(0)))
+                            for n, m in names.items() if m)
+        destroyed = next(new for old, new in fixes if "breadcrumbView.stackviewContentDestroyed()" in old)
+        completed = "Component.onCompleted: {"
+        handlers = {
+            "completed": self._extract_js_block(text, completed) if completed in text else "",
+            "removed": re.search(r"StackView\.onRemoved: (.*)", text).group(1),
+            "destroyed": destroyed[:destroyed.rfind("}")],
+            "rowsRemoved": next(new for old, new in fixes if "contentView.childModels.splice(" in old),
+            "stored": next(new for old, new in fixes if "contentView.childModels[rowIndex] = newChildModel" in old),
+        }
+        # The stock calls name the list above as the QObject parent; the edits may name another one.
+        made = [re.search(r"createChildModelComponent\w*\(\s*(\w+),", new) for old, new in fixes
+                if re.search(r"createChildModelComponent\w*\(", old)]
+        parent = made[0].group(1) if made else "contentView"
+        script = "const generated = " + json.dumps(handlers) + ", childParent = " + json.dumps(parent) + ";\n" + functions + """
+const assert = require('node:assert/strict');
+const StackView = {DontLoad: 1}, scChildModelsSeq = {n: 0}, scLists = {all: []}, breadcrumbView = {stackviewContentDestroyed() {}};
+const updateHasChildren = () => {};
+let stack = [], sliding = [], later = [], models = [];
+const turn = () => { while (later.length) later.shift()(); };              // deleteLater(): the next turn of the event loop
+class Model {
+    constructor(label, parent) { this.label = label; this.dead = false; parent.owned.push(this); models.push(this); }
+    free() { assert.equal(this.dead, false, 'freed twice: ' + this.label); this.dead = true; }
+    destroy() { later.push(() => { if (!this.dead) this.free(); }); }
+}
+const stackView = {
+    owned: [], isStack: true, scNotifyChildModels, scReleaseChildModel, scLists,
+    scForgetList: typeof scForgetList === 'function' ? scForgetList : undefined, scDetachItem,
+    get depth() { return stack.length; }, get(i) { return stack[i]; },
+};
+const run = (code, list, more = {}) => new Function('contentView', 'stackView', 'breadcrumbView', 'updateHasChildren', 'more',
+    'with (contentView) with (more) {' + code + '}')(list, stackView, breadcrumbView, updateHasChildren, more);
+class List {
+    constructor(name, model, owns) {
+        Object.assign(this, {name, bare: model, scOwnsModel: owns, childModels: [], scChildModelsRev: 0, owned: []});
+        run(generated.completed, this);
+    }
+    alive() { if (this.bare && this.bare.dead) throw new Error('segfault: ' + this.name + ' uses its freed model ' + this.bare.label); }
+    get model() { this.alive(); return this.bare; }
+    set model(m) { this.alive(); this.bare = m; }                         // the C++ setter disconnects from the old model
+    row(i) {                                                             // the row delegate's childModel binding
+        const m = new Model(this.name + '/' + i + '.' + models.length, childParent === 'stackView' ? stackView : this);
+        run(generated.stored, this, {rowIndex: i, newChildModel: m});
+        return m;
+    }
+}
+function gone(list) {                                                    // QQuickStackElement's end: removed(), then deleteLater()
+    run(generated.removed, list);
+    later.push(() => { run(generated.destroyed, list); list.owned.forEach(m => { if (!m.dead) m.free(); }); });
+}
+const push = (name, model, owns = false) => { const l = new List(name, model, owns); stack.push(l); return l; };
+function back(to = stack.length - 1) {                                   // pop with the transition: only the top list slides
+    const top = stack.pop();
+    while (stack.length > to) gone(stack.pop());
+    sliding.push(top);
+}
+const slideEnds = () => { sliding.splice(0).forEach(gone); turn(); };
+function newRoot() {                                                     // StackViewHandler.updateStackView()
+    scDetachAll();
+    while (stack.length > 1) gone(stack.pop());
+    const old = stack.pop();
+    const root = push('root' + models.length, new Model('root model ' + models.length, {owned: []}), true);
+    if (old) gone(old);
+    return root;
+}
+const live = () => models.filter(m => !m.dead).map(m => m.label);
+
+// Filters.reset(): the open category closes, the rows go, the panel gets a new root, all in one turn.
+let root = newRoot();
+for (let i = 0; i < 5; i++) root.row(i);
+push('Artist', root.childModels[1]);
+back();
+run(generated.rowsRemoved, root, {first: 0, last: 4});
+root = newRoot();
+turn();
+slideEnds();
+assert.equal(live().length, 1, 'nothing is kept but the new root: ' + live());
+
+// A row of the list above is made again while its folder slides out: the folder shows its rows to the end, then its model goes.
+let folder = root.row(0), list = push('folder', folder);
+back();
+const fresh = root.row(0);
+turn();
+assert.equal(list.model, folder, 'the sliding list keeps what it shows');
+slideEnds();
+assert.deepEqual([folder.dead, fresh.dead], [true, false]);
+
+// Back and nothing else: the row keeps its model, the folder opens again, also before the slide has ended.
+list = push('folder', fresh);
+back();
+const again = push('folder again', fresh);
+slideEnds();
+assert.equal(again.model, fresh);
+back();
+slideEnds();
+assert.equal(fresh.dead, false);
+
+// From two folders down to the root at once (stock does it when the open playlist is deleted): the list between goes first.
+const outer = push('outer', root.childModels[0]);
+const inner = push('inner', outer.row(0));
+back(1);
+turn();
+assert.equal(inner.model.dead, false);
+slideEnds();
+assert.equal(live().length, 2, 'the root and its one row are left: ' + live());
+root = newRoot();
+turn();
+assert.equal(live().length, 1);
+assert.deepEqual(scLists.all.map(l => l.name), [root.name], 'only the root still counts as a list');
+"""
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for QML fast-path behavioral checks")

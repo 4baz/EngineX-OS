@@ -1598,6 +1598,15 @@ static __thread struct {
     int valid;
 } sc_rbb_tls_cur;
 
+// Engine asks for a blob's length first and, when that is above 0, copies that many bytes from what the next call hands
+// it, without looking at the pointer (5.4.0 0x13f7b6c). Between the two calls another thread can drop or renew the
+// drive's table (a stick pulled, its table written anew), so the length keeps the bytes it promised for that next call.
+static __thread struct {
+    const void *stmt;
+    int col;
+    const uint8_t *blob;
+} sc_rbb_tls_promise;
+
 static int sc_rbb_is_browse_thread(void) {
     if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED)) return 0;
     if (sc_rbb_in_hook) return 0;
@@ -1896,7 +1905,13 @@ __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col)
     const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
-        if (tid > 0 && sc_rbb_get_tls_overview(stmt, m, tid) != NULL) n = SC_RBB_BLOB_LEN;
+        const uint8_t *blob = tid > 0 ? sc_rbb_get_tls_overview(stmt, m, tid) : NULL;
+        if (blob) {
+            sc_rbb_tls_promise.stmt = stmt;
+            sc_rbb_tls_promise.col = col;
+            sc_rbb_tls_promise.blob = blob;
+            n = SC_RBB_BLOB_LEN;
+        }
     }
     sc_rbb_in_hook--;
     return n;
@@ -1904,7 +1919,12 @@ __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col)
 
 __attribute__((unused)) static const void *sc_rbb_column_blob_hook(void *stmt, int col) {
     const void *p = sc_rbb_sq.col_blob(stmt, col);
-    if (p != NULL || !sc_rbb_is_browse_thread()) return p;
+    if (p != NULL) return p;
+    if (stmt && sc_rbb_tls_promise.stmt == stmt && sc_rbb_tls_promise.col == col) {
+        sc_rbb_tls_promise.stmt = NULL;
+        return sc_rbb_tls_promise.blob;
+    }
+    if (!sc_rbb_is_browse_thread()) return p;
     sc_rbb_in_hook++;
     const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
     if (m && col == m->col_overview) {

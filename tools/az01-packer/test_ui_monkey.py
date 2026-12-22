@@ -242,7 +242,8 @@ class Fixes(unittest.TestCase):
                   "const PlanckGUI = {views: {prompts: {post: p => { posted.push(p); return {finished: {connect: f => { p.answer = f }}} }}}}\n"
                   "const scT = s => 't:' + s, scCopyEscape = s => s, scCopyPlaying = () => false, scCopyNotice = () => {}, scCopySummary = () => ''\n"
                   "const scCopyCapture = () => ({}), scCopyCurrentDrive = () => '', scCopyRequest = action => asked.push(action)\n"
-                  "const Planck = {quit: () => {}}, QuitReasons = {}\nlet scCopySeenIncoming = ''\n" + functions +
+                  "const Planck = {quit: () => {}}, QuitReasons = {}, scCopyOfferExtras = () => {}, scCopyViewsFound = false, scCopyMidiFound = false, scCopyExtrasChecks = null\n"
+                  "let scCopySeenIncoming = ''\n" + functions +
                   "scCopyConfirm(null, false, false)\nscCopySourcePrompt({token: 'x', peer: 'p'})\n"
                   "const out = posted.map(p => p.options.map(o => [o.text, o.role]))\n"
                   "posted[1].answer(posted[1].options[1].role); posted[1].answer(posted[1].options[0].role)\n"
