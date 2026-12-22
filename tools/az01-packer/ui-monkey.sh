@@ -264,6 +264,8 @@ done
 cp "$W/music/"*.wav "$R/data/music/"
 printf 'lang=en\n%b' "${UIMONKEY_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 [ "$ui" != ultra ] || printf 'performance_mode=ultra\n' >> "$R/data/enginex/ui/settings.conf"
+# The guard's boot token, as on a deck: without one the screens ask for it once a second all evening.
+[ "$mode" != soak ] || printf 'soak\n' > "$R/data/enginex/ui/boot-token"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 # USB drives by a stand-in for the deck's drive service, all plugged in at the start; the probe pulls and plugs them.
 if [ "$mode" = usb ] || [ "$mode" = wait ] || [ "$mode" = soak ]; then

@@ -1000,11 +1000,41 @@ Item {
         add("lag", 1, function () { lag("control center and layers") })
         snap(String(n + 1))
     }
+    // UIMONKEY_PAGES=xhrcost: a thousand failed requests four times over; the collector's times in soak.tsv say what they cost.
+    // UIMONKEY_PAGES=xhr: 200 requests of each ending, made the way the pack makes its own (root.scRequest) where it has one; a measure
+    // after each says which endings leave a QQmlXMLHttpRequest behind.
+    function soakRequests() {
+        const cost = onlyPages === "xhrcost", count = cost ? 1000 : 200
+        const api = "http://127.0.0.1:8080/v1/enginex/"
+        const fails = ["409", api + "boot/ready"], fine = ["200", api + "deck-share"]
+        const kinds = cost ? [fails, fails, fails, fails, fine] : [fine, fails, ["404", api + "stems/source?id=1"], ["refused", "http://127.0.0.1:1/"], ["aborted", api + "media/prompt/wait?seen="], fine]
+        const make = function () { return typeof root.scRequest === "function" && !cost ? root.scRequest() : new XMLHttpRequest() }
+        for (let k = 0; k < kinds.length; k++) {
+            const kind = kinds[k][0], url = kinds[k][1], label = String(10 * (k + 1))
+            const state = {done: 0, last: 0, x: null}
+            for (let i = 0; i < count; i++) {
+              add("request", cost ? 1 : 25, function () {
+                const x = make()
+                state.x = x
+                x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) { state.done++; state.last = x.status } }
+                x.open(kind === "409" ? "POST" : "GET", url, true)
+                x.send(kind === "409" ? '{"token":"none"}' : undefined)
+              })
+              if (/^aborted/.test(kind)) add("abort", 10, function () { state.x.abort() })
+            }
+            add("answers", 1200, function () { state.x = null })
+            add("later", 3500, function () {})
+            add("helper", 600, function () { make() })  // a request that failed is let go of with the next one made after three seconds
+            add("said", 1, function () { say("XHR|" + label + "|" + kind + "|answered=" + state.done + "|status=" + state.last) })
+            snap(label)
+        }
+    }
     function soakMore() { // false: the evening is over
         if (!soakEnd) {
             soakEnd = Date.now() + seconds * 1000
             add("drives come", 1500, function () {}, function () { return hasDrive("USB-A") && hasDrive("RB-C") }, 30000)
             snap("start")
+            if (/^xhr/.test(onlyPages)) { soakRequests(); soakN = -1 }
             return true
         }
         if (soakN < 0) return false
