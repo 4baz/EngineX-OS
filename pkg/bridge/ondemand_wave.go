@@ -72,11 +72,16 @@ func (b *OnDemandBuilder) Wave(ctx context.Context, req OnDemandRequest) (*OnDem
 	if err != nil {
 		return nil, ErrOnDemandNotFound
 	}
-	release, err := b.acquireBuildSlots(ctx, mount)
+	release, err := b.acquireWaveSlots(ctx, mount)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if hook := loadOnDemandBuildHook(); hook != nil {
+		if herr := hook(ctx, "wave", mount); herr != nil {
+			return nil, herr
+		}
+	}
 	root, pinned, err := openPinnedRoot(b.cfg.MediaRoot, mount, b.cfg.RequireMountpoint)
 	if err != nil {
 		return nil, err
