@@ -19373,6 +19373,9 @@ def edits(dev: bool):
         # On a streamed row stock does the same to itself: the data comes in two steps and "Download" joins the menu with the second. So a menu
         # that nobody touches is not asked for again when the row gets other data; the press asks for it, for the track the row has then. When Engine
         # says that its actions changed it is asked for at once, as in stock: the old ones may be gone.
+        # A menu that shows without a finger on the row is mostly the message of the LOAD button. Engine is applying the state that shows it, so nothing is
+        # asked for inside that change (a binding loop and refused state changes in the log, both menus made anew at every load): a moment later the
+        # message runs, and refreshActions leaves the menu alone.
         idle = 'typeof scLive !== "undefined" && !scLive'
         swipe_edits = [
             # #513: stock offers its Stems action only on a row that is not streamed (5.4.0 DefaultActionGroup: on-deck rendering, not
@@ -19383,7 +19386,7 @@ def edits(dev: bool):
              "    readonly property bool scWanted: row.pressed || swipeAction.visible\n"
              "    property bool scLive: false\n"
              "    property bool scFilled: false\n"
-             "    onScWantedChanged: if (scWanted && !scLive) swipeAction.refreshActions()\n"
+             "    onScWantedChanged: if (scWanted && !scLive) { if (row.pressed) swipeAction.refreshActions(); else Qt.callLater(swipeAction.refreshActions) }\n"
              '    function scRowActions(list) {\n'
              '        const m = row.modelData\n'
              '        const streamed = (typeof trackList !== "undefined" && trackList && trackList.isStreamingCollection) || !!(m && (m.providerName || m.streamingFlags || /^streaming:\\/\\//i.test(String(m.uri || ""))))\n'

@@ -90,10 +90,11 @@ const {wanted, change, refresh, refilled, a} = JSON.parse(require('node:fs').rea
 const row = {pressed: false}, swipeAction = {visible: false, commitAnimating: false, refreshActions};
 let offer = ['Deck 1', 'Prepare'], leftActions = [], rightActions = [], scLive = false, scWanted = false, scFilled = false;
 const actionProvider = {[a]: () => offer}, scRowActions = l => l.concat('Stems');   // ours, as far as these tests go
+const later = [], Qt = {callLater: f => { if (!later.includes(f)) later.push(f) }};    // what the event loop runs after the change
 const menu = () => String(a === 'leftActions' ? leftActions : rightActions);
 const fill = eval('(function () {' + refresh + '})'), anotherTrack = eval('(function () {' + refilled + '})');
 function refreshActions() { if (!swipeAction.commitAnimating) { const was = menu(); fill(); if (menu() !== was) menus.push(menu()) } }
-function now(name, f) { f(); const was = scWanted; scWanted = eval(wanted); if (was !== scWanted) eval(change); out.push([name, menus.length]) }
+function now(name, f) { f(); const was = scWanted; scWanted = eval(wanted); if (was !== scWanted) eval(change); while (later.length) later.shift()(); out.push([name, menus.length]) }
 """
 
     def menu(self, side, steps):
@@ -129,6 +130,23 @@ now('press', () => { row.pressed = true });
 """)
                 self.assertEqual(got["out"], [["nothing to offer yet", 0], ["scrolled", 1], ["press", 2]])
                 self.assertEqual(got["menu"], "Deck 1,Download,Stems")
+
+    def test_the_load_button_makes_no_menu(self):
+        """Its message shows the menu's place without a finger on the row, from inside Engine's own state change: nothing is asked for in there, and
+        a moment later the message runs. Before, both menus were made anew at every load, with a binding loop and refused state changes in the log."""
+        for side in ("Left", "Right"):
+            with self.subTest(side=side):
+                got = self.menu(side, r"""
+now('filled', anotherTrack);
+now('LOAD button', () => { Object.defineProperty(swipeAction, 'visible', {value: true, writable: true}); const inside = menus.length;
+    scWanted = eval(wanted); eval(change); if (menus.length !== inside) out.push(['made inside the change', menus.length]); swipeAction.commitAnimating = true });
+now('its message ends', () => { swipeAction.visible = false; scWanted = eval(wanted); swipeAction.commitAnimating = false; refreshActions() });
+now('press', () => { row.pressed = true }); now('lift', () => { row.pressed = false; scWanted = eval(wanted) }); now('another track', anotherTrack);
+// A swipe whose press went to a button of the row: the menu is the right one before the next picture.
+now('swipe', () => { swipeAction.visible = true });
+""")
+                self.assertEqual(got["out"], [["filled", 1], ["LOAD button", 1], ["its message ends", 1], ["press", 2], ["lift", 2], ["another track", 3], ["swipe", 4]])
+                self.assertEqual(got["menu"], "Deck 1,Prepare,Stems")
 
     def test_when_engine_changes_its_actions_no_row_keeps_the_old_ones(self):
         """Engine may end the old actions with that signal: a row must not hold them, touched or not."""
