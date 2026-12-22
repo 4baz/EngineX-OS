@@ -109,8 +109,8 @@ class Sampler(threading.Thread):
 
 class Line:
     """A's own line through the blocks it drew: exact at each block's start, straight between two blocks of one movement."""
-    def __init__(self, rows):
-        self.at, self.pos, self.rest = [], [], []
+    def __init__(self, rows, hand=False):
+        self.at, self.pos, self.rest, self.hand = [], [], [], hand  # hand: a scratch, every block at a speed of its own
         for _, r, _ in rows:
             if r[3] > 0 and (not self.at or r[4] * 1e9 > self.at[-1]):
                 self.at.append(r[4] * 1e9)
@@ -126,7 +126,7 @@ class Line:
             return self.pos[i]
         rate = self.rate(i)
         near = [r for r in (self.rate(i - 1), self.rate(i + 1)) if r is not None]
-        if rate is None or not any(abs(r - rate) <= 0.05 * abs(rate) for r in near):
+        if rate is None or not self.hand and not any(abs(r - rate) <= 0.05 * abs(rate) for r in near):
             return None  # it turned or jumped somewhere in between
         return self.pos[i] + rate * (t - self.at[i])
 
@@ -137,9 +137,9 @@ class Line:
         return (self.pos[i + 1] - self.pos[i]) / (self.at[i + 1] - self.at[i])
 
 
-def analyse(rows, t0, sr, until=None):
+def analyse(rows, t0, sr, until=None, hand=False):
     """Errors (ms) of the copy against A's line from the first change at or after t0, each at the moment it was drawn."""
-    line, out, last = Line(rows), [], None
+    line, out, last = Line(rows, hand), [], None
     for _, r, c in rows:
         if c is None or c == last or c[1] < t0 or (until and c[1] > until):
             continue
@@ -148,6 +148,26 @@ def analyse(rows, t0, sr, until=None):
         if p is not None:
             out.append((c[1], (c[0] - p) / sr * 1000))
     return out
+
+
+def by_screen(rows, t0, sr):
+    """The 95th percentile (ms) of what a follower without any delay would be off under a hand: it knows no more than
+    the last block A's screen has drawn, and the hand has moved on since. No lane can be nearer than that."""
+    line, first, out, last, k = Line(rows, True), {}, [], None, 0
+    for t, r, _ in rows:
+        first.setdefault(r[4] * 1e9, t)
+    seen = [first[a] for a in line.at]
+    for _, r, c in rows:
+        if c is None or c == last or c[1] < t0:
+            continue
+        last = c
+        while k + 1 < len(seen) and seen[k + 1] <= c[1]:
+            k += 1
+        p = line(c[1])
+        if k and p is not None:
+            v = (line.pos[k] - line.pos[k - 1]) / (line.at[k] - line.at[k - 1])
+            out.append(abs(line.pos[k] + v * (c[1] - line.at[k]) - p) / sr * 1000)
+    return round(sorted(out)[int(len(out) * .95)], 1) if out else None
 
 
 def late(rows, t0, sr, tol=10):
@@ -222,6 +242,16 @@ SEEK = lambda v: f"{tr('/Track/SetSongPosition')}.value={v};'ok'"  # noqa: E731
 SPEED = lambda pct, rng: (f"(function(){{var r={tr('/SpeedRange')};var i=r.entries.findIndex(v=>parseFloat(v)>={rng});r.index=i;"  # noqa: E731
                           f"{tr('/Speed')}.value=0.5+{pct}/(2*parseFloat(r.string));return r.string}})()")
 
+# The pads' Roll mode, whatever this Engine calls it.
+ROLL = (f"(function(){{var v={tr('/Pads/View')};var i=v.entries.findIndex(x=>/^(loop ?)?roll/i.test(x));if(i<0)return v.entries.join('|');"
+        "v.index=i;return v.string})()")
+
+# A hand on the platter for two seconds: to and fro at up to 2.8 times the speed (20 wheel ticks are 1 ms of track).
+SCRATCH = f"""(function(){{var t={tr('/ExternalScratchWheelTouch')},e={tr('/ExternalScratchWheelScratchEnable')},m={tr('/ExternalScratchWheelMove')},n=0;
+e.state=true;t.state=true;var k=Qt.createQmlObject('import QtQml;Timer{{interval:16;repeat:true;running:true;property var cb;onTriggered:cb()}}',root);
+k.cb=function(){{n++;var v=Math.round(Math.sin(n/8)*900);if(n>120){{k.stop();t.state=false;e.state=false;k.destroy();return}}
+if(v>0)m.incValue(v,0,0,false,true,0);else if(v<0)m.decValue(-v,0,0,false,true,0)}};return 'scratch'}})()"""
+
 # name: (what to do first, the action, seconds watched after it)
 ACTIONS = {
     "play": ([STOP, SEEK(0.2)], PLAY, 2.5),
@@ -234,11 +264,12 @@ ACTIONS = {
     "loop-in-out": ([PLAY], None, 0),
     "autoloop": ([SEEK(0.2), PLAY], press("/Track/AutoLoopEnable"), 4.0),
     "loop-exit": ([], press("/Track/AutoLoopEnable"), 2.0),
-    "roll": ([PLAY], hold("/Track/LoopRoll3", 900), 2.5),
-    "reverse": ([PLAY], hold("/Track/Reverse", 900), 2.5),
-    "censor": ([PLAY], hold("/Track/Censor", 900), 2.5),
+    "roll": ([SEEK(0.3), ROLL, PLAY], hold("/Pads/Pad4/Action", 1500), 3.5),
+    "reverse": ([SEEK(0.5), PLAY], hold("/Track/Direction", 1200), 2.5),
+    "censor": ([SEEK(0.5), PLAY], hold("/Track/Bleep", 1200), 2.5),
     "nudge": ([PLAY], hold("/Track/NudgeForward", 500), 2.0),
     "pitch": ([PLAY], SPEED(4, 8), 2.5),
+    "scratch": ([SEEK(0.4), PLAY], SCRATCH, 3.5),
 }
 
 
@@ -272,7 +303,9 @@ def run_action(name, item, feed, sr, copy):
     if act is None:
         return None
     for js in prep:
-        twin.ev("A", js, name="prep")
+        did = twin.ev("A", js, name="prep")
+        if js == ROLL:
+            say("PADS", did)
         time.sleep(0.25)
     time.sleep(1.2)
     s = Sampler(item, feed, 1, copy, sr)
@@ -292,10 +325,13 @@ def judge(name, rows, t_cmd, sr, r="replayed"):
     if t0 is None:
         res["note"] = "A's line did not move"
         return res
-    errs = analyse(rows, t0, sr)
+    errs = analyse(rows, t0, sr, hand=name == "scratch")
     res.update(late(rows, t0, sr))
     res.update(n=len(errs), lock10=locked(errs, t0, 10), lockframe=locked(errs, t0, 16.7), max=round(max((abs(e) for _, e in errs), default=-1), 1),
+               p95=round(sorted(abs(e) for _, e in errs)[int(len(errs) * .95)], 1) if errs else None,
                end=round(sum(e for _, e in errs[-25:]) / max(1, len(errs[-25:])), 2))
+    if name == "scratch":
+        res["by_screen"] = by_screen(rows, t0, sr)
     return res
 
 
@@ -392,7 +428,10 @@ def main():
                 dump.write(json.dumps({"action": n, "round": rnd, "res": res, "t_cmd": t_cmd, "rows": rows}) + "\n")
     for h in [float(x) for x in a.outages.split(",") if x]:
         say("OUTAGE", json.dumps(outage(item, feed, sr, h, copy)))
-    bad = [f"{n}: off A's screen for {r['longest_ms']} ms" for n, v in table.items() for r in v if r.get("longest_ms", 0) > 50]
+    bad = [f"{n}: off A's screen for {r['longest_ms']} ms" for n, v in table.items() for r in v if r.get("longest_ms", 0) > 50 and n != "scratch"]
+    # Under a hand the speed changes within a frame: the lane may be as far from it as A's own frames allow, no more.
+    bad += [f"scratch: {r.get('p95')} ms from the hand, A's frames allow {r.get('by_screen')}" for r in table.get("scratch", [])
+            if r.get("p95") is None or r.get("by_screen") is None or r["p95"] > r["by_screen"] + 15]
     bad += [f"{n}: A's line did not move" for n, v in table.items() for r in v if "note" in r]
     if a.steady > 0:
         for pct, rng, key in ((0, 8, False), (4, 8, True), (50, 50, True)):
