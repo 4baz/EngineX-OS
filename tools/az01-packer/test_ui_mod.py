@@ -1967,7 +1967,7 @@ class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
 const assert = require('node:assert/strict'), vm = require('node:vm');
 const source = require('node:fs').readFileSync(0, 'utf8');
 function scenario(initialDrive, connectDemo = true, renderArt = true) {
-    let now = 0, due = 3000, pending = null, deviceSwitch = null, opens = 0;
+    let now = 0, due = 3000, pending = null, deviceSwitch = null, opens = 0, imports = 0;
     const connected = initialDrive ? [{rowName: 'SDCARD'}] : [];
     let selected = connected[0] || null;
     const props = {}, messages = [], roots = [];
@@ -1988,7 +1988,7 @@ function scenario(initialDrive, connectDemo = true, renderArt = true) {
     const sourceView = {visible: false, expanded: false,
         onQuickSourceButtonClicked() {this.visible = true;},
         onExpandButtonClicked() {this.expanded = true;}, close() {this.visible = false;}};
-    const context = vm.createContext({probe, Set, Image: {Ready: 1},
+    const context = vm.createContext({probe, Set, Image: {Ready: 1}, importStreamedFile: () => {imports++;},
         console: {warn: s => messages.push(s)}, CollectionNameCraylist: 'Craylist',
         PlanckGUI: {views: {sourceScreenView: sourceView}},
         Planck: {getProperty: key => props[key] ||= {translator: {}},
@@ -2067,6 +2067,7 @@ function scenario(initialDrive, connectDemo = true, renderArt = true) {
     assert.ok(messages.includes(renderArt && connectDemo ? 'SCPROBE trackart|1|1|' : 'SCPROBE trackart|0|0|'));
     assert.equal(messages.filter(s => s.startsWith('SCPROBE trackart|')).length, 1);
     assert.ok(messages.includes(`SCPROBE demosource|${connectDemo ? 1 : 0}|1|`));
+    assert.equal(imports, 1, 'the import into the own library (#451) is asked for once');
     assert.ok(messages.includes('SCPROBE done|'));
     assert.ok(!messages.some(s => s.startsWith('SCPROBE error|')), messages.join('\n'));
     assert.equal(context.running, false);

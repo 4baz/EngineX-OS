@@ -75,6 +75,13 @@ func seedMissingNoCandidateMount(t *testing.T, totalTracks, dirs int, isMissing 
 	return root, libUUID
 }
 
+// s18NothingSwept: on a busy machine the small cap of a -race build can be over before the first page of rows. Then
+// nothing was swept and the base heal waits (reanalysis 0), so the stick goes in again. A sweep without the cap, which is
+// what the test is about, ends with reanalysis 1 and still fails it.
+func s18NothingSwept(root, libUUID string, r Report) bool {
+	return s18RaceDetector && r.ReanalysisPending == 0 && readCleanProbeCursor(root, libUUID).lastID == 0
+}
+
 func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 	t.Run("missing-prefix-caps-inside-prefix", func(t *testing.T) {
 		total := 50000
@@ -103,6 +110,14 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		cancel1()
 		if err != nil || !r1.Healthy {
 			t.Fatalf("insert 1 failed: healthy=%v err=%v", r1.Healthy, err)
+		}
+		for n := 0; s18NothingSwept(root, libUUID, r1) && n < 40; n++ {
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
+			r1, err = HealMountDataOnlyContext(ctx, root, 0)
+			cancel()
+			if err != nil || !r1.Healthy {
+				t.Fatalf("insert again failed: healthy=%v err=%v", r1.Healthy, err)
+			}
 		}
 		if r1.PathsNormalized != 0 {
 			t.Fatalf("insert 1 unexpectedly rewrote %d rows without candidates", r1.PathsNormalized)
@@ -149,6 +164,14 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		cancelSteady()
 		if err != nil || !rS.Healthy {
 			t.Fatalf("steady insert failed: healthy=%v err=%v", rS.Healthy, err)
+		}
+		for n := 0; s18NothingSwept(root, libUUID, rS) && n < 40; n++ {
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
+			rS, err = HealMountDataOnlyContext(ctx, root, 0)
+			cancel()
+			if err != nil || !rS.Healthy {
+				t.Fatalf("insert again failed: healthy=%v err=%v", rS.Healthy, err)
+			}
 		}
 		curS := readCleanProbeCursor(root, libUUID)
 		t.Logf("steady insert: elapsed=%s last_id=%d reanalysis=%d", dS, curS.lastID, rS.ReanalysisPending)
