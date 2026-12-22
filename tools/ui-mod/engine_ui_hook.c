@@ -4265,7 +4265,7 @@ struct engine_build {
     // #511: EngineX's Stems FX (stem_fx.h). sfx_pad_vtable: the address point of StemsPadController's vtable, by which its functions are
     // recognized: slots 12-18 are a press for Vocal, Bass, Drums, Melody, Acapella, Instrumental, and the parts' state.
     uint32_t sfx_pad_vtable, sfx_pad_fn[7];
-    uint32_t sfx_deck_bpm_off; // the track's own tempo in Deck::Deck, a double
+    uint32_t sfx_tempo_vtable; // PositionModifierStack, which a deck points to at +0x48; it has the track's tempo (sfx_bpm)
     uint32_t sfx_reader_vtable, sfx_reader_fn, sfx_attach_fn; // DirectAccessSource, what StemAccessSource reads the track and its Stems with; the functions are its slots 2 (read) and 11 (a load gives it its source)
     // HF_TRACK_GAIN (see the block before lim_poll_step). tg_bl_site: the BL in MixerChannelControl::initDsp that builds
     // the channel's TrimControl (tg_ctor_fn), with the instructions that must be around it: mov r3,#1 at -0x10
@@ -6786,6 +6786,7 @@ typedef void (*sfx_pad_fn)(void *self, int with_fx);
 typedef uint32_t (*sfx_state_fn)(void *self); // four booleans, Vocal in the low byte
 static uintptr_t *sfx_sas_slots; // StemAccessSource's vtable, checked; NULL: not this Engine
 static uintptr_t sfx_reader_vtable; // DirectAccessSource's
+static uintptr_t sfx_tempo_vtable;  // PositionModifierStack's
 static void *(*sfx_attach_original)(void *reader, void *source);
 static size_t sfx_page;
 static sfx_pad_fn sfx_pad_original[6];
@@ -6801,26 +6802,28 @@ static struct sfx_deck *sfx_deck_of(const void *sas) {
     return NULL;
 }
 
-/* The sample rate of the deck's track, 0 before there is one. Engine gives it to the deck's reader with every source (slot 11 stores what the
- * source says). Not the rate next to the deck's tempo: that is the sound card's. */
-static double sfx_rate(const void *sas) {
+/* The tempo and the sample rate of the deck's track, 0 before there is one. Both are read in objects of Engine that are recognized by their class, at
+ * places inside them: read at an offset behind the deck and behind its StemAccessSource, where the same objects usually lie on the heap, both were
+ * right in most sessions, and in every fourth the pad was a plain mute until the next restart. */
+static double sfx_bpm(const struct sfx_deck *d) { // as the track's grid has it; the tempo after the pitch fader is the next field
+    const void *deck = __atomic_load_n(&ls_hook_decks[d - sfx_decks].deck, __ATOMIC_ACQUIRE);
+    const void *tempo = deck ? SFX_FIELD(deck, 0x48, const void *) : NULL;
+    return tempo && *(const uintptr_t *)tempo == sfx_tempo_vtable ? SFX_FIELD(tempo, 0xe0, double) : 0.0;
+}
+static double sfx_rate(const void *sas) { // Engine gives it to the reader with every source: slot 11 stores what the source says
     const void *reader = SFX_FIELD(sas, build->ls_sas_active_src_off + 8, const void *);
     return reader && *(const uintptr_t *)reader == sfx_reader_vtable ? SFX_FIELD(reader, 0x18, double) : 0.0;
 }
 
 // One beat of the deck's track, in its own frames. 0: no tempo yet.
-static uint32_t sfx_beat_frames(const struct sfx_deck *d, const void *sas) {
-    const void *deck = __atomic_load_n(&ls_hook_decks[d - sfx_decks].deck, __ATOMIC_ACQUIRE);
-    return deck ? sc_sfx_beat(SFX_FIELD(deck, build->sfx_deck_bpm_off, double), sfx_rate(sas)) : 0;
-}
+static uint32_t sfx_beat_frames(const struct sfx_deck *d, const void *sas) { return sc_sfx_beat(sfx_bpm(d), sfx_rate(sas)); }
 
 /* The deck jumped to `start`: how many of the frames read before that were ahead of the sound, or are read again now. The last read ended
  * anywhere within its block before the jump, so this is known to half a block; but loops and beat jumps go by whole parts of a beat, and then
  * exactly. */
 static uint32_t sfx_count_back(const struct sfx_deck *d, const void *sas, int64_t start) {
     const uint32_t about = d->again ? d->again : SFX_REFILL;
-    const void *deck = __atomic_load_n(&ls_hook_decks[d - sfx_decks].deck, __ATOMIC_ACQUIRE);
-    const double bpm = deck ? SFX_FIELD(deck, build->sfx_deck_bpm_off, double) : 0.0;
+    const double bpm = sfx_bpm(d);
     if (!(bpm >= 20.0 && bpm <= 400.0)) return about;
     const double moved = (double)(start - d->tape.next);
     const double beat = sfx_rate(sas) * 60.0 / bpm, way = moved + about;
@@ -7162,7 +7165,7 @@ static void stem_fx_settings(int on) {
 
 AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads")
 static void install_stem_fx(uintptr_t base, size_t page) {
-    if (!hf_on(HF_STEMS) || !build || !build->sfx_deck_bpm_off || !ls_stem_read_original || !ls_single_slot) return;
+    if (!hf_on(HF_STEMS) || !build || !build->sfx_tempo_vtable || !ls_stem_read_original || !ls_single_slot) return;
     static const sfx_pad_fn hooks[6] = {hook_sfx_vocal, hook_sfx_bass, hook_sfx_drums, hook_sfx_melody, hook_sfx_arm, hook_sfx_end};
     uintptr_t *sas = (uintptr_t *)(base + build->ls_stem_read_slot) - 2, *pads = (uintptr_t *)(base + build->sfx_pad_vtable) + 12;
     const uintptr_t *reader = (const uintptr_t *)(base + build->sfx_reader_vtable);
@@ -7184,6 +7187,7 @@ static void install_stem_fx(uintptr_t base, size_t page) {
     }
     sfx_state = (sfx_state_fn)pads[6];
     sfx_reader_vtable = (uintptr_t)reader;
+    sfx_tempo_vtable = base + build->sfx_tempo_vtable;
     sfx_attach_original = (void *(*)(void *, void *))reader[11];
     sfx_page = page;
     for (unsigned i = 0; i < 6; i++) redirect_function(HF_STEMS, pads[i], hooks[i], page);
@@ -8312,7 +8316,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_pad_vtable = 0x2ceb16c, .sfx_deck_bpm_off = 0x370,
+     .sfx_pad_vtable = 0x2ceb16c, .sfx_tempo_vtable = 0x2ca1d5c,
      .sfx_reader_vtable = 0x2c7a4c0, .sfx_reader_fn = 0xf078cc, .sfx_attach_fn = 0xf076a0,
      .sfx_pad_fn = {0xec201c, 0xec27e0, 0xec2fa4, 0xec3768, 0xeb5760, 0xec3f2c, 0xeaba78},
      // Track Gain on Load: Engine 5.4.0 Gen-1 (sha256 a7f9b5ce..., Build ID cc223c87...). Found like the sclive4 sites below, by
@@ -8380,7 +8384,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_pad_vtable = 0x2d6d028, .sfx_deck_bpm_off = 0x370,
+     .sfx_pad_vtable = 0x2d6d028, .sfx_tempo_vtable = 0x2d23440,
      .sfx_reader_vtable = 0x2cfbb04, .sfx_reader_fn = 0xf17b10, .sfx_attach_fn = 0xf178e4,
      .sfx_pad_fn = {0xecf914, 0xed00d8, 0xed089c, 0xed1060, 0xec4b30, 0xed1824, 0xebc668},
      // Track Gain on Load: Engine 5.4.0 SC LIVE 4 (sha256 3e6342d9...), found by disassembly, not yet run on a deck.

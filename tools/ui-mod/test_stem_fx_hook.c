@@ -143,6 +143,8 @@ static int64_t swapped_at;      /* what deck 2 had heard when its new source was
 static struct song *meanwhile; /* set: deck 2 plays on while the next load is under way */
 static void plays_on(void);
 static double song_rate = 48000.0;
+static struct { void *vtable; unsigned char before[0xe0 - sizeof(void *)]; double own, now; } tempos[4]; /* PositionModifierStack */
+static const char tempo_vtable[4];
 static void *attach(void *self, void *source) { /* Engine's own: slot 11 */
     if (meanwhile) plays_on();
     swapped_at = sfx_decks[1].tape.total;
@@ -174,9 +176,13 @@ static void engine_starts(void) {
     for (unsigned d = 0; d < 4; d++) {
         PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
         PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
-        PUT(deck[d], build->sfx_deck_bpm_off - 8, double, 44100.0); /* the sound card's rate, and behind StemAccessSource another object of the heap: */
-        PUT(sas[d], 0x300, double, d & 1 ? 44100.0 : 0.0); /* neither is the track's (6 of 27 starts on JP07 had no echo) */
-        PUT(deck[d], build->sfx_deck_bpm_off, double, 120.0);
+        tempos[d].vtable = (void *)tempo_vtable;
+        tempos[d].own = 120.0;
+        tempos[d].now = 135.0;
+        PUT(deck[d], 0x48, void *, &tempos[d]);
+        /* Behind the deck and behind StemAccessSource lies whatever the heap has there: in most sessions the same tempo and rate, in others not. */
+        PUT(deck[d], 0x370, double, d & 1 ? 90.0 : 0.0);
+        PUT(sas[d], 0x300, double, d & 1 ? 44100.0 : 0.0);
         PUT(pads[d], build->ls_can_use_stems_cb_off, void *, cb);
         PUT(pads[d], build->ls_can_use_stems_qobj_off, void *, qobj[d]);
         ls_hook_decks[d].deck = deck[d];
@@ -341,7 +347,7 @@ static void s_refused(unsigned d, struct song *s) { stems_a.refuse = 1; play(d, 
 static void s_lost(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 3 * READ, READ); stems_a.refuse = 1; play(d, s, 11 * BEAT, READ); stems_a.refuse = 0; play(d, s, 3 * BEAT, READ); }
 static void s_hole(unsigned d, struct song *s) { play(d, s, P - 20 * READ, READ); stems_a.refuse = 1; play(d, s, 2 * READ, READ); stems_a.refuse = 0; play(d, s, 18 * READ, READ); fx_pad(d, 0); play(d, s, 13 * BEAT, READ); }
 static void s_late(unsigned d, struct song *s) { play(d, s, P, READ); press(d, ARM, 1); if (sfx_decks[d].armed_ms) sfx_decks[d].armed_ms -= 400; press(d, 0, 0); play(d, s, BEAT, READ); }
-static void s_no_tempo(unsigned d, struct song *s) { PUT(deck[d], build->sfx_deck_bpm_off, double, 0.0); play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
+static void s_no_tempo(unsigned d, struct song *s) { tempos[d].own = 0.0; play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
 static void s_no_rate(unsigned d, struct song *s) { readers[d][0].rate = 0.0; play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
 static void s_two(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 30 * READ, READ); fx_pad(d, BASS); play(d, s, 14 * BEAT, READ); }
 
@@ -880,6 +886,8 @@ static void test_site(const char *file) {
         memcpy(before, pad_slots, sizeof before);
         uintptr_t *reader = (uintptr_t *)(m + b->sfx_reader_vtable);
         CHECK(!strcmp(*(const char **)((uintptr_t *)reader[-1] + 1), "18DirectAccessSource"), "%s: that reader is %s", b->name, *(const char **)((uintptr_t *)reader[-1] + 1));
+        const char *tempo = *(const char **)((uintptr_t *)((uintptr_t *)(m + b->sfx_tempo_vtable))[-1] + 1);
+        CHECK(!strcmp(tempo, "21PositionModifierStack"), "%s: the tempo is read in %s", b->name, tempo);
         const char *name = *(const char **)((uintptr_t *)pad_slots[-13] + 1);
         CHECK(strstr(name, "StemsPadController"), "%s: that vtable belongs to %s", b->name, name);
         ls_stem_read_original = engine_read;
@@ -920,7 +928,8 @@ int main(int argc, char **argv) {
     static _Alignas(4096) uintptr_t table[4096 / sizeof(uintptr_t)]; /* where StemAccessSource's vtable would be */
     build = NULL;
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
-    assert(build && build->sfx_deck_bpm_off + 8 < sizeof deck[0] && offsetof(struct stems, stream) == 0x10 && offsetof(struct stems, rate) == 0x18); /* as DirectAccessSource */
+    assert(build && offsetof(struct stems, stream) == 0x10 && offsetof(struct stems, rate) == 0x18 && (char *)&tempos[0].own - (char *)&tempos[0] == 0xe0); /* as DirectAccessSource and PositionModifierStack */
+    sfx_tempo_vtable = (uintptr_t)tempo_vtable;
     sfx_reader_vtable = (uintptr_t)stems_vtable;
     stems_vtable[11] = (void *)attach;
     sfx_attach_original = attach;

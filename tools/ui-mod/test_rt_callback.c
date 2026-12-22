@@ -309,7 +309,12 @@ static void rt_sfx_init(void) {
         memcpy(rt_sfx_sas[d] + build->ls_sas_active_src_off + 12, &source, sizeof source);
         memcpy(&stems[d][6], &rate, sizeof rate); /* its source's sample rate */
         memcpy((d ? rt_sfx_sas[d] : ls_rt_sas) + build->ls_sas_active_src_off + 8, &source, sizeof source); /* the reader of the track itself */
-        memcpy(rt_sfx_deck[d] + build->sfx_deck_bpm_off, &bpm, sizeof bpm);
+        static _Alignas(8) unsigned char tempo[4][0x100];
+        const void *tempo_at = tempo[d], *tempo_vtable = tempo;
+        sfx_tempo_vtable = (uintptr_t)tempo_vtable;
+        memcpy(tempo[d], &tempo_vtable, sizeof tempo_vtable);
+        memcpy(tempo[d] + 0xe0, &bpm, sizeof bpm);
+        memcpy(rt_sfx_deck[d] + 0x48, &tempo_at, sizeof tempo_at);
         ls_hook_decks[d].deck = rt_sfx_deck[d];
         if (d) ls_hook_decks[d].sas = rt_sfx_sas[d]; /* deck 1's belongs to the Live Stems below: its echoes come from shared memory */
     }
