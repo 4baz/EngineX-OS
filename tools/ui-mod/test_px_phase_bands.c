@@ -111,6 +111,52 @@ static void play(unsigned mode, int ramp, float *out, float *bands) {
     memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
 }
 
+/* #518: Space selected from the list did nothing to the ear. Its mix was the Color FX one, which keeps the track in place
+ * and only adds a wash around the knob's centre, and a Beat FX unit sits there (Rate 1 beat): at full Wet the output was
+ * the dry track with the wash 11 dB under it. At every Rate the native dispatcher sends (0..10) and full Wet the track must be
+ * gone from the output and the wash within 8 dB of it. Same entry points as above, so the same file fails on r3. */
+static void space_audible(void) {
+    static unsigned serial = 0x1000;
+    const unsigned unit = 2;
+    float **buffers = (float **)(void *)(owner + 0x30 + 0xf8);
+    for (int rate = 0; rate <= 10; ++rate) {
+        memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+        fx_selector_supported = 1;
+        ++serial;
+        unsigned a = 0x35800000u | (serial << 3) | unit, b = 0x36000000u | (serial << 3) | unit;
+        assert(!sc_pfx_arm(unit, SC_PFX_SPACE, a, b));
+        mix_event(sc_pfx_float(a));
+        mix_event(sc_pfx_float(b));
+        mix_event(1.0f);
+        set_param(1, 0.5f);
+        set_param(3, (float)rate);
+        uint32_t random = 1234567;
+        float low = 0;
+        double dd = 0, od = 0, oo = 0;
+        for (unsigned block = 0; block < 600; ++block) {
+            float dry[128];
+            for (unsigned i = 0; i < 128; ++i) {
+                random = random * 1664525u + 1013904223u;
+                low += 0.15f * ((float)(int32_t)random / 2147483648.0f - low); /* noise with a music-like tilt */
+                dry[i] = buf_l[i] = buf_r[i] = 0.8f * low;
+            }
+            sc_pfx_instance_prepare(&sc_pfx_routes[unit].dsp);
+            hook_flanger(effect, buffers, (float *const *)2, 128);
+            if (block >= 200)
+                for (unsigned i = 0; i < 128; ++i) {
+                    dd += (double)dry[i] * dry[i]; od += (double)buf_l[i] * dry[i]; oo += (double)buf_l[i] * buf_l[i];
+                }
+        }
+        double track = od / dd, wash = 10 * log10((oo - od * track) / dd);
+        printf("test_px_phase_bands Space full Wet, Rate %2d: track %.2f, wash %+5.1f dB (rel. dry)\n", rate, track, wash);
+        fflush(stdout);
+        assert(fabs(track) < 0.25);
+        assert(wash > -8.0 && wash < 3.0);
+    }
+    fx_selector_supported = 0;
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+}
+
 int main(void) {
     setup();
     static const struct { unsigned mode; const char *name; } modes[] = {
@@ -132,6 +178,7 @@ int main(void) {
         assert(bands_ramp == 0.5f);      /* the beat phase is not FX Bands: ALL BANDS */
         assert(diff < 1e-4 * effect);    /* and the phase leaves the PX output as it was */
     }
+    space_audible();
     puts("test_px_phase_bands PASS (beat phase ramp to 0.998458 leaves PX at ALL BANDS; wet survives)");
     return 0;
 }
