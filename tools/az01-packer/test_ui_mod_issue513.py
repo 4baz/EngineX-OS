@@ -297,6 +297,32 @@ assert.equal(scStemStream('g'), true); xhrs[1].answer(502); assert.equal(notices
         for key in (text, "Too many tracks at once. Add the rest again when these are done."):
             self.assertEqual(len([v for v in rows.get(key, []) if v]), 3, key)
 
+    def test_an_encrypted_tidal_track_says_so(self):
+        # Not the network and not a missing sign-in: nothing the DJ does under Settings would help.
+        text = "TIDAL sends this track encrypted, so EngineX cannot make its Stems."
+        self.run_js(r"""
+globalThis.scStemFailed = {running: true};
+assert.equal(scStemStream('gid:700'), true);
+xhrs[0].answer(502, {error: 'TIDAL sends this track encrypted, and no other service you are signed in to under Settings > Services has it'});
+assert.equal(scStemRows['700'], 'fail');
+assert.deepEqual(notices, [""" + json.dumps(text) + r"""]);
+""")
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        self.assertEqual(len([v for v in rows.get(text, []) if v]), 3)
+
+    def test_the_rating_makes_room_for_the_rows_message(self):
+        # Seen in the real Engine: "Download failed" was drawn over the stars. Stock hides them while it renders a row.
+        fixes = bp.edits(False).get(bp.ROOT + "Views/BrowseView/Components/Components/BrowseViewRating.qml", [])
+        stock = """!(trackList.isFileSystemList) &&
+        !row.isDownloading &&
+        !row.isRenderingStems &&
+        !row.isOfflineDownloading"""
+        for old, new in fixes:
+            stock = stock.replace(old, new)
+        got = node("const expr = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), trackList = {};"
+                   "console.log(JSON.stringify(['', 'wait', 'render', 'fail'].map(scStem => { const row = {scStem}; return eval(expr) })))", stock)
+        self.assertEqual(got, [True, False, False, False])
+
     def test_the_metadata_keyboard_title_names_the_field_in_the_dj_language(self):
         code = "".join(new for fixes in bp.edits(False).values() if not isinstance(fixes, str) for _, new in fixes if "function scOpenMetadata" in new)
         fn = re.search(r"    function scOpenMetadata\(field, value\) \{[\s\S]*?\n    \}\n", code).group(0)
@@ -310,6 +336,90 @@ eval(fn + "scOpenMetadata('Genre', 'House')");
 console.log(JSON.stringify([scMetadataDialogTitle, scMetadataDialogLabel]));
 """
         self.assertEqual(node(script, {"fn": fn}), ["Editar Género", "Género"])
+
+
+class TidalSlotRowOnAnyListTest(unittest.TestCase):
+    """A TIDAL track in a playlist, History, Prepare or a search on the deck, while another EngineX service was opened last, was taken for a
+    row of that service: "Download failed". And with TIDAL open, a Deezer row there was fetched from TIDAL by its number: another song.
+    Both read streaming://TIDAL/Track/N; the gateway tells them apart (pkg/webui rowOfTidalSlot), so every such row asks it."""
+
+    def test_such_a_row_asks_the_gateway_whatever_is_open(self):
+        row = {"isStreamingTrack": True, "streamingProviderName": "TIDAL", "stemState": 0,
+               "modelData": {"trackId": 77, "uri": "streaming://TIDAL/Track/99", "providerName": "TIDAL", "streamingFlags": 1, "stems": 0, "song": "Song"}}
+        def lists(streaming):
+            return {"isStemsList": False, "isStreamingCollection": streaming, "currentCollectionCategory": "x"}
+        def root(scope, signed_in, pending=0):
+            return {"scScope": scope, "scTidalLoggedIn": signed_in, "scUiLoaded": True, "scScopePending": pending}
+        # name -> (streaming browser, root, goes to the gateway's question)
+        cases = {
+            "a playlist, Deezer open": (False, root("deezer", True), True),
+            "a playlist, TIDAL open": (False, root("tidal", True), True),
+            "a playlist, a source is opening": (False, root("tidal", True, 1), True),
+            "a playlist, no TIDAL login": (False, root("deezer", False), False),
+            "Deezer's own browser": (True, root("deezer", True), False),
+            "TIDAL's own browser": (True, root("tidal", True), True),
+        }
+        for side in ("Left", "Right"):
+            text = swipe_text(side)
+            stem = re.search(r"readonly property bool scStem: (.*)\n", text).group(1)
+            got = node(StreamedRowStemsTest.HARNESS, {"fns": swipe_functions(text), "stem": stem,
+                                                      "cases": {k: {"row": row, "list": lists(c[0]), "root": c[1]} for k, c in cases.items()}})
+            for name, (_, own, official) in got.items():
+                with self.subTest(side=side, row=name):
+                    self.assertEqual((own, official), (True, cases[name][2]))
+
+    def test_a_dropped_row_asks_the_gateway_too(self):
+        names = ("scOfficialUri", "scStemDropped", "scStemAnyRow", "scStemOfficial", "scStemStream")
+        found = [(n, re.search(r"\tfunction " + n + r"\([a-zA-Z, ]*\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)) for n in names]
+        fns = "\n".join(m.group(0) + f"\nroot.{n} = {n};" for n, m in found if m)
+        handler = next(new for fixes in bp.edits(False).values() if not isinstance(fixes, str) for _, new in fixes if "scStemDropped(trackInfo)" in new)
+        body = handler[handler.index("var trackInfo"):handler.index("if (tracks.length)")]
+        script = OfficialStemsFlowTest.PRELUDE + "root.scStemSay = s => notices.push(s);\n" + fns + r"""
+const tracks = [], drop = id => { const info = {payload: {k: {uniqueID: id, trackName: 'T', artist: 'A', trackLength: '3:20'}}};
+    eval('for (const key in info.payload) {' + """ + json.dumps(body) + r"""); return xhrs.splice(0) };
+library.t = 'uri=streaming://TIDAL/Track/9'; library.l = '/Music/a.mp3?trackId=3';
+root.scScope = 'deezer';
+let x = drop('t');
+assert.equal(x.length, 1);
+const u = new URL(x[0].url);
+assert.equal(u.pathname, '/v1/enginex/stems/official');
+assert.deepEqual([...u.searchParams], [['uri', 'streaming://TIDAL/Track/9'], ['title', 'T'], ['artist', 'A'], ['length', '3:20']]);
+x[0].answer(200, {id: 9}); // the gateway's own row: the EngineX import, by the same id
+assert.ok(xhrs[0].url.endsWith('/v1/enginex/stems/source?id=9'), xhrs[0].url);
+xhrs.length = 0; scStemRows = {};
+root.scTidalLoggedIn = false; // no TIDAL login: it can only be the gateway's
+x = drop('t'); assert.equal(x.length, 1); assert.ok(x[0].url.endsWith('/v1/enginex/stems/source?id=9'), x[0].url);
+drop('l'); assert.deepEqual(tracks, ['l'], 'a local track is rendered by Engine');
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-1800:])
+
+
+class SameTrackLoadedAgainTest(unittest.TestCase):
+    def test_a_track_loaded_again_on_the_deck_that_holds_it_asks_for_its_stems(self):
+        # Seen in the real Engine: load a TIDAL track, tap Stems on its row, load it again on the same deck, and the deck had no Stems.
+        # The events below are the ones Engine 5.4.0 sent (watched on its deck properties); a reload never signals TrackUri.
+        def body(name):
+            m = re.search(r"\t\t\t" + name + r": \{\n([\s\S]*?)\n\t\t\t\}", bp.SERVICES_MAIN)
+            return m.group(1) if m else ""
+        script = r"""
+const {uriChanged, loadedChanged} = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), asked = [], deckIdx = 1;
+const root = {scFxMarkTrackLoad: () => {}, scSwapStemmed: (d, u) => asked.push(u)};
+let uri = '', songLoaded = false, scUriNew = false;
+const onUri = eval('(function() {' + uriChanged + '})'), onLoaded = eval('(function() {' + loadedChanged + '})');
+const set = u => { if (u !== uri) { uri = u; onUri() } }, load = v => { songLoaded = v; onLoaded() };
+const out = [], step = f => { f(); out.push(asked.splice(0)) };
+step(() => { set('streaming://TIDAL/Track/9'); load(true) });          // a first load
+step(() => { load(false); load(true) });                               // the same track again
+step(() => { load(false); load(true) });                               // and again
+step(() => { load(false); set('streaming://TIDAL/Track/10'); load(true) }); // another track: once
+step(() => { load(false); set(''); load(true) });                      // the stemmed copy, a local file
+step(() => { load(false); load(true) });                               // that file again: nothing to look for
+console.log(JSON.stringify(out));
+"""
+        got = node(script, {"uriChanged": body("onUriChanged"), "loadedChanged": body("onSongLoadedChanged")})
+        nine, ten = "streaming://TIDAL/Track/9", "streaming://TIDAL/Track/10"
+        self.assertEqual(got, [[nine], [nine], [nine], [ten], [""], []])
 
 
 if __name__ == "__main__":

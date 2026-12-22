@@ -384,6 +384,7 @@ For high-quality stems, that computer needs the htdemucs model.	如需高音质�
 <1 min	不到 1 分钟	不到 1 分鐘	<1 min
 Download failed	下载失败	下載失敗	Descarga fallida
 No signed-in service could get this track. Check the network and Settings > Services.	已登录的服务都没能取得这首曲目。请检查网络和“设置 > 服务”。	已登入的服務都沒能取得這首曲目。請檢查網路和「設定 > 服務」。	Ningún servicio con sesión iniciada pudo obtener esta pista. Comprueba la red y Ajustes > Servicios.
+TIDAL sends this track encrypted, so EngineX cannot make its Stems.	TIDAL 对这首曲目加密传输，EngineX 无法为它制作 Stems。	TIDAL 對這首曲目加密傳輸，EngineX 無法為它製作 Stems。	TIDAL envía esta pista cifrada, así que EngineX no puede crear sus Stems.
 Too many tracks at once. Add the rest again when these are done.	一次添加的曲目太多。请等这些完成后再添加其余曲目。	一次加入的曲目太多。請等這些完成後再加入其餘曲目。	Demasiadas pistas a la vez. Añade el resto cuando terminen estas.
 Stem	分轨 Stems	分軌 Stems	Separar
 Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue

@@ -33,6 +33,7 @@ type fakeTidal struct {
 	media    string // path of the audio
 	url      string
 	flac     []byte
+	songs    map[string]string // "/v1/tracks/<number>" -> the track
 }
 
 func (f *fakeTidal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,8 @@ func (f *fakeTidal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/playbackinfopostpaywall"):
 		manifest, _ := json.Marshal(map[string]any{"mimeType": "audio/flac", "codecs": f.codecs, "encryptionType": f.encrypt, "urls": []string{f.url + f.media}})
 		json.NewEncoder(w).Encode(map[string]any{"assetPresentation": f.presents, "manifestMimeType": f.mime, "manifest": base64.StdEncoding.EncodeToString(manifest)})
+	case f.songs[r.URL.Path] != "":
+		fmt.Fprint(w, f.songs[r.URL.Path])
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -157,6 +160,10 @@ func TestOfficialTidalLeavesProtectedStreamsAlone_513(t *testing.T) {
 		dl, err := f.stems(s, "tidal-5")
 		if err == nil || !strings.Contains(err.Error(), "Settings > Services") {
 			t.Errorf("%s: %+v %v", name, dl, err)
+		}
+		// The deck's notice names the real reason by these words (scStemStream in build_packs.py).
+		if says := err != nil && strings.Contains(err.Error(), "TIDAL sends this track encrypted"); says != (f.encrypt != "NONE") {
+			t.Errorf("%s: %v", name, err)
 		}
 		if len(f.calls) != 1 {
 			t.Errorf("%s: %v", name, f.calls)

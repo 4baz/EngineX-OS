@@ -3,6 +3,8 @@ package webui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -52,7 +54,8 @@ func rowLengthMS(s string) int64 {
 	return int64(sec * 1000)
 }
 
-// stemsOfficial gives an official streaming row a gateway id: its Stems then go the way of every EngineX row (stems/source).
+// stemsOfficial gives an official streaming row a gateway id: its Stems then go the way of every EngineX row (stems/source). A number
+// of Engine's TIDAL slot can be another service's row, so rowOfTidalSlot first tells whose it is.
 func (g *tidalGateway) stemsOfficial(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	id, ok := officialTrackID(q.Get("uri"))
@@ -61,9 +64,24 @@ func (g *tidalGateway) stemsOfficial(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("a streaming track's uri and title are required"))
 		return
 	}
-	respond(w, map[string]any{"id": g.addTrack(trackRef{track: providers.Track{
-		Provider: officialProvider, ID: id, Title: title, Artist: artist, DurationMS: rowLengthMS(q.Get("length")),
-	}})})
+	t := providers.Track{Provider: officialProvider, ID: id, Title: title, Artist: artist, DurationMS: rowLengthMS(q.Get("length"))}
+	if number, tidal := strings.CutPrefix(id, "tidal-"); tidal {
+		row, err := g.rowOfTidalSlot(r.Context(), number, t)
+		if err != nil {
+			log.Printf("stream-sync: stems row track=%s: %v", number, err)
+			status := http.StatusBadGateway
+			if errors.Is(err, errOtherSong) {
+				status = http.StatusNotFound
+			}
+			fail(w, status, err)
+			return
+		}
+		if row != 0 {
+			respond(w, map[string]any{"id": row})
+			return
+		}
+	}
+	respond(w, map[string]any{"id": g.addTrack(trackRef{track: t})})
 }
 
 // acquireOfficial fetches the recording: from the same service (the ID is the same) when it hands the file to the deck's login or the
@@ -75,7 +93,8 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 		return cached, nil
 	}
 	service, id, _ := strings.Cut(t.ID, "-")
-	if dl, err := j.sameServiceDownload(ctx, service, id, t); err == nil {
+	dl, own := j.sameServiceDownload(ctx, service, id, t)
+	if own == nil {
 		return j.p.Deemix.LinkAs(dl, name)
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -90,6 +109,9 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+	}
+	if errors.Is(own, errTidalEncrypted) { // the notice on the deck looks for these words (scStemStream)
+		return nil, fmt.Errorf("%w, and no other service you are signed in to under Settings > Services has it", own)
 	}
 	return nil, errors.New("no service you are signed in to under Settings > Services has this track in full")
 }

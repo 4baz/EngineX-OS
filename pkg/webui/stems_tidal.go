@@ -27,7 +27,14 @@ import (
 // needed. Only a stream TIDAL sends in the clear is used: an encrypted one is left alone, and EngineX neither has a key nor takes one
 // from Engine.
 
-var errTidalEncrypted = errors.New("TIDAL sends this track encrypted")
+var (
+	errTidalEncrypted = errors.New("TIDAL sends this track encrypted")
+	errTidalNoTrack   = errors.New("TIDAL HTTP 404")
+	errOtherSong      = errors.New("TIDAL has another song by this row's number")
+)
+
+// officialRowToleranceMS is how far a row's length may be from the length TIDAL names for its number.
+const officialRowToleranceMS = 2000
 
 // tidalSignedIn reports whether the deck holds a real TIDAL login; a nil gateway holds none.
 func (g *tidalGateway) tidalSignedIn() bool { return g != nil && g.hasRealAuth() }
@@ -81,6 +88,8 @@ func (g *tidalGateway) tidalGet(ctx context.Context, path string, q url.Values, 
 			if a, err = g.refreshRealAuth(ctx, a.AccessToken); err != nil {
 				return err
 			}
+		case resp.StatusCode == http.StatusNotFound:
+			return errTidalNoTrack
 		case resp.StatusCode != http.StatusOK:
 			return fmt.Errorf("TIDAL HTTP %d", resp.StatusCode)
 		case json.Unmarshal(body, dst) != nil:
@@ -163,38 +172,93 @@ func publicMediaAddress(address string) bool {
 
 // tidalSearch finds tracks in TIDAL's catalogue, for official rows of a service that hands no audio over.
 func (g *tidalGateway) tidalSearch(ctx context.Context, query string) ([]providers.Track, error) {
-	country := g.realAuth().CountryCode
-	if country == "" {
-		var session struct{ CountryCode string }
-		if err := g.tidalGet(ctx, "/v1/sessions", nil, &session); err != nil {
-			return nil, err
-		}
-		country = session.CountryCode
+	country, err := g.tidalCountry(ctx)
+	if err != nil {
+		return nil, err
 	}
-	var found struct {
-		Tracks struct {
-			Items []struct {
-				ID                   int64
-				Title, Version, ISRC string
-				Duration             int64
-				Artists              []struct{ Name string }
-			}
-		}
-	}
+	var found struct{ Tracks struct{ Items []tidalTrack } }
 	if err := g.tidalGet(ctx, "/v1/search", url.Values{"query": {query}, "types": {"TRACKS"}, "limit": {"25"}, "offset": {"0"}, "countryCode": {country}}, &found); err != nil {
 		return nil, err
 	}
 	var out []providers.Track
 	for _, v := range found.Tracks.Items {
-		t := providers.Track{Provider: "tidal", ID: strconv.FormatInt(v.ID, 10), Title: v.Title, ISRC: v.ISRC, DurationMS: v.Duration * 1000}
-		if v.Version != "" && !strings.Contains(strings.ToLower(v.Title), strings.ToLower(v.Version)) {
-			t.Title += " (" + v.Version + ")" // "Extended Mix" is another recording
-		}
-		for _, a := range v.Artists {
-			t.Artists = append(t.Artists, a.Name)
-		}
-		t.Artist = strings.Join(t.Artists, ", ")
-		out = append(out, t)
+		out = append(out, v.track())
 	}
 	return out, nil
+}
+
+// tidalCountry is the country TIDAL's catalogue is asked for.
+func (g *tidalGateway) tidalCountry(ctx context.Context) (string, error) {
+	if country := g.realAuth().CountryCode; country != "" {
+		return country, nil
+	}
+	var session struct{ CountryCode string }
+	err := g.tidalGet(ctx, "/v1/sessions", nil, &session)
+	return session.CountryCode, err
+}
+
+// tidalTrack is a track as TIDAL's API gives it.
+type tidalTrack struct {
+	ID                   int64
+	Title, Version, ISRC string
+	Duration             int64
+	Artists              []struct{ Name string }
+}
+
+func (v tidalTrack) track() providers.Track {
+	t := providers.Track{Provider: "tidal", ID: strconv.FormatInt(v.ID, 10), Title: v.Title, ISRC: v.ISRC, DurationMS: v.Duration * 1000}
+	if v.Version != "" && !strings.Contains(strings.ToLower(v.Title), strings.ToLower(v.Version)) {
+		t.Title += " (" + v.Version + ")" // "Extended Mix" is another recording
+	}
+	for _, a := range v.Artists {
+		t.Artists = append(t.Artists, a.Name)
+	}
+	t.Artist = strings.Join(t.Artists, ", ")
+	return t
+}
+
+// rowOfTidalSlot tells whose track a row of Engine's TIDAL slot is (#513). A playlist, History, the Prepare list or a search on the deck
+// keeps "streaming://TIDAL/Track/<number>" for TIDAL's own tracks and for the rows of every EngineX service alike, whatever service is
+// open now. The number alone never decides, it could fetch another song: a row this gateway gave out (it keeps its ids and titles on
+// disk) is its own and answers with its id; TIDAL's is the one TIDAL knows by that number with the row's title, artist and length, and
+// answers 0. A row neither knows answers 0 too when nothing can be fetched by its number: it is then matched by title and artist.
+func (g *tidalGateway) rowOfTidalSlot(ctx context.Context, number string, row providers.Track) (int64, error) {
+	id, err := strconv.ParseInt(number, 10, 64)
+	if err != nil {
+		return 0, nil // no catalogue number, so nothing is asked by it
+	}
+	g.mu.Lock()
+	ref, known := g.tracks[id]
+	g.mu.Unlock()
+	known = known && ref.track.Provider != listNoticeProvider
+	if known && (!g.tidalSignedIn() || strings.TrimSpace(ref.track.Title) == row.Title) {
+		return id, nil
+	}
+	if !g.tidalSignedIn() {
+		return 0, nil
+	}
+	country, err := g.tidalCountry(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var v tidalTrack
+	switch err = g.tidalGet(ctx, "/v1/tracks/"+number, url.Values{"countryCode": {country}}, &v); {
+	case err == nil && v.ID == id && v.is(row):
+		return 0, nil
+	case err != nil && !errors.Is(err, errTidalNoTrack):
+		return 0, err // not told apart: no guess
+	case known: // no song of TIDAL's, so the DJ gave the gateway's row another title
+		return id, nil
+	case err != nil: // TIDAL has nothing by that number, so nothing is fetched by it
+		return 0, nil
+	}
+	return 0, errOtherSong
+}
+
+// is reports whether row shows this track: its title with or without the version, one of its artists, and its length.
+func (v tidalTrack) is(row providers.Track) bool {
+	full, plain := v.track(), v.track()
+	plain.Title = v.Title
+	_, err := deemixclient.MatchNearby(row, []providers.Track{full, plain}, officialRowToleranceMS)
+	return err == nil
 }

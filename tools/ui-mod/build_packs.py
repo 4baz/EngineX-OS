@@ -10044,6 +10044,12 @@ SERVICES_MAIN = """
 		if (taken === "busy" && root.scStemSay) root.scStemSay(root.scStemTooMany)
 		return !!taken
 	}
+	// A dropped row of Engine's TIDAL slot while another service is open: TIDAL's own track or a row of any EngineX service. With the DJ's TIDAL
+	// login on the deck the gateway tells which (rowOfTidalSlot).
+	function scStemAnyRow(info) {
+		const uri = root.scTidalLoggedIn ? scOfficialUri(info.uniqueID) : ""
+		return /^streaming:\\/\\/tidal\\//i.test(uri) && root.scStemOfficial(uri, info.trackName, info.artist, info.trackLength) || root.scStemStream(info.uniqueID)
+	}
 	// Returns true when the tap is taken, "busy" when too many are on their way, false for a row that is no official streaming track.
 	function scStemOfficial(uri, title, artist, length) {
 		try { uri = decodeURIComponent(String(uri || "")) } catch (e) {}
@@ -10097,7 +10103,8 @@ SERVICES_MAIN = """
 				root.scStemMark([gid], "fail")
 				if (!scStemFailed.running) { scStemFailed.interval = 10000; scStemFailed.restart() }
 				// An official row's file comes from a service the DJ signed in to: say what to check.
-				if (/^gid:/.test(String(uid)) && root.scStemSay) root.scStemSay("No signed-in service could get this track. Check the network and Settings > Services.")
+				if (/^gid:/.test(String(uid)) && root.scStemSay) root.scStemSay(/TIDAL sends this track encrypted/.test(x.responseText) ? "TIDAL sends this track encrypted, so EngineX cannot make its Stems."
+					: "No signed-in service could get this track. Check the network and Settings > Services.")
 				return
 			}
 			const reply = JSON.parse(x.responseText)
@@ -11093,7 +11100,18 @@ SERVICES_MAIN = """
 			readonly property string uri: pUri && pUri.translator ? pUri.translator.string : ""
 			onUriChanged: {
 				root.scFxMarkTrackLoad()
+				scUriNew = true
 				root.scSwapStemmed(deckIdx, uri)
+			}
+			// The track a deck already holds, loaded again: Engine unloads and loads it, but its uri never changes (watched on 5.4.0). Without
+			// this, Stems made of the track on the deck did not come with the next load of it (#513).
+			property bool scUriNew: false
+			readonly property QObjProperty pSongLoaded: Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIdx))
+			readonly property bool songLoaded: !!(pSongLoaded && pSongLoaded.translator && pSongLoaded.translator.state)
+			onSongLoadedChanged: {
+				if (!songLoaded) return
+				if (!scUriNew && /^streaming:/i.test(uri)) root.scSwapStemmed(deckIdx, uri)
+				scUriNew = false
 			}
 		}
 	}
@@ -11120,7 +11138,7 @@ SERVICES_MAIN = """
 	// is swapped for that copy as it loads, so the deck has its Stems. Engine's
 	// own import finds the track it already imported; a playing deck is left alone.
 	function scSwapStemmed(deck, uri) {
-		// Every URI change (a load, an unload, the same track again) is a new load of the deck: an answer to an older one is dropped (#305).
+		// Every call (another URI, or the same track loaded again) is a new load of the deck: an answer to an older one is dropped (#305).
 		const load = root.scLoadSeq[deck] = (root.scLoadSeq[deck] || 0) + 1
 		const m = /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(uri)
 		const slot = root.scScope || "tidal" // what the slot's backend is as this track loads
@@ -17733,7 +17751,7 @@ def edits(dev: bool):
              f'({az04_official_stems} ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
-                "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+                "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -18938,14 +18956,16 @@ def edits(dev: bool):
              '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
              '    }\n'
              # #513 (maintainer, 2026-12-22): Stems on official streaming rows too, with every Stems target. A row of one of Engine's own services,
-             # or a real TIDAL row (the settled TIDAL scope, or TIDAL's own Offline Library whatever service is open).
+             # or a real TIDAL row (the settled TIDAL scope, or TIDAL's own Offline Library whatever service is open). A TIDAL-slot row outside
+             # the streaming browser (a playlist, History, Prepare, a search on the deck) can be TIDAL's or any EngineX service's: with the DJ's
+             # TIDAL login on the deck it goes this way too, and the gateway answers whose it is (rowOfTidalSlot).
              '    function scOfficialRow() {\n'
              '        const m = row.modelData\n'
              '        if (!(m && m.song) || typeof root === "undefined" || !root || !root.scStemOfficial || root.scUiLoaded === false) return false\n'
              '        const provider = String(row.streamingProviderName || m.providerName || ""), uri = String(m.uri || "")\n'
              '        if (/^(dropbox|eaas)/i.test(provider) || /^streaming:\\/\\/(dropbox|eaas)\\//i.test(uri)) return false\n' # the DJ's own files, no catalogue
              '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri))\n'
-             '            return typeof CollectionCategoryOfflineLibrary !== "undefined" && typeof trackList !== "undefined" && !!trackList && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary || scRealTidalRow()\n'
+             '            return typeof trackList !== "undefined" && !!trackList && (typeof CollectionCategoryOfflineLibrary !== "undefined" && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary || trackList.isStreamingCollection === false && !!root.scTidalLoggedIn) || scRealTidalRow()\n'
              '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
              '    }\n'
              # Engine's own TIDAL Offline Library: its rows are real TIDAL tracks whatever EngineX service was open last, and there is no
@@ -22512,6 +22532,9 @@ def edits(dev: bool):
         "\t\t\troot.scStemText(row.scStem, row.stemsRenderProgress, root.scStemLeft)\n"
         "\t\t} else if (row.isRenderingStems) {",
     )])
+    # As stock does while it renders a row: "Download failed" and "Stems…" need the place of the rating (#513, seen on the real screen).
+    out.setdefault(row_parts + "BrowseViewRating.qml", []).append((
+        "        !row.isRenderingStems &&\n", "        !row.isRenderingStems &&\n        !row.scStem &&\n"))
     # #336 S7: long-session UI longevity.
     # 1) BreadcrumbView proxy-model lifecycle: StackViewHandler parents each
     # root proxy model to breadcrumbView without destroying it on replace(),

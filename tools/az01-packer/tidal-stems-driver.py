@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Sandbox only (tidal-stems-sandbox.sh), never shipped: the DJ of the #513 run. It works the real Engine's screen through
+tidal-stems-probe.qml with real touches, waits for what the screen, the decks and the stand-in TIDAL show, and writes PASS / FAIL lines.
+
+Cases (all by default, in this order; each can run alone):
+  rows       the swipe of a TIDAL row offers stock's actions and one Stems action, on both sides
+  plain      load a TIDAL track, tap Stems on its row, watch the row until the render ends, load the track again: the deck has Stems
+  version    the same for a track with a version and two artists, not loaded before
+  encrypted  Stems on a track TIDAL sends encrypted: the notice, and its file is never asked for
+  elsewhere  with another EngineX service open: Stems on a TIDAL track in the Prepare list, and on a row of that service there
+--js runs one expression in the probe and prints its value.
+"""
+import argparse
+import json
+import sys
+import time
+import urllib.request
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--port", type=int, default=9100)
+p.add_argument("--js", help="run one expression in the probe and print its value")
+p.add_argument("--board", default="")
+p.add_argument("--root", default="", help="the sandbox's root directory")
+p.add_argument("--out", default=".")
+p.add_argument("cases", nargs="*")
+a = p.parse_args()
+BASE = "http://127.0.0.1:%d" % a.port
+
+
+def http(path, body=None):
+    with urllib.request.urlopen(urllib.request.Request(BASE + path, data=body.encode() if body is not None else None), timeout=70) as r:
+        return json.load(r)
+
+
+def js(code):
+    v = http("/agent/run", code)
+    if v.get("error"):
+        raise RuntimeError("%s: %s" % (code[:80], v["error"]))
+    return v.get("value")
+
+
+if a.js:
+    print(json.dumps(js(a.js), indent=1, ensure_ascii=False))
+    sys.exit(0)
+
+failures = 0
+
+
+def say(kind, text, detail=""):
+    global failures
+    failures += kind == "FAIL"
+    line = "%s %s %s%s" % (kind, a.board, text, " | " + str(detail) if detail != "" else "")
+    print(line, flush=True)
+    with open(a.out + "/results.txt", "a") as f:
+        f.write(line + "\n")
+
+
+def check(ok, text, detail=""):
+    say("PASS" if ok else "FAIL", text, detail)
+    return bool(ok)
+
+
+def until(get, ok, seconds, every=0.4):
+    end = time.time() + seconds
+    while True:
+        v = get()
+        if ok(v) or time.time() > end:
+            return v
+        time.sleep(every)
+
+
+def quote(s):
+    return json.dumps(s)
+
+
+def on_screen():
+    return [t[0] for t in js("texts()")]
+
+
+def shot(name):
+    js("shot(%s)" % quote(name))
+    until(lambda: js("shots.indexOf(%s) >= 0" % quote(name)), bool, 15)
+
+
+def tap(text, seconds=15):
+    return until(lambda: js("tapText(%s)" % quote(text)), lambda v: v == "tapped", seconds) == "tapped"
+
+
+def asked(since=0):
+    """The stand-in TIDAL's requests from number `since` on."""
+    return http("/log?from=%d" % since)
+
+
+def media(requests, track):
+    return [r for r in requests if r["path"].startswith("/media/") and r["path"].endswith("track=%d" % track)]
+
+
+def clear():
+    """No dialog in the way: the first-start wizard, Engine's "No source drive available" and our notices."""
+    js("dismiss()")
+    for _ in range(4):
+        time.sleep(0.4)
+        if js("tapText('OK')") != "tapped" and js("tapText('Ok')") != "tapped":
+            return
+
+
+def open_service(name):
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("root.scOpen(%s)" % quote(name))
+    v = until(lambda: js("pack()"), lambda v: v["scope"] == name and not v["pending"] and v["provider"].upper() == "TIDAL", 20)
+    clear()
+    return v
+
+
+def open_list(title, row):
+    """Opens a playlist of the open service and waits for a row of it."""
+    for _ in range(4):
+        if tap(title, 10) and until(lambda: js("!!row(%s)" % quote(row)), bool, 8):
+            return True
+        clear()
+    return False
+
+
+def swipe(name, dx):
+    """Swipes a row far enough for its buttons, and returns their labels once they stand still on the screen."""
+    for _ in range(4):
+        js("swipe(%s, %d)" % (quote(name), dx))
+        v = until(lambda: js("actions(%s)" % quote(name)), lambda v: v and v["state"] == "SHOWS_BUTTON", 8)
+        if v and v["state"] == "SHOWS_BUTTON":
+            time.sleep(0.4)
+            return v["labels"]
+        js("close(%s)" % quote(name))  # a second swipe on an open row would carry it on to a load
+        clear()
+    return []
+
+
+def tap_action(name, label):
+    """Swipes a row and taps one of its buttons."""
+    labels = swipe(name, -96)
+    want = next((t for t in labels if t == label or (label == "deck" and t.startswith(("Deck", "Layer")))), None)
+    if not want:
+        return False
+    # The deck bar can show the same words: the button is the one inside the row.
+    return js("tap(find(o => o.text === %s && 'font' in o && shown(o), row(%s))[0])" % (quote(want), quote(name))) == "tapped"
+
+
+def deck():
+    return js("[1, 2, 3, 4].map(n => deck(n)).find(d => d.loaded) || deck(1)")
+
+
+def load(name, want):
+    if not tap_action(name, "deck"):
+        return None
+    v = until(deck, want, 30)
+    return v
+
+
+def back_to_list():
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    time.sleep(1)
+
+
+def stems(name, seconds=240):
+    """Taps Stems on a row, follows the row and Engine's queue to the end. Returns the states the row showed."""
+    if not tap_action(name, "Stems"):
+        say("FAIL", "%s: no Stems button to tap" % name)
+        return []
+    seen, end, started = [], time.time() + seconds, False
+    while time.time() < end:
+        v = js("({row: actions(%s), queue: queue()})" % quote(name))
+        state = [t for t in (v["row"] or {"texts": []})["texts"] if t.startswith("Stems\u2026") or "%" in t or t == "Download failed"]
+        if state and (not seen or seen[-1] != state[0]):
+            seen.append(state[0])
+        marks = v["queue"]["marks"]
+        started = started or v["queue"]["total"] > 0
+        started = started or bool(marks) and all(isinstance(m, int) for m in marks.values())  # queued, and over between two looks
+        if state == ["Download failed"] or (started and v["queue"]["total"] == 0 and not any(m == "wait" for m in marks.values())):
+            break
+        if len(seen) == 2:
+            shot("%s-row-%s" % (a.board, name.split()[0].lower()))
+        time.sleep(0.5)
+    return seen
+
+
+def rendered(name, seen):
+    check(any("%" in s for s in seen) and "Download failed" not in seen, "%s: the row shows its Stems on their way" % name, seen[:2] + ["..."] + seen[-2:])
+
+
+def stemmed_after_load(name, number, title):
+    v = load(name, lambda v: v["loaded"] and v["stemmed"])
+    ok = bool(v and v["loaded"] and v["stemmed"] and v["song"].startswith(title))
+    shot("%s-deck-%s" % (a.board, name.split()[0].lower()))
+    check(ok, "%s: loaded again, the deck has its Stems" % name, v)
+
+
+def case_rows():
+    for side, dx in (("left", -96), ("right", 96)):
+        labels = swipe("Plain Track", dx)
+        shot("%s-swipe-%s" % (a.board, side))
+        # Stock's own actions (a deck first; Prepare and Download on the left) stay, with one Stems action after them.
+        check(len(labels) > 1 and labels[0].startswith(("Deck", "Layer")) and ("Prepare" in labels or side == "right") and labels[-1] == "Stems" and
+              len([t for t in labels if "stem" in t.lower()]) == 1, "a TIDAL row's swipe, %s" % side, labels)
+        js("close('Plain Track')")
+        until(lambda: js("actions('Plain Track')"), lambda v: v and not v["state"], 5)
+
+
+def case_plain():
+    v = load("Plain Track", lambda v: v["loaded"] and str(v["uri"]).startswith("streaming:"))
+    check(v and v["loaded"] and v["uri"] == "streaming://TIDAL/Track/77640617" and not v["stemmed"], "Plain Track streams from TIDAL, without Stems", v)
+    back_to_list()
+    n = len(asked())
+    seen = stems("Plain Track")
+    rendered("Plain Track", seen)
+    got = asked(n)
+    check(len(media(got, 77640617)) >= 1 and all(r["auth"] == "none" for r in media(got, 77640617)),
+          "Plain Track: the file came from TIDAL's media host, which never saw the login", [r["path"] for r in got])
+    stemmed_after_load("Plain Track", 77640617, "Plain Track")
+    back_to_list()
+
+
+def case_version():
+    seen = stems("Versioned Track")
+    rendered("Versioned Track", seen)
+    stemmed_after_load("Versioned Track", 77640618, "Versioned Track")
+    back_to_list()
+
+
+def case_encrypted():
+    n = len(asked())
+    if not tap_action("Encrypted Track", "Stems"):
+        say("FAIL", "Encrypted Track: no Stems button to tap")
+        return
+    found = until(on_screen, lambda t: any(s.startswith("TIDAL sends this track encrypted") for s in t), 20)
+    shot("%s-encrypted" % a.board)
+    check(any(s.startswith("TIDAL sends this track encrypted") for s in found), "Encrypted Track: the notice says why")
+    got = asked(n)
+    check(any("/77640619/playbackinfopostpaywall" in r["path"] for r in got) and not media(got, 77640619), "Encrypted Track: TIDAL was asked, its file was not",
+          [r["path"].split("?")[0] for r in got])
+    clear()
+
+
+def case_elsewhere():
+    check(tap_action("Second Plain Track", "Prepare"), "a TIDAL track goes to the Prepare list")
+    time.sleep(1)
+    v = open_service("deezer")
+    check(v["scope"] == "deezer" and v["loggedIn"], "Deezer is open, the TIDAL login is still on the deck", v)
+    if check(open_list("Mock Chart", "Deezer Song"), "Deezer's list opens"):
+        check(tap_action("Deezer Song", "Prepare"), "a Deezer row goes to the Prepare list")
+        time.sleep(1)
+    # The sidebar offers no Prepare while a streaming source is on show; Engine's own collection switch does.
+    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
+    time.sleep(1)
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNamePreparelist, 1)")
+    js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
+    ready = until(lambda: js("rows()"), lambda v: any(r["song"] == "Second Plain Track" for r in v["rows"]), 15)
+    check(any(r["song"] == "Second Plain Track" for r in ready["rows"]), "the Prepare list has it", [(r["song"], r["uri"]) for r in ready["rows"]] + [ready["collection"], "streaming browser: %s" % ready["streaming"]])
+    shot("%s-prepare" % a.board)
+    n = len(asked())
+    seen = stems("Second Plain Track")
+    rendered("Second Plain Track (Prepare list, Deezer open)", seen)
+    got = asked(n)
+    check(len(media(got, 77640620)) >= 1, "Second Plain Track: from TIDAL, by its number", [r["path"].split("?")[0] for r in got])
+    stemmed_after_load("Second Plain Track", 77640620, "Second Plain Track")
+    back_to_list()
+    if any(r["song"] == "Deezer Song" for r in ready["rows"]):
+        # No Deezer login here, so its Stems end in a failure: what counts is that TIDAL is never asked for a song by that number.
+        n = len(asked())
+        tap_action("Deezer Song", "Stems")
+        until(on_screen, lambda t: "Download failed" in t or any(s.startswith("No signed-in service") for s in t), 60)
+        got = asked(n)
+        check(not any("playbackinfo" in r["path"] or r["path"].startswith("/media/") for r in got), "a Deezer row there is not fetched from TIDAL",
+              [r["path"].split("?")[0] for r in got])
+        clear()
+
+
+CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "elsewhere": case_elsewhere}
+for name in a.cases:
+    if name not in CASES:
+        sys.exit("unknown case " + name)
+
+if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
+    say("FAIL", "Engine's UI did not come up")
+    sys.exit(1)
+try:
+    clear()
+    v = open_service("tidal")
+    check(v["scope"] == "tidal" and v["loggedIn"] and not v["synthetic"], "Engine is signed in to TIDAL through the gateway", v)
+    if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
+        for r in js("rows()")["rows"]:
+            say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
+        for name in a.cases or CASES:
+            CASES[name]()
+    stray = [r for r in asked() if r["auth"] == "other"]
+    check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])
+except Exception as e:  # a board that hangs or crashes is a FAIL with its reason, not a traceback in a log nobody reads
+    say("FAIL", "the run stopped", repr(e))
+    try:
+        shot("%s-stopped" % a.board)
+    except Exception:
+        pass
+print("%d failure(s)" % failures)
+sys.exit(1 if failures else 0)
