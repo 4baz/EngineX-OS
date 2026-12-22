@@ -292,6 +292,7 @@ func TestSettledRowIsComparedAgain(t *testing.T) {
 // where the insert or Engine's correction put them. A pass, and an edit of the DJ's, leave rekordbox's own where they are.
 func TestCuesOfTheInsertStayAtRekordboxsPlace(t *testing.T) {
 	late := rekordbox.Cue{HotCue: 4, TimeMS: 900, Name: "OrigD", Color: [4]byte{255, 0x30, 0x5a, 0xff}}
+	start := rekordbox.Cue{HotCue: 1, TimeMS: 30, Name: "Start", Color: [4]byte{255, 0x30, 0x5a, 0xff}}
 	loop := rekordbox.Cue{Loop: true, TimeMS: 1500, EndMS: 2500, Name: "Break"}
 	intro := rekordbox.Cue{Loop: true, TimeMS: 20, EndMS: 1020, Name: "Intro"}
 	for _, tc := range []struct {
@@ -302,6 +303,7 @@ func TestCuesOfTheInsertStayAtRekordboxsPlace(t *testing.T) {
 		{"m4a", "aac", 0, []rekordbox.Cue{rules8A, late, loop}},
 		{"mp3", "lame", 2292, []rekordbox.Cue{rules8A, late, loop}},
 		{"mp3 with another delay", "restart", 2292, []rekordbox.Cue{rules8A, late, loop}},
+		{"cue at the start", "lame", 2292, []rekordbox.Cue{start, late, loop}},
 		{"loop at the start", "lame", 2292, []rekordbox.Cue{rules8A, late, intro}},
 	} {
 		for _, edit := range []bool{false, true} {
@@ -328,6 +330,25 @@ func TestCuesOfTheInsertStayAtRekordboxsPlace(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// A hot cue only the .DAT and .EXT have, on a track with a memory loop: the loop takes the first loop slot, which is not pad A.
+// Engine stored the row without the cue, so it stays in rekordbox's files.
+func TestALoopSlotIsNotThePadOfThatNumber(t *testing.T) {
+	loop := rekordbox.Cue{Loop: true, TimeMS: 1500, EndMS: 2500, Name: "Break"}
+	mount, onePath, note := owedOneStick(t, "lame", []rekordbox.Cue{loop})
+	issue381WriteTrackANLZ(t, mount, 1, []rekordbox.Cue{rules8A, loop}, time.Unix(1700000000, 0))
+	before := rekordboxCues(t, mount, onePath)
+	engineSavesStub(t, mount, note, 2292, true)
+	for i := range 2 {
+		if i == 1 {
+			rules8Edit(t, mount, note.EngineID, 1, 1000, 1700001000)
+		}
+		passNow(t, mount)
+		if after := rekordboxCues(t, mount, onePath); !extHasPad(t, mount, 1, 1) || len(after["DAT"]) != len(before["DAT"])+i {
+			t.Fatalf("pass %d: rekordbox's files have %v, had %v", i+1, after, before)
 		}
 	}
 }

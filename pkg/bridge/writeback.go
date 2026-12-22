@@ -1322,6 +1322,11 @@ func (p *cuePlanner) base(ctx context.Context, row dbCandidate) (cueBase, error)
 	if t := row.track; len(t.FastCues) > 0 || len(t.FastLoops) > 0 {
 		if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, t.FastCues, t.FastLoops, int64(t.FastActive)); err == nil {
 			b.fast = deck
+			for s, c := range b.fast.HotCues {
+				if c != nil && c.Samples < enginedb.EngineLoadShift {
+					b.fast.HotCues[s] = nil // Engine's correction moves it before the track's start: the pad was empty from the load on
+				}
+			}
 		}
 	}
 	return b, nil
@@ -1377,7 +1382,8 @@ func (p *cuePlanner) missingCues(ctx context.Context, analysisPath string, one [
 				if c.Loop && c.EndMS > c.TimeMS {
 					loops++
 				}
-				if s := int(c.HotCue) - 1; s >= 0 && s < 8 && deck.HotCues[s] == nil && deck.Loops[s] == nil && fast.HotCues[s] == nil && fast.Loops[s] == nil {
+				// The loop slot of that number says nothing: a hot loop has its pad as well, and memory loops take the first free slots.
+				if s := int(c.HotCue) - 1; s >= 0 && s < 8 && deck.HotCues[s] == nil && fast.HotCues[s] == nil {
 					return true
 				}
 			}
