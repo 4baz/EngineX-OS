@@ -243,6 +243,19 @@ class Runner(unittest.TestCase):
         self.assertNotIn("rootfs-overlay/etc/enginex/libengine-ui-hook.so", runner)
         self.assertEqual(len(re.findall(r'OUT="\$W/libengine-ui-hook\.so" sh build\.sh', runner)), 2, "armhf and arm64")
 
+    def test_the_battery_models_have_mains_power(self):
+        # Fails before: PRIME GO's Engine found no power_supply files and powered off before any page (both UIs).
+        runner = (HERE / "ui-monkey.sh").read_text()
+        block = runner[runner.index('case "$BOARD" in\n    JP11 | JP11S | NH10)'):]
+        block = block[:block.index("esac") + 4]
+        with tempfile.TemporaryDirectory() as tmp:
+            for board, want in (("JP11", True), ("JP11S", True), ("NH10", True), ("JP07", False)):
+                with self.subTest(board=board):
+                    r = Path(tmp) / board
+                    subprocess.run(["bash", "-eu", "-c", block], check=True, env={"BOARD": board, "R": str(r), "PATH": "/usr/bin:/bin"})
+                    online = r / "sys/class/power_supply/az01-ac-power/online"
+                    self.assertEqual(online.is_file() and online.read_text() == "1\n", want)
+
 
 if __name__ == "__main__":
     unittest.main()

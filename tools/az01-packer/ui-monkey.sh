@@ -172,6 +172,16 @@ case "$KIND" in
     az04) compat="inmusic,$lower\0rockchip,rk3588" ;;
 esac
 printf "$compat\0" > "$R/sys/firmware/devicetree/base/compatible"
+# The battery models' Engine reads mains and battery state and powers off ("Poweroff" quit reason, before any page) when the
+# files are missing: mains power and a full battery, in the sandbox's own /sys.
+case "$BOARD" in
+    JP11 | JP11S | NH10)
+        supply=$R/sys/class/power_supply
+        mkdir -p "$supply/az01-ac-power" "$supply/sbs-3-000b"
+        echo Mains > "$supply/az01-ac-power/type"; echo 1 > "$supply/az01-ac-power/online"
+        echo Battery > "$supply/sbs-3-000b/type"; echo Full > "$supply/sbs-3-000b/status"
+        echo 1 > "$supply/sbs-3-000b/present"; echo 100 > "$supply/sbs-3-000b/capacity" ;;
+esac
 mount -t proc -o ro proc "$R/proc"
 # Engine insists on these interrupt lines; its affinity writes stay in the tmpfs.
 irqs='41:ttyS0'
