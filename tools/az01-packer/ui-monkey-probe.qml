@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | soak
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | soak
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -760,12 +760,13 @@ Item {
     readonly property var backCases: [
         ["back only", function () {}],
         ["a playlist is made", function () { const c = craylist(); c.controller.createList(c.rootModelIndex, "UIMK new " + Date.now() % 100000) }],
-        ["the folder above goes", function () { const at = listIndex("UIMK Set"); if (at) craylist().controller.removeList(at) }],
         ["edit mode on", function () { setState("/Client/Librarian/SongEditMode", true) }],
         ["another source", function () { otherSource(0) }],
         ["the browser closes", function () { setState("/GUI/ShowBrowseView", false) }],
         ["back again and in", function () { const c = craylist(); c.push() }],
-        ["the language changes", function () { setLang(languages[1]) }]]
+        ["the language changes", function () { setLang(languages[1]) }],
+        // Last, and once: it takes the test's own folder away.
+        ["the folder above goes", function () { const at = listIndex("UIMK Set"); if (at) craylist().controller.removeList(at) }]]
     function listIndex(title) { // of a playlist of the first level, or null
         const c = craylist(), n = c ? c.model.rowCount(c.rootModelIndex) : 0
         for (let i = 0; i < n; i++) { const at = c.model.index(i, 0, c.rootModelIndex); if (c.model.data(at, 0) === title) return at }
@@ -775,6 +776,7 @@ Item {
         const only = onlyPages ? onlyPages.split(",").map(Number) : backCases.map(function (c, i) { return i })
         for (let i = 0; i < 2 * only.length; i++) {
             const n = only[i % only.length], gap = i < only.length ? 40 : 180
+            if (/^the folder/.test(backCases[n][0]) && i < only.length) continue
             qHome("back" + i)
             add("playlists", 1300, function () { setState("/Client/Librarian/SongEditMode", false); say("PAGE|back|" + backCases[n][0] + "|" + gap + " ms"); selectDemo(); browse(CollectionNameCraylist) })
             for (let k = 0; k < 2; k++) qTapItem(function () { return depth() < 2 ? textItem("UIMK Set") : null }, "folder")
@@ -794,13 +796,18 @@ Item {
     }
 
     // ---- filter: Search with a filter category open, left and opened again: stock closes the category and rebuilds the panel -------
+    function category(name) { const p = named("Browser_TrackList_Filters"); return p ? scan(p, function (x) { return x.text === name && x.paintedWidth > 0 }) : null }
+    function qCategory(name) { // SYSTEM ONE keeps the panel folded behind a button of the status bar
+        qTapItem(function () { return category(name) ? null : named("searchFilterButton") }, "filter panel")
+        qTapItem(function () { return category(name) }, name)
+    }
     function filterSteps() {
         const panel = function () { return named("Browser_TrackList_Filters") }
         for (let i = 0; i < 8; i++) {
             const n = i, name = ["Artist", "Genre", "Album", "Key"][i % 4]
             qHome("filter" + i)
             add("search", 1100, function () { say("PAGE|filter|" + n + "|" + name); if (!n) selectDemo(); browse(CollectionNameSearch) })
-            qTapItem(function () { const p = panel(); return p ? scan(p, function (x) { return x.text === name && x.paintedWidth > 0 }) : null }, name)
+            qCategory(name)
             add("category", 600, function () {}, function () { return depth(panel()) > 1 })
             add("where", 1, function () { say("FILTER|open|depth=" + depth(panel())); if (shots && n < 2) shot("filter-" + n) })
             add("playlists", 900, function () { browse(CollectionNameCraylist) })
@@ -855,8 +862,8 @@ Item {
             add("list", 30, function () { say("PAGE|usb|" + n + "|" + from + ">" + to + "|" + (files ? "files " : "") + w + "|" + deep + " deep|" + how); listName = files ? "Browser_Files" : "Browser_Craylists"; if (drive() !== from) { pickDrive(from); nextGap = 1500 } })
             add("list open", 900, function () { browse(files ? CollectionNameFiles : /^filter/.test(w) ? CollectionNameSearch : CollectionNameCraylist) })
             if (/^filter/.test(w)) {
-                qTapItem(function () { const p = named("Browser_TrackList_Filters"); return p ? scan(p, function (x) { return x.text === "Artist" && x.paintedWidth > 0 }) : null }, "Artist")
-                add("category", 500, function () {})
+                qCategory("Artist")
+                add("category", 500, function () { say("USB|" + n + "|filter open|depth=" + depth(named("Browser_TrackList_Filters"))) })
                 // The category stays open behind the playlists: the drive is changed at leisure, later.
                 if (w === "filter before") add("playlists again", 4000, function () { browse(CollectionNameCraylist) })
             } else for (let k = 1; k < deep; k++) { qDown(k); add("in", 350, function () {}) }
@@ -878,6 +885,43 @@ Item {
         }
         qHome("usb end")
         qAlive("usb end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- wait: Engine asks for a row while a list slides, and the row's drive goes before the slide has ended ---------------------
+    property double pulledAt: 0
+    property double goneAfter: 0 // ms from the pull until Engine has dropped the drive, measured first
+    function waitSteps() {
+        const name = "USB-A"
+        add("drives come", 1500, function () {}, function () { return hasDrive(name) && hasDrive("USB-B") })
+        for (let i = 0; i < 12; i++) {
+            const n = i, early = 380 - 32 * i
+            let row = null
+            add("drive", 1500, function () { listName = "Browser_Craylists"; say("PAGE|wait|" + n); pickDrive(name) }, function () { return drive() === name })
+            add("list", 1200, function () { browse(CollectionNameCraylist) })
+            qDown(1)
+            add("inside", 600, function () {}, function () { return depth() > 1 })
+            if (!n) { // nothing is pulled yet: the row asked for during the slide must be the one chosen after it
+                add("ask", 1200, function () { craylist().pop(); named("Browser_Collection_StackView", craylist()).selectIndexInDelegate(listIndex("Demo Tracks"), false) })
+                add("chosen", 200, function () { const c = craylist(), at = listIndex("Demo Tracks"); say("WAIT|asked for row " + at.row + "|chosen " + c.currentIndex); expect(c.currentIndex === at.row, "the row Engine asked for during a slide was not chosen after it") })
+                qDown(1)
+                add("inside", 600, function () {}, function () { return depth() > 1 })
+            }
+            add("row", 1, function () { row = listIndex("UIMK Set") }) // a plain index, as the one in Engine's signal
+            add("pull", 1, function () { pulledAt = Date.now(); plugs("pull", name); if (n) nextGap = Math.max(1, goneAfter - early) })
+            if (n) add("slide", 1, function () {
+                const v = named("Browser_Collection_StackView", craylist())
+                craylist().pop()
+                v.selectIndexInDelegate(row, false)
+                say("ACT|wait|" + n + "|busy=" + v.busy + "|the drive should go " + early + " ms from now")
+            })
+            add("until gone", 1, function () {}, function () { return !hasDrive(name) })
+            add("gone", 1, function () { if (!n) goneAfter = Date.now() - pulledAt; say("WAIT|" + n + "|gone after " + (Date.now() - pulledAt) + " ms|depth=" + depth()) })
+            add("settle", 1500, function () { row = null })
+            add("in", 300, function () { plugs("plug", name) }, function () { return hasDrive(name) })
+        }
+        qHome("wait end")
+        qAlive("wait end")
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
@@ -1018,6 +1062,7 @@ Item {
         if (!toured && mode === "back") { toured = true; backSteps(); return }
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
+        if (!toured && mode === "wait") { toured = true; waitSteps(); return }
         if (mode === "soak" && soakMore()) return
         if (!toured && mode !== "soak") { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {

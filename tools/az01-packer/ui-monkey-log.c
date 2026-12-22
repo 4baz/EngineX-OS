@@ -6,6 +6,7 @@
  *   <ms since start> TAB <type: D I W C F> TAB <thread name> TAB <category> TAB <message, \n \t \\ escaped>
  * A segfault also leaves "UIMK CRASH|<signal>|pc=<module>+0x<offset>|lr=<module>+0x<offset>|<thread>", so a crash is
  * pinned on Engine, the hook or a library before anyone replays it; the fault then happens again and ends Engine as before.
+ * With ui-monkey-gone.c preloaded too, /tmp/uimk-crash.txt says more about it.
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o ui-monkey-log.so ui-monkey-log.c -ldl -lpthread */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -69,6 +70,8 @@ static void where(FILE *to, const char *name, uintptr_t at) {
     fprintf(to, "|%s=0x%llx", name, (unsigned long long)at);
 }
 
+extern void uimk_crash_more(FILE *to, int sig, siginfo_t *info, void *context) __attribute__((weak)); /* ui-monkey-gone.c */
+
 static void crashed(int sig, siginfo_t *info, void *context) {
     const ucontext_t *u = context;
     char thread[17] = "";
@@ -89,6 +92,11 @@ static void crashed(int sig, siginfo_t *info, void *context) {
 #endif
     fprintf(out, "|%s\n", thread);
     fflush(out);
+    FILE *more = uimk_crash_more ? fopen("/tmp/uimk-crash.txt", "a") : NULL;
+    if (more) {
+        uimk_crash_more(more, sig, info, context);
+        fclose(more);
+    }
 }
 
 /* Set up at the first message of the probe, after whatever handler Engine set for itself at its start. */

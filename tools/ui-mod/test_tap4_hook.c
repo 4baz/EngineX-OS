@@ -57,6 +57,8 @@ static int on_a_full_ram_disk(const char *dir, void (*work)(void)) {
 static void full_disk(void) {
     struct sc_tap4_shm *s = sc_tap4_init("/run/enginex/tap4.shm");
     if (s) s->armed = s->magic; /* a map it gives out can be used */
+    struct stat st; /* the USB mixer Mod maps the file when it is long enough, and dies the same way on a hole */
+    assert(s || stat("/run/enginex/tap4.shm", &st) || st.st_size < (off_t)sizeof *s);
     int fd = open(SC_TG_FEED_PATH, O_RDWR | O_CREAT, 0644); /* stream-sync made and sized it, and found no space to fill it */
     assert(fd >= 0 && !ftruncate(fd, SC_TG_RECORD_SIZE * SC_TG_CHANNELS));
     struct sc_tg_record r = {.seq = 2, .flags = SC_TG_VALID, .channel = 1, .lufs = -9.0f, .posted_ns = 5}, got;

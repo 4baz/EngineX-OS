@@ -978,6 +978,91 @@ assert.deepEqual(scLists.all.map(l => l.name), [root.name], 'only the root still
         result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr[-1500:])
 
+    # What stock's BreadcrumbStackView.qml does with a row Engine asks for while a list still slides.
+    STOCK_QUEUE = """    function selectIndexInDelegate(modelIndex, push, shouldAnimate = true) {
+        if (busy) {
+            queuedSelectionInfo.index = modelIndex
+            queuedSelectionInfo.push = push
+            queuedSelectionInfo.shouldAnimate = shouldAnimate
+        } else if (currentItem) {
+            currentItem.select(modelIndex, true)
+"""
+    STOCK_DEQUEUE = """            if (queuedSelectionInfo.index !== null) {
+                selectIndexInDelegate(
+                    queuedSelectionInfo.index,
+                    queuedSelectionInfo.push,
+                    queuedSelectionInfo.shouldAnimate
+                )
+                queuedSelectionInfo.index = null
+                queuedSelectionInfo.push = false
+                queuedSelectionInfo.shouldAnimate = true
+            }
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_row_that_waits_for_the_slide_is_dropped_with_its_drive(self):
+        """Engine asks for a row while a list slides, and the drive goes before the slide ends. Fails before: the row waited as a
+        plain model index, which still says it is valid when its model is gone; Engine ends when it is used."""
+        rel = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+        fixes = self._edits_for("Skins/Embedded/")[rel]
+        stock = Path(legacy.LAB) / "5.4.0/qrc" / rel
+        if stock.is_file():
+            for block in (self.STOCK_QUEUE, self.STOCK_DEQUEUE):
+                self.assertIn(block, stock.read_text(), "stock's queue changed")
+        code = self.STOCK_QUEUE + "        }\n    }\n    function slideEnds() {\n" + self.STOCK_DEQUEUE + "    }\n"
+        for old, new in fixes:
+            if old in code:
+                self.assertEqual(code.count(old), 1)
+                code = code.replace(old, new)
+        text = self._join_replacements(fixes)
+        for name in ("scHold(at)", "scQueueRow(at)"):
+            if "function " + name in text:
+                code += "function " + name + " {" + self._extract_js_block(text, "function " + name) + "}\n"
+        script = """
+const assert = require('node:assert/strict');
+let alive = true;                                           // the drive's model
+const model = {name: 'lists'};
+const plain = row => ({row, valid: true, get model() { assert.ok(alive, 'plain index used after its model'); return model; }});
+const none = {row: -1, valid: false, model: null};          // no row: the header
+let held = 0;
+const scWaitingRow = {createObject(parent, props) {          // a HierarchyFilterModel: its sourceParentIndex is persistent
+    assert.equal(props.sourceModel, model);
+    held++;
+    return {scHeld: true, get sourceParentIndex() { return alive ? props.sourceParentIndex : none; }, destroy() { held--; }};
+}};
+const queuedSelectionInfo = {index: null, push: false, shouldAnimate: true}, stackView = {}, chosen = [];
+const currentItem = {select(at) { if (at && at.valid) at.model; chosen.push(at ? at.row : at); }};   // C++: goes to the model
+let busy = false;
+""" + code + """
+const ask = (at, during) => { chosen.length = 0; busy = true; selectIndexInDelegate(at, false); if (during) during(); busy = false; slideEnds(); return chosen.slice(); };
+assert.deepEqual(ask(plain(4)), [4], 'the row is chosen when the slide has ended');
+assert.deepEqual(ask(plain(4), () => selectIndexInDelegate(plain(7), false)), [7], 'the last one asked for counts');
+assert.deepEqual(ask(none), [-1], 'no row means the header, as in stock');
+assert.deepEqual(ask(plain(2), () => { alive = false; }), [], 'its drive has gone: nothing to choose');
+assert.deepEqual([queuedSelectionInfo.index, queuedSelectionInfo.push, held], [null, false, 0], 'nothing is left waiting');
+alive = true;
+assert.deepEqual(ask(plain(5)), [5], 'and the next one works again');
+assert.equal(held, 0);
+"""
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-1200:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_focus_after_a_touch_waits_for_no_dead_list(self):
+        # Fails before: "Cannot read property 'visible' of undefined" when the browser is gone by the time Qt.callLater runs.
+        rel = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+        text = self._join_replacements(self._edits_for("Skins/Embedded/")[rel])
+        body = self._extract_js_block(text, "Qt.callLater(function()")
+        script = ("const root = {dialogOpen: false, messageBoxOpen: false}, planckQuickView = {activeFocusItem: null};\n"
+                  "let focused = 0;\n"
+                  "const late = breadcrumbView => {" + body + "};\n"
+                  "late(undefined);\n"
+                  "late(null);\n"
+                  "late({visible: true, isCurrentFocusArea: true, forceActiveFocus() { focused++; }});\n"
+                  "if (focused !== 1) throw new Error('a live list must still take the focus');\n")
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-600:])
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for QML fast-path behavioral checks")
 class LaneEPerfLagOptimizationsTest(unittest.TestCase):
