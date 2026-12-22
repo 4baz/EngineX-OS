@@ -1,10 +1,14 @@
 package bridge
 
 import (
+	"bytes"
+	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -59,6 +63,7 @@ func storedWithoutCues(t *testing.T, n int, filled, mark bool) (string, []rules8
 	return mount, tracks
 }
 
+// One track that Engine stored without its cues does not stop the write-back of the others: the DJ's cues on them reach
 // rekordbox's files in the same session.
 func TestCuesOwedDoNotStopTheOtherTracks(t *testing.T) {
 	mount, tracks := storedWithoutCues(t, 2, true, true)
@@ -84,6 +89,7 @@ func TestCuesOwedDoNotStopTheOtherTracks(t *testing.T) {
 	}
 }
 
+// A row without rekordbox's cues that nothing on this deck knows of: Engine analysed the track itself, or the mark is on
 // another deck and the stick was pulled before a pass. It never becomes the baseline of the DJ's next edits.
 func TestRowWithoutCuesIsNeverTheBaseline(t *testing.T) {
 	for _, tc := range []struct {
@@ -117,7 +123,7 @@ func TestRowWithoutCuesIsNeverTheBaseline(t *testing.T) {
 	}
 }
 
-// are written.
+// A row that has all of rekordbox's cues is the baseline on a deck that did not fill it too: the DJ's edits are written.
 func TestWholeRowOfAnotherDeckIsStillTheBaseline(t *testing.T) {
 	tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
 	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
@@ -160,5 +166,202 @@ func TestWriteBackKeepsLoopsEngineHasNoSlotFor(t *testing.T) {
 	}
 	if left := mergeEngineCues(eight, deck, 0, false); len(left) != 7 {
 		t.Fatalf("%d loops left of eight after one was deleted, want 7", len(left))
+	}
+}
+
+// ownGrid is a grid Engine's own analysis makes of the track beats is of: beat -4 to the end at one tempo.
+func ownGrid(t *testing.T, beats []byte) []byte {
+	t.Helper()
+	raw, err := enginedb.QUncompress(beats, 1<<20)
+	if err != nil || len(raw) < 17 {
+		t.Fatalf("%d bytes of grid, %v", len(raw), err)
+	}
+	const spb, first, n = 22050.0, 700.0, 100 // 120 BPM at 44.1 kHz
+	out := bytes.Clone(raw[:17])
+	for range 2 {
+		out = binary.BigEndian.AppendUint64(out, 2)
+		for _, m := range []struct {
+			beat int64
+			next uint32
+		}{{-4, n + 4}, {n, 0}} {
+			out = binary.LittleEndian.AppendUint64(out, math.Float64bits(first+float64(m.beat)*spb))
+			out = binary.LittleEndian.AppendUint64(out, uint64(m.beat))
+			out = binary.LittleEndian.AppendUint32(out, m.next)
+			out = binary.LittleEndian.AppendUint32(out, 0)
+		}
+	}
+	blob, err := enginedb.QCompress(append(out, make([]byte, 9)...))
+	if err != nil || !enginedb.StockShapedGrid(blob) {
+		t.Fatalf("not the shape of Engine's grids: %v", err)
+	}
+	return blob
+}
+
+// Another read filled the row, but Engine had read it empty, analysed the track itself and stored that, and nobody could
+// mark it. Engine's own grid says so: the cues were never on the deck.
+func TestEnginesOwnGridSaysTheCuesWereNeverThere(t *testing.T) {
+	for _, seen := range []bool{false, true} { // true: a pass had seen the filled row before
+		tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+		mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+		s := snapshot(t, mount)
+		perf := onDemandPerf(t, mount, s.LibraryUUID, trackOf(t, s, tracks[0].rel))
+		if seen {
+			trackOf(t, s, tracks[0].rel).Written = enginedb.WrittenDigest(perf.Beats, perf.QuickCues, perf.Loops)
+			if err := s.Save(dbDir(mount)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		perf.Beats = ownGrid(t, perf.Beats)
+		engineSaves(t, mount, tracks[0].id, perf)
+		passNow(t, mount)
+		if !extHasPad(t, mount, 1, 1) {
+			t.Fatalf("seen=%t: rekordbox's hot cue A is gone", seen)
+		}
+		rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000)
+		if passNow(t, mount); !extHasPad(t, mount, 1, 1) {
+			t.Fatalf("seen=%t: rekordbox's hot cue A is gone after the DJ's cue", seen)
+		}
+	}
+}
+
+// A pass had seen the row whole, then Engine stored its copy without the cues, with rekordbox's grid, and the stick was
+// pulled. Nothing in the row tells it from one whose cues the DJ deleted: the mark on the stick does, on the next deck.
+func TestMarkGoesWithTheStick(t *testing.T) {
+	for _, insert := range []bool{false, true} {
+		tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+		mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+		s := snapshot(t, mount)
+		perf := onDemandPerf(t, mount, s.LibraryUUID, trackOf(t, s, tracks[0].rel))
+		trackOf(t, s, tracks[0].rel).Written = enginedb.WrittenDigest(perf.Beats, perf.QuickCues, perf.Loops)
+		if err := s.Save(dbDir(mount)); err != nil {
+			t.Fatal(err)
+		}
+		if err := NoteCuesOwedOn(mount, s.LibraryUUID, tracks[0].id); err != nil {
+			t.Fatal(err)
+		}
+		engineSaves(t, mount, tracks[0].id, perf)
+		t.Setenv(rbstate.StageEnv, t.TempDir()) // the next deck
+		if insert {
+			mountNow(t, mount, MountOptions{OnDemand: true})
+			if !readPerfRow(t, mount, tracks[0].id).untouched() {
+				t.Fatal("the insert did not put the row right")
+			}
+			if _, err := os.Stat(filepath.Join(dbDir(mount), cuesOwedName)); err == nil {
+				t.Fatal("the mark is still on the stick")
+			}
+		}
+		if passNow(t, mount); !extHasPad(t, mount, 1, 1) {
+			t.Fatalf("insert=%t: rekordbox's hot cue A is gone", insert)
+		}
+	}
+}
+
+// A snapshot without a note of the row (an older EngineX) knows nothing of its cues either.
+func TestRowNobodyNotedKeepsRekordboxsCues(t *testing.T) {
+	for _, state := range []rbstate.PerfState{rbstate.PerfNone, rbstate.PerfDeck} {
+		mount, tracks := storedWithoutCues(t, 1, false, false)
+		s := snapshot(t, mount)
+		note := trackOf(t, s, tracks[0].rel)
+		note.Synced, note.FastKnown, note.Perf = nil, false, state
+		if err := s.Save(dbDir(mount)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			if i > 0 {
+				rules8Edit(t, mount, tracks[0].id, i, 1000+300*float64(i), 1700001000+int64(i))
+			}
+			if passNow(t, mount); !extHasPad(t, mount, 1, 1) {
+				t.Fatalf("state %v: rekordbox's hot cue A is gone after pass %d", state, i+1)
+			}
+		}
+	}
+}
+
+// deletePad empties a pad as Engine does.
+func deletePad(t *testing.T, mount string, id int64, slot int) {
+	t.Helper()
+	raw, err := enginedb.QUncompress(readPerfRow(t, mount, id).cues, 64<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := 8
+	for range slot {
+		off += 1 + int(raw[off]) + 12
+	}
+	out := append(bytes.Clone(raw[:off]), 0)
+	out = binary.BigEndian.AppendUint64(out, math.Float64bits(-1))
+	out = append(append(out, 0, 0, 0, 0), raw[off+1+int(raw[off])+12:]...)
+	blob, err := enginedb.QCompress(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openStickDB(t, mount)
+	defer db.Close()
+	if _, err = db.Exec("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", blob, id); err == nil {
+		_, err = db.Exec("UPDATE Track SET lastEditTime=1700001000 WHERE id=?", id)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the deck had and the DJ deleted goes from rekordbox's files, the track's only cue too.
+func TestDeletedCueGoesFromRekordboxsFiles(t *testing.T) {
+	d := rules8A
+	d.HotCue, d.TimeMS, d.Name = 4, 900, "OrigD"
+	for _, cues := range [][]rekordbox.Cue{{rules8A}, {rules8A, d}} {
+		tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+		mount := rules8Stick(t, tracks, cues, true)
+		deletePad(t, mount, tracks[0].id, 0)
+		if passNow(t, mount); extHasPad(t, mount, 1, 1) || extHasPad(t, mount, 1, 4) != (len(cues) == 2) {
+			t.Fatalf("%d cues: A still there %v, D there %v", len(cues), extHasPad(t, mount, 1, 1), extHasPad(t, mount, 1, 4))
+		}
+	}
+}
+
+// Only the cues and the grid wait: a comment the DJ writes on such a track reaches rekordbox's library at once, and again.
+func TestTagsOfARowWhoseCuesAreOwed(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	mount := t.TempDir()
+	testfixture.Export(t, mount)
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	s := snapshot(t, mount)
+	var note *rbstate.Track
+	for _, tr := range s.Tracks {
+		if tr.AnalysisPath != "" && (note == nil || tr.EngineID < note.EngineID) {
+			note = tr
+		}
+	}
+	perf := onDemandPerf(t, mount, s.LibraryUUID, note)
+	if err := NoteCuesOwed(s.LibraryUUID, note.EngineID); err != nil {
+		t.Fatal(err)
+	}
+	engineSaves(t, mount, note.EngineID, perf)
+	cues := func() int {
+		a, err := rekordbox.ReadAnalysis(filepath.Join(mount, "PIONEER/USBANLZ/P001/ANLZ0000.EXT"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(a.Cues)
+	}
+	before := cues()
+	for i, comment := range []string{"first", "second"} {
+		db := openStickDB(t, mount)
+		if _, err := db.Exec("UPDATE Track SET comment=? WHERE id=?", comment, note.EngineID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE Track SET lastEditTime=? WHERE id=?", 1700001000+i, note.EngineID); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if wb := passNow(t, mount); wb.TracksChanged != 1 || cues() != before || before == 0 {
+			t.Fatalf("%s: %+v, %d of %d cues", comment, wb, cues(), before)
+		}
+		if !trackOf(t, snapshot(t, mount), note.Rel).CuesOwed {
+			t.Fatal("the row is no longer noted")
+		}
+		if wb := passNow(t, mount); wb.TracksChanged != 0 {
+			t.Fatalf("%s: written twice: %+v", comment, wb)
+		}
 	}
 }

@@ -279,3 +279,35 @@ func TestRowIsMarkedWhenNobodyWaitsForTheAnalysis(t *testing.T) {
 		t.Fatalf("%d rows marked, want 1", len(marks))
 	}
 }
+
+// The row cannot be marked: Engine does not get rekordbox's analysis then. Its own grid in the row tells write-back later
+// that rekordbox's cues were never on the deck (pkg/bridge, engineGrid).
+func TestNoAnalysisWithoutTheMark(t *testing.T) {
+	stick, ask := fileServer(t, 1, convert(t))
+	full := filepath.Join(t.TempDir(), "full")
+	if err := os.WriteFile(full, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(rbstate.StageEnv, filepath.Join(full, "stage")) // below a file: nothing can be written there
+	mark := filepath.Join(stick, "Engine Library", "Database2", ".rb-cues-owed")
+	if err := os.Mkdir(mark, 0o755); err != nil { // nor on the stick
+		t.Fatal(err)
+	}
+	file := filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))
+	if status, body := ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusServiceUnavailable {
+		t.Fatalf("status %d (%d bytes), want 503", status, len(body))
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file, RGB: true}); status != http.StatusOK {
+		t.Fatalf("only the colours: status %d", status)
+	}
+	// One of the two marks is enough.
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusOK {
+		t.Fatalf("marked on the stick only: status %d", status)
+	}
+	if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
+		t.Fatalf("no mark on the stick: %v", err)
+	}
+}

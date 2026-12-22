@@ -3,11 +3,14 @@ package bridge
 import (
 	"bytes"
 	"cmp"
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -21,7 +24,7 @@ import (
 // meanwhile. The DJ deleted none of them.
 //
 // So the row is marked when that analysis is given out: an empty file named by Track.id in the deck's stage, "owed"
-// beside filled.jsonl, and at the next write-back pass CuesOwed in the stick's snapshot, for every other deck.
+// beside filled.jsonl, a line in cuesOwedName on the stick, and at the next write-back pass CuesOwed in its snapshot.
 //   - Write-back leaves the cues of a marked row alone: what is missing in it was never there.
 //   - The next insert gives the row its import stub back, and the next load fills it whole. A row the DJ worked on
 //     meanwhile stays as it is.
@@ -66,6 +69,51 @@ func cuesOwed(uuid string) map[int64]bool {
 	return ids
 }
 
+// cuesOwedName is the same mark on the stick, beside m.db: "<library uuid> <Track.id>" lines. It is written before Engine can
+// store the row there, so a stick that is pulled before the next pass still tells the next deck.
+const cuesOwedName = ".rb-cues-owed"
+
+// NoteCuesOwedOn marks the row id of the library uuid on this deck and on the stick. One of the two is enough.
+func NoteCuesOwedOn(mount, uuid string, id int64) error {
+	local := NoteCuesOwed(uuid, id)
+	if errors.Is(local, os.ErrInvalid) {
+		return local
+	}
+	f, err := os.OpenFile(filepath.Join(mount, "Engine Library", "Database2", cuesOwedName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err == nil {
+		_, err = fmt.Fprintf(f, "%s %d\n", uuid, id)
+		if serr := f.Sync(); err == nil {
+			err = serr
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil && local != nil {
+		return errors.Join(local, err)
+	}
+	return nil
+}
+
+// cuesOwedOn is the marked rows of the library uuid in dir (Database2), by this deck's marks and the stick's.
+func cuesOwedOn(dir, uuid string) map[int64]bool {
+	ids := cuesOwed(uuid)
+	b, err := os.ReadFile(filepath.Join(dir, cuesOwedName))
+	if err != nil {
+		return ids
+	}
+	for line := range strings.Lines(string(b)) {
+		u, n, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if id, err := strconv.ParseInt(n, 10, 64); err == nil && id > 0 && u == uuid {
+			if ids == nil {
+				ids = map[int64]bool{}
+			}
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
 func dropCuesOwed(uuid string, ids []int64) {
 	if dir := cuesOwedPath(uuid); dir != "" {
 		for _, id := range ids {
@@ -88,7 +136,8 @@ func snapshotOwesCues(snap *rbstate.Snapshot) bool {
 // settleOwedCues gives the marked rows their import stub back, so that the next load fills them whole. The window comes
 // before Engine sees the drive: no copy of the row without its cues is loaded any more.
 func (w *window) settleOwedCues() error {
-	marks := cuesOwed(w.lib.UUID())
+	marks := cuesOwedOn(w.dir, w.lib.UUID())
+	settled := map[int64]bool{}
 	var owed []*rbstate.Track
 	for _, t := range w.snap.Tracks {
 		if t != nil && !t.Native && t.EngineID != 0 && (marks[t.EngineID] || t.CuesOwed && !t.CuesKept) {
@@ -100,7 +149,24 @@ func (w *window) settleOwedCues() error {
 		dropCuesOwed(w.lib.UUID(), []int64{id})
 	}
 	w.owedLeft = len(owed)
-	if len(owed) == 0 || w.left {
+	if w.left && len(owed) > 0 {
+		return nil
+	}
+	// The stick keeps the marks of the rows this window does not get to.
+	defer func() {
+		var lines []byte
+		for _, t := range owed {
+			if !settled[t.EngineID] {
+				lines = fmt.Appendf(lines, "%s %d\n", w.lib.UUID(), t.EngineID)
+			}
+		}
+		if name := filepath.Join(w.dir, cuesOwedName); len(lines) == 0 {
+			_ = os.Remove(name)
+		} else {
+			_ = os.WriteFile(name, lines, 0o644)
+		}
+	}()
+	if len(owed) == 0 {
 		return nil
 	}
 	slices.SortFunc(owed, func(a, b *rbstate.Track) int { return cmp.Compare(a.EngineID, b.EngineID) })
@@ -155,6 +221,9 @@ func (w *window) settleOwedCues() error {
 		return nil
 	}, func(int) error {
 		dropCuesOwed(w.lib.UUID(), done)
+		for _, id := range done {
+			settled[id] = true
+		}
 		done = done[:0]
 		return nil
 	})
