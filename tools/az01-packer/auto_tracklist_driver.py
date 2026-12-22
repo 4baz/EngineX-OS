@@ -226,7 +226,17 @@ def look(label):
 
 
 def record_view():
-    """The DJ opens Engine's Record screen and picks USB-A."""
+    """The DJ opens Engine's Record screen and picks USB-A. What the scenario before left there is saved first."""
+    if rec() in ("Recording", "Paused"):
+        rec_event("Stop")
+        time.sleep(1)
+    if rec() == "Stopped":
+        rec_event("Save")
+    if rec() == "FilenamePrompt":
+        rec_event("OK")
+        time.sleep(1)
+    if rec() == "Result":
+        rec_event("OK")
     setp("/GUI/RecordingView", "state", True)
     wait("the recorder asks for a drive or is ready", lambda: rec() in ("DriveSelect", "Ready"))
     if rec() == "DriveSelect":
@@ -240,8 +250,10 @@ def start_recording():
 
 
 def record_time():
-    h, m, s = prop("/Engine/Mixer/Recorder/RecordTime").split(":")
-    return int(h) * 3600 + int(m) * 60 + int(s)
+    out = 0
+    for v in prop("/Engine/Mixer/Recorder/RecordTime").split(":"):
+        out = out * 60 + int(v)
+    return out
 
 
 def until(seconds):
@@ -505,12 +517,23 @@ def main():
     start_engine(["USB-A", "USB-B"])
     for d in (1, 2):
         setp(f"/Engine/Mixer/Channel{d}/Volume/Level", "value", 1.0)
-    load(1, "alpha.wav")
-    load(2, "bravo.wav")
-    record_view()
-    for name in sys.argv[2:] or ["set"]:
+    for name in sys.argv[2:] or list(SCENARIOS):
         say("=====", name)
-        SCENARIOS[name]()
+        try:
+            if "engine" not in procs:
+                start_engine(["USB-A", "USB-B"])
+            if "sync" not in procs:
+                start_sync()
+            load(1, "alpha.wav")
+            load(2, "bravo.wav")
+            record_view()
+            SCENARIOS[name]()
+        except Exception as e:  # noqa: BLE001 - the next scenario still runs
+            check(f"{name} ran to its end", False, f"{type(e).__name__}: {e}")
+            if "engine" in procs:
+                look("then")
+        for d in (1, 2):
+            play(d, False)
 
 
 try:

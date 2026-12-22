@@ -2,7 +2,8 @@
 
 The pack's own property declarations, functions, timer and recorder connection run in Node, one simulated second per
 timer tick. Engine's recorder is a model of what the real PRIME 4 Engine 5.4.0 did in auto-tracklist-sandbox.sh: Recorder/Active
-stays true after a failed recording, FileName is empty until the DJ saves, and RecordTime stands still while paused.
+stays true after a failed recording, FileName is empty until the DJ saves, and RecordTime reads 00:00:00 before the first
+recording, then MM:SS, and stands still while paused.
 """
 import importlib.util
 import json
@@ -92,7 +93,8 @@ function seconds(n) {
         clock += 100
         if (recorder.state === S.Recording) recorded++
         const s = Math.floor(recorded / 10), two = v => String(v).padStart(2, '0')
-        props['/Engine/Mixer/Recorder/RecordTime'].string = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(two).join(':')
+        const hours = Math.floor(s / 3600)
+        props['/Engine/Mixer/Recorder/RecordTime'].string = (hours ? [hours] : []).concat(Math.floor(s / 60) % 60, s % 60).map(two).join(':')
         props['/Engine/Mixer/Recorder/RecordTimeDecimals'].string = String(recorded % 10)
         if (i % 10 === 9 && running()) { triggered(); settle() }
     }
@@ -180,6 +182,8 @@ let got = take().filter(p => p.rec || p.id)
 assert.deepEqual(got.map(p => p.title || p.rec), ['1', 'One', 'Two'])
 assert.ok(Math.abs(got[0].id - start) <= 1000, '00:00 is where the WAV starts')
 near(got[1].pos, 300); near(got[2].pos, 305)
+halt(2); seconds(3700); play(3, 'Three'); seconds(3)
+near(take().filter(p => p.title)[0].pos, 4010)
 root.scAutoTracklist = false
 seconds(3)
 got = take()

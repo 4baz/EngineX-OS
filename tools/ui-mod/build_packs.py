@@ -8973,11 +8973,12 @@ SERVICES_MAIN = """
 		x.open("POST", "http://127.0.0.1:8080/v1/enginex/" + scSetPosts[0])
 		x.send()
 	}
-	// Where the WAV is now, in seconds. Engine's own record time stands still while the recording is paused, as the WAV does.
+	// Where the WAV is now, in seconds. Engine's own record time (MM:SS, HH:MM:SS from an hour on) stands still while the recording
+	// is paused, as the WAV does.
 	function scRecSeconds() {
 		const t = root.scTr("/Engine/Mixer/Recorder/RecordTime"), f = root.scTr("/Engine/Mixer/Recorder/RecordTimeDecimals")
-		const m = /(\\d+):(\\d+):(\\d+)/.exec(t ? t.string : ""), dec = /\\d+/.exec(f ? f.string : "")
-		return m ? m[1] * 3600 + m[2] * 60 + Number(m[3]) + (dec ? Number("0." + dec[0]) : 0) : 0
+		const dec = /\\d+/.exec(f ? f.string : "")
+		return String(t ? t.string : "").split(":").reduce((s, v) => s * 60 + (parseInt(v) || 0), 0) + (dec ? Number("0." + dec[0]) : 0)
 	}
 	function scRecEnd(saved) {
 		const f = root.scTr("/Engine/Mixer/Recorder/FileName")
