@@ -29,7 +29,7 @@
         scShareBusy ||
         (scCopyState && (scCopyState.incoming || scCopyState.outgoing || scCopyState.received ||
             (scCopyState.operation && scCopyState.operation.phase && scCopyState.operation.phase !== "idle" && scCopyState.operation.phase !== "done" && scCopyState.operation.phase !== "failed"))) ||
-        (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenterView && PlanckGUI.views.controlCenterView.visible)
+        (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen)
     )
     onScCopyPollActiveChanged: if (scCopyPollActive && (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra" || scCopyUSBLoading || scCopyLoadStage > 0)) scCopyPoll()
     Repeater {
