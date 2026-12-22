@@ -20,7 +20,7 @@ printf '%s\n' "$cmd" >> "${FAKE_REMOTE_LOG:?}"
 if [[ ${FAKE_FAIL_TARGETED:-0} == 1 && $cmd == *"go test -race"* && $cmd == *pkg/webui* ]]; then exit 42; fi
 if [[ ${FAKE_FAIL_SHADOW:-0} == 1 && $cmd == *"check_instant_analysis.py"* ]]; then exit 43; fi
 if [[ ${FAKE_FAIL_RB:-0} == 1 && $cmd == *"check_rb_no_reanalysis.py"* ]]; then exit 44; fi
-if [[ ${FAKE_FAIL_STORM:-0} == 1 && $cmd == *"browse-storm.sh"* ]]; then exit 46; fi
+if [[ ${FAKE_FAIL_STORM:-0} == 1 && $cmd == *"browse-storm-short.sh"* ]]; then exit 46; fi
 if [[ ${FAKE_FAIL_LINKED:-0} == 1 && $cmd == *"check_load_times.py"* ]]; then exit 45; fi
 MOCK
 cat > "$TMP/bin/sshctl" <<'MOCK'
@@ -152,7 +152,7 @@ after=$(git -C "$linked_repo" ls-remote origin refs/heads/agent/5306-integration
 : > "$TMP/remote.log"
 run_integrate "$linked_repo" feature-rblinked
 grep -Fq "tools/shadow-twin/check_load_times.py --groups sticks --waves-only" "$TMP/remote.log"
-if grep -Fq "browse-storm.sh" "$TMP/remote.log"; then echo 'the storm ran for a change of the web side alone' >&2; exit 1; fi
+if grep -Fq "browse-storm" "$TMP/remote.log"; then echo 'the storm ran for a change of the web side alone' >&2; exit 1; fi
 
 storm_repo=$(new_repo storm)
 git -C "$storm_repo" switch -q -c feature-storm
@@ -166,5 +166,5 @@ after=$(git -C "$storm_repo" ls-remote origin refs/heads/agent/5306-integration 
 [[ $before == "$after" ]]
 : > "$TMP/remote.log"
 run_integrate "$storm_repo" feature-storm
-grep -Fq "tools/az01-packer/browse-storm.sh" "$TMP/remote.log"
+grep -Fq "tools/dev/browse-storm-short.sh" "$TMP/remote.log"
 printf 'integrate.sh clean merge, refused conflict, refused targeted failure, and the four real-Engine check tests passed\n'

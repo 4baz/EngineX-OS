@@ -134,7 +134,7 @@ browse_storm_check() {
     local host=$1 head work inner
     head=$(git -C "$worktree" rev-parse --short HEAD)
     work="/var/tmp/bs-integrate-${head}-${run_id}"
-    inner="set -eu; export ENGINEX_MIGRATION=\"\$PWD/rootfs-overlay/usr/libexec/enginex-migration\" STORM_DRIVES='${work}/drives'; mkdir -p '${work}'; trap 'rm -rf \"${work}\"' EXIT; for board in JP07 JP21; do enginex-run sandbox -- bash tools/az01-packer/browse-storm.sh '${work}'/\$board \$board 180 1; done"
+    inner="set -eu; trap 'rm -rf \"${work}\"' EXIT; bash tools/dev/browse-storm-short.sh '${work}'"
     remote_run "$host" "$inner"
 }
 
@@ -259,7 +259,7 @@ targeted_tests() {
         esac
         case $file in
             tools/ui-mod/test_*) ;;
-            tools/ui-mod/*.py|tools/ui-mod/*.qml|tools/ui-mod/*.h|tools/ui-mod/*.c|tools/az01-packer/browse*storm*|tools/az01-packer/ui-monkey*|tools/az01-packer/fake-edisksd.py|tools/az01-packer/qobject-poison.c)
+            tools/ui-mod/*.py|tools/ui-mod/*.qml|tools/ui-mod/*.h|tools/ui-mod/*.c|tools/az01-packer/browse*storm*|tools/dev/browse-storm-short.sh|tools/az01-packer/ui-monkey*|tools/az01-packer/fake-edisksd.py|tools/az01-packer/qobject-poison.c)
                 browse_storm=1 ;;
         esac
     done
