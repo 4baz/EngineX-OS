@@ -51,11 +51,12 @@ static _Unwind_Reason_Code step(struct _Unwind_Context *c, void *arg) {
     return _URC_NO_REASON;
 }
 static uint32_t home(uintptr_t p) { return (uint32_t)((p >> 3) * 2654435761u) & (LIVE - 1); }
-static void keep(void *p, size_t n) {
+static void keep(void *p, size_t n, void *caller) {
     uintptr_t at[DEPTH] = {0};
     struct walk w = {at, 0};
     inside = 1;
     _Unwind_Backtrace(step, &w);
+    if (!at[2]) at[2] = (uintptr_t)caller; /* a C library without unwind tables (SQLite): the direct caller at least */
     uint32_t h = 2166136261u;
     for (int i = 2; i < DEPTH; i++) h = (h ^ (uint32_t)at[i]) * 16777619u;
     pthread_mutex_lock(&mu);
@@ -100,13 +101,13 @@ done:
 }
 
 /* ---- malloc and its friends ---- */
-static void got(void *p) {
+static void got(void *p, void *caller) {
     if (!p) return;
     size_t n = malloc_usable_size(p);
     unsigned b = bucket(n);
     __atomic_fetch_add(&blocks[b], 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&bytes[b], (int64_t)n, __ATOMIC_RELAXED);
-    if (to && n >= from && n <= to && !inside) keep(p, n);
+    if (to && n >= from && n <= to && !inside) keep(p, n, caller);
 }
 static void lost(void *p) {
     if (!p) return;
@@ -116,17 +117,17 @@ static void lost(void *p) {
     __atomic_fetch_sub(&bytes[b], (int64_t)n, __ATOMIC_RELAXED);
     if (to && n >= from && n <= to) drop(p, n);
 }
-void *malloc(size_t n) { void *p = __libc_malloc(n); got(p); return p; }
-void *calloc(size_t a, size_t b) { void *p = __libc_calloc(a, b); got(p); return p; }
+void *malloc(size_t n) { void *p = __libc_malloc(n); got(p, __builtin_return_address(0)); return p; }
+void *calloc(size_t a, size_t b) { void *p = __libc_calloc(a, b); got(p, __builtin_return_address(0)); return p; }
 void free(void *p) { int e = errno; lost(p); __libc_free(p); errno = e; }
 void *realloc(void *p, size_t n) {
     lost(p);
     void *q = __libc_realloc(p, n);
-    if (q) got(q);
-    else if (p && n) got(p); /* the old block is still there */
+    if (q) got(q, __builtin_return_address(0));
+    else if (p && n) got(p, __builtin_return_address(0)); /* the old block is still there */
     return q;
 }
-void *memalign(size_t a, size_t n) { void *p = __libc_memalign(a, n); got(p); return p; }
+void *memalign(size_t a, size_t n) { void *p = __libc_memalign(a, n); got(p, __builtin_return_address(0)); return p; }
 void *aligned_alloc(size_t a, size_t n) { return memalign(a, n); }
 int posix_memalign(void **to_, size_t a, size_t n) { void *p = memalign(a, n); if (!p) return ENOMEM; *to_ = p; return 0; }
 
