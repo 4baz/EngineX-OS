@@ -22515,6 +22515,11 @@ def edits(dev: bool):
     property string scComment: String(trackData.comment || "")
     property string scLabel: String(trackData.label || "")
     property string scEditField: ""
+    property string scMetadataDialogTitle: ""
+    property string scMetadataDialogLabel: ""
+    property string scMetadataDialogText: ""
+    property bool scMetadataDialogOpen: false
+    property string scEditMetadataTrack: ""
     property string scMetadataStatus: ""
     property var scHotCueNames: ["", "", "", "", "", "", "", ""]
     property var scHotCueExists: [false, false, false, false, false, false, false, false]
@@ -22549,10 +22554,11 @@ def edits(dev: bool):
     function scOpenMetadata(field, value) {
         if (!scMetadataEditable) return
         scEditField = field
-        scMetadataDialog.field.title = root.scT("Edit %1").arg(field)
-        scMetadataDialog.field.label = root.scT(field)
-        scMetadataDialog.field.text = value
-        scMetadataDialog.field.placeholder = value
+        scMetadataDialogTitle = root.scT("Edit %1").arg(field)
+        scMetadataDialogLabel = root.scT(field)
+        scMetadataDialogText = String(value || "")
+        scEditMetadataTrack = scMetadataTrack()
+        scMetadataDialogOpen = true
         root.openDialogComponent(scMetadataDialog)
     }
 
@@ -22575,7 +22581,23 @@ def edits(dev: bool):
         return match ? match[1] : ""
     }
 
+    // Which song the deck holds; "" when the song has no identity of its own.
+    function scMetadataTrack() {
+        const id = scTranslatorNumber(scDeckTrackId)
+        const uri = scTranslatorString(scDeckTrackUri)
+        const net = scTranslatorString(scDeckTrackNetworkPath)
+        if (!scMetadataEditable || !(id > 0 || uri !== "" || net !== "")) return ""
+        return JSON.stringify([trackData.deckIndex, scMetadataDrive(), id, uri, net])
+    }
+
     function scCommitMetadata(field, value) {
+        // The deck can load the next song while the keyboard is open, or before the reply arrives.
+        const track = scEditMetadataTrack
+        const sameTrack = () => track !== "" && scMetadataTrack() === track
+        if (!sameTrack()) {
+            scMetadataStatus = root.scT("Metadata edit was not saved")
+            return
+        }
         const next = {genre: scGenre, comment: scComment, label: scLabel}
         next[field.toLowerCase()] = String(value)
         const previous = {genre: scGenre, comment: scComment, label: scLabel}
@@ -22585,7 +22607,7 @@ def edits(dev: bool):
         scLabel = next.label
         const req = new XMLHttpRequest()
         req.onreadystatechange = function() {
-            if (req.readyState !== 4) return
+            if (req.readyState !== 4 || !sameTrack()) return
             if (req.status !== 200) {
                 if (!stockWrite) {
                     scGenre = previous.genre
@@ -22617,9 +22639,15 @@ def edits(dev: bool):
 
     readonly property Component scMetadataDialog: TextInputDialog {
         id: scMetadataDialog
+        objectName: "TrackInfo_MetadataDialog"
+        field.title: trackInfo.scMetadataDialogTitle
+        field.label: trackInfo.scMetadataDialogLabel
+        field.text: trackInfo.scMetadataDialogText
+        field.placeholder: trackInfo.scMetadataDialogText
         field.doneButtonTitle: root.scT("Done")
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)
+        Component.onDestruction: trackInfo.scMetadataDialogOpen = false
     }
 
     function scHotCueReadOnly() {
@@ -22771,7 +22799,7 @@ def edits(dev: bool):
     }
 '''),
         ('            if (root.foregroundHasChildren) {\n                closeOverlay()\n            }\n',
-         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen) {\n                closeOverlay()\n            }\n'),
+         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen && !trackInfo.scMetadataDialogOpen) {\n                closeOverlay()\n            }\n'),
         ('        if (showTrackInfoFromDeck) {\n            trackData.currentRating = trackData.rawRating\n',
          '        if (showTrackInfoFromDeck) {\n'
          '            scGenre = String(trackData.genre || "")\n'
