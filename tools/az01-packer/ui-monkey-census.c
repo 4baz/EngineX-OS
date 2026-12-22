@@ -7,6 +7,7 @@
  *                   connections; "k" lines: live objects by class and parent's class; "s" lines: the senders with the most
  *                   connections, "e" the objects with the most QML handlers and bindings on their signals.
  * Every pass of the JavaScript collector is timed: g <wall us> <CPU us of the pass> <wall us of the pass>.
+ * Every request of the screens: n <wall us> <GET or POST> <address>.
  * Lines go to UIMONKEY_MARKS. Nothing is kept back or filled, so memory is what it is on a deck.
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o census.so ui-monkey-census.c -ldl -lpthread */
 #define _GNU_SOURCE
@@ -96,6 +97,41 @@ void run_gc(void *self) {
     c = us(CLOCK_THREAD_CPUTIME_ID) - c;
     __atomic_fetch_add(&gc_us, c, __ATOMIC_RELAXED);
     if (out) { fprintf(out, "g\t%llu\t%llu\t%llu\n", (unsigned long long)w, (unsigned long long)c, (unsigned long long)(us(CLOCK_MONOTONIC) - w)); fflush(out); }
+}
+
+/* ---- the screens' web requests (QML's XMLHttpRequest goes through these two) ---- */
+struct big { uintptr_t w[4]; }; /* returned through a hidden pointer, as QUrl and QString are */
+static void asked(const char *how, const void *request) {
+    static struct big (*url)(const void *);
+    static struct big (*text)(const void *, unsigned);
+    static void (*drop)(void *);
+    REAL(url, "_ZNK15QNetworkRequest3urlEv");
+    REAL(text, "_ZNK4QUrl8toStringE12QUrlTwoFlagsINS_19UrlFormattingOptionENS_25ComponentFormattingOptionEE");
+    REAL(drop, "_ZN4QUrlD1Ev");
+    if (!out || !url || !text || !drop) return;
+    struct big u = url(request), t = text(&u, 0); /* the few bytes of the text are not given back: sandbox only */
+    const uint16_t *c = (const uint16_t *)t.w[1];
+    char line[200];
+    size_t n = 0;
+    for (; c && n < (size_t)t.w[2] && n < sizeof line - 1; n++) line[n] = c[n] >= 0x20 && c[n] < 0x7F ? (char)c[n] : '?';
+    line[n] = 0;
+    drop(&u);
+    fprintf(out, "n\t%llu\t%s\t%s\n", (unsigned long long)us(CLOCK_MONOTONIC), how, line);
+    fflush(out);
+}
+void *net_get(void *self, const void *request) __asm__("_ZN21QNetworkAccessManager3getERK15QNetworkRequest");
+void *net_get(void *self, const void *request) {
+    static void *(*real)(void *, const void *);
+    REAL(real, "_ZN21QNetworkAccessManager3getERK15QNetworkRequest");
+    asked("GET", request);
+    return real(self, request);
+}
+void *net_post(void *self, const void *request, const void *body) __asm__("_ZN21QNetworkAccessManager4postERK15QNetworkRequestRK10QByteArray");
+void *net_post(void *self, const void *request, const void *body) {
+    static void *(*real)(void *, const void *, const void *);
+    REAL(real, "_ZN21QNetworkAccessManager4postERK15QNetworkRequestRK10QByteArray");
+    asked("POST", request);
+    return real(self, request, body);
 }
 
 /* ---- the count (Qt 6.7.2's QObjectPrivate, in words; the same order on 32 and 64 bit) ---- */
