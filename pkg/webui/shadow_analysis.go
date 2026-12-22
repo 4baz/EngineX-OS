@@ -703,6 +703,8 @@ func removeShadowSidecars(local string) {
 	_ = os.Remove(local + ".perf.regrid")
 	_ = os.Remove(local + ".perf.regrid.run")
 	_ = os.Remove(local + ".analysis")
+	_ = os.Remove(local + shadowWaveExt)
+	_ = os.Remove(local + shadowWavePart)
 }
 
 // installShadowSidecars writes validated .perf, optional .perf.rgb, and .analysis

@@ -4472,11 +4472,14 @@ SERVICES_MAIN = """
 			const d = mine[n], s = scShadowPrev[d], g = scShadowProperties(d)
 			let cc = scShadowCueCache[d]
 			if (!cc) cc = scShadowCueCache[d] = {net: "?", at: 0, textAt: 0, rev: 0, cues: [], pool: []}
-			if (cc.net !== s.net || now - cc.at >= 500) {
+			// Engine names a new track when its load begins, but its cue properties are the last track's until the load
+			// ends: no cues are sent meanwhile (null: the other unit takes the library's), and all are read again then.
+			const cueNet = s.songLoading ? "" : s.net
+			if (cc.net !== cueNet || now - cc.at >= 500) {
 				// Names and colours are strings: re-read them with a new or moved cue, else every 2 s.
-				const text = cc.net !== s.net || now - cc.textAt >= 2000
-				let count = 0, changed = cc.net !== s.net
-				for (let i = 0; s.net && i < 8; i++) {
+				const text = cc.net !== cueNet || now - cc.textAt >= 2000
+				let count = 0, changed = cc.net !== cueNet
+				for (let i = 0; cueNet && i < 8; i++) {
 					const q = g.cues[i]
 					if (!q.exists.state) continue
 					const c = cc.pool[i] || (cc.pool[i] = {})
@@ -4491,7 +4494,7 @@ SERVICES_MAIN = """
 					cc.cues[count++] = c
 				}
 				if (count !== cc.cues.length) changed = true
-				cc.cues.length = count; cc.net = s.net; cc.at = now
+				cc.cues.length = count; cc.net = cueNet; cc.at = now
 				if (text) cc.textAt = now
 				if (changed) cc.rev++
 			}
@@ -4501,7 +4504,7 @@ SERVICES_MAIN = """
 			if (o.net && s.net && o.net !== s.net) { cc.was = o.title; cc.wasBy = o.artist; cc.wasAt = now }
 			const shift = g.keyOffset.unnormalized || 0 // a key shift: the key's name with it
 			const fresh = o.net !== s.net || !(now - (scShadowTextAt[d] || 0) < 2000) || o.keyOffset !== shift
-			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
+			o.deck = d; o.net = s.net; o.cues = cueNet ? cc.cues : null; o.cuePos = cueNet ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.analysed = !!s.analysed; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
@@ -6693,7 +6696,7 @@ SERVICES_MAIN = """
 				type: Prompt.Warning,
 				title: scT("Update Failed"),
 				message: scT(err),
-				options: Prompt.Ok
+				options: [{text: scT("OK"), role: Prompt.AcceptRole}]
 			})
 		} catch (e) {}
 	}
@@ -9159,7 +9162,7 @@ SERVICES_MAIN = """
 				type: Prompt.Default,
 				title: "RGB Waveform Creation",
 				message: "RGB Waveforms and Track Overviews will be built when loading to deck.",
-				options: Prompt.Ok
+				options: [{text: scT("OK"), role: Prompt.AcceptRole}]
 			})
 		}
 		scWave = id
@@ -11153,10 +11156,10 @@ SERVICES_MAIN = """
 		onTriggered: {
 			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
-			const x = new XMLHttpRequest()
+			const x = new XMLHttpRequest(), asked = path // several look-ups can be on their way: one about the last file must not count for the next
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
-				if (x.readyState !== 4) return
+				if (x.readyState !== 4 || path !== asked) return
 				answer = x.status
 				if (x.status === 200) {
 					const r = JSON.parse(x.responseText)
@@ -12920,15 +12923,7 @@ ANALYZER_ENTRY = """
 """
 
 # Off: neither the playlist header nor the folder browser has an analyze button, and nothing runs for one.
-ANALYZE_PLAYLIST_ENTRY = """
-			EntryBase.ListEntry {
-				objectName: "EngineX_AnalyzePlaylist"
-				text: "Analyze Playlist"
-				entryWidth: 176
-				values: ["Off", "On"]
-				currentValue: values[root.scAnalyzeButtons ? 1 : 0]
-				onSelected: function(index) { if (index !== (root.scAnalyzeButtons ? 1 : 0)) root.scCall("analyzePlaylist=" + index) }
-			},
+ANALYZE_PLAYLIST_ENTRY = switch_entry("Analyze Playlist", "scAnalyzeButtons", "analyzePlaylist", '\t\t\tobjectName: "EngineX_AnalyzePlaylist"\n') + """
 			Text {
 				Layout.fillWidth: true
 				Layout.preferredHeight: implicitHeight
@@ -13984,10 +13979,12 @@ SMART_SYNC_MAIN = """
 					scDeckStateReq = x
 					x.onreadystatechange = function() {
 						if (x.readyState !== 4) return
-						// The Instantiator rebuilds this object when the deck list changes (4-deck consoles); an answer
-						// that arrives after that finds no deck state here to update (was a ReferenceError on JC11).
+						// The Instantiator rebuilds this object when the deck list changes; an answer that arrives after that
+						// finds no deck state here to update: the names are gone (a ReferenceError) or read undefined and
+						// refuse a write. Only the request this object still waits for counts.
 						try {
-							if (scDeckStateReq === x) scDeckStateReq = null
+							if (scDeckStateReq !== x) return
+							scDeckStateReq = null
 						} catch (e) {
 							return
 						}
@@ -17632,7 +17629,9 @@ MAESTRO_CONTROL_CENTER = r'''    // The MaestroDMX tab (#361) belongs to an opt-
             index = -1
         }
         if (modId && index < 0) {
-            const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+            // `views` is a model, not an item (stock's `views.contentItem` is undefined): with it the page had no parent and was left to
+            // JavaScript's collector.
+            const page = scMaestroPage.createObject(controlCenter, { modId: modId })
             if (!page) return
             controlCenter.tabs.append({ display: "MaestroDMX" })
             controlCenter.views.append(page)
@@ -17726,6 +17725,47 @@ EQ_BADGES = """            Grid {
 """
 
 
+# The answer "Ignore" of the import prompt, as in stock, but not from inside Engine's own signal: Engine asks while it is still taking
+# the stick in (often before the stick's playlists are there), and stock answers only when the DJ has tapped. A function of its own for
+# each stick: callLater runs a function it already waits for only once.
+REKORDBOX_IGNORE_IMPORT = (
+    "		function onRequestChanged(devicePath) {\n"
+    "			Qt.callLater(function () {\n"
+    "				Planck.librarianController.allowDeviceForNfs(devicePath)\n"
+    "				Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+    "			})\n"
+    "			return\n"
+)
+
+
+# "Remove", "Yes": the list is removed when "Removed" has slid over the row, half a second later. A drive pulled or ejected in that time
+# takes the row with it, and Engine dies on removeList() without a list. Stock's own mistake, in both lists that have the swipe.
+REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (index && index.valid) controller.removeList(index)\n")
+
+# A playlist held under the finger (edit mode) when its drive goes: the drag handle has a copy of the row, not one that follows the tree,
+# and lifting the finger gives it to Engine (deepSelect, getListPath), which dies on it. While Engine says which rows are about to go they
+# can still be followed up to the drive; after that nobody can tell the copy is dead ("valid" stays true). Stock's own mistake.
+DRAGGED_LIST_GUARD = [
+    ("        function onRowsAboutToBeRemoved(parent, first, last) {\n",
+     "        function onRowsAboutToBeRemoved(parent, first, last) {\n            scLetGoOfDragged(parent, first, last)\n"),
+    ("    onDropped: info => {\n",
+     "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
+     "    function scLetGoOfDragged(parent, first, last) {\n"
+     "        for (const handle of children) {\n"
+     "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
+     "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
+     "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
+     "                    handle.payload = model.index(-1, -1)\n"
+     "                    break\n"
+     "                }\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "    onDropped: info => {\n"
+     "        if (info.payload && info.payload.valid === false) return // scLetGoOfDragged\n"),
+]
+
+
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -17808,6 +17848,73 @@ def edits(dev: bool):
         # Nothing here can repair a drive; one that does not mount stays off the list.
         ROOT + "Items/MessageBoxes/UnsupportedStorageDeviceDetectedMessageBox.qml": [(
             "function onUnsupportedStorageDeviceDetected(name) {\n", "function onUnsupportedStorageDeviceDetected(name) {\n			return\n")],
+        # A preview is opened on the screen thread, an MP3 read there to its last byte: a slow or busy stick froze the deck, and a
+        # second tap made meanwhile stopped the preview before its first sound. stream-sync reads the file first, the row's
+        # headphones light up at once, and stock's own start follows when the bytes are in memory. Without stream-sync (or for a
+        # streamed track) it is stock's start straight away. What stops a preview in stock also ends the waiting.
+        ROOT + "Items/PreviewButton/PreviewButton.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),  # Connections.enabled; the row's other files import it too
+            (
+                "        if (row.isSelectedRow) {\n            previewController.togglePreview()\n        }\n    }\n",
+                "        if (row.isSelectedRow) scToggle()\n    }\n\n"
+                "    property var scRead: null // the request that brings the track into memory\n"
+                "    property real scAsked: 0\n"
+                "    property real scDeafUntil: 0\n"
+                "    onIsListeningChanged: if (isListening && scAsked && Date.now() - scAsked > 300) scDeafUntil = Date.now() + 300\n"
+                "    readonly property bool scWanted: visible && row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode\n"
+                "    onScWantedChanged: if (!scWanted) scForget()\n"
+                "    Component.onDestruction: scForget()\n"
+                "    Connections {\n"
+                "        target: root\n"
+                "        enabled: trackList.stopPreviewingOnOverlayChanged\n"
+                "        function onCurrentOverlayChanged() { scForget() }\n"
+                "    }\n"
+                "    function scForget() {\n"
+                "        const x = scRead\n"
+                "        scRead = null\n"
+                "        scAsked = 0\n"
+                "        if (x) x.abort()\n"
+                "    }\n"
+                "    function scFile() {\n"
+                "        const p = String(row.absolutePath || \"\")\n"
+                "        if (p.indexOf(\"file:///\") !== 0) return p.charAt(0) === \"/\" ? p : \"\"\n"
+                "        try { return decodeURIComponent(p.slice(7)) } catch (e) { return p.slice(7) }\n"
+                "    }\n"
+                "    function scToggle() {\n"
+                "        if (scRead) { // on its way: a second tap is an impatient one, not a stop\n"
+                "            if (Date.now() - scAsked < 15000) return\n"
+                "            scForget() // no answer: Engine reads the track itself, as in stock\n"
+                "            previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        const file = scFile(), now = Date.now()\n"
+                "        if (now < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
+                "        if (previewController.currentPath) {\n"
+                "            // a track of a streaming service or another player: Engine names it at once and fetches it\n"
+                "            if (previewController.isPlaying || now - scAsked > 15000) previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        scAsked = now\n"
+                "        if (!file) {\n"
+                "            previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        const x = new XMLHttpRequest()\n"
+                "        scRead = x\n"
+                "        x.onreadystatechange = function () {\n"
+                "            if (x.readyState !== XMLHttpRequest.DONE || scRead !== x) return\n"
+                "            scRead = null\n"
+                "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
+                "            if (String(x.responseText).indexOf('\"ejecting\":true') >= 0) return // the DJ ejects the stick: Engine must not open the file now\n"
+                "            previewController.togglePreview()\n"
+                "        }\n"
+                "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
+                "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
+                "        x.send(JSON.stringify({ path: file }))\n"
+                "    }\n",
+            ),
+            ("        color: isListening ? Style.active01Color", "        color: isListening || scRead || row.isCurrentRow && previewController.currentPath ? Style.active01Color"),
+        ],
         # Stock PerformanceViewNoLibraryState swapped right/left relative to the
         # other four PerformanceView*State files (BrowseEncoderJoystick buttons).
         ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml": [
@@ -17921,6 +18028,7 @@ def edits(dev: bool):
         # The other player's drive over Link (a network drive) offers no Stems, as in stock:
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
+            REMOVE_LIST_GUARD, *DRAGGED_LIST_GUARD,
             ("                controller.select(currentModelIndex, 1, true, updateIndexOnly)",
              "                controller.select(scStemsSelection(currentModelIndex, updateIndexOnly), 1, true, updateIndexOnly)"),
             ("    onCurrentModelIndexChanged: {", r"""    // The bridge's nested Stems rows are shortcuts, not track containers.
@@ -17945,6 +18053,7 @@ def edits(dev: bool):
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -18479,10 +18588,7 @@ def edits(dev: bool):
         # large library corrupted m.db, so always take the prompt's "Ignore" branch.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
             "		function onRequestChanged(devicePath) {\n",
-            "		function onRequestChanged(devicePath) {\n"
-            "			Planck.librarianController.allowDeviceForNfs(devicePath)\n"
-            "			Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-            "			return\n",
+            REKORDBOX_IGNORE_IMPORT,
         )],
         v + "BrowseView/Components/RetryingHint.qml": [
             (
@@ -22801,6 +22907,14 @@ def edits(dev: bool):
         "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
     ))
 
+    # An AIRTouchList keeps a bare pointer to its model. A list the DJ leaves slides out for about 0.4 s after it left the stack,
+    # so who still shows a model is asked of scLists (every list from its creation until it let go of its model), not of the
+    # stack; and a sub-list's model belongs to the stack view, not to the list above it, which may be replaced during the slide.
+    # Otherwise the end of the slide reads a freed model and Engine segfaults: another USB drive chosen right after Back, or
+    # Filters with a category open when stock resets them.
+    # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
+    # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
+    # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (
             f"{i*5}const prevModels = contentView.childModels\n"
@@ -22811,25 +22925,30 @@ def edits(dev: bool):
         rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
         return [
             (f"{i}function deepSelectRememberedLocation(",
-             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n\n"
+             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
+             f"{i}property var scLists: ({{ all: [] }})\n\n"
              f"{i}function scNotifyChildModels(cv) {{\n"
              f"{i*2}if (!cv) return\n"
              f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
              f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
              f"{i}}}\n\n"
-             f"{i}function scReleaseChildModel(m) {{\n"
+             f"{i}function scReleaseChildModel(m, wait) {{\n"
              f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
-             f"{i*2}for (let i = 0; i < stackView.depth; i++) {{\n"
-             f"{i*3}const it = stackView.get(i, StackView.DontLoad)\n"
-             f"{i*3}if (it && it.model === m) {{\n"
+             f"{i*2}for (const it of scLists.all) {{\n"
+             f"{i*3}if (it.model === m) {{\n"
              f"{i*4}it.scOwnsModel = true\n"
              f"{i*4}return\n"
              f"{i*3}}}\n"
              f"{i*2}}}\n"
-             f"{i*2}m.destroy()\n"
+             f"{i*2}m.destroy(wait || 0)\n"
+             f"{i}}}\n\n"
+             f"{i}function scForgetList(it) {{\n"
+             f"{i*2}const at = scLists.all.indexOf(it)\n"
+             f"{i*2}if (at >= 0) scLists.all.splice(at, 1)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachItem(it) {{\n"
              f"{i*2}if (!it) return\n"
+             f"{i*2}scForgetList(it)\n"
              f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
              f"{i*2}it.scOwnsModel = false\n"
              f"{i*2}if (it.model) it.model = null\n"
@@ -22837,16 +22956,27 @@ def edits(dev: bool):
              f"{i*2}if (prevModels && prevModels.length) {{\n"
              f"{i*3}it.childModels = []\n"
              f"{i*3}scNotifyChildModels(it)\n"
-             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i])\n"
+             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i], 5000)\n"
              f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy()\n"
+             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy(5000)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachAll() {{\n"
-             f"{i*2}for (let i = stackView.depth - 1; i >= 0; i--) {{\n"
-             f"{i*3}scDetachItem(stackView.get(i, StackView.DontLoad))\n"
-             f"{i*2}}}\n"
+             f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
              f"{i}}}\n\n"
              f"{i}function deepSelectRememberedLocation("),
+            (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*5}var childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}stackView,\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}stackView,\n"),
+            (f"{i*3}Component.onCompleted: updateHasChildren()\n",
+             f"{i*3}Component.onCompleted: {{\n"
+             f"{i*4}stackView.scLists.all.push(contentView)\n"
+             f"{i*4}updateHasChildren()\n"
+             f"{i*3}}}\n"),
             (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
              f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
             (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
@@ -22865,13 +22995,14 @@ def edits(dev: bool):
              f"{i*4}target: model ? model.sourceModel : null\n"),
             (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
              f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
+             f"{i*4}if (stackView) stackView.scForgetList(contentView)\n"
              f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
              f"{i*5}const scOwned = model\n"
              f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
              f"{i*6}contentView.scOwnsModel = false\n"
              f"{i*6}contentView.model = null\n"
              f"{i*5}}}\n"
-             f"{i*5}scOwned.destroy()\n"
+             f"{i*5}scOwned.destroy(5000)\n"
              f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
              f"{i*5}contentView.model = null\n"
              f"{i*4}}}\n"
@@ -23824,7 +23955,7 @@ def edits(dev: bool):
     ]
     # Close the nested stock Row before adding the optional companion switch.
     out[dialog].append(("        }\n    }\n\n    readonly property bool show:",
-        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
+        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                indicator.width: 32\n                indicator.height: 32\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n            Loader {\n                sourceComponent: typeof root !== \"undefined\" && root && root.scCopyExtrasBox ? root.scCopyExtrasBox : null\n            }\n        }\n    }\n\n    readonly property bool show:"))
     save = prefs + "Entries/PrefsSavePreferences.qml"
     out[save] = [
         ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),
@@ -24398,6 +24529,7 @@ def legacy_qml_fixes():
                 "                searchConstraints = dialog.searchConstraint\n"
                 "            })\n",
                 "            dialog.searchConstraintChanged.connect(function () {\n"
+                "                if (!search) return // the search page went away under its menu (another drive, the browser closed)\n"
                 "                if (search.scSyncingSearchFields) return\n"
                 "                searchConstraints = dialog.searchConstraint\n"
                 "                if (typeof root !== \"undefined\" && root && root.scSaveSearchFields) {\n"
@@ -24813,11 +24945,7 @@ def ultra_files(qrc: Path):
             ('source: row.modelData.albumArt ? row.modelData.albumArt : ""', 'source: ""'),
         ],
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [
-            ("\t\tfunction onRequestChanged(devicePath) {\n",
-             "\t\tfunction onRequestChanged(devicePath) {\n"
-             "\t\t\tPlanck.librarianController.allowDeviceForNfs(devicePath)\n"
-             "\t\t\tPlanck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-             "\t\t\treturn\n"),
+            ("\t\tfunction onRequestChanged(devicePath) {\n", REKORDBOX_IGNORE_IMPORT),
         ],
         ROOT + "Items/MessageBoxes/FirmwareUpdateAvailableMessageBox.qml": [
             ("\tonUpdateAvailableChanged: {\n", "\tonUpdateAvailableChanged: {\n\t\treturn\n"),

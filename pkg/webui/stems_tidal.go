@@ -263,6 +263,12 @@ func (g *tidalGateway) rowOfTidalSlot(ctx context.Context, number string, row pr
 	ref, known := g.tracks[id]
 	g.mu.Unlock()
 	known = known && ref.track.Provider != listNoticeProvider
+	if id >= idFirst { // TIDAL has nothing there
+		if !known && !g.adoptRow(id, []providers.Track{row}) {
+			return 0, errAnotherPlayer
+		}
+		return id, nil
+	}
 	if known && (!g.tidalSignedIn() || strings.TrimSpace(ref.track.Title) == row.Title) {
 		return id, nil
 	}

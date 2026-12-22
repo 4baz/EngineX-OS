@@ -7,9 +7,11 @@ Cases (all by default, in this order; each can run alone):
   plain      load a TIDAL track, tap Stems on its row, watch the row until the render ends, load the track again: the deck has Stems
   version    the same for a track with a version and two artists, not loaded before
   encrypted  Stems on a track TIDAL sends encrypted: the notice, and its file is never asked for
-  elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
   loads      the same playlist, no Stems tapped: a TIDAL track loaded with Deezer open and a Deezer row loaded with TIDAL open, by touch and
              by what the LOAD button triggers, each put its own song on the deck (the file Engine plays is compared, not only the title)
+  elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
+  player     the drive comes from another player: a row with that player's number plays its own song, found here by its name; one no service
+             has, and one under an old number that is another song on this deck, say so, and nothing else loads
 --js runs one expression in the probe and prints its value.
 """
 import argparse
@@ -247,25 +249,30 @@ def case_encrypted():
 
 
 def seed_lists():
-    """The DJ's drive gets a playlist with a TIDAL track and the open Deezer list's rows, as Engine keeps them: all read
-    streaming://TIDAL/Track/<number>. (Engine reads a drive once, so it starts again afterwards.)"""
+    """A playlist with a TIDAL track and the open Deezer list's rows."""
     deezer = {r["song"]: r["uri"] for r in js("rows()")["rows"]}
+    seed((("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620"), ("Deezer Song", "Deezer Artist", deezer["Deezer Song"]),
+          ("Charted Track", "Deezer Artist", deezer["Charted Track"])))
+
+
+def seed(tracks, name="Local Set"):
+    """The DJ's drive gets a playlist of tracks, as Engine keeps them: all read streaming://TIDAL/Track/<number>. (Engine reads a drive
+    once, so it starts again afterwards.)"""
     db = sqlite3.connect(a.root + "/media/STICK/Engine Library/Database2/m.db", timeout=10)
-    if db.execute("SELECT 1 FROM Playlist WHERE title = 'Local Set'").fetchone():
+    if db.execute("SELECT 1 FROM Playlist WHERE title = ?", (name,)).fetchone():
         db.close()
         return
     uuid = db.execute("SELECT uuid FROM Information").fetchone()[0]
     last = db.execute("SELECT max(coalesce(max(id), 0), coalesce(max(originTrackId), 0)) FROM Track").fetchone()[0]  # Engine keeps its streamed tracks here too
     ids = []
-    for n, (title, artist, uri) in enumerate((("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620"), ("Deezer Song", "Deezer Artist", deezer["Deezer Song"]),
-                                              ("Charted Track", "Deezer Artist", deezer["Charted Track"])), 1):
+    for n, (title, artist, uri) in enumerate(tracks, 1):
         row = {"playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
                "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1, "isMetadataOfPackedTrackChanged": 0, "isPerfomanceDataOfPackedTrackChanged": 0,
                "isMetadataImported": 1, "pdbImportKey": 0, "streamingSource": "Tidal", "uri": uri, "isBeatGridLocked": 0, "streamingFlags": 1, "explicitLyrics": 0,
                "originDatabaseUuid": uuid, "originTrackId": last + n}  # as Engine writes a streamed track
         ids.append(db.execute("INSERT INTO Track(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), list(row.values())).lastrowid)
     playlist = db.execute("INSERT INTO Playlist(title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported) "
-                          "VALUES('Local Set', 0, 1, 0, datetime('now'), 1)").lastrowid
+                          "VALUES(?, 0, 1, 0, datetime('now'), 1)", (name,)).lastrowid
     following = 0
     for i in reversed(ids):
         following = db.execute("INSERT INTO PlaylistEntity(listId, trackId, databaseUuid, nextEntityId, membershipReference) VALUES(?, ?, ?, ?, 0)",
@@ -279,7 +286,7 @@ def seed_lists():
     clear()
 
 
-def open_local(collection, title=""):
+def open_local(collection, title="", song="Second Plain Track"):
     js("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
        " if (/STICK/.test(String(m.data(m.index(i, 0), 257)))) { s.forceSelect(m.index(i, 0)); return 1 } return 0 })()")
     time.sleep(1)
@@ -288,7 +295,7 @@ def open_local(collection, title=""):
     js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
     if title:
         tap(title)
-    return until(lambda: js("rows()"), lambda v: any(r["song"] == "Second Plain Track" for r in v["rows"]), 15)
+    return until(lambda: js("rows()"), lambda v: any(r["song"] == song for r in v["rows"]), 15)
 
 
 def deezer_row_stays(where):
@@ -384,7 +391,45 @@ def case_loads():
     loads_its_song("Charted Track", uris["Charted Track"], "deezer", "TIDAL open", "deezer")
 
 
-CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "elsewhere": case_elsewhere, "loads": case_loads}
+def case_player():
+    theirs, nowhere, old = ("streaming://TIDAL/Track/%d" % n for n in (1900000077, 1900000078, 58))
+    busy = "streaming://TIDAL/Track/90000003"
+    seed((("Plain Track", "Mock Artist", theirs), ("Nowhere Song", "Nobody", nowhere), ("Deck A Song", "Alice", old), ("Busy Song", "Tina", busy)), "Other Player")
+    uris = {"Plain Track": theirs, "Nowhere Song": nowhere, "Deck A Song": old, "Busy Song": busy}
+    for service in ("deezer", "tidal"):
+        open_service(service)
+        js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
+        v = until(lambda: open_local("CollectionNameCraylist", "Other Player", "Plain Track"), lambda v: any(r["song"] == "Nowhere Song" for r in v["rows"]), 20)
+        if not check(any(r["song"] == "Nowhere Song" for r in v["rows"]), "%s open: the other player's playlist" % service, [(r["song"], r["uri"]) for r in v["rows"]]):
+            return
+        n = len(asked())
+        check(tap_action("Plain Track", "deck"), "%s open: its row is loaded" % service)
+        v = until(deck, lambda v: v["loaded"] and v["uri"] == theirs, 30)
+        check(v["loaded"] and v["song"] == "Plain Track" and v["uri"] == theirs, "%s open: the row's song is on the deck" % service, v)
+        check("plain" in until(lambda: list(songs_on_the_deck().values()), lambda s: "plain" in s, 15), "%s open: it plays that song" % service, list(songs_on_the_deck().values()))
+        shot("%s-player-%s" % (a.board, service))
+        back_to_list()
+        for name in ("Nowhere Song", "Deck A Song"):
+            check(tap_action(name, "deck"), "%s open: %s is loaded" % (service, name))
+            said = until(on_screen, lambda t: any("added on another player" in s for s in t), 15)
+            shot("%s-player-%s-%s" % (a.board, service, name.split()[0].lower()))
+            check(any("added on another player" in s for s in said), "%s open: %s: the deck says where it is from" % (service, name), [s for s in said if len(s) > 25])
+            check(deck()["song"] != name, "%s open: %s: nothing loads" % (service, name), deck())
+            clear()
+            back_to_list()
+        # A refusal must not make Engine load another number, or write one over the DJ's row.
+        check(tap_action("Busy Song", "deck"), "%s open: a track is loaded while TIDAL is busy" % service)
+        time.sleep(8)
+        check(not deck()["loaded"], "%s open: TIDAL is busy: nothing loads" % service, [deck(), [t for t in on_screen() if len(t) > 25]])
+        clear()
+        back_to_list()
+        now = {r["song"]: r["uri"] for r in js("rows()")["rows"]}
+        check(now == uris, "%s open: the rows of the playlist keep their numbers" % service, now)
+        stray = [r["path"] for r in asked(n) if "/tracks/19000000" in r["path"] or "/tracks/58/" in r["path"]]
+        check(not stray, "%s open: TIDAL is not asked for the other player's numbers" % service, stray)
+
+
+CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player}
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)

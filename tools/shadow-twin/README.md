@@ -123,3 +123,27 @@ Each `LOADTIMES` line is one load, in milliseconds after A's Engine names the tr
 unit's screen thread (`STALLS` lists them all): three times it is added to every limit, and a run with a gap above
 1.5 s is not judged (exit code 2).
 `B_own_analysis` must be 0: the receiving Engine never analyses a track the source has analysed or is analysing.
+
+---
+
+## 4. A rekordbox track is never analysed again (`check_rb_no_reanalysis.py`)
+
+One player with rekordbox sticks it builds itself (`rb_stick.py`: audio, `export.pdb`, `.DAT` / `.EXT` / `.2EX` on FAT32, exFAT or HFS+), loads from the track list as a DJ does. It fails when Engine analyses a track rekordbox has analysed, cannot load one, or calculates a large waveform the stick has.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles --seconds 20   # as tools/dev/integrate.sh runs it
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --full                             # the whole matrix
+```
+
+`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them; `SHADOW_TWIN_CARD=card0` makes the two 64-bit ones draw on that card for screenshots (slow: their Mesa only has softpipe).
+
+---
+
+## 5. What a DJ sees of a rekordbox stick (`check_rb_browse.py`)
+
+The lists and their BPM and keys, sorting, a search, the Stems rows, cues, loops and the waveform of loaded tracks, a stick with thousands of tracks, the stick pulled and put back. The same steps on every board; `--compare` says where two runs differ.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py --tracks 60 --shots
+```

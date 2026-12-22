@@ -182,6 +182,8 @@ type Server struct {
 	rbLinkJournalCap     int                            // test override; 0 uses rbLinkMaxDedupPerStick
 	rbLinkLANQueued      atomic.Int32                   // bounded queued+active LAN /peer/rekordbox/* admission
 	rbLinkLANSem         chan struct{}                  // bounded concurrent active LAN /peer/rekordbox/* slots
+	rbLinkFileQueued     atomic.Int32                   // as rbLinkLANQueued, for RekordboxPeerFileRoute
+	rbLinkFileSem        chan struct{}                  // as rbLinkLANSem, for RekordboxPeerFileRoute
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
 
@@ -632,6 +634,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, s.handleRekordboxOnDemandFilled)
 	s.mux.HandleFunc("GET "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
+	s.mux.HandleFunc("GET "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
+	s.mux.HandleFunc("POST "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFilledRoute, s.handlePeerRekordboxFilled)
 	s.soundCloudAuth = &providers.SoundCloudAuth{TokenURL: cfg.SoundCloudTokenURL, Path: filepath.Join(cfg.StateDir, "soundcloud-token.json"), HTTP: cfg.HTTP}
 	if cfg.BPM != nil {

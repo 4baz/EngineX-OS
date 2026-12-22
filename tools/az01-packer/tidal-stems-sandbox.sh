@@ -7,7 +7,7 @@
 # Boards: JP07 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
-#   TIDAL_CASES='rows plain encrypted elsewhere loads'   cases to run (default: all, see tidal-stems-driver.py)
+#   TIDAL_CASES='rows plain encrypted loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
@@ -17,6 +17,10 @@
 #   TIDAL_REPO=<checkout> take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   TIDAL_CARD=<name>     name of the null sound card; TIDAL_SECONDS (default 1200) caps one board; TIDAL_LOG sets QT_LOGGING_RULES
 #   TIDAL_HOLD=fail       run the scenario, and stay up as with TIDAL_HOLD=1 only when something failed
+#   TIDAL_DRIVER=<file>   another scenario in the same sandbox (preview-sound-sandbox.sh)
+#   TIDAL_STICK=<image>   a FAT32 image (Engine refuses an ext4 drive) to plug in as STICK (each board gets its own copy); TIDAL_STICK_BPS=<bytes/s> caps what Engine and stream-sync read from it together
+#   TIDAL_STOCK=1         stock's own screens: the pack holds nothing but the probe; TIDAL_SETTINGS=<lines> goes into settings.conf
+#   TIDAL_MEDIA_DELAY=<s> the stand-in's media host answers this late
 # On a 64-bit board the deck's signed Stems processor (on its /content partition) is not in any image: the suite's own stands in for it.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -121,7 +125,10 @@ PY
     for b in "$@"; do
         rm -rf --one-file-system "$W/$b"
         mkdir -p "$W/$b/shots"
+        export TIDAL_CGROUP=/sys/fs/cgroup/enginex-stick-$$-$b
+        [ -z "${TIDAL_STICK_BPS:-}" ] || mkdir "$TIDAL_CGROUP"
         timeout --kill-after=10 "${TIDAL_SECONDS:-1200}" unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$W/$b/results.txt"; }
+        for _ in 1 2 3 4 5; do [ -d "$TIDAL_CGROUP" ] && ! rmdir "$TIDAL_CGROUP" 2>/dev/null && sleep 1 || break; done # once its processes are gone
         rm -rf --one-file-system "$W/$b/upper" "$W/$b/work" "$W/$b/root" "$W/$b/lower"
         echo "==== $b"
         cat "$W/$b/results.txt"
@@ -174,6 +181,17 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+cg=
+if [ -n "${TIDAL_STICK:-}" ]; then
+    cp --sparse=always "$TIDAL_STICK" "$O/stick.img"
+    loop=$(losetup --find --show "$O/stick.img")
+    mount "$loop" "$R/media/STICK"; losetup -d "$loop" # gone with the last mount
+    if [ -n "${TIDAL_STICK_BPS:-}" ]; then
+        blockdev --setra 256 "$loop" # as a deck's USB drive (128 KB)
+        cg=$TIDAL_CGROUP
+        echo "$(cat "/sys/class/block/${loop##*/}/dev") rbps=$TIDAL_STICK_BPS" > "$cg/io.max"
+    fi
+fi
 cp "$B/alsa.so" "$B/identity.so" "$B/libengine-ui-hook.so" "$B/enginex-suite" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it
     printf '#!/bin/sh\nexec /mnt/ex/enginex-suite stems-processor "$@"\n' > "$R$d/stems-processor"; chmod 755 "$R$d/stems-processor"
@@ -185,10 +203,11 @@ if [ "$kind" != gen1 ]; then
     mkdir -p "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
     cp "$R/usr/local/bin/stems-processor" "$R/secure-media/stems-child-process.sqsh/"
 fi
-cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"; cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+[ "${TIDAL_STOCK:-0}" = 1 ] || { cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"; cp -a "$W/packs/icons" "$R/data/enginex/ui/"; }
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@PORT@/$PORT/" "$HERE/tidal-stems-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\nsources=tidal,deezer\nscope=tidal\nstems_target=%s\n' "${TIDAL_TARGET:-official}" > "$R/data/enginex/ui/settings.conf"
+[ -z "${TIDAL_SETTINGS:-}" ] || printf '%b\n' "$TIDAL_SETTINGS" >> "$R/data/enginex/ui/settings.conf"
 python3 -I - "$R/data/StreamingAccounts.json" <<'PY'
 import json, sys
 login = {"provider": "TIDAL", "providerType": "TIDAL", "accessToken": "sandbox-access", "refreshToken": "sandbox-refresh"}
@@ -203,6 +222,8 @@ fi
 # The file of one of its songs is on the deck already, as after an earlier play.
 cp "$W/deezer.flac" "$R/data/enginex/Stream/7002.flac"
 printf '{"deezer:7002":"7002.flac"}' > "$R/data/enginex/Stream/.sources.json"
+# Numbers from before 1,900,000,000, as a deck keeps them after an update: a song of the Deezer list, and one that is on no list now.
+printf '{"next":60,"tracks":[{"id":57,"track":{"id":"7002","provider":"deezer","title":"Charted Track","artist":"Deezer Artist","durationMs":24000}},{"id":58,"track":{"id":"7003","provider":"deezer","title":"This Deck Song","artist":"Bob","durationMs":24000}}]}' > "$R/data/enginex/state/gateway-tracks.json"
 printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data/enginex/state/deezer-owner.json"
 
 python3 -I "$HERE/tidal-stems-mock.py" $PORT "$W/plain.flac" "$O/tidal.log" $SONG 2> "$O/mock.err" &
@@ -214,14 +235,16 @@ mount --bind "$O/hosts" "$R/etc/hosts" 2>/dev/null || cp --remove-destination "$
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" \
     --tidal-api-url "http://127.0.0.1:$PORT" --tidal-auth-url "http://127.0.0.1:$PORT" --deezer-url "http://127.0.0.1:$PORT/deezer" --deezer-gateway-url "http://127.0.0.1:$PORT/deezer/gw" > "$O/stream-sync.log" 2>&1 &
+[ -z "$cg" ] || echo $! > "$cg/cgroup.procs"
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
 # STICK is the DJ's drive (a playlist and the Prepare list live on it); stream-save is EngineX's own, as the deck's start script passes it.
 start_engine() {
     chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-        LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 \
+        LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 SBX_TRACE="${SBX_TRACE:-}" SBX_NO_DRAW="${SBX_NO_DRAW:-}" \
         QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${TIDAL_LOG:-}" \
         QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
     engine=$!
+    [ -z "$cg" ] || echo "$engine" > "$cg/cgroup.procs"
 }
 start_engine
 # While the scenario runs, or the sandbox is held: <board>/restart starts Engine again, with the probe as it is now and the stick read anew.
@@ -242,7 +265,7 @@ attend() { # until the given command says stop
 held() { [ ! -e "$O/stop" ] && kill -0 "$engine" 2>/dev/null; }
 rc=0
 if [ "${TIDAL_HOLD:-0}" != 1 ]; then
-    python3 -I "$HERE/tidal-stems-driver.py" --port $PORT --board "$b" --root "$R" --out "$O" ${TIDAL_CASES:-} &
+    python3 -I "${TIDAL_DRIVER:-$HERE/tidal-stems-driver.py}" --port $PORT --board "$b" --root "$R" --out "$O" ${TIDAL_CASES:-} &
     driver=$!
     attend kill -0 "$driver" 2>/dev/null
     wait "$driver" || rc=1

@@ -1188,6 +1188,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scOutputEq": "outputEq", "scOutputEqBooth": "outputEqBooth",  # #511
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
+            "scAnalyzeButtons": "analyzePlaylist",  # #290
             "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scStemsFx": "stemsFx", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
@@ -3283,10 +3284,12 @@ assert.strictEqual(vfx.enabled, false);
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
             "Tracklist Waveform": ("scTracklistWaveform", "tracklistWaveform", bp.LIBRARY_ENTRIES),
+            "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
             "OmniSource (Drives in Streaming)": ("scOmniSource", "omniSource", bp.LIBRARY_ENTRIES),
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
             "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
+            "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
         }
         for text, (flag, key, qml) in rows.items():
             block = re.search(r'EntryBase\.(\w+) \{\n\t\t\ttext: "' + re.escape(text) + r'"\n([\s\S]*?)\n\t\t\},', qml)
@@ -5899,6 +5902,36 @@ globalThis.scTr=path=>({value:path.endsWith('/SampleRate')?48000:0,unnormalized:
 now+=40; scShadowTick(); assert.equal(bodies.length,1); assert.equal(bodies[0][0].title,''); // loaded before Engine named it
 title='Late Name'; now+=520; scShadowTick();
 assert.equal(bodies.length,2); assert.equal(bodies[1][0].title,'Late Name'); // next heartbeat, not 2 s later
+""")
+
+    def test_a_loading_deck_never_sends_the_last_tracks_cues_under_the_new_tracks_name(self):
+        # Two real 5.4.0 Engines: TrackUri is the new track's when the load begins, the QuickCue and CUE properties are
+        # the last track's until it ends (0.3 to 0.7 s, a slow drive longer). The other unit drew them on the new track,
+        # and with a cue at the same place it kept the old name and colour for up to 2 s after the load.
+        self.js(r"""
+let bodies=[], uri='file:///one.mp3', loading=false, name='One', color='#ff0000', pos=44100, cue=11025;
+globalThis.XMLHttpRequest=class {
+    constructor(){this.readyState=0;}
+    open(m,url){this.url=url;this.readyState=1;}
+    send(body){if(!this.url.endsWith('/alive'))bodies.push(JSON.parse(body)[0]);this.readyState=4;this.status=200;}
+};
+globalThis.scShadowPoll=()=>{};
+scFourDeckRole='1';
+globalThis.scTr=path=>({
+    get value(){return path.endsWith('/SampleRate')?44100:path.endsWith('/QuickCue1Position')?pos:path.endsWith('/CuePosition')?cue:0},
+    unnormalized:0,
+    get state(){return path.endsWith('/SongLoaded')||path.endsWith('/QuickCue1Exists')||(path.endsWith('/SongLoading')&&loading)},
+    get string(){return path.endsWith('/TrackUri')?uri:path.endsWith('/QuickCue1Name')?name:''},
+    get color(){return color}});
+const tick=ms=>{for(let t=0;t<ms;t+=40){now+=40;scShadowTick();}}, last=()=>bodies[bodies.length-1];
+tick(600);
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'One',c:'#ff0000'}]); assert.equal(last().cuePos,11025);
+uri='file:///two.mp3'; loading=true; tick(700);
+const named=bodies.filter(b=>b.net===uri);
+assert(named.length>0, 'the new track is not named while it loads');
+for(const b of named){assert.equal(b.cues,null,'the last track\'s cues went out under the new name: '+JSON.stringify(b.cues));assert.equal(b.cuePos,undefined);}
+loading=false; name='Two'; color='#00ff00'; cue=22050; tick(40); // the same place, another name: at once
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'Two',c:'#00ff00'}]); assert.equal(last().cuePos,22050); assert.equal(last().net,uri);
 """)
 
     def test_unchanged_version_keeps_samples_alive_without_parsing(self):
@@ -12072,7 +12105,11 @@ const UI_DELAY = __UI_DELAY__, SECOND_DELAY = __SECOND_DELAY__;
 const UI_LANG = '__UI_LANG__', STALE_SECOND = __STALE_SECOND__, CLICK_LANG = '__CLICK_LANG__';
 let stored = original, pwSet = false, gets = 0, pending = 0, peak = 0, posts = 0;
 let submittedOriginal = false, submittedEmpty = false, submittedPassword = false, initialHydrated = false;
+let acted = false, answered = 0, secondSettling = false, resynced = false, saveAnswered;
+const afterSave = new Promise(resolve => saveAnswered = resolve);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// The probe acts on what has happened, not at a set time: a browser on a busy host gets there later.
+const when = (ready, act) => { const look = () => ready() ? act() : setTimeout(look, 50); setTimeout(look, 50); };
 const field = id => document.getElementById(id);
 const card = () => field('relayState').closest('details');
 function type(id, value) {
@@ -12093,11 +12130,16 @@ window.fetch = async (input, opts={}) => {
       stored = sent.relayUrl;
       if (sent.deemixPassword) pwSet = true;
       body = {relayUrl:stored, deemixPasswordSet:pwSet, lanStems:null};
+      answered++;
+      setTimeout(saveAnswered, 100); // the page has the save's answer before an older read's
     } else {
       const thisGet = ++gets; pending++; peak = Math.max(peak, pending);
+      if (thisGet === 3 && secondSettling) resynced = true; // asked as the second settled, not by the 5 s poll
       if ((scenario === 'open' || scenario === 'open_dirty') && thisGet === 1) await wait(FIRST_DELAY);
-      if (scenario === 'open' && thisGet === 2 && SECOND_DELAY > 0) await wait(SECOND_DELAY);
+      if (scenario === 'open' && thisGet === 2 && STALE_SECOND) await afterSave;
+      else if (scenario === 'open' && thisGet === 2 && SECOND_DELAY > 0) await wait(SECOND_DELAY);
       pending--;
+      if (thisGet === 2) { secondSettling = true; setTimeout(()=>{ secondSettling = false; }, 0); }
       if (STALE_SECOND && thisGet === 2) {
         body = {relayUrl:'https://stale.invalid/prewrite', deemixPasswordSet:false, lanStems:null};
       } else if (STALE_SECOND && thisGet >= 3) {
@@ -12120,23 +12162,29 @@ if (CLICK_LANG) {
     if (btn) btn.click();
   }, 1500);
 }
+const hydrated = () => field('relayUrl').value === original;
+// With a slow second read and a quick first, the save happens while the startup's second read is in flight.
+const secondOut = () => !(SECOND_DELAY > 0 && FIRST_DELAY < 5000) || gets >= 2;
 if (scenario === 'open') {
-  setTimeout(()=>{
-    initialHydrated = field('relayUrl').value === original;
+  when(()=>hydrated() && secondOut(), ()=>{
+    initialHydrated = true; acted = true;
     type('relayPassword','1'); card().querySelector('button').click();
-  }, 7200);
+  });
 } else if (scenario === 'open_dirty') {
-  setTimeout(()=>{ type('relayUrl', draftB); }, 500);
+  when(()=>gets === 1, ()=>setTimeout(()=>{ type('relayUrl', draftB); acted = true; }, 200));
 } else {
-  setTimeout(()=>{
-    initialHydrated = field('relayUrl').value === original;
+  when(hydrated, ()=>{
+    initialHydrated = true;
     type('relayUrl',draftA); type('relayPassword','1');
     card().querySelector('button').click();
-  }, 1100);
-  setTimeout(()=>{ type('relayUrl',draftB); type('relayPassword','2'); }, 1400);
+    setTimeout(()=>{ type('relayUrl',draftB); type('relayPassword','2'); acted = true; }, 300);
+  });
 }
-setTimeout(()=>{
-  const result = {gets,peak,posts,initialHydrated,submittedOriginal,submittedEmpty,submittedPassword,
+let dumped = false;
+function dump() {
+  if (dumped) return;
+  dumped = true;
+  const result = {gets,peak,posts,resynced,initialHydrated,submittedOriginal,submittedEmpty,submittedPassword,
     savedUrlRetained:field('relayUrl').value===original,
     passwordCleared:field('relayPassword').value==='',
     stateText:field('relayState').textContent,
@@ -12144,7 +12192,11 @@ setTimeout(()=>{
     keptURL:field('relayUrl').value===draftB, keptPassword:field('relayPassword').value==='2'};
   const el=document.createElement('pre'); el.id='e3-interleaving';
   el.textContent=JSON.stringify(result); document.body.appendChild(el);
-}, 8500);
+}
+// Settled: the action is done, its save answered and no read in flight. What never settles is dumped late,
+// for the assertions to say what is missing.
+when(()=>acted && pending === 0 && (scenario === 'open_dirty' || answered >= 1) && gets >= (STALE_SECOND ? 3 : 2), ()=>setTimeout(dump, 100));
+setTimeout(dump, 25000);
 </script>"""
         cases = (
             # (scenario, first_delay, ui_delay, second_delay, use_query_lang, ui_lang, stale_second, click_lang)
@@ -12194,7 +12246,7 @@ setTimeout(()=>{
                             browser, "--headless", "--no-sandbox", "--disable-gpu",
                             "--disable-background-networking", "--disable-dev-shm-usage",
                             "--user-data-dir=" + str(root / "browser"),
-                            "--virtual-time-budget=9500", "--dump-dom",
+                            "--virtual-time-budget=30000", "--dump-dom",
                             url,
                         ],
                         stderr=subprocess.DEVNULL,
@@ -12218,6 +12270,7 @@ setTimeout(()=>{
                     want_pw = "Contraseña configurada" if want_lang == "es" else "Password set"
                     self.assertIn(want_pw, obs["stateText"], obs)
                     if stale_second:
+                        self.assertTrue(obs["resynced"], f"the read from before the save was not followed by a fresh one: {obs}")
                         want_fresh = (
                             "Stems de alta calidad: FRESH (htdemucs)"
                             if want_lang == "es"
@@ -12361,6 +12414,28 @@ setTimeout(()=>{
         rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()]
         row = next(r for r in rows if r[0] == error)
         self.assertEqual(len([cell for cell in row if cell.strip()]), 4)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
+    def test_the_maestro_page_belongs_to_the_control_center(self):
+        """The tab view's `views` is an ObjectModel, which has no contentItem: created with that, the page had no parent, Qt warned at
+        each time the Mod came on, and only the model it sat in kept JavaScript's collector from ending it."""
+        block = bp.MAESTRO_CONTROL_CENTER
+        fn = "function scUpdateMaestroTab() {" + block.split("function scUpdateMaestroTab() {", 1)[1].split("\n    Component {", 1)[0]
+        script = r"""
+const assert = require('node:assert/strict');
+const ControlCenterTabNameControlCenter = "Control Center", scMaestroMod = "dmx";
+let parent = "not asked";
+const controlCenter = {
+    tabIndex() { return -1; }, selectTab() {}, tabs: { append() {}, remove() {} },
+    views: { append() {}, get() {}, remove() {} },  // an ObjectModel: no contentItem
+};
+const scMaestroPage = { createObject(p) { parent = p; return {}; } };
+""" + fn + r"""
+scUpdateMaestroTab();
+assert.equal(parent, controlCenter);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
     def test_maestro_tab_follows_the_enabled_maestro_mod_id(self):
@@ -15150,6 +15225,108 @@ const bottom = y + (rows * 104 + Math.max(0, rows - 1) * spacing) * f;
 assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, uber starts at ${uber.y} (f=${f}, rows=${rows}, cols=${cols})`);
 """
         subprocess.run(["node", "-e", script], check=True)
+
+
+class SettingsCopyExtrasTest(unittest.TestCase):
+    """#205: "Copy settings from another deck" also takes saved views and MIDI mappings, one checkbox each in the
+    summary before the copy, off until ticked and shown only when the source has some."""
+
+    QML = (REPO / "tools/ui-mod/settings_copy.qml").read_text(encoding="utf-8")
+
+    STUBS = """
+const assert = require('node:assert/strict');
+let scCopyViews = true, scCopyMidi = true, scCopyViewsFound = 9, scCopyMidiFound = 9;
+let scCopyAutoUSB = false, scCopyUSBLoading = false, scCopyReturning = false, scCopyReturnUntil = 0, scCopyState = {operation: {}};
+const scCopyExtrasChecks = {name: 'checks'};
+const scT = s => s, scCopyEscape = s => s, scCopyPlaying = () => false, scCopyCurrentDrive = () => '/media/A';
+const scCopyCapture = () => ({});
+const Prompt = {Ok: 1, Cancel: 2, Yes: 4, No: 8, AcceptRole: 'ok'}, QuitReasons = {AnalyticsChange: 1};
+const Planck = {quit: () => {}};
+let posted = [], sent = [], answers = {};
+const PlanckGUI = {views: {prompts: {post: o => { const p = {o, extras: null, finished: {connect: f => p.answer = f}}; posted.push(p); return p }}}};
+const scCopyRequest = (action, body, done) => { sent.push([action, body]); if (done) done(answers[action] || {}, '') };
+const scCopyNotice = () => {};
+"""
+
+    def _run(self, body):
+        functions = "".join(_js_function(self.QML, name) + "\n" for name in
+                            ("scCopySummary", "scCopyOfferExtras", "scCopyConfirm", "scCopyUSBPrompt"))
+        res = subprocess.run(["node", "-e", self.STUBS + functions + body], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_summary_counts_offers_and_sends_only_what_is_ticked(self):
+        self._run("""
+const found = {native: ['a'], ui: ['b'], views: 3, midi: 1, skippedViews: ['albumArt'], skippedMidi: []};
+scCopyConfirm(found, false, false);
+let p = posted.pop();
+assert.match(p.o.message, /Saved views: 3\\nMIDI mappings: 1\\nSkipped settings: albumArt/);
+assert.equal(p.extras, scCopyExtrasChecks);
+assert.deepEqual([scCopyViewsFound, scCopyMidiFound, scCopyViews, scCopyMidi], [3, 1, false, false], 'off by default');
+p.answer('ok');
+assert.deepEqual(sent.pop(), ['apply', {bundleHash: undefined, confirmed: true, playing: false, previousDrive: '/media/A', includeViews: false, includeMidi: false}]);
+scCopyConfirm(found, false, false);
+scCopyViews = true;
+posted.pop().answer('ok');
+assert.deepEqual([sent.at(-1)[1].includeViews, sent.at(-1)[1].includeMidi], [true, false]);
+// Nothing saved on the source: no line, no checkbox, and an earlier tick does not carry over.
+scCopyConfirm({native: ['a'], ui: [], views: 0, midi: 0}, false, false);
+p = posted.pop();
+assert.doesNotMatch(p.o.message, /Saved views|MIDI/);
+assert.equal(p.extras, null);
+p.answer('ok');
+assert.deepEqual([sent.at(-1)[1].includeViews, sent.at(-1)[1].includeMidi], [false, false]);
+scCopyConfirm({native: [], ui: [], midi: 0, noMidiMapper: true}, false, false);
+assert.match(posted.pop().o.message, /MIDI mappings: MIDI Controller Mapper is not installed/);
+// Undo asks nothing about them.
+scCopyConfirm(null, true, false);
+assert.equal(posted.pop().extras, null);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_usb_stick_ticks_and_the_automatic_load_takes_neither(self):
+        self._run("""
+const dialog = {messageText: 'Load?'}, show = {translator: {}}, finished = {translator: {}};
+const answersFor = {'usb-preview': {native: [], ui: [], views: 2, midi: 1, profileHash: 'h', includeEngineXAvailable: true}};
+answers = answersFor;
+let root = {scProfileLoadMode: 'ask'};
+scCopyUSBPrompt(dialog, show, finished, () => {}, {});
+const p = posted.pop();
+assert.match(p.o.message, /Saved views: 2\\nMIDI mappings: 1/);
+assert.deepEqual([scCopyViews, scCopyMidi], [false, false]);
+scCopyMidi = true;
+p.answer('ok');
+let next = sent.find(s => s[0] === 'usb-prepare')[1];
+assert.deepEqual([next.includeViews, next.includeMidi, next.includeEngineX], [false, true, true]);
+sent = []; scCopyViews = true; scCopyMidi = true; root = {scProfileLoadMode: 'always_yes'};
+scCopyUSBPrompt(dialog, show, finished, () => {}, {});
+next = sent.find(s => s[0] === 'usb-prepare')[1];
+assert.deepEqual([next.includeViews, next.includeMidi], [false, false]);
+""")
+
+    def test_one_checkbox_each_shown_only_with_something_to_copy_in_both_prompts(self):
+        for name, found, ticked in (("EngineX_CopyViews", "scCopyViewsFound", "scCopyViews"),
+                                    ("EngineX_CopyMidi", "scCopyMidiFound", "scCopyMidi")):
+            box = self.QML[self.QML.index('objectName: "%s"' % name):]
+            box = box[:box.index("contentItem:")]
+            self.assertIn("visible: root.%s > 0" % found, box)
+            self.assertIn("checked: root.%s\n" % ticked, box)
+            self.assertIn("onToggled: root.%s = checked" % ticked, box)
+        old = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            dialog = bp.edits(False)[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/LoadPreferencesDialog.qml"]
+        finally:
+            bp.ROOT = old
+        self.assertIn("sourceComponent: typeof root !== \"undefined\" && root && root.scCopyExtrasBox ? root.scCopyExtrasBox : null",
+                      "".join(new for _, new in dialog))
+        rows = {l.split("\t")[0] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        self.assertLessEqual({"Saved views", "MIDI mappings", "MIDI Controller Mapper is not installed"}, rows)
+
+    def test_a_stick_copy_holds_the_autosave_and_reads_the_views_again(self):
+        tick = _js_function(self.QML, "scCopyLoadTick")
+        self.assertLess(tick.index("if (views) root.scViewQuiet = Date.now() + 15000"), tick.index('scCopyRequest("finish"'))
+        self.assertIn("root.scViewReady = false; root.scViewsRead = false", tick)
 
 
 class LayoutViewRowFitTest(unittest.TestCase):
@@ -22852,6 +23029,28 @@ assert.deepStrictEqual(scStemTurns, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_a_slow_look_up_of_the_last_file_is_not_taken_for_the_next_one(self):
+        """The look-up runs every 250 ms and can take longer. Its second answer about the first file came when the second file was being
+        imported: Engine got the first track again and the second one's rows never got their Stems."""
+        self.run_node("""
+scStemImport.render = importRender;     // the look-up's own answer calls it
+assert.strictEqual(tap('u11'), true);
+assert.strictEqual(tap('u22'), true);
+answer(0, 200, {path: '/data/a.mp3', row: 100});
+answer(1, 200, {path: '/data/b.mp3', row: 200});
+importTick(); importTick();             // two look-ups of a.mp3 on their way
+answer(2, 200, {trackId: 5});
+flush();
+assert.strictEqual(loads.length, 2, 'the second file is being imported');
+answer(3, 200, {trackId: 5});           // the slow one, still about a.mp3
+assert.deepStrictEqual(handed, ['5'], 'the first track is not rendered for the second one');
+assert.deepStrictEqual([scStemImport.running, scStemImport.answer], [true, 0], 'the second import goes on as if nothing came');
+importTick();
+answer(4, 200, {trackId: 6});
+assert.deepStrictEqual(handed, ['5', '6']);
+""", decks="[1]")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_the_journal_tells_an_import_that_landed_from_one_that_did_not_451(self):
         """#451: a Beatport track on SYSTEM ONE went into the Stems list and was never rendered, and the row only stopped waiting. The
         journal now names the step: the import started, landed (with Engine's id) or did not (with the look-up's last HTTP status)."""
@@ -28465,6 +28664,57 @@ console.log("OK_LATE_ANSWER");
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK_LATE_ANSWER", proc.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_late_answer_into_an_object_whose_names_read_undefined_is_ignored(self):
+        # The other end of a rebuilt deck object, logged at every start on JP07: "EmbeddedMain.qml: Error: Invalid write
+        # to global property "scAckKey"". Its names still resolve, but read undefined, and Qt refuses every write.
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            bp.SMART_SYNC_MAIN,
+        )
+        self.assertIsNotNone(inst_m)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", inst_m.group(1))
+        self.assertIsNotNone(fn_flush)
+        flush_js = "function scFlushDeckState() {" + fn_flush.group(1) + "\n}"
+        js = """
+const assert = require('node:assert/strict');
+const inFlight = [];
+globalThis.XMLHttpRequest = class {
+    open(m, url) { this.url = url; }
+    setRequestHeader() {}
+    send(body) { this.body = JSON.parse(body); inFlight.push(this); }
+    complete(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
+};
+let restarts = 0;
+const timer = { restart() { restarts++; }, stop() {} };
+let alive = true;
+const vars = { scWantState: "loading", scWantFile: "", scAckKey: "", scDeckStateSeq: 0, scDeckStateReq: null,
+    deckIdx: 3, scDeckStateRetryTimer: timer };
+const scope = new Proxy(vars, {
+    has: (t, k) => k in t,
+    get: (t, k) => k === Symbol.unscopables || !alive ? undefined : t[k],
+    set: (t, k, v) => { if (!alive) throw new Error('Invalid write to global property "' + k + '"'); t[k] = v; return true; } });
+const flush = new Function("scope", "with (scope) { return " + %s + " }")(scope);
+for (const status of [204, 500]) { // taken, or refused: neither may touch the object that is gone
+    vars.scDeckStateReq = null; alive = true;
+    flush();
+    const x = inFlight.pop();
+    assert.ok(x, "no request out");
+    alive = false;
+    x.complete(status); // must not throw
+    assert.equal(vars.scAckKey, "", "a dropped late answer changes nothing");
+    assert.equal(restarts, 0);
+}
+// An object that is alive takes its own answer as before.
+vars.scDeckStateReq = null; alive = true; flush(); inFlight.pop().complete(204);
+assert.equal(vars.scAckKey, "loading|"); assert.equal(vars.scDeckStateReq, null);
+console.log("OK_LATE_UNDEFINED");
+""" % json.dumps(flush_js)
+        proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK_LATE_UNDEFINED", proc.stdout)
+
     def test_deck_state_notifier_in_built_packs(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
@@ -28733,11 +28983,11 @@ visible = false; scAnalyzeCanStart = true; fire(); assert.equal(sent.length, 3);
         entry = bp.ANALYZE_PLAYLIST_ENTRY
         self.assertIn(entry, bp.LIBRARY_ENTRIES)
         self.assertLess(bp.LIBRARY_ENTRIES.index("scAnalyzerEntry"), bp.LIBRARY_ENTRIES.index(entry))
-        self.assertIn("EntryBase.ListEntry", entry)  # a row of buttons, not a stepper
-        self.assertIn('values: ["Off", "On"]', entry)
-        self.assertIn('root.scCall("analyzePlaylist=" + index)', entry)
+        self.assertIn("EntryBase.SwitchEntry", entry)  # Engine's own switch, not a stepper or an Off / On list
+        self.assertIn("checkedExternally: !!root.scAnalyzeButtons", entry)
+        self.assertIn('root.scCall("analyzePlaylist=" + (root.scAnalyzeButtons ? 0 : 1))', entry)
         words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry) + ["Off", "On"]:
+        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry):
             self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
         for ui, button in ((bp.CRAYLIST_ANALYZE_UI, "scCraylistAnalyzeBtn"), (bp.FILES_ANALYZE_UI, "scFilesAnalyzeBtn")):
             with self.subTest(button=button):

@@ -4480,10 +4480,10 @@ func (s *Server) ownFileHeldLocked(deck int, p peerDeck, file string) bool {
 	return !w.done
 }
 
-const (
-	ownAnalysisEvery = 300 * time.Millisecond
-	ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
-)
+const ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
+
+// A variable only so a test can show that the first look waits for no tick; production never changes it.
+var ownAnalysisEvery = 300 * time.Millisecond
 
 func (s *Server) waitOwnAnalysis(deck int, w *ownFileWait, file string) {
 	sh := s.shadow
@@ -4600,6 +4600,8 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		pair.rgb = make(chan []byte, 1)
 		go func() { pair.rgb <- fetchShadowRGB(ctx, perfURL) }()
+		large := make(chan []byte, 1)
+		go func() { large <- s.fetchShadowWave(ctx, p.Net) }()
 		if err := <-audio; err != nil {
 			return "", err
 		}
@@ -4618,6 +4620,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		_ = os.Remove(local + ".perf.regrid")
 		_ = os.Remove(local + ".perf.regrid.run")
+		saveShadowWave(local, large)
 		if err := os.Rename(cp.staged, local); err != nil {
 			removeShadowSidecars(local)
 			return "", err
@@ -4652,7 +4655,10 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 // earlier attempt brought stays; one that broke off is carried on where it stopped, if the source still has that file.
 func (s *Server) takePeerAudio(ctx context.Context, cp *shadowCopy, dir, audioURL string) (err error) {
 	if cp.staged != "" && cp.whole {
-		return nil
+		if regularFile(cp.staged) {
+			return nil
+		}
+		cp.dropStaged() // a full /data was cleared meanwhile (reapRebuildable)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -5018,6 +5024,7 @@ func (s *Server) shadowRefreshPeerPerf(key string, p peerDeck, old string) {
 				removeShadowSidecars(local)
 				return "", err
 			}
+			_ = os.Link(old+shadowWaveExt, local+shadowWaveExt)
 		}
 		s.shadowCopyGen(key, gen)
 		if local != old {

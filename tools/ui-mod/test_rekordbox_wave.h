@@ -1,0 +1,260 @@
+// Engine's large waveform filled with rekordbox's (rekordbox_wave.h), against a stand-in for Engine's builder and job and
+// for stream-sync. Included after test_rekordbox_file.h by test_stems_feature.c (armhf) and test_az04_hook.c (64-bit):
+// the offsets of the builder differ between the two.
+#ifndef TEST_REKORDBOX_WAVE_H
+#define TEST_REKORDBOX_WAVE_H
+
+enum { RBW_FRAMES = 420, RBW_BLOCKS = 40000 };
+static _Alignas(16) uchar rbw_builder[0x300], rbw_job[0x200];
+static uint16_t rbw_blocks[RBW_BLOCKS + 1][6];
+static int rbw_marked, rbw_next_mark, rbw_stock_runs, rbw_stop_at, rbw_signals, rbw_signalled;
+
+static void rbw_put(uchar *at, unsigned off, const void *v, size_t n) { memcpy(at + off, v, n); }
+static void rbw_put_i32(uchar *at, unsigned off, int v) { rbw_put(at, off, &v, 4); }
+
+// Engine's own block function: it marks a block done and leaves silence in it.
+static void rbw_mark(void *b, int block, const float *samples, int count) {
+    assert(b == rbw_builder && block == rbw_next_mark && count == 2 && samples[0] == 0.f && samples[1] == 0.f);
+    memset(rbw_blocks[block], 0, sizeof rbw_blocks[block]);
+    rbw_next_mark++, rbw_marked++;
+    if (rbw_marked == rbw_stop_at) rbw_put_i32(rbw_builder, WF_BUILDER_STATE_OFF, 1);
+}
+static const void *rbw_meta_of(const void *o) { assert(o == rbw_job); return &rbw_signals; }
+static void rbw_wave_signal(void *o, const void *meta, int signal, void **args) {
+    assert(o == rbw_job && meta == &rbw_signals && signal == WF_JOB_BLOCKS_DONE);
+    assert(*(int *)args[1] == rbw_signalled); // each block is announced once, in order
+    rbw_signalled += *(int *)args[2];
+    rbw_signals++;
+}
+static void rbw_stock_run(void *job) { assert(job == rbw_job); rbw_stock_runs++; }
+
+static void rbw_new_builder_of(int frames, int blocks, int known, const char *rel) {
+    static void *vtable[8];
+    static void *job_vtable[4];
+    static uint16_t wide[PATH_MAX];
+    static const float peaks[3] = {0.7f, 0.4f, 0.2f}, smooth[3] = {0.5f, 0.25f, 0.f};
+    char path[PATH_MAX];
+    vtable[4] = (void *)rbw_mark, job_vtable[0] = (void *)rbw_meta_of;
+    memset(rbw_builder, 0, sizeof rbw_builder), memset(rbw_job, 0, sizeof rbw_job), memset(rbw_blocks, 0xff, sizeof rbw_blocks);
+    void *vt = vtable, *jvt = job_vtable, *b = rbw_builder, *first = rbw_blocks, *end = rbw_blocks + blocks + 1;
+    rbw_put(rbw_builder, 0, &vt, sizeof vt);
+    rbw_put_i32(rbw_builder, WF_B_CHANNELS, 2), rbw_put_i32(rbw_builder, WF_B_FRAMES, frames), rbw_put_i32(rbw_builder, WF_B_COUNT, blocks);
+    rbw_builder[WF_B_PEAKS_KNOWN] = (uchar)known;
+    rbw_put(rbw_builder, WF_B_PEAKS, known ? peaks : (const float[3]){0, 0, 0}, sizeof peaks);
+    rbw_put(rbw_builder, WF_B_BLOCKS, &first, sizeof first), rbw_put(rbw_builder, WF_B_BLOCKS + sizeof first, &end, sizeof end);
+    for (int c = 0; c < 6; c++) rbw_put(rbw_builder, WF_B_SMOOTH + 12 * (unsigned)c, smooth, sizeof smooth);
+    const int n = snprintf(path, sizeof path, "%s/media/%s", rbw_dir, rel);
+    for (int i = 0; i < n; i++) wide[i] = (uchar)path[i];
+    struct oa_string s = {NULL, wide, n};
+    rbw_put(rbw_job, 0, &jvt, sizeof jvt), rbw_put(rbw_job, WF_JOB_BUILDER_OFF, &b, sizeof b), rbw_put(rbw_job, WF_JOB_PATH_OFF, &s, sizeof s);
+    rbw_marked = rbw_next_mark = rbw_stock_runs = rbw_signals = rbw_signalled = rbw_stop_at = 0;
+}
+
+static void rbw_new_builder(int blocks, int known, const char *rel) { rbw_new_builder_of(RBW_FRAMES, blocks, known, rel); }
+
+static void rbw_job_file(const char *path) {
+    static uint16_t wide[PATH_MAX];
+    const int n = (int)strlen(path);
+    for (int i = 0; i < n; i++) wide[i] = (uchar)path[i];
+    struct oa_string s = {NULL, wide, n};
+    rbw_put(rbw_job, WF_JOB_PATH_OFF, &s, sizeof s);
+}
+
+// An answer as pkg/bridge/ondemand_wave.go encodes it: silence, but for one full low entry a second and a steady middle.
+static size_t rbw_wave_reply(unsigned char *out, uint32_t count, double start) {
+    const double head[6] = {150, 44100, start, 0.7, 0.3, 0.2};
+    memcpy(out, "RBXW1", 5), memcpy(out + 5, &count, 4), memcpy(out + 9, head, sizeof head);
+    for (uint32_t i = 0; i < count; i++) {
+        out[57 + 3 * i] = i % 150 == 0 ? 255 : 0;
+        out[58 + 3 * i] = 128;
+        out[59 + 3 * i] = 0;
+    }
+    return 57 + 3 * (size_t)count;
+}
+
+static void test_rekordbox_wave_blocks(void) {
+    static unsigned char reply[64 + 3 * 9000];
+    struct sc_rbw_wave w;
+    size_t n = rbw_wave_reply(reply, 9000, 0);
+    assert(sc_rbw_parse_wave(reply, n, &w) && w.count == 9000 && w.per_second == 150);
+    assert(!sc_rbw_parse_wave(reply, n - 1, &w) && !sc_rbw_parse_wave(reply, 40, &w) && !sc_rbw_parse_wave((const unsigned char *)"XXXXX", 5, &w));
+    assert(sc_rbw_parse_wave(reply, n, &w));
+    // 60 s of waveform is this audio's to two seconds and a hundredth.
+    assert(sc_rbw_fits(&w, 60LL * 44100) && sc_rbw_fits(&w, 62LL * 44100) && !sc_rbw_fits(&w, 70LL * 44100) && !sc_rbw_fits(&w, 50LL * 44100));
+    // No hit is lost, whatever the block length is, and it is in the block that holds its middle.
+    static const int lengths[] = {140, 420, 1000};
+    for (int k = 0; k < 3; k++) {
+        const int frames = lengths[k], blocks = 60 * 44100 / frames;
+        for (int second = 1; second < 59; second++) {
+            const double middle = (second + 0.5 / 150) * 44100;
+            float band[3], top = 0;
+            int at = 0;
+            for (int i = (int)(middle / frames) - 6; i < (int)(middle / frames) + 6 && i < blocks; i++) {
+                sc_rbw_block(&w, (double)i * frames, frames, band);
+                if (band[0] > top) top = band[0], at = i;
+                assert(band[1] > 0.499f && band[1] < 0.504f && band[2] == 0.f);
+            }
+            assert(top > (frames < 294 ? 0.75f : 0.999f) && at - (int)(middle / frames) <= 1 && (int)(middle / frames) - at <= 1);
+        }
+    }
+    // rekordbox's clock starts before Engine's by the encoder's delay: entry 0 lies before sample 0.
+    n = rbw_wave_reply(reply, 9000, -2257);
+    assert(sc_rbw_parse_wave(reply, n, &w));
+    float band[3];
+    sc_rbw_block(&w, 44100 - 2257 + 100, 100, band);
+    assert(band[0] > 0.8f);
+    // Before and after the waveform there is silence, not another track's memory.
+    sc_rbw_block(&w, -90000, 420, band);
+    assert(!band[0] && !band[1] && !band[2]);
+    sc_rbw_block(&w, 70.0 * 44100, 420, band);
+    assert(!band[0] && !band[1] && !band[2]);
+    assert(sc_rbw_u16(-1) == 0 && sc_rbw_u16(0.5f) == 32768 && sc_rbw_u16(1) == 65535 && sc_rbw_u16(9) == 65535);
+}
+
+static void test_rekordbox_wave_job(void) {
+    static unsigned char reply[64 + 3 * 60000];
+    const int blocks = 6300; // 60 s
+    size_t n = rbw_wave_reply(reply, 9000, 0);
+    wf_activate = rbw_wave_signal;
+    wf_run_orig = rbw_stock_run;
+    // The whole waveform is there before Engine's job reads any audio: every block done, announced once, none beyond.
+    for (int known = 0; known < 2; known++) {
+        rbw_new_builder(blocks, known, "LIBRARY/Contents/a.mp3");
+        rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_asked == 1 && rbw_marked == blocks && rbw_signalled == blocks && rbw_stock_runs == 1);
+        assert(strstr(rbw_request, "POST /v1/enginex/rekordbox/track-wave ") && strstr(rbw_request, "/media/LIBRARY/Contents/a.mp3"));
+        const float middle = 128 / 255.f * (known ? 1.f : 0.3f);
+        for (int i = 0; i < blocks; i++) {
+            assert(abs((int)rbw_blocks[i][1] - (int)(middle * 65535)) < 140 && !rbw_blocks[i][2]);
+            assert(rbw_blocks[i][0] != 0xffff || rbw_blocks[i][1] != 0xffff); // no block is left "not done"
+        }
+        assert(rbw_blocks[blocks - 2][4] > rbw_blocks[1][4]); // the colours are smoothed as Engine's
+        for (int c = 0; c < 6; c++) assert(rbw_blocks[blocks][c] == 0xffff); // Engine's spare block stays as it was
+        float peaks[3];
+        memcpy(peaks, rbw_builder + WF_B_PEAKS, sizeof peaks);
+        assert(known ? peaks[0] == 0.7f : peaks[0] > 0.69f && peaks[1] > 0.14f); // unknown peaks are the loudest block's
+    }
+    // The styles with 315 blocks a second store how loud the audio is, whether the peaks are known or not. Known peaks
+    // stay as they are, unknown ones are given.
+    for (int known = 0; known < 3; known++) {
+        rbw_new_builder_of(140, 3 * blocks, known, "LIBRARY/Contents/a.mp3");
+        if (known == 2) rbw_put(rbw_builder, WF_B_PEAKS, (const float[3]){0.25f, 0.4f, 0.15f}, 12); // a quiet track is lifted
+        rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_marked == 3 * blocks && rbw_signalled == 3 * blocks);
+        for (int i = 3; i < 3 * blocks - 3; i++) assert(abs((int)rbw_blocks[i][1] - (int)(128 / 255.f * 0.3f * (known == 2 ? 1.25f : 1.f) * 65535)) < 140);
+        float peaks[3];
+        memcpy(peaks, rbw_builder + WF_B_PEAKS, sizeof peaks);
+        assert(known ? peaks[1] == 0.4f : peaks[0] > 0.6f && peaks[1] > 0.14f && peaks[1] < 0.16f);
+    }
+    // A long track is announced in pieces, so that the part at the needle is drawn while the rest is filled.
+    n = rbw_wave_reply(reply, 57143, 0);
+    rbw_new_builder(RBW_BLOCKS, 1, "EXPORT/Contents/a.mp3");
+    rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+    waveform_job_run(rbw_job);
+    assert(rbw_marked == RBW_BLOCKS && rbw_signalled == RBW_BLOCKS && rbw_signals == 3 && rbw_stock_runs == 1);
+    // The deck ejects the track meanwhile: the fill ends at once.
+    rbw_new_builder(RBW_BLOCKS, 1, "EXPORT/Contents/a.mp3");
+    rbw_stop_at = 500;
+    rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+    waveform_job_run(rbw_job);
+    assert(rbw_marked <= 1024 && rbw_stock_runs == 1);
+    // Whatever does not fit leaves the builder untouched and Engine builds its own: no detail waveform, no answer,
+    // another file's length, a builder that is laid out in another way, a file that is on no rekordbox drive.
+    n = rbw_wave_reply(reply, 9000, 0);
+    for (int k = 0; k < 7; k++) {
+        rbw_new_builder(blocks, 1, k == 5 ? "PLAIN/Music/a.mp3" : "LIBRARY/Contents/a.mp3");
+        struct rbw_answer a = {200, reply, n, 0};
+        if (k == 0) a.status = 422;
+        if (k == 1) a.status = 0;
+        if (k == 2) a.sent = n / 2;
+        if (k == 3) rbw_put_i32(rbw_builder, WF_B_COUNT, blocks + 1);
+        if (k == 4) rbw_put_i32(rbw_builder, WF_B_CHANNELS, 40);
+        if (k == 6) a.len = rbw_wave_reply(reply, 3000, 0); // 20 s of waveform for 60 s of audio
+        rbw_expect(&a, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_asked == (k != 5) && !rbw_marked && !rbw_signals && rbw_stock_runs == 1 && rbw_blocks[0][0] == 0xffff);
+    }
+    // A job without a builder is Engine's business.
+    memset(rbw_job + WF_JOB_BUILDER_OFF, 0, sizeof(void *));
+    rbw_expect(rbw_answers, 0);
+    waveform_job_run(rbw_job);
+    assert(rbw_stock_runs == 2 && !rbw_asked);
+}
+
+static char rbw_copy[PATH_MAX - 32];
+static unsigned char rbw_copy_reply[64 + 3 * 9000];
+static size_t rbw_copy_size;
+static void rbw_put_file(const char *ext, const void *b, size_t n) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s%s", rbw_copy, ext);
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(b, 1, n, f) == n && !fclose(f));
+}
+static void *rbw_late_copy(void *unused) {
+    char from[PATH_MAX], to[PATH_MAX];
+    snprintf(from, sizeof from, "%s" SC_RBW_COPY_COMES, rbw_copy), snprintf(to, sizeof to, "%s" SC_RBW_COPY, rbw_copy);
+    usleep(150000);
+    rbw_put_file(SC_RBW_COPY_COMES, rbw_copy_reply, rbw_copy_size);
+    assert(!rename(from, to));
+    return unused;
+}
+
+// A track of another deck's drive is asked for by Engine's address of it; a shadow deck's copy has the answer beside it.
+static void test_rekordbox_wave_elsewhere(void) {
+    static unsigned char reply[64 + 3 * 9000];
+    const int blocks = 6300;
+    const size_t n = rbw_wave_reply(reply, 9000, 0);
+    static const struct { const char *file; int asks; } net[] = {
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3", 1},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/(Unknown)/Music/a.mp3", 0},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK", 0},
+        {"net:///STICK/a.mp3", 0},
+        {"streaming://TIDAL/Track/1", 0},
+    };
+    for (size_t k = 0; k < sizeof net / sizeof *net; k++) {
+        rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
+        rbw_job_file(net[k].file);
+        rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_asked == net[k].asks && rbw_marked == (net[k].asks ? blocks : 0) && rbw_stock_runs == 1);
+        assert(sc_rbw_on_stick(net[k].file) == net[k].asks);
+        if (!k) assert(strstr(rbw_request, "\"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3\""));
+    }
+    char dir[PATH_MAX - 64], cmd[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/enginex/shadow-v3/peer-1f/Contents", rbw_dir);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir);
+    assert(!system(cmd));
+    snprintf(rbw_copy, sizeof rbw_copy, "%s/a.mp3", dir);
+    rbw_copy_size = rbw_wave_reply(rbw_copy_reply, 9000, 0);
+    for (int k = 0; k < 4; k++) { // beside it; on its way; damaged; none
+        pthread_t late;
+        if (k == 0) rbw_put_file(SC_RBW_COPY, rbw_copy_reply, rbw_copy_size);
+        if (k == 1) {
+            rbw_put_file(SC_RBW_COPY_COMES, "", 0);
+            assert(!pthread_create(&late, NULL, rbw_late_copy, NULL));
+        }
+        if (k == 2) rbw_put_file(SC_RBW_COPY, rbw_copy_reply, rbw_copy_size / 2);
+        rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
+        rbw_job_file(rbw_copy);
+        rbw_expect(rbw_answers, 0);
+        waveform_job_run(rbw_job);
+        if (k == 1) assert(!pthread_join(late, NULL));
+        assert(rbw_marked == (k < 2 ? blocks : 0) && rbw_stock_runs == 1 && !rbw_asked);
+        char gone[PATH_MAX];
+        snprintf(gone, sizeof gone, "%s" SC_RBW_COPY, rbw_copy);
+        assert(unlink(gone) == 0 || k == 3);
+    }
+    snprintf(cmd, sizeof cmd, "rm -r '%s/enginex'", rbw_dir);
+    assert(!system(cmd));
+}
+
+static void test_rekordbox_wave(void) {
+    test_rekordbox_wave_blocks();
+    test_rekordbox_wave_job();
+    test_rekordbox_wave_elsewhere();
+    puts("Engine's large waveform is whole at once from rekordbox's, or Engine's own as before: PASS");
+}
+
+#endif

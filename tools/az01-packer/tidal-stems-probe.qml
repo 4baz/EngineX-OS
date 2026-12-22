@@ -13,6 +13,8 @@ Item {
     readonly property string server: "http://127.0.0.1:@PORT@"
     readonly property var scene: probe.Window.window ? probe.Window.window.contentItem : null
     property bool busy: false
+    property real upAt: 0     // when the last touch let go
+    property var bag: ({})    // the driver's own things
 
     TestEvent { id: ev }
 
@@ -144,6 +146,7 @@ Item {
         if (!held) return "nothing held"
         const s = ev.touchEvent(held.item)
         s.release(0, held.item, held.x, held.y)
+        upAt = Date.now()
         s.commit()
         held = null
         return "released"

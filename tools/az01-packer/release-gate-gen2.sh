@@ -130,7 +130,8 @@ prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$
 
 # --- the model: what differs between the armhf family and AZ04 ---
 # BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 33 edits,
-# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table.
+# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table: what the hook does
+# for a rekordbox stick there (2026-12-22) wraps functions as on armhf, adds no edit and is checked by name.
 model_setup() {
     case $PREFIX in
         SCLIVE4)          BOARD=jp21;  applied=36 ;;
@@ -563,6 +564,13 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: $EXPECT_APPLIED Engine patches applied" test "$(grep -ac 'engine-ui-hook: applied 0x' "$log")" -eq "$EXPECT_APPLIED"
     check "$name: $EXPECT_DSP DSP guards installed" grep -aq "engine-ui-hook: $EXPECT_DSP DSP guards/transitions installed" "$log"
     check "$name: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
+    # The rekordbox half of the hook redirects functions, so its parts are not among the edits counted above.
+    local part
+    for part in 'rekordbox analysis for streamed tracks enabled' 'rekordbox stage fill for drive tracks enabled' \
+                'rekordbox browse SQLite hooks installed' 'rekordbox native row metadata enabled' \
+                'Stems rows in the rekordbox folders enabled'; do
+        check "$name: $part" grep -aqF "engine-ui-hook: $part" "$log"
+    done
     check "$name: Color FX channel knobs installed (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log"
     check "$name: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
     check "$name: real Engine screenshot captured" test -s "$W/$name-engine.png"

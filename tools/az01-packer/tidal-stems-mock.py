@@ -10,6 +10,7 @@ Its catalogue (numbers in the range of real ones):
   77640618  Versioned Track      version "Extended Mix", two artists, a plain FLAC
   77640619  Encrypted Track      the manifest says encrypted; its file must never be fetched
   77640620  Second Plain Track   a plain FLAC
+  90000003                       TIDAL is busy: every question about it gets a 503
   1-999999  Wrong Song           TIDAL has a song at nearly every number, also at those the gateway gives its own rows
 
 The probe (tidal-stems-probe.qml) reads /agent/next, does what it is told in the real UI and posts the answer to /agent/done;
@@ -110,6 +111,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
 
     def media(self, name):
+        time.sleep(float(os.environ.get("TIDAL_MEDIA_DELAY") or 0))  # a slow line: every answer of the media host comes this late
         data = flac if name == "plain.flac" else b"\0" * 4096
         start, end = 0, len(data) - 1
         m = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range", ""))
@@ -183,6 +185,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/v1/tracks/(\d+)(/.*)?", path)
         if m:
             number, rest = int(m[1]), m[2] or ""
+            if number == 90000003:
+                return self.answer({"status": 503, "userMessage": "Temporarily unavailable"}, 503)
             if not track(number):
                 return self.answer({"status": 404, "subStatus": 2001, "userMessage": "Track not found"}, 404)
             if rest == "":

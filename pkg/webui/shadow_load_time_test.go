@@ -134,14 +134,12 @@ func TestShadowCopyBringsTheAudioWhileTheSourceAnalyses(t *testing.T) {
 	src := newTimedPeer(t, bytes.Repeat([]byte("AUDIO"), 4000))
 	s, source := timedReceiver(t, src)
 	source(false, "")
-	for deadline := time.Now().Add(3 * time.Second); src.audio.Load() == 0; time.Sleep(2 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the audio waits for the analysis")
-		}
+	waitFor(t, "the audio, which must not wait for the analysis", func() bool {
 		if d := timedDeck(t, s); d.Path != "" {
 			t.Fatalf("published without an analysis: %+v", d)
 		}
-	}
+		return src.audio.Load() > 0
+	})
 	// A few refused attempts, as in the seconds of a real analysis: they back off, and they cost one request each.
 	d := until(t, func() deckState { return timedDeck(t, s) }, "the wait", func(d deckState) bool { return d.Error == shadowAnalysing })
 	if d.Path != "" || !d.Loading || d.Progress != 0 {
@@ -156,13 +154,20 @@ func TestShadowCopyBringsTheAudioWhileTheSourceAnalyses(t *testing.T) {
 	if n := src.perf.Load(); n > 6 {
 		t.Fatalf("asked %d times for an analysis the source announces itself", n)
 	}
+	// Between two attempts, make the pause an hour: only the source's announcement can end it.
+	waitFor(t, "the copy to pause before its next attempt", func() bool {
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		c := s.shadow.copies["peer:timed"]
+		if c == nil || c.pendingFails == 0 || s.shadow.busy["peer:timed"] {
+			return false
+		}
+		c.retry = time.Now().Add(time.Hour)
+		return true
+	})
 	src.setAnalysed(true)
 	source(true, "0123456789abcdef")
-	start := time.Now()
-	d = until(t, func() deckState { return timedDeck(t, s) }, "the copy", func(d deckState) bool { return d.Path != "" })
-	if took := time.Since(start); took > 500*time.Millisecond {
-		t.Fatalf("the copy came %v after the source's analysis: it waited out a backoff", took)
-	}
+	d = until(t, func() deckState { return timedDeck(t, s) }, "the copy, without waiting out the pause", func(d deckState) bool { return d.Path != "" })
 	if b, _ := os.ReadFile(d.Path); !bytes.Equal(b, src.body) || src.audio.Load() != 1 {
 		t.Fatalf("copy of %d bytes after %d audio requests, want %d and 1", len(b), src.audio.Load(), len(src.body))
 	}
@@ -187,9 +192,11 @@ func TestShadowCopyReadyWakesThePoll(t *testing.T) {
 	s.shadow.mu.Lock()
 	ver := s.shadow.ver
 	s.shadow.mu.Unlock()
+	// A hold far longer than the copy takes on any host: coming back before it is over is being woken.
+	const hold = time.Minute
 	start := time.Now()
-	s.shadow.wait(context.Background(), ver, 5*time.Second)
-	if took := time.Since(start); took > 2*time.Second {
+	s.shadow.wait(context.Background(), ver, hold)
+	if took := time.Since(start); took >= hold {
 		t.Fatalf("the poll was held %v although the copy was ready", took)
 	}
 	if d := timedDeck(t, s); d.Path == "" {
@@ -354,7 +361,8 @@ func TestShadowOwnFileWaitsForThePeersAnalysis(t *testing.T) {
 		analysed(true)
 		start := time.Now()
 		d := until(t, deck, "the load", func(d deckState) bool { return d.Path != "" })
-		if took := time.Since(start); took > time.Second || d.Path != path || d.Loading || d.Error != "" {
+		// Before the wait for an analysis gives up: the load is the library's answer.
+		if took := time.Since(start); took >= shadowStreamAnalysisWait || d.Path != path || d.Loading || d.Error != "" {
 			t.Fatalf("%v after the analysis: %+v", took, d)
 		}
 		s.shadow.mu.Lock()
@@ -365,10 +373,14 @@ func TestShadowOwnFileWaitsForThePeersAnalysis(t *testing.T) {
 	})
 	t.Run("an analysed track loads at once", func(t *testing.T) {
 		analysed(true)
+		// The first look finds it. With a minute between two looks, a load that had waited for a tick shows.
+		every := ownAnalysisEvery
+		t.Cleanup(func() { ownAnalysisEvery = every }) // runs after the server's Close
+		ownAnalysisEvery = time.Minute
 		_, say, deck := unit(t, &no) // the Engine says "analysed" when the track is loaded
 		start := time.Now()
 		until(t, deck, "the load", func(d deckState) bool { return d.Path == path })
-		if took := time.Since(start); took > 250*time.Millisecond {
+		if took := time.Since(start); took >= ownAnalysisEvery {
 			t.Fatalf("held back for %v", took)
 		}
 		analysed(false)
@@ -386,7 +398,8 @@ func TestShadowOwnFileWaitsForThePeersAnalysis(t *testing.T) {
 		say(&yes)
 		start := time.Now()
 		until(t, deck, "the load", func(d deckState) bool { return d.Path == path })
-		if took := time.Since(start); took < ownAnalysisGrace-ownAnalysisEvery || took > ownAnalysisGrace+2*time.Second {
+		// Not at once, and by the grace, not by giving up on the analysis.
+		if took := time.Since(start); took < ownAnalysisGrace-ownAnalysisEvery || took >= shadowStreamAnalysisWait {
 			t.Fatalf("let go after %v", took)
 		}
 	})
@@ -437,15 +450,32 @@ func TestShadowCoverIsHereBeforeTheScreenAsks(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(a)
 	}))
 	t.Cleanup(front.Close)
+	// The screen's own question is answered for a unit with a role: this one shows the source's deck 1.
+	role, oldRole := filepath.Join(t.TempDir(), "role"), fourDeckRolePath
+	if err := os.WriteFile(role, []byte("24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fourDeckRolePath = oldRole }) // runs after the server's Close
+	fourDeckRolePath = role
 	s, source := timedReceiver(t, src)
+	if err := os.MkdirAll(s.cfg.UIDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.cfg.UIDir, "settings.conf"), []byte("four_deck_waveform=1\nfour_deck_role=24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	u, _ := url.Parse(front.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
 	source(true, "0123456789abcdef")
-	d := timedDeck(t, s)
-	start := time.Now()
-	d = until(t, func() deckState { return timedDeck(t, s) }, "the cover", func(d deckState) bool { return d.DisplayDetail })
-	if took := time.Since(start); took > 400*time.Millisecond || d.Key == "" {
-		t.Fatalf("after %v: %+v", took, d)
+	// The track is heard of: this one look at the decks asks for the cover, and nothing has asked before.
+	timedDeck(t, s)
+	waitFor(t, "the cover to be asked for with the track", func() bool { return asked.Load() > 0 })
+	d := until(t, func() deckState { return timedDeck(t, s) }, "the cover", func(d deckState) bool { return d.DisplayDetail })
+	// Then the screen asks: the picture is here.
+	w := httptest.NewRecorder()
+	s.shadowDisplayGet(w, httptest.NewRequest("GET", "/v1/enginex/shadow/display?deck="+strconv.Itoa(d.Deck)+"&key="+url.QueryEscape(d.Key), nil))
+	if w.Code != http.StatusOK || d.Key == "" {
+		t.Fatalf("the screen's question: %d %s for %+v", w.Code, w.Body, d)
 	}
 	for range 20 {
 		timedDeck(t, s)
@@ -474,10 +504,15 @@ func TestShadowCoverIsNotAskedForEver(t *testing.T) {
 	u, _ := url.Parse(front.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
 	source(true, "0123456789abcdef")
-	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	waitFor(t, "every try", func() bool {
+		timedDeck(t, s)
+		return asked.Load() >= shadowCoverTries
+	})
+	// Longer than the longest pause between two tries (2 s): no further one comes.
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		timedDeck(t, s)
 	}
 	if n := asked.Load(); n != shadowCoverTries {
-		t.Fatalf("asked %d times in 6 s, want %d", n, shadowCoverTries)
+		t.Fatalf("asked %d times, want %d", n, shadowCoverTries)
 	}
 }

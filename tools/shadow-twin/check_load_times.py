@@ -7,7 +7,8 @@ QML timers fire late, so a limit is set on what is ours to wait for (polls, retr
 decode or on the drawing; `tick` in the table is the longest gap between two samples and says how blunt the bench was.
 
 Three groups: `basic` (a WAV analysed before, loaded again, never analysed), `formats` (4 minutes of MP3, FLAC and M4A,
-never analysed and loaded again) and `sticks` (A plays from its own rekordbox stick, then from a stick in B over Engine Link).
+never analysed and loaded again) and `sticks` (A plays from its own rekordbox stick, then from a stick in B over Engine Link;
+neither unit may calculate a waveform, large or small, of a track that rekordbox analysed).
 SHADOW_TWIN_SETTINGS=waveform=rgb runs the same table with RGB waveforms.
 
     SHADOW_TWIN_WORK=<fresh> python3 tools/shadow-twin/twin.py build --local          # outside the host's slot
@@ -220,6 +221,12 @@ def judge(rows) -> list[str]:
     return bad
 
 
+def calculated(rows) -> list[str]:
+    """The waveforms a unit calculated itself though the track is rekordbox's: not a question of time, so never inconclusive."""
+    return [f"{r['source']}: unit {side} calculated a waveform of a rekordbox track itself: {w}"
+            for r in rows for side, w in r.get("waves", {}).items() if not clo.rekordbox_drew(w)]
+
+
 def long_audio(kind: str) -> Path | None:
     """Four minutes of the bench's own track as an MP3, FLAC or M4A file on unit A; None where the host has no ffmpeg."""
     if not shutil.which("ffmpeg"):
@@ -317,6 +324,7 @@ def main() -> None:
     ap.add_argument("--groups", default="basic", help="comma list: basic, formats, sticks")
     ap.add_argument("--only", default="", help="comma list of the cases to run")
     ap.add_argument("--no-limits", action="store_true", help="print the table, judge nothing")
+    ap.add_argument("--waves-only", action="store_true", help="judge only who drew the waveforms of rekordbox tracks: for a host that is shared")
     ap.add_argument("--json", default="", help="also write the rows to this file")
     args = ap.parse_args()
     assert os.environ.get("SHADOW_TWIN_WORK"), "use a fresh SHADOW_TWIN_WORK"
@@ -331,17 +339,22 @@ def main() -> None:
     def finished(f):
         return "follows" in f["B"] and "analysed" in f["B"]
 
-    def case(label, load, name, prepare=lambda: time.sleep(1), timeout=75.0):
+    def case(label, load, name, prepare=lambda: time.sleep(1), timeout=75.0, wave=None):
+        """wave: where A's and B's large waveforms of a rekordbox track have to come from (clo.waves_since)."""
         if only and label not in only:
             return
         prepare()
         before = len(own_analyses("B", name))
+        marks = {side: clo.logs_now(side) for side in twin.SIDES}
         take("A"), take("B")
         t0 = load()
         first, trace, gaps = collect(label, t0, finished, timeout=timeout)
         for side in twin.SIDES:  # when the unit's screen thread stood still, and for how long
             print(f"STALLS {label} {side}: " + " ".join(f"{t}:{v}" for t, k, v in trace[side] if k == "stall"), flush=True)
         rows.append(report(label, first, copy_steps(t0), gaps, own_analyses("B", name)[before:]))
+        if wave is not None:
+            rows[-1]["waves"] = {side: clo.waves_since(side, marks[side], name, want) for side, want in zip(twin.SIDES, wave)}
+            print(f"WAVES {label}: {json.dumps(rows[-1]['waves'])}", flush=True)
         if "waveform=rgb" in os.environ.get("SHADOW_TWIN_SETTINGS", ""):
             rows[-1]["rgb_differs"] = rgb_differs(name)
             print(f"RGB {label}: {rows[-1]['rgb_differs'] or 'the source file on both'}", flush=True)
@@ -363,22 +376,24 @@ def main() -> None:
             case(f"{kind}-again", lambda: load_file(path), f.name, timeout=100)
     if "sticks" in groups:
         sticks()
-        case("rekordbox-first", lambda: load_file("/media/RB_A/Contents/LT/rb_a-one.wav"), "rb_a-one.wav")
-        case("rekordbox-again", lambda: load_file("/media/RB_A/Contents/LT/rb_a-one.wav"), "rb_a-one.wav")
-        case("from-B-first", lambda: load_row("RB_B", "RB_B-one"), "rb_b-one.wav")
-        case("from-B-again", lambda: load_row("RB_B", "RB_B-one"), "rb_b-one.wav")
+        own, linked = ("", "of a shadow copy"), ("over Engine Link", "")  # B plays a track of its own stick from there, without a copy
+        case("rekordbox-first", lambda: load_file("/media/RB_A/Contents/LT/rb_a-one.wav"), "rb_a-one.wav", wave=own)
+        case("rekordbox-again", lambda: load_file("/media/RB_A/Contents/LT/rb_a-one.wav"), "rb_a-one.wav", wave=own)
+        case("from-B-first", lambda: load_row("RB_B", "RB_B-one"), "rb_b-one.wav", wave=linked)
+        case("from-B-again", lambda: load_row("RB_B", "RB_B-one"), "rb_b-one.wav", wave=linked)
         case("from-B-never-analysed", lambda: load_row("ENG_B", "ENG_B-new"), "eng_b-new.wav")
     if args.json:
         Path(args.json).write_text(json.dumps(rows, indent=1))
     if args.no_limits:
         print("TABLE ONLY")
         return
-    bad = judge(rows)
+    assert not args.waves_only or any("waves" in r for r in rows), "no rekordbox track was loaded"
+    bad = calculated(rows) + ([] if args.waves_only else judge(rows))
     for line in bad:
         print("LIMIT " + line, flush=True)
     if bad:
         raise SystemExit(2 if all("inconclusive" in b for b in bad) else 1)
-    print("PASS: every load within its limits, no analysis on the receiving Engine")
+    print("PASS: every waveform of a rekordbox track is rekordbox's" if args.waves_only else "PASS: every load within its limits, no analysis on the receiving Engine")
 
 
 def own_analyses(side: str, name: str) -> list[str]:

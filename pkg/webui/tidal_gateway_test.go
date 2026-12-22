@@ -1800,7 +1800,8 @@ func TestStageAlbumArtSyncCoalescesRetries(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.stageAlbumArtLater(42, tr)
 	}
-	time.Sleep(80 * time.Millisecond)
+	waitFor(t, "the retry's request", func() bool { return maxInFlight.Load() > 0 })
+	time.Sleep(80 * time.Millisecond) // and no second one beside it
 	g.coverRetryMu.Lock()
 	active := len(g.coverRetrying)
 	g.coverRetryMu.Unlock()

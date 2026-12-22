@@ -75,6 +75,8 @@
 #define HFSPLUS_MAGIC 0x482b
 #define EXT4_SUPER_MAGIC_VALUE 0xef53
 #define FUSE_SUPER_MAGIC 0x65735546
+#define FAT_SUPER_MAGIC 0x4d44UL
+#define EXFAT_SUPER_MAGIC_VALUE 0x2011bab0UL
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
 #define APFS_FUSE_FSTYPE "fuse.apfs"
 #define HOOK_BUDGET_MS INT64_C(20000)
@@ -298,6 +300,10 @@ static int volume_identity(const char *source,char out[80]) {
 #define VOLUME_IDENTITY volume_identity
 #endif
 
+// Set by seed_library, which syncs its whole stage once before it renames it. One fsync per file took
+// longer than the mount allows with a library of thousands of small files (3000 waveform files: over
+// 20 s, and no view at the end). Only ever used under view_lock.
+static int sync_once;
 // Keep the I/O buffer out of recursive directory-walk frames.
 static __attribute__((noinline)) int copy_file_data(int in,int out,int64_t deadline) {
     char buf[8192];ssize_t n;
@@ -310,7 +316,7 @@ static __attribute__((noinline)) int copy_file_data(int in,int out,int64_t deadl
             if(wrote<=0){if(!wrote)errno=EIO;return -1;}pos+=wrote;
         }
     }
-    return fsync(out);
+    return sync_once?0:fsync(out);
 }
 
 // No links, special files or traversal are accepted in seeded Engine metadata.
@@ -346,7 +352,7 @@ static int copy_tree(int src,int dst,int64_t deadline,unsigned depth,uint64_t *b
         }
         close(in);if(rc)break;
     }
-    if(!rc&&dst>=0&&fsync(dst))rc=-1;
+    if(!rc&&dst>=0&&!sync_once&&fsync(dst))rc=-1;
     int saved=errno;closedir(dir);errno=saved;return rc;
 }
 static void remove_tree(int parent,const char *name) {
@@ -631,10 +637,10 @@ static int seed_library(const char *target,const char *identity,char library[PAT
     if(!rc&&src>=0) {
         int meta=-1;
         if(mkdirat(dst,"Database2",0700)||(meta=openat(dst,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)rc=-1;
-        else rc=copy_tree(src,meta,deadline,0,NULL);
+        else{sync_once=1;rc=copy_tree(src,meta,deadline,0,NULL);sync_once=0;}
         if(meta>=0)close(meta);
     }
-    if(!rc&&fsync(dst))rc=-1;
+    if(!rc&&syncfs(dst))rc=-1; // all of the stage, before the rename makes it the library
     if(dst>=0)close(dst);
     if(src>=0)close(src);
     if(!rc)rc=rename(stage,library);
@@ -804,7 +810,8 @@ static int bind_native(struct owned_view *v,const char *backing,const char *libr
         if(S_ISDIR(st.st_mode)&&!strcmp(e->d_name,"Database2"))continue;
         int mirror=0; // a partial Artwork mirror stays under the bind, for a later insert
         if(S_ISDIR(st.st_mode)&&!strcmp(e->d_name,"Artwork")) {
-            if(!mirror_artwork(lib,library,source,deadline))continue; // the cached library's own, writable
+            // Half of the time left: covers that take longer go on at the next insert, the view does not wait for them.
+            if(!mirror_artwork(lib,library,source,now_ms()+(deadline-now_ms())/2))continue; // the cached library's own, writable
             struct stat a;mirror=!fstatat(lib,"Artwork",&a,AT_SYMLINK_NOFOLLOW)&&S_ISDIR(a.st_mode);
         }
         // The view's record keeps "Engine Library/<name>" in NAME_MAX bytes: an entry
@@ -985,6 +992,32 @@ static int has_export(const char *target) {
         found=export_in(pioneer,e->d_name[0]=='.');closedir(pioneer);
     }
     closedir(d);return found;
+}
+// A rekordbox drive whose Engine library is rb-bridge's to write: there is none yet, or rb-bridge
+// made it (its snapshot is beside m.db, its state database in older builds). An m.db without either
+// is Engine DJ's own library, which rb-bridge leaves alone: such a drive plays from it read-only as
+// it always did, and a large one is not copied at every insert. One this small is the empty library
+// Engine makes on a drive it finds none on (80 to 160 KB), which rb-bridge replaces.
+#define ENGINE_EMPTY_DB_MAX (1<<20)
+static int converts(const char *target) {
+    if(!has_export(target))return 0;
+    const char *ours[]={".rb-bridge-snapshot",".rb-bridge-state.db"};
+    char p[PATH_MAX];struct stat st;
+    if(path_join(p,sizeof p,target,"Engine Library/Database2/m.db")||lstat(p,&st)||st.st_size<=ENGINE_EMPTY_DB_MAX)return 1;
+    for(unsigned i=0;i<sizeof ours/sizeof *ours;i++)
+        if(snprintf(p,sizeof p,"%s/Engine Library/Database2/%s",target,ours[i])<(int)sizeof p&&!lstat(p,&st))return 1;
+    return 0;
+}
+static int is_fat(const struct statfs *f){return (unsigned long)f->f_type==FAT_SUPER_MAGIC||(unsigned long)f->f_type==EXFAT_SUPER_MAGIC_VALUE;}
+static int slow_view_marker(const char *target,char out[PATH_MAX]);
+// A rekordbox drive on FAT32 or exFAT that cannot be written: an SD card with its lock on, a stick
+// with a switch, or the DJ's "Read-only media". rb-bridge and the loads write rekordbox's tracks,
+// cues, loops and waveforms into the drive's Engine Library, so without a place for it such a drive
+// showed no tracks, or no cues. It gets the library view of a read-only HFS+ drive.
+static int fat_readonly(const char *target) {
+    struct statfs f;char marker[PATH_MAX];
+    return !statfs(target,&f)&&is_fat(&f)&&(f.f_flags&ST_RDONLY)&&converts(target)&&
+           (slow_view_marker(target,marker)||access(marker,F_OK));
 }
 static uint64_t pid_starttime_any_state(pid_t pid,int *missing) {
     if(missing)*missing=0;
@@ -1642,6 +1675,23 @@ static int hfs_readonly(const char *target) {
 }
 #define HFS_READONLY hfs_readonly
 #endif
+static int needs_view(const char *target){return HFS_READONLY(target)||fat_readonly(target);}
+// The name a drive's library has in the cache. A FAT or exFAT volume has a 32-bit serial, and cards
+// come formatted from the factory with the same one, so the creation time of its PIONEER folder is
+// added: rekordbox makes that once. Its time within the quarter hour, because FAT keeps local time
+// and the kernel's idea of the time zone can change.
+static int view_identity(const char *target,const char *source,char out[80]) {
+    struct statfs f;
+    if(VOLUME_IDENTITY(source,out))return -1;
+    if(statfs(target,&f)||!is_fat(&f))return 0;
+    const char *names[]={"PIONEER",".PIONEER"};
+    for(unsigned i=0;i<2;i++) {
+        char p[PATH_MAX];struct statx st;size_t n=strlen(out);
+        if(path_join(p,sizeof p,target,names[i])||statx(AT_FDCWD,p,AT_SYMLINK_NOFOLLOW,STATX_BTIME,&st)||!(st.stx_mask&STATX_BTIME))continue;
+        snprintf(out+n,80-n,"-%03x%08x",(unsigned)((uint64_t)st.stx_btime.tv_sec%900),(unsigned)st.stx_btime.tv_nsec);break;
+    }
+    return 0;
+}
 #ifndef HFS_RW_MOUNTED
 static int hfs_rw_mounted(const char *target) {
     struct statfs f;struct statvfs v;char ft[64]="";
@@ -2350,7 +2400,7 @@ int mnt_table_parse_file(struct libmnt_table *tb,const char *filename) {
 }
 static int after_mount_at(const char *mount_path,const char *label_target,const char *src,int mode,int64_t deadline) {
     if(!volume(label_target)||safe_path(mount_path,0))return 0;
-    int hfs_ro=HFS_READONLY(mount_path);
+    int hfs_ro=needs_view(mount_path);
     if(!hfs_ro)release_post(); // no read-only view to overlay: the visible mount tree is already final
     if(mode==MOUNT_POST&&!hfs_ro)return 0; // private pre-mount already handled conversion/heal; no root rescan needed
     int pioneer=mode!=MOUNT_POST?has_export(mount_path):0;
@@ -2373,8 +2423,16 @@ static int after_mount_at(const char *mount_path,const char *label_target,const 
         note("unsafe pioneer contents rejected on",label_target,errno);return 0;
     }
     if(hfs_ro&&(pioneer||heal||mode!=MOUNT_PRE)) {
-        char identity[80];
-        if(VOLUME_IDENTITY(src,identity)||prepare_view(label_target,identity,deadline)){note("HFS view unavailable on",label_target,errno);return 0;}
+        char identity[80],marker[PATH_MAX];int64_t now=now_ms(),view_dl=deadline;
+        // A FAT or exFAT drive whose library does not fit into half of the mount's time stays as it is, read-only
+        // with its own library, and is not tried again until reboot: a library that large has been filled already.
+        int fat=!HFS_READONLY(mount_path),whole=deadline-now>HOOK_BUDGET_MS/2;
+        if(fat&&mode!=MOUNT_POST)view_dl=now+(deadline-now)/2;
+        if(view_identity(mount_path,src,identity)||prepare_view(label_target,identity,view_dl)) {
+            int err=errno;note("HFS view unavailable on",label_target,err);
+            if(fat&&err==ETIMEDOUT&&whole&&!slow_view_marker(mount_path,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
+            return 0;
+        }
     }
     release_post(); // the visible tree is final; a bridge or guardian run below must not hold edisksd's monitor
     int done=0;
@@ -2418,6 +2476,13 @@ static int slow_marker(const char *target,char out[PATH_MAX]) {
         h=hash_bytes(h,&i,sizeof i);h=hash_bytes(h,&size,sizeof size);h=hash_bytes(h,&sec,sizeof sec);h=hash_bytes(h,&ns,sizeof ns);
     }
     if(snprintf(out,PATH_MAX,"%s/slow-%016llx",RUN_ROOT,(unsigned long long)h)>=PATH_MAX){errno=ENAMETOOLONG;return -1;}
+    return 0;
+}
+// The same for the library of a read-only FAT or exFAT drive that could not be copied to /data in time.
+static int slow_view_marker(const char *target,char out[PATH_MAX]) {
+    char slow[PATH_MAX];
+    if(secure_runtime()||slow_marker(target,slow))return -1;
+    if(snprintf(out,PATH_MAX,"%s-view",slow)>=PATH_MAX){errno=ENAMETOOLONG;return -1;}
     return 0;
 }
 // The same for a database too large to heal inside the budget, keyed by the
@@ -2550,10 +2615,10 @@ static int has_unfinished_import(const char *mount_path,const char *marker_path)
         return 1;
     }
 }
-static int library_cache_for_source(const char *source,char out[PATH_MAX]) {
+static int library_cache_for_source(const char *target,const char *source,char out[PATH_MAX]) {
     char identity[80],cache[PATH_MAX],root[PATH_MAX],newest[NAME_MAX+1]="";
     struct stat best={0};
-    if(!source||VOLUME_IDENTITY(source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return -1;
+    if(!source||view_identity(target,source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return -1;
     DIR *d=opendir(root);if(!d)return -1;
     struct dirent *e;
     while((e=readdir(d))) {
@@ -2566,14 +2631,17 @@ static int library_cache_for_source(const char *source,char out[PATH_MAX]) {
     return 0;
 }
 static void restore_carry_previous_at(const char *mount_path,const char *label_target);
+// Set around the pre-mount of a drive the DJ uses read-only (#466, #477): only a rekordbox drive has
+// something done before it is shown, nothing is healed on it, and an Engine DJ drive stays read-only.
+static int media_ro;
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
     // A library carry-over cut short is undone before a conversion could start a new library.
     if(hfs_rw_approved!=HFS_RW_NONE)restore_carry_previous_at(mount_path,label_target);
     int pioneer=has_export(mount_path);
-    if(!pioneer&&!has_engine_db(mount_path))return 0;
+    if(media_ro?!converts(mount_path):!pioneer&&!has_engine_db(mount_path))return 0;
     char marker[PATH_MAX],cache_library[PATH_MAX];
     const char *import_state=mount_path;
-    if(HFS_READONLY(mount_path)&&!library_cache_for_source(src,cache_library))import_state=cache_library;
+    if(needs_view(mount_path)&&!library_cache_for_source(mount_path,src,cache_library))import_state=cache_library;
     int known=0,r=0;
     if(!pioneer) {
         if(!secure_runtime()&&!heal_marker(mount_path,marker))known=!access(marker,F_OK);
@@ -3539,8 +3607,12 @@ static void tune_removable_bdi(const char *source) {
         write_sysfs_str(p,"15\n");
 }
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    // Copies: libmount may put new strings in their place while it mounts (as in unmount_dispatch_inner).
+    char vtb[PATH_MAX],srcb[PATH_MAX];
     const char *vt=mnt_context_get_target(ctx);
     const char *src=mnt_context_get_source(ctx);
+    if(vt&&snprintf(vtb,sizeof vtb,"%s",vt)<(int)sizeof vtb)vt=vtb;
+    if(src&&snprintf(srcb,sizeof srcb,"%s",src)<(int)sizeof srcb)src=srcb;
     // #466: decide read-only policy before taking view_lock or touching the stick
     // (no HFS repair, private mount, library import or conversion before the DJ answers).
     int want_ro=0;
@@ -3568,8 +3640,12 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         note(apfs_shadow?"apfs-shadow mount failed on":"apfs-fuse mount failed on",vt,errno);
     }
     if(want_ro) {
-        int rc=force_media_ro(ctx);
-        if(!rc)rc=real(ctx);
+        int rc=force_media_ro(ctx),pre=0;
+        if(!rc) {
+            media_ro=1;pre=premount(ctx,real,deadline-POST_RESERVE_MS,whole_window);media_ro=0;
+            pthread_mutex_lock(&post_lock);holding_post=1;
+            rc=real(ctx);
+        }
         int saved=errno;
         if(!rc&&mnt_context_get_status(ctx)==1) {
             struct statvfs st;
@@ -3580,9 +3656,16 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
             } else {
                 clear_eject(EJECTED,vt);
                 clear_eject(EJECTING,vt);
+                // Nothing goes to the drive: rekordbox's tracks and the deck's cues are in the view's library.
+                if(pre&&converts(vt)) {
+                    after_mount(ctx,MOUNT_POST,deadline);
+                    if(pre==4)start_import(vt);
+                }
             }
         }
-        in_hook=0;
+        release_post();clear_preparing();in_hook=0;
+        seeded_hint[0]=0;
+        reap_abandoned();
         pthread_mutex_unlock(&view_lock);
         errno=rc==-EROFS?EROFS:saved;
         return rc;
@@ -3971,7 +4054,7 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
 #define FAT_EJECT_SYNC syncfs
 #endif
 #ifndef FAT_EJECT_TYPE
-#define FAT_EJECT_TYPE(t) ((t)==0x4d44)
+#define FAT_EJECT_TYPE(t) ((t)==FAT_SUPER_MAGIC)
 #endif
 static int flush_fat_eject(const char *target) {
     struct statfs info;
@@ -3986,9 +4069,11 @@ static int flush_fat_eject(const char *target) {
 }
 
 static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
-    const char *target=mnt_context_get_target(ctx);
-    if(!volume(target))return real(ctx);
-    char lib[PATH_MAX];
+    // Our own copy: for a mount with a line in utab (edisksd's all have one) libmount frees the string it gave here and takes
+    // a new one, also when the unmount is refused, and the marks below are taken back by this path (2.39.3, the decks').
+    const char *given=mnt_context_get_target(ctx);
+    char target[PATH_MAX],lib[PATH_MAX];
+    if(!volume(given)||snprintf(target,sizeof target,"%s",given)>=(int)sizeof target)return real(ctx);
     int target_err=safe_path(target,0)?errno:0;
     if(target_err&&target_err!=ENOTCONN){errno=target_err;return -target_err;}
     if(!target_err) {
