@@ -590,6 +590,8 @@ Item {
         })
     }
     function qWholePage(name) { // screen by screen to the end
+        // A page comes back where it was left: without this the later languages only saw the last screenful.
+        add("top", 150, function () { const f = flick(); if (f) f.contentY = f.originY })
         qScreen(name + ".0")
         add("more", 10, function () { down(name, 1) })
     }
