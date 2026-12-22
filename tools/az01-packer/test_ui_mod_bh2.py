@@ -249,7 +249,7 @@ assert.deepStrictEqual(opened, ["spotify"]);
         for ver in ("5.4.0",):
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
-                continue
+                self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"ui-bh2-{ver}-") as tmp:
                 out = Path(tmp) / "packs"
                 res = subprocess.run(

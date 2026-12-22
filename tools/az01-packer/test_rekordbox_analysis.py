@@ -23,12 +23,15 @@ class RekordboxStreamedAnalysisTest(unittest.TestCase):
 
 
 class RekordboxAnalysisSitesTest(unittest.TestCase):
-    """The hook's sqlite sites against the Engine binaries they are for (lab copies, when present)."""
+    """The hook's sqlite sites against the Engine binaries they are for (lab copies)."""
 
-    BINARIES = {
-        "5.4.0": Path(legacy.LAB) / "5.4.0/tree/usr/Engine/Engine",
-        "5.4.0-sclive4": Path(legacy.LAB) / "5.4.0-sclive4/tree/usr/Engine/Engine",
-    }
+    BINARIES = {"5.4.0": legacy.lab_engine("gen1"), "5.4.0-sclive4": legacy.lab_engine("sclive4")}
+
+    def setUp(self):
+        missing = sorted(name for name, path in self.BINARIES.items() if path is None)
+        if len(missing) == len(self.BINARIES):
+            self.skipTest("no lab Engine binaries on this host")
+        self.assertEqual(missing, [], "the lab has some of the Engines but not these")
 
     def test_sites_match_engine(self):
         import re
@@ -41,8 +44,6 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
         checked = 0
         for name, lock, prepare_v2, close_v2, filename, bind_int64, bind_int, bind_text, db_handle, sql in sites:
             path = self.BINARIES[name]
-            if not path.exists():
-                continue
             elf = path.read_bytes()
             loads = [(int(l[2], 16), int(l[1], 16), int(l[4], 16)) for l in
                      (line.split() for line in subprocess.run(["readelf", "-lW", str(path)], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -72,8 +73,7 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
             self.assertEqual([word(db_handle + 4 * k) for k in range(3)], [0xE3500000, 0x15900000, 0xE12FFF1E], name)
             self.assertEqual([word(sql + 4 * k) for k in range(3)], [0xE3500000, 0x159000D0, 0xE12FFF1E], name)
             checked += 1
-        if not checked:
-            self.skipTest("no lab Engine binaries on this host")
+        self.assertEqual(checked, len(self.BINARIES))
 
     def test_stream_ov_trigger_sites_match_engine(self):
         import re
@@ -86,8 +86,6 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
         checked = 0
         for name, mutex_enter, mutex_leave, db_config, db_mutex in ov_sites:
             path = self.BINARIES[name]
-            if not path.exists():
-                continue
             elf = path.read_bytes()
             loads = [(int(l[2], 16), int(l[1], 16), int(l[4], 16)) for l in
                      (line.split() for line in subprocess.run(["readelf", "-lW", str(path)], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -108,8 +106,7 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
             self.assertEqual((word(mutex_enter), word(mutex_enter + 4)), (0xE3500000, 0x0A000003), name)
             self.assertEqual((word(mutex_leave), word(mutex_leave + 4)), (0xE3500000, 0x0A000003), name)
             checked += 1
-        if not checked:
-            self.skipTest("no lab Engine binaries on this host")
+        self.assertEqual(checked, len(self.BINARIES))
 
 
 class GatewayTakesOnlyTidalTest(unittest.TestCase):

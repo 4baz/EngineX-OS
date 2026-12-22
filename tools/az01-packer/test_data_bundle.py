@@ -3124,13 +3124,17 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(activated)
         self.assertIn('(unknown) is not 5.4.0; skipping', res.stderr)
-        if os.geteuid() != 0:  # root reads mode-000 files, so the unreadable case only holds for non-root
-            locked = self.tmp / 'Engine-locked'
+        # A file that is there and cannot be read. Root reads mode-000 files, so for root it is one whose
+        # read fails: offset 0 of a process's own memory.
+        locked = self.tmp / 'Engine-locked'
+        if os.geteuid() != 0:
             locked.write_bytes(self.engine_540.read_bytes())
             locked.chmod(0)
-            res, activated = self.boot_activate_gate(locked)
-            self.assertFalse(activated)
-            self.assertIn('skipping EngineX OS activation', res.stderr)
+        else:
+            locked.symlink_to('/proc/self/mem')
+        res, activated = self.boot_activate_gate(locked)
+        self.assertFalse(activated)
+        self.assertIn('skipping EngineX OS activation', res.stderr)
 
     def test_boot_activate_reads_build_id_without_od_A(self):
         """P0: BusyBox 1.36.1 od rejects -A, so every Gen-2 deck skipped activation. hexdump must be used,

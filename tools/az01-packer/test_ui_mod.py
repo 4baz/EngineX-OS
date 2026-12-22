@@ -10607,7 +10607,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
         for ver in ("5.4.0",):
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
-                continue
+                self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"ui-dedup-{ver}-") as tmp:
                 for extra in ([], ["--dev"]):
                     res = subprocess.run(
@@ -12393,8 +12393,9 @@ class OneLibraryNoChooseDbTest(unittest.TestCase):
             bp.ROOT = old_root
         self.assertNotIn("library-status", SRC)
         qrc = LAB / "5.4.0" / "qrc"
-        if qrc.is_dir():
-            self.assertFalse((qrc / rel).exists())
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        self.assertFalse((qrc / rel).exists())
 
 
 class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
@@ -17556,7 +17557,7 @@ assert.deepEqual(
         ]:
             qrc = LAB / ver / "qrc"
             if not qrc.is_dir():
-                continue
+                self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"preview-seek-{ver}-") as tmp:
                 res = subprocess.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
@@ -23831,11 +23832,12 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
             bp.ROOT = old_root
         self.assertNotIn(rel, edits)
         qrc = LAB / "5.4.0/qrc" / rel
-        if qrc.is_file():
-            text = qrc.read_text(encoding="utf-8")
-            self.assertIn('objectName: "TidalIcon"', text)
-            self.assertIn('source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
-            self.assertNotIn("scSlotIcon", text)
+        if not qrc.is_file():
+            self.skipTest(f"{qrc} not found")
+        text = qrc.read_text(encoding="utf-8")
+        self.assertIn('objectName: "TidalIcon"', text)
+        self.assertIn('source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
+        self.assertNotIn("scSlotIcon", text)
 
     def test_offline_library_overlay_patches_540_and_530_cleanly(self):
         rel = "Skins/Embedded/Views/BrowseView/BrowseView.qml"
@@ -23848,9 +23850,9 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
         self.assertTrue(changes, "BrowseView.qml patch missing")
         for ver in ("5.4.0", "5.3.0"):
             qml_path = LAB / ver / "qrc" / rel
-            if not qml_path.is_file():
-                continue
             with self.subTest(version=ver):
+                if not qml_path.is_file():
+                    self.skipTest(f"{qml_path} not found")
                 text = qml_path.read_text(encoding="utf-8")
                 for old, new in changes:
                     text = bp.patch(text, old, new, rel)
@@ -25665,7 +25667,7 @@ class Issue432Az04StemsUiGatesTest(unittest.TestCase):
 
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
-            return
+            self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
             built = subprocess.run(
@@ -25754,7 +25756,7 @@ class Issue358BeatGridOverdrawTest(unittest.TestCase):
 
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
-            return
+            self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
             built = subprocess.run(
