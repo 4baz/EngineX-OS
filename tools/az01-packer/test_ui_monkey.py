@@ -287,6 +287,21 @@ class Runner(unittest.TestCase):
         self.assertNotIn("rootfs-overlay/etc/enginex/libengine-ui-hook.so", runner)
         self.assertEqual(len(re.findall(r'OUT="\$W/libengine-ui-hook\.so" sh build\.sh', runner)), 2, "armhf and arm64")
 
+    def test_a_finished_run_keeps_its_evidence_and_drops_its_weight(self):
+        # Fails before: every run left its unpacked image and stand-ins behind (11 GB after a day of runs on one build host).
+        runner = (HERE / "ui-monkey.sh").read_text()
+        block = re.search(r'    if \[ "\$\{UIMONKEY_KEEP:-0\}" != 1 \]; then\n.*?\n    fi\n', runner, re.S).group(0)
+        heavy = ["rootfs.ext2", "music/a.wav", "enginex-suite", "demo.db", "packs/en/x", "qtlog.so", "stock-tour/root/x"]
+        evidence = ["unpack.log", "stock-tour/qt.tsv", "stock-tour/memory.tsv", "stock-tour/shots/000.png"]
+        for keep in ("0", "1"):
+            with self.subTest(keep=keep), tempfile.TemporaryDirectory() as tmp:
+                for name in heavy + evidence:
+                    (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / name).write_text("x")
+                subprocess.run(["bash", "-eu", "-c", block], check=True, env={"W": tmp, "UIMONKEY_KEEP": keep, "PATH": "/usr/bin:/bin"})
+                self.assertEqual([n for n in evidence if not (Path(tmp) / n).is_file()], [])
+                self.assertEqual([(Path(tmp) / n).exists() for n in heavy], [keep == "1"] * len(heavy))
+
     def test_the_battery_models_have_mains_power(self):
         # Fails before: PRIME GO's Engine found no power_supply files and powered off before any page (both UIs).
         runner = (HERE / "ui-monkey.sh").read_text()

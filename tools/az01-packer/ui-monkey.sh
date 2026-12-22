@@ -15,7 +15,8 @@
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
 # UIMONKEY_SETTINGS=<extra settings.conf text>. To reuse earlier builds: UIMONKEY_ROOTFS=<rootfs.ext2>,
 # UIMONKEY_PACKS=<build_packs output>, UIMONKEY_SUITE=<enginex-suite for the board>, UIMONKEY_HOOK=<hook for the board>.
-# Output: <dir>/<arm>/qt.tsv (every Qt message, whole), engine.log, memory.tsv, shots/, quit-reason; report on stdout, exit 1 on a
+# Output: <dir>/<arm>/qt.tsv (every Qt message, whole), engine.log, memory.tsv, shots/, quit-reason (UIMONKEY_KEEP=1 also keeps
+# the image and the stand-ins, which are removed at the end); report on stdout, exit 1 on a
 # finding. ui_monkey_report.py can be run again on the same directory. Run it in an enginex-run sandbox slot.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
 ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
@@ -144,6 +145,10 @@ PY
     for arm in "${arms[@]}"; do
         unshare -m -n -p -f --kill-child bash "$0" "$W" "$BOARD" --inner "$arm"
     done
+    # A run keeps what the report and a person read (logs, tables, pictures); the image and the stand-ins go (up to 900 MB a board).
+    if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
+        rm -rf "$W/rootfs.ext2" "$W/music" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
+    fi
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
 fi
 
