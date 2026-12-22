@@ -72,8 +72,9 @@ static void where(FILE *to, const char *name, uintptr_t at) {
 static void crashed(int sig, siginfo_t *info, void *context) {
     const ucontext_t *u = context;
     char thread[17] = "";
-    (void)info;
     signal(sig, SIG_DFL);
+    /* A fault happens again when the handler returns; a signal somebody sent (raise, abort) must be sent again. */
+    if (info->si_code <= 0) raise(sig);
     prctl(PR_GET_NAME, thread);
     if (!out) return;
     fprintf(out, "0\tF\t%s\tdefault\tUIMK CRASH|%d", thread, sig);
