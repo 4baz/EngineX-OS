@@ -171,7 +171,8 @@
         }],
         tap: [4, function () { return [rand(), rand()] }, function (d) { tapAt(function () { return [area.width * d[0], area.height * d[1]] }) }],
         dialog: [6, function () { return [rand()] }, function (d) { tapAt(function () { const l = dialogs(); if (!l.length) return null; const b = []; scan(l[l.length - 1], function (x) { if (typeof x.clicked === "function" && x.width > 0 && x.enabled) b.push(x) }, 3000); return centre(chosen(b, d[0])) }) }],
-        list: [2, function () { return [rand() < 0.6 ? 1 : 0] }, function (d) { add("list", 1, function () { const c = named("Browser_Craylists"); if (!c || !c.controller) return; if (d[0]) c.controller.createList(c.rootModelIndex, "Storm " + stormN); else c.controller.removeList(c.model.index(0, 0, c.rootModelIndex)) }) }],
+        // A playlist is made, or the first one deleted: only a row that is there, as on the screen (Engine reads an empty index blindly).
+        list: [2, function () { return [rand() < 0.6 ? 1 : 0] }, function (d) { add("list", 1, function () { const c = named("Browser_Craylists"); if (!c || !c.controller) return; if (d[0]) c.controller.createList(c.rootModelIndex, "Storm " + stormN); else if (c.model && c.model.rowCount(c.rootModelIndex) > 0) c.controller.removeList(c.model.index(0, 0, c.rootModelIndex)) })}],
         edit: [1, function () { return [] }, function () { add("edit mode", 1, function () { const t = tr("/Client/Librarian/SongEditMode"); if (t) t.state = !t.state }) }],
         eject: [5, function () { return [pick(stormDrives), rand() < 0.5 ? 1 : 0] }, function (d) {
             const at = function () { return sourceIndex(d[0]) }
