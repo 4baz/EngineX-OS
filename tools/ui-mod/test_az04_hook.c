@@ -11,6 +11,8 @@ static char stems_no_enginex[1];
 #define STEMS_ENGINEX_BIN_PROCESSOR stems_no_enginex
 static char stems_settings_file[4096];
 #define STEMS_SETTINGS_PATH stems_settings_file
+#define OA_LOADER_MS 0
+#define OA_LOG "/tmp/test-az04-oa.log"
 #include "engine_ui_hook.c"
 #include <assert.h>
 
@@ -1672,6 +1674,8 @@ static void test_output_eq_az04(void) {
     puts("AZ04 Output EQ: Main pair only on JP24 and RMZ2, Booth never, off = bit-exact: PASS");
 }
 
+#include "test_rekordbox_file.h"
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1684,6 +1688,8 @@ int main(int argc, char **argv) {
     test_vendor_update_dns_az04();
     test_dsp_event_guards();
     test_output_eq_az04();
+    rbw_setup();
+    test_rekordbox_guard();
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);

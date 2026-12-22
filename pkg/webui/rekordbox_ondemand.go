@@ -121,6 +121,7 @@ func (s *Server) startRekordboxOnDemand() {
 	mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, func(w http.ResponseWriter, r *http.Request) {
 		s.serveRekordboxFilledNotify(w, r, true)
 	})
+	mux.HandleFunc("POST "+RekordboxAnalysisRoute, s.serveRekordboxAnalysis)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
@@ -938,7 +939,7 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 	if req.Key != nil {
 		engineKey = *req.Key
 	}
-	res, err := s.buildOnDemandCached(r.Context(), bridge.OnDemandRequest{
+	track := bridge.OnDemandRequest{
 		Mount:      mount,
 		UUID:       strings.TrimSpace(req.UUID),
 		EnginePath: req.Path,
@@ -946,7 +947,9 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 		EngineKey:  engineKey,
 		EngineBPM:  req.BPM,
 		EngineLen:  req.Length,
-	}, false)
+	}
+	res, err := s.buildOnDemandCached(r.Context(), track, false)
+	logRekordboxGaps(track, &rbOnDemandCacheEntry{res: res}, err)
 	if err != nil {
 		writeOnDemandError(w, err)
 		return
