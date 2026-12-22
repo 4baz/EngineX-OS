@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -241,6 +242,30 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("3 units", out)
         self.assertEqual(set(self.rows(out)), {"Mixed.test_was_broken"}, out)
         self.assertEqual(code, 1)
+
+    def test_a_big_upload_goes_in_parts_and_a_broken_one_goes_on(self):
+        # A line that carries 40 000 bytes at a time and drops every third upload; the commits here are bigger than that.
+        self.write("big.bin", "".join(random.Random(1).choice("0123456789abcdef") for _ in range(400000)))
+        self.commit("big")
+        fake = self.tmp / "sshctl"
+        fake.write_text(SSHCTL.replace('if [ "$1" = put ]; then', '''if [ "$1" = put ]; then
+  size=$(wc -c < "$3")
+  case $4 in *bundle*) n=$(( $(cat "$FAKE_LOG.puts" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_LOG.puts"
+    echo "$2 $4 $size" >> "$FAKE_LOG.sizes"; [ "$size" -le 40000 ] || exit 255; [ $((n % 3)) != 0 ] || exit 255;; esac
+ ''', 1))
+        self.env["ENGINEX_TEST_PART"] = "40000"
+        code, out = self.run_suites("--no-base")
+        self.assertEqual(code, 1, out)
+        self.assertIn("3 units", out)
+        self.assertNotIn("is gone", out)
+        sent = [line.split() for line in Path(self.env["FAKE_LOG"] + ".sizes").read_text().splitlines()]
+        self.assertGreater(len({name for host, name, size in sent if host == "one"}), 3)
+        self.assertEqual(list(self.hosts.glob("*/work/runs/*")), [])
+
+    def test_a_name_that_matches_nothing_is_said_at_once(self):
+        code, out = self.run_suites("--only", "pkg/bridge")
+        self.assertEqual(code, 2, out)
+        self.assertIn("nothing is called pkg/bridge", out)
 
     def processes(self):
         """Command lines of everything that belongs to this test's directory."""
