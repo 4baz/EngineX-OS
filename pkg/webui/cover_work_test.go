@@ -235,3 +235,60 @@ func TestASlowCoverDoesNotHoldItsRow(t *testing.T) {
 		t.Fatalf("the cover that has come: %d, %d bytes, asked %d times", code, len(b), asked.Load())
 	}
 }
+
+// A deck shows one track for minutes and nothing makes it ask again, as a list's rows do. So its second request waits until the cover is there,
+// however slow the server is, and does not fetch it a second time.
+func TestADeckWaitsForItsSlowCover(t *testing.T) {
+	var asked atomic.Int32
+	free := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		<-free
+		w.Write(testPNG)
+	}))
+	defer srv.Close()
+	client, late := artClient, artLate
+	artClient, artLate = srv.Client(), 50*time.Millisecond
+	defer func() { artClient, artLate = client, late }()
+	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	ui.tidal.addTrack(trackRef{track: providers.Track{ID: "1", Title: "Slow", Artist: "A", Provider: "deezer", CoverURL: srv.URL + "/slow.png"}})
+	deck := httptest.NewServer(ui)
+	defer deck.Close()
+	get := func(more string) (int, []byte) {
+		resp, err := http.Get(deck.URL + "/v1/enginex/art?song=Slow&artist=A" + more)
+		if err != nil {
+			t.Error(err)
+			return 0, nil
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	if code, _ := get(""); code != http.StatusNotFound {
+		t.Errorf("a cover that is not here yet: %d", code)
+	}
+	time.AfterFunc(400*time.Millisecond, func() { close(free) })
+	if code, b := get("&wait=1"); code != http.StatusOK || !bytes.Equal(b, testPNG) {
+		t.Errorf("the deck's second request: %d, %d bytes", code, len(b))
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the cover was fetched %d times", n)
+	}
+	waitForCovers(t, ui.tidal)
+}
+
+// waitForCovers ends when no cover is being fetched any more: a fetch outlives the row that asked, and must not run into the next test.
+func waitForCovers(t *testing.T, g *tidalGateway) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * artFetchMost); ; time.Sleep(5 * time.Millisecond) {
+		g.artMu.Lock()
+		n := len(g.artUnderWay)
+		g.artMu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d covers are still being fetched", n)
+		}
+	}
+}

@@ -1676,7 +1676,11 @@ func (g *tidalGateway) art(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.mu.Unlock()
-	data := g.artSoon(r.Context(), address)
+	wait := artLate
+	if q.Get("wait") != "" {
+		wait = artFetchMost
+	}
+	data := g.artSoon(r.Context(), address, wait)
 	if data == nil {
 		http.NotFound(w, r)
 		return
@@ -1705,8 +1709,11 @@ var artClient = func() *http.Client {
 }()
 
 // artLate is how long a row waits for its cover. The screen loads eight pictures at a time, those of the shadow decks among them, and a slow
-// cover server held all eight places, six seconds each.
+// cover server held all eight places, six seconds each. A deck whose cover was not there in that time asks once more with wait=1 (scDeckArtUrl):
+// nothing makes a deck ask again as a list's rows do, and a track stays for minutes, so it gets the cover whenever the fetch ends.
 var artLate = 1500 * time.Millisecond
+
+const artFetchMost = 10 * time.Second // the longest a fetch goes on
 
 type artFetch struct {
 	done chan struct{}
@@ -1714,9 +1721,9 @@ type artFetch struct {
 	late bool // a row was told there is none (404)
 }
 
-// artSoon is artBytes for a row on screen: a cover that takes longer than artLate goes on being fetched, once however many rows ask, and
+// artSoon is artBytes for a picture on screen: a cover that takes longer than wait goes on being fetched, once however many rows ask, and
 // moves artGen when it has come, so the rows that were told there is none ask again.
-func (g *tidalGateway) artSoon(ctx context.Context, address string) []byte {
+func (g *tidalGateway) artSoon(ctx context.Context, address string, wait time.Duration) []byte {
 	if address == "" {
 		return nil
 	}
@@ -1729,7 +1736,7 @@ func (g *tidalGateway) artSoon(ctx context.Context, address string) []byte {
 		}
 		g.artUnderWay[address] = f
 		go func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artFetchMost)
 			defer cancel()
 			data := g.artBytes(ctx, address)
 			g.artMu.Lock()
@@ -1747,7 +1754,7 @@ func (g *tidalGateway) artSoon(ctx context.Context, address string) []byte {
 	if data != nil {
 		return data
 	}
-	t := time.NewTimer(artLate)
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-f.done:
