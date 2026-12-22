@@ -160,6 +160,7 @@ shadow-position-follow-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=
 stems-feature-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stems_feature.c $SQLITE32 $LIBS && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 stems-context any gcc -std=gnu11 -O2 -pthread tools/ui-mod/test_stems_context.c -ldl -o $O && $O
 stems-encode arm32 sh tools/ui-mod/test_stems_encode.sh
+stems-folder-row any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o $O && $O
 stems-folder-row-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o $O && $O
 stems-import-only arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_import_only.c $LIBS -o $O && $O $ENGINE_AZ04
 stems-import-only-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_import_only.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4

@@ -443,7 +443,7 @@ func IsRepairableStockOverwritten(row StockOverwrittenRow, prov StockRepairProve
 }
 
 // StockOACandidate is one candidate row returned by the read-only SQLite prefilter scan
-// for stock-Engine-overwritten rekordbox tracks on non-on-demand (Gen-2 64-bit) mounts.
+// for stock-Engine-overwritten rekordbox tracks on mounts that are not read on demand.
 type StockOACandidate struct {
 	ID           int64
 	Path         string

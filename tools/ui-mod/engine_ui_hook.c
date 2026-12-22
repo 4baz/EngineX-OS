@@ -51,18 +51,16 @@
 #include "settings_copy_profile.h"
 #include "sql_match.h"
 #define SC_HOOK_HAS_THR_EPOCH 1
-#if !defined(__aarch64__)
 #include "rekordbox_rows.h"
-#endif
+#include "rekordbox_analysis.h"
+#include "rekordbox_stage.h"
+#include "rekordbox_file.h"
 #if defined(__aarch64__)
-// The 64-bit models take the drive half of these: no Pro DJ Link rows, no shadow copies.
+// The 64-bit models have no shadow copies: they take the paths and the statement test of this one.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #endif
-#include "rekordbox_analysis.h"
-#include "rekordbox_stage.h"
-#include "rekordbox_file.h"
 #include "shadow_analysis.h"
 #if defined(__aarch64__)
 #pragma GCC diagnostic pop
@@ -100,8 +98,8 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "colorfx/cfx_all.h" /* the new Color FX engine: the portable processors, glued in below (hook_cfx_process) */
 #if !defined(__aarch64__)
 #include "fx_selector.h"
-#include "stems_folder_row.h"
 #endif
+#include "stems_folder_row.h"
 #include "stems_encode.h"
 #include "live_stems.h"
 #include "bootvid_hook.h"
@@ -6290,6 +6288,7 @@ static int install_cfx_scope(uintptr_t base, size_t page, const char *version) {
 #if defined(__aarch64__)
     cfx_value_original = function_trampoline(value, page);
     cfx_process_original = function_trampoline(process, page);
+    if (!cfx_value_original || !cfx_process_original) return 0;
     redirect_function(HF_DSP_GUARDS, value, hook_cfx_value, page);
     /* SweepFxStateMapAdaptor's Value observer (0xe5f3a8) and setType (0xe7c3b8) speculatively
      * devirtualize setValue against vtable slot 4: overwrite slot 4 so the guard misses and calls hook_cfx_value. */
@@ -7287,7 +7286,7 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
     config_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
 }
 
-AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis")
+AZ04_EXEMPT("stock AZ04: onboard Stems Pro")
 A32_ONLY static void prepare_stems_feature(uintptr_t base, size_t page) {
     // The old 0x8429b0 exit misses models configured False; intercept before that split.
     uint32_t code[] = {
@@ -7754,14 +7753,14 @@ static int install_library_analyze(uintptr_t base, size_t page, const char *path
 static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
-#if !defined(__aarch64__)
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_analysis(uintptr_t base, size_t page);
+static void install_rekordbox_browse(uintptr_t base, size_t page);
+static void install_stems_folder_row(uintptr_t base, size_t page);
+#if !defined(__aarch64__)
 static void install_shadow_analysis(uintptr_t base, size_t page);
 static int stream_ov_replay_a32_impl(uintptr_t base, size_t page);
 static void install_shadow_browse(uintptr_t base, size_t page);
-static void install_rekordbox_browse(uintptr_t base, size_t page);
-static void install_stems_folder_row(uintptr_t base, size_t page);
 #endif
 
 /* #336 S20 (t/71377): Stock Engine's Deck::updateTrackMetadata HideTitleArtist
@@ -8690,14 +8689,16 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_src_mode();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
-        AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis") prepare_stems_feature(base, page);
+        AZ04_EXEMPT("stock AZ04: onboard Stems Pro") prepare_stems_feature(base, page);
 #endif
     apply_engine_edits(base, page);
-#if !defined(__aarch64__)
-    install_sqlite_hooks(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE") if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
+#if defined(__aarch64__)
+    if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK))
+#endif
+        install_sqlite_hooks(base, page);
+    if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
     install_rekordbox_analysis(base, page);
+#if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow instant analysis either")
     install_shadow_analysis(base, page);
     AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
@@ -8705,13 +8706,9 @@ __attribute__((constructor)) static void edit_engine(void) {
      * shipped hook is guarded until the real streamed-track sandbox passes. */
     stream_ov_replay_a32_impl(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
-    install_rekordbox_browse(base, page);
-    AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
-    install_stems_folder_row(base, page);
-#else
-    if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
 #endif
+    install_rekordbox_browse(base, page);
+    install_stems_folder_row(base, page);
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
     install_overview_paint_fix(base, page);
@@ -10922,9 +10919,7 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     char perf[PATH_MAX + 8];
     snprintf(perf, sizeof perf, "%s.perf", rpath);
     int rekordbox_stream = 0;
-#if !defined(__aarch64__)
     if (!is_shadow && access(perf, F_OK)) rekordbox_stream = sc_rbx_replay_path(path, perf, sizeof perf);
-#endif
     if (!is_shadow && !rekordbox_stream && access(perf, F_OK)) {
         if (oa_shadow_perf(path, perf, sizeof perf)) is_shadow = 1;
     }
@@ -10942,11 +10937,7 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
         // Single fail-closed choke point: never hand a shadow copy (or a regrid
         // trigger) to Engine's real OfflineAnalyzer when .perf is missing.
         if (is_shadow || regrid) return oa_skip_shadow(o, "skip-shadow-missing", path);
-        int named = 0;
-#if !defined(__aarch64__)
-        named = sc_rbx_replay_named(path, OA_ENGINE_COPIES, perf, sizeof perf);
-#endif
-        if (!named) {
+        if (!sc_rbx_replay_named(path, OA_ENGINE_COPIES, perf, sizeof perf)) {
             if (oa_rekordbox_replay(o, path, 0)) return 1;
             if (!strncmp(path, OA_ENGINE_COPIES, strlen(OA_ENGINE_COPIES))) oa_log("analyse", path, 0);
             return 0;
@@ -11231,11 +11222,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, utf8, sizeof utf8) &&
         sc_stream_ov_match_download(utf8, rpath, sizeof rpath, &supported)) {
         int is_rbx = 0;
-#if !defined(__aarch64__)
         char rbx_perf[PATH_MAX + 8];
         if (sc_rbx_replay_path(rpath, rbx_perf, sizeof rbx_perf) ||
             sc_rbx_replay_path(utf8, rbx_perf, sizeof rbx_perf)) is_rbx = 1;
-#endif
         if (!hf_on(HF_GATEWAY)) {
             oa_log("stream-ov-skip-disabled", rpath, 0);
         } else if (!oa_stream_ov_slot) {
@@ -12280,16 +12269,163 @@ static uintptr_t a64_branch_target(uintptr_t at) {
     return at + (uintptr_t)((int64_t)((int32_t)(insn << 6) >> 6) * 4);
 }
 
-// The displaced 16 bytes, then ldr x16, #8; br x16 to entry + 16. The caller has checked
-// they are position independent. Hooked pages lose PROT_BTI when made RX again, so
-// landing mid-function is allowed.
+static int a64_sext(int value, unsigned bits) {
+    const int shift = 32 - (int)bits;
+    return (value << shift) >> shift;
+}
+
+static int a64_is_adr(uint32_t insn) { return (insn & 0x9f000000u) == 0x10000000u; }
+static int a64_is_adrp(uint32_t insn) { return (insn & 0x9f000000u) == 0x90000000u; }
+/* B and BL share the old mask.  BL must be refused until link-register
+ * preservation is implemented; silently turning it into BR loses x30. */
+static int a64_is_b(uint32_t insn) { return (insn & 0xfc000000u) == 0x14000000u; }
+static int a64_is_bcond(uint32_t insn) { return (insn & 0xff000010u) == 0x54000000u; }
+static int a64_is_cb(uint32_t insn) { return (insn & 0x7e000000u) == 0x34000000u; }
+static int a64_is_tb(uint32_t insn) { return (insn & 0x7e000000u) == 0x36000000u; }
+static int a64_is_ldr_lit(uint32_t insn) {
+    return (insn & 0x3b000000u) == 0x18000000u;
+}
+
+/* These veneers are only valid at verified function entries.  AAPCS64 makes
+ * x16/x17 IP0/IP1 dead at such an entry (a linker veneer may clobber them),
+ * so the branch veneer may use x16.  A displaced instruction that reads or
+ * writes either register would make that scratch live, however; refuse the
+ * whole site instead of guessing at register liveness. */
+static int a64_uses_ip(uint32_t insn) {
+    unsigned rd = insn & 31u, rn = (insn >> 5) & 31u, rt2 = (insn >> 10) & 31u,
+             rm = (insn >> 16) & 31u;
+    #define IP(r) ((r) == 16u || (r) == 17u)
+    if ((insn & 0xfffff000u) == 0xd5032000u) return 0; /* HINT/PAC/BTI */
+    if (a64_is_b(insn) || a64_is_bcond(insn)) return 0; /* no register operands */
+    if (a64_is_cb(insn) || a64_is_tb(insn)) return IP(rd); /* Rt is bits 4:0 */
+    if (a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn)) return IP(rd); /* Rd/Rt */
+    if ((insn & 0x1f000000u) == 0x11000000u) return IP(rd) || IP(rn); /* add/sub immediate */
+    if ((insn & 0x3a000000u) == 0x28000000u) return IP(rd) || IP(rn) || IP(rt2); /* load/store pair */
+    if ((insn & 0x3a000000u) == 0x38000000u)
+        return IP(rd) || IP(rn); /* load/store unsigned, pre/post, register offset */
+    if ((insn & 0x1f800000u) == 0x12800000u) return IP(rd); /* move-wide */
+    if ((insn & 0x1f000000u) == 0x0a000000u || (insn & 0x1f000000u) == 0x0b000000u)
+        return IP(rd) || IP(rn) || IP(rm); /* register arithmetic/logical */
+    if ((insn & 0x1f800000u) == 0x13000000u || (insn & 0x1f800000u) == 0x13800000u)
+        return IP(rd) || IP(rn); /* bitfield/extract */
+    return 1; /* unknown class: do not guess liveness */
+    #undef IP
+}
+
+static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
+    if (a64_is_b(insn)) return pc + (uintptr_t)((int64_t)a64_sext((int)(insn & 0x03ffffffu), 26) * 4);
+    if (a64_is_bcond(insn) || a64_is_cb(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
+    if (a64_is_tb(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x3fffu), 14) * 4);
+    if (a64_is_adr(insn)) {
+        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
+        return pc + (uintptr_t)((int64_t)a64_sext((int)imm, 21));
+    }
+    if (a64_is_adrp(insn)) {
+        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
+        return (pc & ~(uintptr_t)0xfffu) + (uintptr_t)((int64_t)a64_sext((int)imm, 21) << 12);
+    }
+    if (a64_is_ldr_lit(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
+    return 0;
+}
+
+static unsigned a64_reloc_words(uint32_t insn) {
+    if ((insn & 0xfc000000u) == 0x94000000u) return 0; /* BL: preserve x30 or refuse */
+    if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) return 5;
+    if (a64_is_adr(insn) || a64_is_adrp(insn)) return 4;
+    if (a64_is_ldr_lit(insn)) {
+        /* Integer LDR/LDRSW literal forms. Other literal forms are refused rather than copied. */
+        uint32_t op = insn & 0xff000000u;
+        if (op == 0x18000000u || op == 0x58000000u || op == 0x98000000u) return 5;
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t a64_inv_cond(uint32_t insn, unsigned words) {
+    return (insn & ~((uint32_t)0x7ffffu << 5)) | ((words & 0x7ffffu) << 5) | ((insn ^ 1u) & 0xfu);
+}
+
+/* Relocate the four displaced AArch64 instructions. Every PC-relative class is
+ * rewritten to an absolute literal sequence; an unrecognised literal form is
+ * rejected so it cannot execute stale/zero trampoline bytes. */
+static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32_t *out, size_t cap) {
+    unsigned map[5] = {0}, words[4];
+    for (unsigned i = 0; i < 4; i++) {
+        if (a64_uses_ip(src[i])) return 0;
+        words[i] = a64_reloc_words(src[i]);
+        if (!words[i]) return 0;
+        map[i + 1] = map[i] + words[i];
+    }
+    if (map[4] + 4 > cap) return 0;
+    unsigned at = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        const uint32_t insn = src[i];
+        const uintptr_t pc = entry + i * 4u;
+        uintptr_t target = a64_pc_target(insn, pc);
+        if (!target && (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn) ||
+                        a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn))) return 0;
+        if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) {
+            uintptr_t relocated = target;
+            /* A branch back into the displaced four instructions needs a second
+             * relocation pass and is rejected here until that path is explicitly
+             * represented; jumping to the original prologue would recurse. */
+            if (target >= entry && target < entry + 16u && ((target - entry) & 3u) == 0)
+                return 0;
+            out[at++] = a64_is_bcond(insn) ? a64_inv_cond(insn, 5) :
+                        a64_is_cb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x7ffffu << 5)) | (5u << 5) :
+                        a64_is_tb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x3fffu << 5)) | (5u << 5) :
+                        0x14000000u | (insn & 0x03ffffffu); /* replaced below for B */
+            if (a64_is_b(insn)) {
+                out[at - 1] = 0x58000050u;
+                out[at++] = 0xd61f0200u;
+            } else {
+                out[at++] = 0x58000050u;
+                out[at++] = 0xd61f0200u;
+            }
+            memcpy(&out[at], &relocated, 8); at += 2;
+            continue;
+        }
+        if (a64_is_adr(insn) || a64_is_adrp(insn)) {
+            unsigned rd = insn & 31u;
+            /* Keep the architectural destination register.  The decoder's
+             * ADRP x2 is followed by LDR x2,[x2,#1808]; loading x16 here
+             * leaves x2 caller-dependent and crashes on a real deck. */
+            out[at++] = 0x58000000u | (2u << 5) | rd;
+            out[at++] = 0x14000003u; /* skip the two-word literal pool entry */
+            memcpy(&out[at], &target, 8); at += 2;
+            continue;
+        }
+        if (a64_is_ldr_lit(insn)) {
+            uint32_t op = insn & 0xff000000u;
+            if (op != 0x18000000u && op != 0x58000000u && op != 0x98000000u) return 0;
+            unsigned rt = insn & 31u;
+            /* rt is overwritten by the literal load, so it is the only safe
+             * address scratch under the IP0/IP1 invariant above. */
+            out[at++] = 0x58000000u | (2u << 5) | rt;
+            out[at++] = 0x14000003u; /* skip the two-word address literal */
+            memcpy(&out[at], &target, 8); at += 2;
+            out[at++] = (op == 0x18000000u ? 0xb9400000u : op == 0x98000000u ? 0xb9800000u : 0xf9400000u) |
+                        (rt << 5) | rt;
+            continue;
+        }
+        out[at++] = insn;
+    }
+    out[at++] = 0x58000050u; out[at++] = 0xd61f0200u;
+    uintptr_t back = entry + 16u;
+    memcpy(&out[at], &back, 8); at += 2;
+    return at;
+}
+
+// The displaced 16 bytes, moved, then ldr x16, #8; br x16 to entry + 16. NULL when one of them cannot be moved: the
+// caller then patches nothing. Hooked pages lose PROT_BTI when made RX again, so landing mid-function is allowed.
 static void *function_trampoline(uintptr_t entry, size_t page) {
-    uint32_t code[8];
-    memcpy(code, (const void *)entry, 16);
-    code[4] = 0x58000050; code[5] = 0xd61f0200;
-    uint64_t back = entry + 16;
-    memcpy(&code[6], &back, 8);
-    return rx_code(code, sizeof code, page);
+    uint32_t code[64] = {0};
+    size_t words = a64_relocate_prologue(entry, (const uint32_t *)entry, code, 64);
+    if (!words) return NULL;
+    return rx_code(code, words * sizeof *code, page);
 }
 
 static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page) {
@@ -12312,6 +12448,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
         memcmp((const void *)(base + b->sqlite_opendb), b->sqlite_prefix[1], 16)) return;
     sqlite_exec_original = (sqlite_exec_fn)(base + b->sqlite_exec);
     sqlite_open_v2_original = (sqlite_open_v2_fn)function_trampoline(base + b->sqlite_opendb, page);
+    if (!sqlite_open_v2_original) return;
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
@@ -12389,7 +12526,17 @@ static void install_shadow_browse(uintptr_t base, size_t page) {
     }
 }
 
+#endif
+
 static void (*tidal_track_decode)(void *, void *, uintptr_t, uintptr_t);
+
+// Streaming::Track: the "copyright" text of Engine's TIDAL decoder, and the BPM and key its Beatport decoder fills
+// (5.4.0: a key is {vtable, int 5, bool set, int camelot_number, std::string camelot_letter}).
+#if defined(__aarch64__)
+enum { TRACK_COPYRIGHT = 0x410, TRACK_BPM = 0x4c0, TRACK_KEY = 0x4c8, KEY_KIND = 0x8, KEY_SET = 0xc, KEY_NUMBER = 0x10, KEY_LETTER = 0x18 };
+#else
+enum { TRACK_COPYRIGHT = 0x2bc, TRACK_BPM = 0x348, TRACK_KEY = 0x350, KEY_KIND = 0x4, KEY_SET = 0x8, KEY_NUMBER = 0xc, KEY_LETTER = 0x10 };
+#endif
 
 static void rekordbox_track_decode(void *json, void *track, uintptr_t r2, uintptr_t r3) {
     tidal_track_decode(json, track, r2, r3);
@@ -12397,23 +12544,32 @@ static void rekordbox_track_decode(void *json, void *track, uintptr_t r2, uintpt
     double bpm;
     unsigned wheel;
     char mode;
-    if (!sc_rekordbox_row_values(*(const char **)(t + 0x2bc), &bpm, &wheel, &mode)) return;
-    // Same Streaming::Track fields as Beatport's native decoder (5.3.0 armhf).
-    memcpy(t + 0x348, &bpm, sizeof bpm);
+    if (!sc_rekordbox_row_values(*(const char **)(t + TRACK_COPYRIGHT), &bpm, &wheel, &mode)) return;
+    memcpy(t + TRACK_BPM, &bpm, sizeof bpm);
     if (wheel) {
-        char *letter = *(char **)(t + 0x360);
-        if (letter != t + 0x368) return; // freshly decoded key's std::string SSO
-        *(unsigned *)(t + 0x354) = 5;
-        t[0x358] = 1;
-        *(unsigned *)(t + 0x35c) = wheel;
-        letter[0] = mode;
-        letter[1] = 0;
-        *(unsigned *)(t + 0x364) = 1;
+        char *key = t + TRACK_KEY;
+        struct { char *text; size_t size; char inside[16]; } *letter = (void *)(key + KEY_LETTER); // std::string
+        if (letter->text != letter->inside) return; // freshly decoded key's std::string SSO
+        *(unsigned *)(key + KEY_KIND) = 5;
+        key[KEY_SET] = 1;
+        *(unsigned *)(key + KEY_NUMBER) = wheel;
+        letter->text[0] = mode;
+        letter->text[1] = 0;
+        letter->size = 1;
     }
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE")
-A32_ONLY static void install_rekordbox_rows(uintptr_t base, size_t page) {
+static void install_rekordbox_rows(uintptr_t base, size_t page) {
+#if defined(__aarch64__)
+    // paciasp; stp x29,x30,[sp,#-96]!; adrp x2,GOT; ldr x2,[x2,#1808]: the trampoline takes the adrp along.
+    static const uint32_t prefix[] = {0xd503233f, 0xa9ba7bfd, 0xf000e002, 0xf9438842};
+    const uintptr_t entry = base + 0x1325470;
+    if (strcmp(build->name, "5.4.0-az04") || memcmp((const void *)entry, prefix, sizeof prefix)) return;
+    tidal_track_decode = function_trampoline(entry, page);
+    if (!tidal_track_decode) return;
+    redirect_function(HF_GATEWAY, entry, rekordbox_track_decode, page);
+    fprintf(stderr, "engine-ui-hook: rekordbox native row metadata enabled\n");
+#else
     static const struct { const char *name; uint32_t offset, prefix[4]; } sites[] = {
         {"5.4.0", 0x12a6a04, {0xe59f2d04, 0xe59f3d04, 0xe16d42f4, 0xe1cd81f0}},
     };
@@ -12430,6 +12586,7 @@ A32_ONLY static void install_rekordbox_rows(uintptr_t base, size_t page) {
         }
         return;
     }
+#endif
 }
 
 // Analysis for a streamed Pro DJ Link track. Engine analyses a streamed track unless its
@@ -12455,8 +12612,17 @@ static struct sc_stream_ov_sqlite stream_ov_sqlite;
 static int rbx_bind_installed;
 static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
 static __thread int analysis_filling;
+#if defined(__aarch64__)
+// No file or database work of ours on an audio thread or the screen's: that read goes on as stock.
+static int rbx_thread_ok(void) {
+    const int t = sc_rbs_thread_safe_for_ondemand();
+    return t != -1 && t != -2;
+}
+#else
+static int rbx_thread_ok(void) { return 1; }
 static int shadow_analysis_enabled;
 static void shadow_fill(void *db, long long id);
+#endif
 
 static void rbx_fill(void *db, long long track, const char *sql, int n) {
     long long id = 0;
@@ -12512,8 +12678,7 @@ static void stream_ov_db_log(const char *db_path, long long track, const char *t
     oa_log(tag, detail, 0);
 }
 
-// Stage 3 stored-row fallback (armhf only: 5.3.0 / 5.3.0-sclive4). AZ04 uses Stage 2
-// OfflineAnalyzer swap only and has no Engine bind hook wired to this helper.
+// Stage 3 stored-row fallback, at the bind of the row's read.
 static void stream_ov_fill(void *db, long long track) {
     if (!stream_ov_sqlite.db_config) return;
     char audio[PATH_MAX] = "";
@@ -12551,7 +12716,7 @@ static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *o
         if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
             sc_sql_istarts_with_n(s, rem, "SELECT", 6) &&
             (rem < 0 || rem > 6) &&
-            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-'))
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-') && rbx_thread_ok())
             rbx_fill(db, 0, s, rem);
     }
     return rbx_prepare_original(db, sql, n, flags, old, stmt, tail);
@@ -12572,6 +12737,7 @@ static int rbx_bind(void *stmt, int i, long long value) {
             const int art_read = (!track_read && !perf_read && rbx_prepare_original && after &&
                                   sc_sql_istarts_with_n(after, -1, "GET_ALBUM_ART_SIZE", 18))
                                      ? sc_rbx_album_art_bound(s) : 0;
+            if ((art_read || track_read || perf_read) && !rbx_thread_ok()) return rc;
             if (art_read) rbx_fill_album_art(rbx_statement_db(stmt), value);
             if (track_read || perf_read) {
                 const char *drive = sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
@@ -12581,8 +12747,10 @@ static int rbx_bind(void *stmt, int i, long long value) {
                     rbx_fill(rbx_statement_db(stmt), value, NULL, 0);
                 if (rbx_prepare_original && perf_read)
                     stream_ov_fill(rbx_statement_db(stmt), value);
+#if !defined(__aarch64__)
                 if (shadow_analysis_enabled && track_read)
                     shadow_fill(rbx_statement_db(stmt), value);
+#endif
             }
         }
     }
@@ -12598,7 +12766,7 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
             const char *after = sc_sql_skip_ws_and_comments(s + 6);
             if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
                 const int max_i = sc_rbs_path_bound(s);
-                if (max_i && i <= max_i) {
+                if (max_i && i <= max_i && rbx_thread_ok()) {
                     void *db = rbx_statement_db(stmt);
                     const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
                     if (drive) rbs_fill_path(db, drive, text, n);
@@ -12609,8 +12777,81 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
     return rbx_bind_text_original(stmt, i, text, n, dtor);
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
-A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+// The sites are checked: wrap them. lock is sqlite3LockAndPrepare.
+static void rekordbox_analysis_wrap(uintptr_t lock, uintptr_t bind, uintptr_t bind_text, int gateway, int stage, size_t page) {
+    rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
+    if (!rbx_bind_original) return;
+    sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
+    if (gateway) {
+        rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(lock, page);
+        if (!rbx_prepare_original) return;
+        sc_rbx_load_track_map();
+        redirect_function(HF_GATEWAY, lock, rbx_prepare, page);
+        redirect_function(HF_GATEWAY, bind, rbx_bind, page);
+        __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
+        rbx_bind_installed = 1;
+        fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
+    }
+    if (stage) {
+        rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
+        if (!rbx_bind_text_original) return;
+        if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
+        redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
+        rbx_bind_installed = sc_rbs_enabled = 1;
+        fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+    }
+}
+
+#if defined(__aarch64__)
+static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+    const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE);
+    if ((!gateway && !stage) || strcmp(build->name, "5.4.0-az04")) return;
+    // The same slots of sqlite3_api_routines as on 32-bit, each with its first instructions.
+    enum { BIND_INT = 4, BIND_INT64 = 5, BIND_TEXT = 10, DB_HANDLE = 49, EXEC = 55, PREPARE_V2 = 116, MUTEX_ENTER = 131, MUTEX_LEAVE = 133, SQL = 153,
+           DB_CONFIG = 163, DB_MUTEX = 164, CLOSE_V2 = 179, FILENAME = 180, DB_READONLY = 181 };
+    static const struct { int slot; uint32_t at, code[4]; } sites[] = {
+        {BIND_INT, 0x1c411e0, {0xd503245f, 0x93407c42, 0x17ffffd1}},                 // bti c; sxtw x2,w2; b bind_int64
+        {BIND_INT64, 0x1c4112c, {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3}},   // paciasp; stp x29,x30,[sp,#-48]!; mov x29,sp; stp x19,x20,[sp,#16]
+        {BIND_TEXT, 0x1c4100c, {0xd503245f, 0x93407c63, 0x52800025, 0x17ffff8e}},    // bti c; sxtw x3,w3; mov w5,#1; b bindText
+        {DB_HANDLE, 0x1c00120, {0xd503245f, 0xb4000060, 0xf9400000, 0xd65f03c0}},    // bti c; cbz x0; ldr x0,[x0]; ret
+        {EXEC, 0x1cc7608, {0xd503233f, 0xd10283ff}},
+        {PREPARE_V2, 0x1cac800, {0xd503245f, 0xaa0303e5, 0xaa0403e6, 0x52801003}},   // bti c; mov x5,x3; mov x6,x4; mov w3,#128; then "mov x4,#0; b lock"
+        {MUTEX_ENTER, 0x1bfdf68, {0xd503245f, 0xb40000a0}},                          // bti c; cbz x0
+        {MUTEX_LEAVE, 0x1bfdf84, {0xd503245f, 0xb40000a0}},
+        {SQL, 0x1c00204, {0xd503245f, 0xb4000060, 0xf9408000, 0xd65f03c0}},          // bti c; cbz x0; ldr x0,[x0,#256]; ret
+        {DB_CONFIG, 0x1c0b344, {0xd503233f, 0xd10203ff, 0xa9037bfd}},
+        {DB_MUTEX, 0x1c01a40, {0xd503245f, 0xf9400c00, 0xd65f03c0}},                 // bti c; ldr x0,[x0,#24]; ret
+        {CLOSE_V2, 0x1c7d4cc, {0xd503245f, 0x52800021}},                             // bti c; mov w1,#1; b sqlite3Close
+        {FILENAME, 0x1c150ec, {0xd503233f, 0xa9be7bfd}},
+        {DB_READONLY, 0x1c15080, {0xd503233f, 0xa9be7bfd}},
+    };
+    static const uint32_t lock_prefix[] = {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29,x30,[sp,#-96]!; mov x29,sp; stp x19,x20,[sp,#16]
+    const uintptr_t lock = base + 0x1cac424;
+    const uint64_t *api = (const void *)(base + build->sqlite_api);
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        const uintptr_t at = base + sites[i].at;
+        if (api[sites[i].slot] != at) return;
+        for (unsigned w = 0; w < 4 && sites[i].code[w]; w++)
+            if (((const uint32_t *)at)[w] != sites[i].code[w]) return;
+    }
+    if (base + build->sqlite_exec != api[EXEC] || a64_branch_target(api[PREPARE_V2] + 20) != lock || a64_branch_target(api[BIND_INT] + 8) != api[BIND_INT64] ||
+        memcmp((const void *)lock, lock_prefix, sizeof lock_prefix)) return;
+    rbx_sqlite.exec = (sqlite_exec_fn)(uintptr_t)api[EXEC];
+    rbx_sqlite.filename = (const char *(*)(void *, const char *))(uintptr_t)api[FILENAME];
+    rbx_sqlite.db_readonly = (int (*)(void *, const char *))(uintptr_t)api[DB_READONLY];
+    stream_ov_sqlite = (struct sc_stream_ov_sqlite){
+        .exec = rbx_sqlite.exec, .filename = rbx_sqlite.filename, .db_readonly = rbx_sqlite.db_readonly,
+        .db_config = (int (*)(void *, int, ...))(uintptr_t)api[DB_CONFIG],
+        .db_mutex = (void *(*)(void *))(uintptr_t)api[DB_MUTEX],
+        .mutex_enter = (void (*)(void *))(uintptr_t)api[MUTEX_ENTER],
+        .mutex_leave = (void (*)(void *))(uintptr_t)api[MUTEX_LEAVE],
+    };
+    rbx_statement_db = (void *(*)(void *))(uintptr_t)api[DB_HANDLE];
+    rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[SQL];
+    rekordbox_analysis_wrap(lock, api[BIND_INT64], api[BIND_TEXT], gateway, stage, page);
+}
+#else
+static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.4.0") && player_board();
     const int stage = hf_on(HF_RB_BRIDGE);
@@ -12669,27 +12910,7 @@ A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
         }
         rbx_statement_db = (void *(*)(void *))(uintptr_t)api[49];
         rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
-        rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
-        if (!rbx_bind_original) return;
-        sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
-        if (gateway) {
-            rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(entry, page);
-            if (!rbx_prepare_original) return;
-            sc_rbx_load_track_map();
-            redirect_function(HF_GATEWAY, entry, rbx_prepare, page);
-            redirect_function(HF_GATEWAY, bind, rbx_bind, page);
-            __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
-            rbx_bind_installed = 1;
-            fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
-        }
-        if (stage) {
-            rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
-            if (!rbx_bind_text_original) return;
-            if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
-            redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
-            rbx_bind_installed = sc_rbs_enabled = 1;
-            fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
-        }
+        rekordbox_analysis_wrap(entry, bind, bind_text, gateway, stage, page);
         return;
     }
 }
@@ -13576,19 +13797,28 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
-A32_ONLY static void install_rekordbox_browse(uintptr_t base, size_t page) {
-    // Verified across Engine 5.3.0 (JP07) and 5.3.0-sclive4 (JP21): sqlite3_api_routines
-    // slots [19]=column_blob, [20]=column_bytes, [28]=column_int, [29]=column_int64,
-    // [38]=column_type share the identical position-independent 8-byte ARM prologue.
+#endif
+
+// Engine's column reads of a rekordbox stick's list rows (rekordbox_browse.h).
+static void install_rekordbox_browse(uintptr_t base, size_t page) {
+    // Verified on both armhf Engines and the 64-bit one: sqlite3_api_routines slots [19]=column_blob, [20]=column_bytes,
+    // [28]=column_int, [29]=column_int64, [38]=column_type share the same position-independent prologue.
     if (!hf_on(HF_RB_BRIDGE) || !build->sqlite_api) return;
-    const uint32_t *api = (const void *)(base + build->sqlite_api);
+    const uintptr_t *api = (const void *)(base + build->sqlite_api);
     if (api[55] != base + build->sqlite_exec) return;
+#if defined(__aarch64__)
+    static const uint32_t col_prologue[] = {0xd503233f, 0xa9be7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29,x30,[sp,#-32]!; mov x29,sp; stp x19,x20,[sp,#16]
+    static const uint32_t count_body[] = {0xd503245f, 0xb4000060, 0x79418000, 0xd65f03c0};   // bti c; cbz x0; ldrh w0,[x0,#192]; ret
+    static const uint32_t name_prefix[] = {0xd503245f, 0x52800003, 0x52800002};              // bti c; mov w3,#0; mov w2,#0; b columnName
+    static const uint32_t db_body[] = {0xd503245f, 0xb4000060, 0xf9400000, 0xd65f03c0};      // bti c; cbz x0; ldr x0,[x0]; ret
+    static const uint32_t sql_body[] = {0xd503245f, 0xb4000060, 0xf9408000, 0xd65f03c0};     // bti c; cbz x0; ldr x0,[x0,#256]; ret
+#else
     static const uint32_t col_prologue[] = {0xe16d41f0, 0xe1a04000}; // strd r4,[sp,#-16]!; mov r4,r0
     static const uint32_t count_body[] = {0xe3500000, 0x11d009b0, 0xe12fff1e};
     static const uint32_t name_prefix[] = {0xe3a03000, 0xe1a02003};
     static const uint32_t db_body[] = {0xe3500000, 0x15900000, 0xe12fff1e};
     static const uint32_t sql_body[] = {0xe3500000, 0x159000d0, 0xe12fff1e};
+#endif
     const int hooks[] = {19, 20, 28, 29, 38};
     for (unsigned i = 0; i < sizeof hooks / sizeof *hooks; i++) {
         uintptr_t fn = (uintptr_t)api[hooks[i]];
@@ -13627,15 +13857,47 @@ A32_ONLY static void install_rekordbox_browse(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: rekordbox browse SQLite hooks installed\n");
 }
 
-// Engine's own Stems row at the top of each rekordbox folder (stems_folder_row.h): the sidebar
-// item constructor and role setter are wrapped, the getter only called.
+// Engine's own Stems row at the top of each rekordbox folder (stems_folder_row.h): the sidebar item constructor and what
+// sets an item's roles are wrapped, the getter only called.
 static struct sfr_qt sfr_qt;
+
+static void sfr_made(void *item) {
+    if (sfr_after_make(&sfr_qt, item) && __atomic_load_n(&sfr_rows_made, __ATOMIC_RELAXED) == 1)
+        fprintf(stderr, "engine-ui-hook: a rekordbox folder shows Engine's Stems row\n");
+}
+
+#if defined(__aarch64__)
+// 5.4.0-az04 keeps an item's roles in a QMap<int, QVariant> at +0x40 and writes them in place, so there is no setter to
+// wrap: ListsModel::setData(index, value, role) is where Engine writes a title or type back.
+#define SFR_ITEM_ROLES 0x40
+static void (*sfr_ctor_original)(void *item, void *roles, void *parent);
+static int (*sfr_set_data_original)(void *model, const void *index, const sfr_variant *value, int role);
+static sfr_variant (*sfr_role_data)(const void *item, int role); // returns its QVariant through x8, like Qt's own
+static void *(*sfr_roles_at)(void *roles, const int *role);      // QMap<int, QVariant>::operator[]
+static void *(*sfr_assign)(void *to, const sfr_variant *from);   // QVariant::operator=
+
+static void sfr_get64(sfr_variant *out, const void *item, int role) { *out = sfr_role_data(item, role); }
+static void sfr_set64(void *item, int role, const sfr_variant *value) { sfr_assign(sfr_roles_at((char *)item + SFR_ITEM_ROLES, &role), value); }
+static void (*sfr_v_meta)(sfr_variant *self, const void *type, const void *value); // QVariant(QMetaType, const void *)
+static const void *sfr_ulong_type;
+static void sfr_v_hash64(sfr_variant *self, size_t value) { sfr_v_meta(self, sfr_ulong_type, &value); }
+
+static void sfr_ctor_hook64(void *item, void *roles, void *parent) {
+    sfr_ctor_original(item, roles, parent);
+    sfr_made(item);
+}
+
+static int sfr_set_data_hook(void *model, const void *index, const sfr_variant *value, int role) {
+    const struct { int row, column; void *item; const void *model; } *at = index; // QModelIndex
+    if (at->row >= 0 && at->column >= 0 && at->model && at->item) value = sfr_before_set(&sfr_qt, at->item, role, value);
+    return sfr_set_data_original(model, index, value, role);
+}
+#else
 static void *(*sfr_ctor_original)(void *item, void *roles, void *parent);
 
 static void *sfr_ctor_hook(void *item, void *roles, void *parent) {
     void *made = sfr_ctor_original(item, roles, parent);
-    if (sfr_after_make(&sfr_qt, item) && __atomic_load_n(&sfr_rows_made, __ATOMIC_RELAXED) == 1)
-        fprintf(stderr, "engine-ui-hook: a rekordbox folder shows Engine's Stems row\n");
+    sfr_made(item);
     return made;
 }
 
@@ -13648,10 +13910,57 @@ static void *function_trampoline_pc_literal(uintptr_t entry, size_t page) {
     uint32_t code[5];
     return sfr_pc_literal_stub(code, entry) ? rx_code(code, sizeof code, page) : NULL;
 }
+#endif
 
-AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
-A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
+#ifndef SFR_SYMBOL
+#define SFR_SYMBOL(name) dlsym(RTLD_DEFAULT, name)
+#endif
+static int sfr_qt_ready(void) {
+    sfr_qt.v_int = (void (*)(sfr_variant *, int))SFR_SYMBOL("_ZN8QVariantC1Ei");
+    sfr_qt.v_string = (void (*)(sfr_variant *, const struct sfr_qstring *))SFR_SYMBOL("_ZN8QVariantC1ERK7QString");
+    sfr_qt.v_free = (void (*)(sfr_variant *))SFR_SYMBOL("_ZN8QVariantD1Ev");
+    sfr_qt.v_type = (const void *(*)(const sfr_variant *))SFR_SYMBOL("_ZNK8QVariant8metaTypeEv");
+    sfr_qt.string_type = SFR_SYMBOL("_ZN9QtPrivate25QMetaTypeInterfaceWrapperI7QStringE8metaTypeE");
+#if defined(__aarch64__)
+    sfr_v_meta = (void (*)(sfr_variant *, const void *, const void *))SFR_SYMBOL("_ZN8QVariantC1E9QMetaTypePKv");
+    sfr_ulong_type = SFR_SYMBOL("_ZN9QtPrivate25QMetaTypeInterfaceWrapperImE8metaTypeE");
+    sfr_assign = (void *(*)(void *, const sfr_variant *))SFR_SYMBOL("_ZN8QVariantaSERKS_");
+    sfr_qt.v_hash = sfr_v_meta && sfr_ulong_type && sfr_assign ? sfr_v_hash64 : NULL;
+    sfr_qt.hash = (size_t (*)(intptr_t, const uint16_t *, size_t))SFR_SYMBOL("_Z5qHash11QStringViewm");
+#else
+    sfr_qt.v_hash = (void (*)(sfr_variant *, size_t))SFR_SYMBOL("_ZN8QVariantC1Ej");
+    sfr_qt.hash = (size_t (*)(intptr_t, const uint16_t *, size_t))SFR_SYMBOL("_Z5qHash11QStringViewj");
+#endif
+    if (sfr_prepare(&sfr_qt)) return 1;
+    fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders left stock: Qt differs\n");
+    return 0;
+}
+
+static void install_stems_folder_row(uintptr_t base, size_t page) {
     if (!hf_on(HF_RB_BRIDGE)) return;
+#if defined(__aarch64__)
+    static const struct { uint32_t at, code[4]; } ctor = {0xce6d60, {0xd503233f, 0xd105c3ff, 0xd0011204, 0xf9438884}}, // paciasp; sub sp; adrp x4,GOT; ldr x4,[x4,#1808]
+        set_data = {0xc24050, {0xd503233f, 0xd10303ff, 0xa9077bfd, 0x9101c3fd}},  // paciasp; sub sp; stp x29,x30,[sp,#112]; add x29,sp,#112
+        role_data = {0x8cd280, {0xd503233f, 0xa9be7bfd, 0x910003fd, 0xf9402000}}, // paciasp; stp; mov x29,sp; ldr x0,[x0,#64]: the roles
+        roles_at = {0x6643e4, {0xd503233f, 0xd10303ff, 0xa9087bfd, 0x910203fd}};
+    if (strcmp(build->name, "5.4.0-az04")) return;
+    if (memcmp((const void *)(base + ctor.at), ctor.code, 16) || memcmp((const void *)(base + set_data.at), set_data.code, 16) ||
+        memcmp((const void *)(base + role_data.at), role_data.code, 16) || memcmp((const void *)(base + roles_at.at), roles_at.code, 16)) {
+        fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders left stock: Engine code differs\n");
+        return;
+    }
+    sfr_role_data = (sfr_variant (*)(const void *, int))(base + role_data.at);
+    sfr_roles_at = (void *(*)(void *, const int *))(base + roles_at.at);
+    sfr_qt.get = sfr_get64;
+    sfr_qt.set = sfr_set64;
+    if (!sfr_qt_ready()) return;
+    sfr_ctor_original = (void (*)(void *, void *, void *))function_trampoline(base + ctor.at, page);
+    sfr_set_data_original = (int (*)(void *, const void *, const sfr_variant *, int))function_trampoline(base + set_data.at, page);
+    if (!sfr_ctor_original || !sfr_set_data_original) return;
+    redirect_function(HF_RB_BRIDGE, base + set_data.at, sfr_set_data_hook, page);
+    redirect_function(HF_RB_BRIDGE, base + ctor.at, sfr_ctor_hook64, page);
+    fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders enabled\n");
+#else
     for (unsigned i = 0; i < sizeof sfr_sites / sizeof *sfr_sites; i++) {
         const struct sfr_site *s = &sfr_sites[i];
         if (strcmp(build->name, s->engine)) continue;
@@ -13663,18 +13972,8 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
             return;
         }
         sfr_qt.get = (void (*)(sfr_variant *, const void *, int))get;
-        sfr_qt.v_int = (void (*)(sfr_variant *, int))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1Ei");
-        sfr_qt.v_uint = (void (*)(sfr_variant *, unsigned))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1Ej");
-        sfr_qt.v_string = (void (*)(sfr_variant *, const struct sfr_qstring *))dlsym(RTLD_DEFAULT, "_ZN8QVariantC1ERK7QString");
-        sfr_qt.v_free = (void (*)(sfr_variant *))dlsym(RTLD_DEFAULT, "_ZN8QVariantD1Ev");
-        sfr_qt.v_type = (const void *(*)(const sfr_variant *))dlsym(RTLD_DEFAULT, "_ZNK8QVariant8metaTypeEv");
-        sfr_qt.string_type = dlsym(RTLD_DEFAULT, "_ZN9QtPrivate25QMetaTypeInterfaceWrapperI7QStringE8metaTypeE");
-        sfr_qt.hash = (unsigned (*)(intptr_t, const uint16_t *, unsigned))dlsym(RTLD_DEFAULT, "_Z5qHash11QStringViewj");
         sfr_qt.set = (void (*)(void *, int, const sfr_variant *))set; // until the trampoline below: sfr_prepare never calls it
-        if (!sfr_prepare(&sfr_qt)) {
-            fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders left stock: Qt differs\n");
-            return;
-        }
+        if (!sfr_qt_ready()) return;
         const int literal = sfr_is_pc_literal(s->ctor_prefix[0]);
         sfr_ctor_original = (void *(*)(void *, void *, void *))(literal ? function_trampoline_pc_literal(ctor, page) : function_trampoline(ctor, page));
         sfr_qt.set = (void (*)(void *, int, const sfr_variant *))function_trampoline(set, page);
@@ -13684,8 +13983,8 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
         fprintf(stderr, "engine-ui-hook: Stems rows in the rekordbox folders enabled\n");
         return;
     }
-}
 #endif
+}
 #include "library_analyze.h"
 
 // The sender's prologue: its first instructions do not depend on the PC, so the trampoline copies them.
@@ -13698,6 +13997,7 @@ static void install_bt_send(uintptr_t base, size_t page) {
     uintptr_t entry = base + build->bt_send;
     if (!build->bt_send || memcmp((const void *)entry, prefix, sizeof prefix)) return;
     bt_send_orig = function_trampoline(entry, page);
+    if (!bt_send_orig) return;
     redirect_function(HF_BLUETOOTH, entry, hook_bt_send, page);
     fprintf(stderr, "engine-ui-hook: Bluetooth output sender hooked\n");
 }
