@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -139,5 +140,37 @@ func TestCuesOwedRowTheDJWorkedOnStays(t *testing.T) {
 		if res := mountNow(t, mount, MountOptions{OnDemand: true}); !res.Bypassed {
 			t.Fatalf("a kept row makes every insert a slow one: %+v", res)
 		}
+	}
+}
+
+// The insert that puts an owed row right reads the marked rows, not the exports: these are as they were.
+func TestCuesOwedInsertDoesNotReadTheExports(t *testing.T) {
+	mount, tr, _ := owedStick(t, false)
+	if _, err := WriteBackCues(t.Context(), mount, WriteBackOptions{DateDir: "2026-12-22", SkipPreparingCheck: true}); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, mount).Header
+	pdb := filepath.Join(mount, "PIONEER", "rekordbox", "export.pdb")
+	st, err := os.Stat(pdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unreadable now, by the same size and time: a window that reads it would leave the stick's library out.
+	if err = os.WriteFile(pdb, make([]byte, st.Size()), 0o600); err == nil {
+		err = os.Chtimes(pdb, st.ModTime(), st.ModTime())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := mountNow(t, mount, MountOptions{OnDemand: true})
+	after := snapshot(t, mount)
+	if res.Applied != 1 || !readPerfRow(t, mount, tr.id).untouched() || after.Header.CuesOwed {
+		t.Fatalf("the row was not put right: %+v, still owed %v", res, after.Header.CuesOwed)
+	}
+	if h := after.Header; h.Stamp != before.Stamp || h.Pending != before.Pending || !rbstate.BrowseIndexMatches(dbDir(mount), h) || trackOf(t, after, tr.rel).AnalysisPath == "" {
+		t.Fatalf("the insert changed more than the row: %+v, was %+v", h, before)
+	}
+	if res = mountNow(t, mount, MountOptions{OnDemand: true}); !res.Bypassed {
+		t.Fatalf("the insert after that is not the quick one: %+v", res)
 	}
 }

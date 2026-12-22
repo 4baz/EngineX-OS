@@ -49,6 +49,7 @@ type window struct {
 	missingCovers  int                     // tracks with artwork missing AlbumArt linkage left for next/window
 	pendingRepairs int                     // stock-OA rows left over on an OnDemand mount that hit its deadline
 	owedLeft       int                     // rows whose cues are owed the window did not look at (cues_owed.go)
+	owedOnly       bool                    // the exports are unchanged and were not read: the window is for those rows alone
 	rulesLeft      int                     // OnDemand rows filled under other rules the window did not look at (#318, rules_reset.go)
 	exportChanged  bool                    // source export stamp differed from snapshot on this mount (#381-2)
 	took           laps                    // where the time of the commits and of the staged step went
@@ -546,6 +547,10 @@ func (w *window) saveIfChanged() error {
 // count fills the snapshot's header (what it was made from, what is pending) and its tracks' refs.
 func (w *window) count() {
 	s := w.snap
+	if w.owedOnly {
+		s.Header.CuesOwed, s.Header.AllSettled = snapshotOwesCues(s), rbstate.ComputeAllSettled(s)
+		return
+	}
 	wantMode := rbstate.ModeFull
 	if w.o.OnDemand {
 		wantMode = rbstate.ModeOnDemand
