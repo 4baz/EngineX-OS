@@ -19,7 +19,7 @@ int hook_test_engine;
 enum { WORDS = 10, BLOCK = WORDS * 4 };
 #if defined(__aarch64__)
 enum { STREAM_AT = 328, SLOT = 16, LEAD = 16 }; // handler->stream_, vtable[2], bytes of test prologue
-static const uint32_t lead[] = {0xa9bd7bfd, 0xa90157f3, 0xaa0003f5, 0x910500b3}; // stp x29,x30,[sp,#-48]!; stp x19,x21,[sp,#16]; mov x21,x0; add x19,x21,#320
+static const uint32_t lead[] = {0xa9bd7bfd, 0xa90157f3, 0xaa0003f5, 0x910502b3}; // stp x29,x30,[sp,#-48]!; stp x19,x21,[sp,#16]; mov x21,x0; add x19,x21,#320
 static const uint32_t tail[] = {0xa94157f3, 0xa8c37bfd, 0xd65f03c0};             // ldp x19,x21,[sp,#16]; ldp x29,x30,[sp],#48; ret
 static int is_bl(uint32_t w) { return w >> 26 == 0x25; }
 static int64_t bl_to(int64_t at, uint32_t w) { return at + ((int64_t)((int32_t)(w << 6) >> 6)) * 4; }
