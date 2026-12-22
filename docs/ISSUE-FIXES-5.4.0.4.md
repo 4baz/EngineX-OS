@@ -197,6 +197,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: an Eject that was refused takes its mark back** (before, cues and grids were not written to that rekordbox drive any more) | `tools/edisksd-hook/edisksd_hook.c` | 967 | `main` after r3 | C test; seen with the decks' own mount library |
 | **After r3: #499 our own dialogs have their buttons in the deck's language, and two Spanish Track Info labels fit** | `tools/ui-mod/settings_copy.qml`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv` | 968-970 | `main` after r3 | UI tests; seen on the real Engine on four boards |
 | **After r3: the screen test tool loads tracks, changes drives and checks languages on every board** | `tools/az01-packer/ui-monkey.sh` | 971 | tool only | walked 14 boards |
+| **After r3: #513 this player's own old streaming row plays next to another player's song with the same number, and Engine never plays the file it kept of the other song** (the UI says at the press which row is loaded; such a song gets a number of its own at its load) | `pkg/webui/old_numbers.go`, `pkg/webui/tidal_slot.go`, `pkg/webui/tidal_gateway.go`, `tools/ui-mod/build_packs.py` | 972, 973 | `main` after r3 | Go tests with `-race`; real Engine on JP07: the refusal before, the own song after |
 
 ## 1b. Deferred to the next update
 
