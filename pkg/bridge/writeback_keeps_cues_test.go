@@ -1,0 +1,85 @@
+package bridge
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
+)
+
+// Write-back never removes a cue from rekordbox's files that the DJ did not delete on the deck.
+
+func passNow(t *testing.T, mount string) WriteBackResult {
+	t.Helper()
+	wb, err := WriteBackCues(t.Context(), mount, WriteBackOptions{DateDir: "2026-12-22", SkipPreparingCheck: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wb
+}
+
+func extHasPad(t *testing.T, mount string, idx int, pad uint32) bool {
+	t.Helper()
+	for _, c := range readSingleANLZCues(t, mount, issue381ANLZRel(idx, "EXT")) {
+		if c.HotCue == pad {
+			return true
+		}
+	}
+	return false
+}
+
+// storedWithoutCues is a stick with n tracks with hot cue A; Engine stored the first one without it. mark: this deck knows.
+func storedWithoutCues(t *testing.T, n int, filled, mark bool) (string, []rules8Track) {
+	t.Helper()
+	tracks := make([]rules8Track, n)
+	for i := range tracks {
+		tracks[i].file = rules8File{"lame", 2257, 2257}
+	}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	s := snapshot(t, mount)
+	perf := onDemandPerf(t, mount, s.LibraryUUID, trackOf(t, s, tracks[0].rel))
+	if !filled {
+		root, err := rbstate.StageRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.RemoveAll(filepath.Join(root, s.LibraryUUID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mark {
+		if err := NoteCuesOwed(s.LibraryUUID, tracks[0].id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engineSaves(t, mount, tracks[0].id, perf)
+	return mount, tracks
+}
+
+// rekordbox's files in the same session.
+func TestCuesOwedDoNotStopTheOtherTracks(t *testing.T) {
+	mount, tracks := storedWithoutCues(t, 2, true, true)
+	passNow(t, mount)
+	if h := snapshot(t, mount).Header; !h.CuesOwed || !h.Pending.None() {
+		t.Fatalf("owed %v, pending %+v: want the row noted and nothing pending", h.CuesOwed, h.Pending)
+	}
+	rules8Edit(t, mount, tracks[1].id, 1, 1000, 1700001000)
+	if passNow(t, mount); !extHasPad(t, mount, 2, 2) {
+		t.Fatal("the hot cue the DJ set on another track is not in rekordbox's file")
+	}
+	if !extHasPad(t, mount, 1, 1) {
+		t.Fatal("the first track's own hot cue is gone")
+	}
+	// The next insert, on another deck, still looks at the row, and only once.
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	if !readPerfRow(t, mount, tracks[0].id).untouched() || snapshot(t, mount).Header.CuesOwed {
+		t.Fatal("the next insert did not put the row right")
+	}
+	if res := mountNow(t, mount, MountOptions{OnDemand: true}); !res.Bypassed {
+		t.Fatalf("the insert after that is not the quick one: %+v", res)
+	}
+}
+

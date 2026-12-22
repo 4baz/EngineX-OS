@@ -632,7 +632,7 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	for key, n := range rows {
 		if t, ok := snap.Tracks[key]; ok && n.cuesOwed {
 			t.CuesOwed, t.CuesKept = true, false
-			snap.Pending.Perf = max(snap.Pending.Perf, 1) // the next insert looks at the rows
+			snap.Header.CuesOwed = true // the next insert looks at the rows
 		} else if ok {
 			if t.Edit != n.edit || len(t.Synced) > 0 && !bytes.Equal(t.Synced, n.digest) || len(n.written) > 0 && len(t.Written) > 0 && !bytes.Equal(t.Written, n.written) {
 				t.ANLZDeckOwned = true
