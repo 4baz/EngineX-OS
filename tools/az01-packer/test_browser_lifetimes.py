@@ -34,6 +34,13 @@ STOCK = {
     onSwipedLeft: index => {
         controller.removeList(index)
     }
+    Connections {
+        function onRowsAboutToBeRemoved(parent, first, last) {
+        }
+    }
+    onDropped: info => {
+        controller.getListPath(info.payload)
+    }
 }
 """ for name in ("Craylist", "Historylist")},
 }
@@ -98,6 +105,46 @@ const removed = index => BODY;
 for (const index of [{valid: false, row: -1}, null, undefined, {valid: true, row: 3}]) removed(index);
 assert.deepEqual(did, [3]);
 """.replace("BODY", body))
+
+    def test_a_dragged_playlist_is_let_go_when_its_drive_goes(self):
+        """The drag handle has a copy of the row. Its drive goes, the finger lifts: Engine dies on the copy, which still calls itself valid."""
+        text = patched(VIEWS + "BrowseView/Components/Craylist.qml")
+        name = "function scLetGoOfDragged(parent, first, last)"
+        let_go = block(text, name) if name in text else "{}"
+        gone, dropped = block(text, "function onRowsAboutToBeRemoved(parent, first, last)"), block(text, "onDropped: info =>")
+        self.node("""
+const assert = require('node:assert/strict');
+const none = {valid: false, row: -1}; none.parent = none;
+const row = (n, parent) => ({valid: true, row: n, parent});
+const usbA = row(0, none), usbB = row(1, none), folder = row(2, usbA), list = row(4, folder), other = row(4, row(2, usbB));
+const model = {index: () => none}, currentTracklistModelIndex = none, songEditMode = true, editMode = true;
+let ignoreEditModeForNextSelect = false, dead = null;
+const TouchDragTracksToList = 1, TouchDragReorderLists = 2, TouchDragListToList = 3, TouchDragListToStemsList = 4, TouchDragTracksToStemsList = 5;
+const AIRTouchEnums = {Above: 1}, InsertListOptions = {Before: 1};
+const used = [], controller = {getListPath: i => { if (dead && i === dead) throw new Error('a row of a drive that went'); used.push(i); return 'path' },
+    moveList: () => {}, addTracksToList: (i, tracks) => used.push(tracks.join())};
+const handle = {objectName: 'DragHandle', isDragged: true, payload: null}, children = [{objectName: 'Craylist_Footer'}, handle];
+function scLetGoOfDragged(parent, first, last) LETGO
+function onRowsAboutToBeRemoved(parent, first, last) GONE
+const drop = info => DROPPED;
+const lift = () => drop({matchingKeys: [TouchDragReorderLists], payload: handle.payload, targetIndex: usbB, dropType: 1});
+// The drive, the folder or the playlist itself goes: nothing is left in the hand.
+for (const [parent, n] of [[none, 0], [usbA, 2], [folder, 4]]) {
+    handle.payload = list; dead = null;
+    onRowsAboutToBeRemoved(parent, n, n); dead = list;
+    assert.equal(handle.payload.valid, false); lift();
+}
+assert.equal(used.length, 0);
+// Something else goes: the other drive, a neighbour, the same place in another folder. The drag goes on.
+dead = null; handle.payload = list;
+for (const [parent, a, b] of [[none, 1, 1], [folder, 5, 9], [folder, 0, 3], [other.parent, 4, 4], [usbA, 3, 9]]) onRowsAboutToBeRemoved(parent, a, b);
+assert.equal(handle.payload, list); lift(); assert.deepEqual(used, [list, usbB]);
+// No finger down: the last payload is not looked at, it can be an old one. Dragged tracks are no row and arrive as before.
+handle.isDragged = false; handle.payload = {get valid() { throw new Error('an old payload') }};
+onRowsAboutToBeRemoved(none, 0, 0);
+drop({matchingKeys: [TouchDragTracksToList], payload: {7: {uniqueID: 7}}, targetIndex: usbB});
+assert.equal(used.pop(), '7');
+""".replace("LETGO", let_go).replace("GONE", gone).replace("DROPPED", dropped))
 
     def test_the_search_menu_outlives_its_search_page(self):
         """The page goes with the drive or the browser, its menu of search fields stays open: a tap there finds no page."""
