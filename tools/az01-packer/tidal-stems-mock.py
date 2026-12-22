@@ -49,9 +49,14 @@ commands, answers = queue.Queue(), {}
 answered = threading.Condition()
 probe_seen = [0.0]
 serial = [0]
+slow = {"ms": 0, "fail": 0}  # /agent/slow?ms=N&fail=0|1 (browse-storm.sh): every answer of a service this late, or none but an error
+ROWS = int(os.environ.get("TIDAL_LIST_ROWS") or 0)  # further songs in the playlist, so that it loads page by page
+FIRST = 77650000
 
 
 def track(number):
+    if FIRST <= number < FIRST + ROWS:
+        return "Long List %04d" % (number - FIRST), None, ["Mock Artist"], "NONE"
     return TRACKS.get(number) or (WRONG if number < 1000000 else None)
 
 
@@ -70,7 +75,7 @@ def wrapped(v):
 
 
 def playlist_json():
-    return {"uuid": PLAYLIST, "title": "Mock Set", "numberOfTracks": len(TRACKS), "numberOfVideos": 0, "description": "",
+    return {"uuid": PLAYLIST, "title": "Mock Set", "numberOfTracks": len(TRACKS) + ROWS, "numberOfVideos": 0, "description": "",
             "duration": duration * len(TRACKS), "lastUpdated": NOW, "created": NOW, "type": "USER", "publicPlaylist": False,
             "url": "http://www.tidal.com/playlist/" + PLAYLIST, "image": "", "squareImage": "", "popularity": 0,
             "creator": {"id": USER}}
@@ -148,6 +153,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer({})
         if path == "/agent/state":
             return self.answer({"up": time.time() - probe_seen[0] < 5})
+        if path == "/agent/slow":
+            slow.update({k: int(query.get(k, ["0"])[0]) for k in slow})
+            return self.answer({})
+        if slow["ms"] and path != "/log":
+            time.sleep(slow["ms"] / 1000)
+        if slow["fail"] and path != "/log":
+            return self.answer({"status": 503, "userMessage": "Temporarily unavailable"}, 503)
         if path == "/log":
             with lock:
                 return self.answer(log[int(query.get("from", ["0"])[0]):])
@@ -175,7 +187,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/v1/playlists/" + PLAYLIST:
             return self.answer(playlist_json())
         if re.fullmatch(r"/v1/playlists/%s/(tracks|items)" % PLAYLIST, path):
-            return self.answer(page(query, [wrapped(track_json(n)) for n in TRACKS]))
+            return self.answer(page(query, [wrapped(track_json(n)) for n in [*TRACKS, *range(FIRST, FIRST + ROWS)]]))
         if path == "/v1/search":
             words = query.get("query", [""])[0].lower().split()
             found = [track_json(n) for n in TRACKS

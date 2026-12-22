@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | storm (browse-storm.sh)
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -767,6 +767,7 @@ Item {
         if (!toured && mode === "lang") { toured = true; langSteps(); return }
         if (!toured && mode === "air") { toured = true; airSteps(); return }
         if (!toured && mode === "repro") { toured = true; reproSteps(); return }
+        if (mode === "storm") { stormMore(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
@@ -780,4 +781,5 @@ Item {
         for (let i = 0; i < burst; i++) qRandom(i)
     }
     property bool finished: false
+    // @STORM@
 }

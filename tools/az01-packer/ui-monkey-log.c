@@ -69,6 +69,9 @@ static void where(FILE *to, const char *name, uintptr_t at) {
     fprintf(to, "|%s=0x%llx", name, (unsigned long long)at);
 }
 
+/* qobject-poison.c, when it is preloaded too. */
+extern void uimk_crash_more(FILE *to, int sig, siginfo_t *info, void *context) __attribute__((weak));
+
 static void crashed(int sig, siginfo_t *info, void *context) {
     const ucontext_t *u = context;
     char thread[17] = "";
@@ -89,6 +92,9 @@ static void crashed(int sig, siginfo_t *info, void *context) {
 #endif
     fprintf(out, "|%s\n", thread);
     fflush(out);
+    const char *more = getenv("UIMONKEY_CRASH");
+    FILE *to = uimk_crash_more && more ? fopen(more, "a") : NULL;
+    if (to) { uimk_crash_more(to, sig, info, context); fclose(to); }
 }
 
 /* Set up at the first message of the probe, after whatever handler Engine set for itself at its start. */
