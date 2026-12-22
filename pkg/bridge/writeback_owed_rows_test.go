@@ -287,3 +287,47 @@ func TestSettledRowIsComparedAgain(t *testing.T) {
 		t.Fatal("the DJ's hot cue B is not beside A in rekordbox's file")
 	}
 }
+
+// Engine loaded the row before the fill, worked out the track itself and nobody could mark the row: the insert's cues stand
+// where the insert or Engine's correction put them. A pass, and an edit of the DJ's, leave rekordbox's own where they are.
+func TestCuesOfTheInsertStayAtRekordboxsPlace(t *testing.T) {
+	late := rekordbox.Cue{HotCue: 4, TimeMS: 900, Name: "OrigD", Color: [4]byte{255, 0x30, 0x5a, 0xff}}
+	loop := rekordbox.Cue{Loop: true, TimeMS: 1500, EndMS: 2500, Name: "Break"}
+	intro := rekordbox.Cue{Loop: true, TimeMS: 20, EndMS: 1020, Name: "Intro"}
+	for _, tc := range []struct {
+		name, kind string
+		shift      float64
+		cues       []rekordbox.Cue
+	}{
+		{"m4a", "aac", 0, []rekordbox.Cue{rules8A, late, loop}},
+		{"mp3", "lame", 2292, []rekordbox.Cue{rules8A, late, loop}},
+		{"mp3 with another delay", "restart", 2292, []rekordbox.Cue{rules8A, late, loop}},
+		{"loop at the start", "lame", 2292, []rekordbox.Cue{rules8A, late, intro}},
+	} {
+		for _, edit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, edit %v", tc.name, edit), func(t *testing.T) {
+				mount, onePath, note := owedOneStick(t, tc.kind, tc.cues)
+				before := rekordboxCues(t, mount, onePath)
+				engineSavesStub(t, mount, note, tc.shift, true)
+				passNow(t, mount)
+				if edit {
+					rules8Edit(t, mount, note.EngineID, 1, 1000, 1700001000)
+					passNow(t, mount)
+				}
+				after := rekordboxCues(t, mount, onePath)
+				for file, had := range before {
+					got := map[string]bool{}
+					for _, c := range after[file] {
+						got[c] = true
+					}
+					for _, c := range had {
+						if !got[c] {
+							t.Errorf("%s has %v, had %v", file, after[file], had)
+							break
+						}
+					}
+				}
+			})
+		}
+	}
+}

@@ -2199,6 +2199,8 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 					parsedDeck, parsedDeckOK = deck, true
 					if owed || row.track.CuesKept {
 						dropInsertCues(&deck, row, change.refs[rbstate.OneLibrary])
+					} else {
+						placeInsertCues(&deck, row, offset)
 					}
 					var anlzExists [3]bool
 					hasANLZCues := false
@@ -3614,6 +3616,32 @@ func dropInsertCues(deck *enginedb.DeckCues, row dbCandidate, one rekordbox.Trac
 		}
 		if f, l := fast.Loops[s], deck.Loops[s]; f != nil && l != nil && enginedb.AtInsertPlace(f.StartSamples, l.StartSamples) && enginedb.AtInsertPlace(f.EndSamples, l.EndSamples) {
 			deck.Loops[s] = nil
+		}
+	}
+}
+
+// placeInsertCues puts the cues and loops a row still has from the insert where they belong in this file. They stand without
+// its encoder delay, or where Engine moved them: an edit of another cue would move them all by the difference.
+func placeInsertCues(deck *enginedb.DeckCues, row dbCandidate, offset float64) {
+	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.track.FastCues, row.track.FastLoops, int64(row.track.FastActive))
+	if err != nil {
+		return
+	}
+	rate := 44100.0 // of the insert (mergeFastCues)
+	if sr := row.track.SampleRate; sr >= 8000 && sr <= 384000 {
+		rate = float64(sr)
+	}
+	place := func(samples float64) float64 { return max(samples*deck.SampleRate/rate-offset, 0) }
+	for s := range deck.HotCues {
+		if f, c := fast.HotCues[s], deck.HotCues[s]; f != nil && c != nil && enginedb.AtInsertPlace(f.Samples, c.Samples) {
+			c := *c
+			c.Samples = place(f.Samples)
+			deck.HotCues[s] = &c
+		}
+		if f, l := fast.Loops[s], deck.Loops[s]; f != nil && l != nil && enginedb.AtInsertPlace(f.StartSamples, l.StartSamples) && enginedb.AtInsertPlace(f.EndSamples, l.EndSamples) {
+			l := *l
+			l.StartSamples, l.EndSamples = place(f.StartSamples), place(f.EndSamples)
+			deck.Loops[s] = &l
 		}
 	}
 }
