@@ -99,6 +99,11 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(asked, skipped, name)   # the last part leaves out exactly what the others run
             self.assertEqual(len(asked), len(set(asked)), name)
 
+    def test_a_short_go_package_can_be_asked_for_by_name(self):
+        chosen = suites.choose(self.units, mock.Mock(only="go:internal/redirect,sh:tests/test_rkb_switch"))
+        self.assertEqual([(u["id"].split("#")[0], u.get("only")) for u in chosen],
+                         [("go:small", ["internal/redirect"]), ("sh:tests/test_rkb_switch.sh", None)])
+
     def test_every_host_cuts_the_work_the_same_way(self):
         self.assertEqual([u["id"] for u in self.units], [u["id"] for u in suites.catalog(REPO)])
         self.assertEqual(len({u["id"] for u in self.units}), len(self.units))
@@ -347,6 +352,8 @@ class GoUnitTest(unittest.TestCase):
             self.assertIn("DATA RACE", dict(r["failed"])["racy TestD"])
             again = runner.run(dict(id=unit["id"], key="k", again=True, only=["two/x TestB"]))
             self.assertEqual((again["ran"], [t for t, _ in again["failed"]]), (["two/x TestB"], ["two/x TestB"]))
+            one = runner.run(dict(id=unit["id"], key="k", only=["one/x"]))   # suites.py --only go:one/x
+            self.assertEqual((one["ran"], one["failed"]), (["one/x TestA"], []))
             self.assertEqual(list((Path(tmp) / "work/bin").iterdir()), [])
 
 
@@ -395,6 +402,48 @@ class GoEventsTest(unittest.TestCase):
     def test_an_exit_status_without_a_failed_test_is_a_failure(self):
         r = self.events({"Action": "pass", "Package": self.P, "Test": "TestA", "Elapsed": 0}, rc=2, extra="exit status 2\n")
         self.assertEqual(r["failed"][0][0], "(exit 2)")
+
+
+class SurroundingsTest(unittest.TestCase):
+    """A unit sees what a plain root shell has. Otherwise it can fail on the head and on the base alike, and a real
+    failure of it hides behind "old"."""
+
+    def runner(self, tmp):
+        tree = Path(tmp) / "tree"
+        for name, text in {"tools/dev/c-tests.txt": "",
+                           "tests/test_env.sh": 'umask > "$SEEN"; touch "$TMPDIR/file"; ls -ld "$TMPDIR" "$TMPDIR/file" >> "$SEEN"; '
+                                                'env >> "$SEEN"\n'}.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text)
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        return suites.Runner({"head": tree}, Path(tmp) / "work")
+
+    def test_a_unit_does_not_know_it_runs_under_a_service(self):
+        service = dict(INVOCATION_ID="1", JOURNAL_STREAM="8:1", SYSTEMD_EXEC_PID="1", NOTIFY_SOCKET="/run/x", LISTEN_FDS="1",
+                       MANAGERPID="1", RUNTIME_DIRECTORY="/run/x", ENGINEX_BUILD_LOCK="/x")
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = Path(tmp) / "seen"
+            old = os.umask(0o077)
+            try:
+                with mock.patch.dict(os.environ, service, SEEN=str(seen), KEPT="yes"):
+                    result = self.runner(tmp).run(dict(id="sh:tests/test_env.sh", key="k"))
+            finally:
+                os.umask(old)
+            self.assertEqual((result["passed"], result["failed"]), (1, []))
+            umask, folder, file, *env = seen.read_text().split("\n")
+            names = {line.split("=")[0] for line in env}
+            self.assertEqual(int(umask, 8), 0o022)
+            self.assertTrue(folder.startswith("drwxrwxrwt"), folder)   # as /tmp
+            self.assertTrue(file.startswith("-rw-r--r--"), file)
+            self.assertEqual(names & set(service), set())
+            self.assertIn("KEPT", names)
+
+    def test_temporary_files_are_not_under_dev(self):
+        # A host whose /tmp is a disk and that has much free memory: the runner used /dev/shm there.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(suites, "out_of", lambda command: "ext2/ext3"), \
+                mock.patch.object(suites.os, "access", lambda *_: True), mock.patch.object(Path, "is_dir", lambda _: True), \
+                mock.patch.object(suites.shutil, "disk_usage", lambda _: mock.Mock(free=16 << 30)):
+            self.assertEqual(self.runner(tmp).scratch, "/tmp")
 
 
 class PoolTest(unittest.TestCase):

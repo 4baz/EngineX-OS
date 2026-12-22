@@ -134,6 +134,8 @@ gen2-img arm gcc -O2 -Wall -o $O tools/ui-mod/test_gen2_img.c -ldl -lpthread && 
 drive-protect arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c $LIBS -o $O && $O $ENGINE_AZ04
 drive-protect-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 link-socket arm gcc -std=gnu11 $ASAN -Wall -Wextra -Werror -o $O tools/ui-mod/test_link_socket.c -ldl -lpthread && $O
+link-clock-start arm gcc -std=gnu11 -O1 -Wall -Wextra -Werror -o $O tools/ui-mod/test_link_clock_start.c -ldl -lpthread && $O $ENGINE_AZ04
+link-clock-start-armhf arm32 $A32 -std=gnu11 -O1 -Wall -Wextra -Werror -o $O tools/ui-mod/test_link_clock_start.c -ldl -lpthread && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 
 # --- library, waveforms, analysis
 analysis-takeover arm gcc -O2 -Wall -Wextra -Werror -pthread -o $O tools/ui-mod/test_analysis_takeover.c -ldl -lm && $O

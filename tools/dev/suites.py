@@ -60,6 +60,11 @@ NO_RACE = {
 # builds with race detection next to each other have already made a host with 4 cores stop answering.
 HOST_JOBS = 3
 PAUSE = float(os.environ.get("ENGINEX_TEST_PAUSE", "1"))   # scales the waits between remote calls (the tests of this file)
+# What systemd tells the programs it starts, and this runner its own worker. The tests get a plain root shell's surroundings:
+# some programs behave differently as a service.
+SERVICE_ENV = re.compile(r"(INVOCATION_ID|JOURNAL_STREAM|NOTIFY_SOCKET|MAINPID|MANAGERPID|MANAGERPIDFDID|SYSTEMD_.*|LISTEN_.*"
+                         r"|WATCHDOG_.*|MEMORY_PRESSURE_.*|(RUNTIME|STATE|CACHE|LOGS|CONFIGURATION|CREDENTIALS)_DIRECTORY"
+                         r"|ENGINEX_BUILD_LOCK)$")
 MIGRATION = "rootfs-overlay/usr/libexec/enginex-migration"
 
 # Test files that are not part of this run, each with the reason. tools/dev/test_suites.py checks that every
@@ -336,11 +341,9 @@ class Runner:
         self.builder = None      # key of the unit that builds Go programs now, see Pool.take
         self.serial = 0
         self.lock = threading.Lock()
-        # The library tests commit thousands of small transactions: in memory, where the hosts' /tmp mostly is anyway.
-        shm = Path("/dev/shm")
-        in_memory = out_of("stat -f -c %T /tmp") != "tmpfs" and shm.is_dir() and os.access(shm, os.W_OK) \
-            and shutil.disk_usage(shm).free > 4 << 30
-        self.scratch = "/dev/shm" if in_memory else "/tmp"
+        # Never /dev/shm, faster as it is on a host whose /tmp is a disk: the programs refuse or ignore files under /dev,
+        # so their tests fail there, on the base as well, and a real failure would look like an old one.
+        self.scratch = "/tmp"
         for d in ("logs", "bin"):
             (self.work / d).mkdir(parents=True, exist_ok=True)
 
@@ -349,7 +352,7 @@ class Runner:
             if self.stopped:
                 raise RuntimeError("stopped")
             p = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=f,
-                                 start_new_session=True)
+                                 start_new_session=True, umask=0o022)
             self.children.add(p)
         try:
             return p.wait(timeout=timeout)
@@ -423,7 +426,8 @@ class Runner:
             serial = self.serial
         log = self.work / "logs" / f"{serial:04d}.log"
         tmp = self.temp_dir()
-        env = dict(os.environ, TMPDIR=tmp, PYTHONDONTWRITEBYTECODE="1", **fixtures(tree))
+        env = {k: v for k, v in os.environ.items() if not SERVICE_ENV.match(k)}
+        env.update(TMPDIR=tmp, PYTHONDONTWRITEBYTECODE="1", **fixtures(tree))
         started = time.time()
         result = dict(id=item["id"], tree=item.get("tree", "head"), again=bool(item.get("again")), only=only,
                       log=log.name, passed=0, skipped=[], failed=[], times={}, ran=None)
@@ -483,7 +487,7 @@ class Runner:
     def run_gotest(self, unit, tree, item, env, log, tmp, result):
         only = item.get("only")
         pkgs = sorted({t.split(" ")[0] for t in only}) if only else unit["pkgs"]
-        names = sorted({t.split(" ")[1] for t in only if not t.split(" ")[1].startswith("(")}) if only else []
+        names = sorted({t.split(" ")[1] for t in only or [] if " " in t and not t.split(" ")[1].startswith("(")})
         pkgs = [p for p in pkgs if list((tree / p).glob("*_test.go"))]
         if not pkgs:
             result["missing"] = True
@@ -959,7 +963,7 @@ class Drive:
         self.hosts, self.options = hosts, options
         self.units = {u["id"]: u for u in units}
         self.lock = threading.RLock()
-        self.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"]) for u in units]
+        self.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"], only=u.get("only")) for u in units]
         self.results, self.failures = {}, {}
         self.stop = False
         self.started = time.time()
@@ -1130,7 +1134,7 @@ def local_run(options):
         mine = {name for name in shards(est, sorted(est), size=total)[n - 1][1]} if of > 1 else set(est)
         units = [u for u in units if u["id"] in mine]
     pool = Pool(runner, options.jobs or os.cpu_count())
-    pool.add([dict(id=u["id"], key=u["id"]) for u in sorted(units, key=lambda u: (u["alone"], -u["est"]))])
+    pool.add([dict(id=u["id"], key=u["id"], only=u.get("only")) for u in sorted(units, key=lambda u: (u["alone"], -u["est"]))])
     pool.closed = True
     started, shown = time.time(), 0
     try:
@@ -1165,8 +1169,16 @@ def missing_text(unit, caps):
 def choose(units, options):
     if options.only:
         kinds = options.only.split(",")
-        units = [u for u in units if any(u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"])
-                                         for k in kinds)]
+        chosen = []
+        for u in units:
+            if any(u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"]) for k in kinds):
+                chosen.append(u)
+                continue
+            # Short Go packages run several to a unit: of those, only the packages asked for.
+            pkgs = [p for p in u.get("pkgs", ()) if any(k.startswith("go:") and k in "go:" + p for k in kinds)]
+            if pkgs:
+                chosen.append(dict(u, only=pkgs))
+        units = chosen
     return units
 
 
@@ -1288,7 +1300,7 @@ def remote_run(options):
                     units = choose(ready.catalog, options)
                     with drive.lock:
                         drive.units = {u["id"]: u for u in units}
-                        drive.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"]) for u in units]
+                        drive.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"], only=u.get("only")) for u in units]
                     planned.set()
                 time.sleep(0.2)
         drive.finished_plain = drive.finished
@@ -1372,7 +1384,7 @@ def main(argv):
     if options.list:
         units = choose(catalog(git_out("rev-parse", "--show-toplevel")), options)
         for u in units:
-            print(f"{u['est']:7.1f}  {u['id']}  {' '.join(u['needs'])}")
+            print(f"{u['est']:7.1f}  {u['id']}  {' '.join(u.get('only', []) + u['needs'])}")
         print(f"{sum(u['est'] for u in units):7.1f}  seconds in {len(units)} units")
         return 0
     return local_run(options) if options.local else remote_run(options)
