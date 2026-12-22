@@ -662,7 +662,9 @@ class TrackGainOnLoadQmlTest(unittest.TestCase):
     def test_setting_row_and_readers(self):
         entry = re.search(r'EntryBase\.ListEntry \{\n\t\t\ttext: "Track Gain on Load"\n([\s\S]*?)\n\t\t\},', bp.PLAYBACK_ENTRIES)
         self.assertIsNotNone(entry)
-        self.assertIn('readonly property var ids: ["off", "0", "-3", "-6"]', entry.group(1))
+        # Low to high, as every list of levels (maintainer 2026-12-22): where the four do not fit and the row is a stepper, "+" is louder.
+        self.assertIn('readonly property var ids: ["off", "-6", "-3", "0"]', entry.group(1))
+        self.assertIn('values: ["Off", "-6 dB", "-3 dB", "0 dB"]', entry.group(1))
         self.assertIn('root.scCall("trackGain=" + ids[index])', entry.group(1))
         self.assertIn('visible: root.scHasTrackGain && !root.scOff("track-gain")', entry.group(1))
         main = bp.SERVICES_MAIN
@@ -3339,7 +3341,9 @@ assert.strictEqual(vfx.enabled, false);
     def test_ui_scale_stepper_increases_on_plus_and_decreases_on_minus(self):
         # SpinBox '+' increments the index and '-' decrements it; UI Scale must
         # therefore be ordered ascending so '+' enlarges and '-' shrinks (#519).
-        self.assertIn("scEngineXStepper: true", bp.UI_SCALE_ENTRY)
+        # Which control shows is the shared row's choice (maintainer 2026-12-22: no row is forced onto a stepper): eight sizes are
+        # buttons where they fit and the stepper where they do not.
+        self.assertNotIn("scEngineXStepper", bp.UI_SCALE_ENTRY)
         ids_m = re.search(r"readonly property var ids:\s*(\[[^\]]+\])", bp.UI_SCALE_ENTRY)
         vals_m = re.search(r"values:\s*(\[[^\]]+\])", bp.UI_SCALE_ENTRY)
         self.assertIsNotNone(ids_m)
@@ -3358,17 +3362,16 @@ assert.strictEqual(vfx.enabled, false);
         rel = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
         entry = "\n".join(new for _, new in bp.edits(False)[rel])
         wrap = re.search(r"^ *wrap: (.+)$", entry, re.M).group(1)
-        default = re.search(r"property bool scStopAtEnds: (\w+)", entry)
-        self.assertIsNotNone(default, "ListEntry has no way to stop a stepper at its ends")
-        row = {name: re.search(rf"^\s*(?:readonly property var )?{name}: (.+)$", bp.UI_SCALE_ENTRY, re.M).group(1)
+        self.assertIn("scStopAtEnds", wrap, "ListEntry has no way to stop a stepper at its ends")
+        row = {name: re.search(rf"^\s*(?:readonly property \w+ )?{name}: (.+)$", bp.UI_SCALE_ENTRY, re.M).group(1)
                for name in ("ids", "values", "currentValue", "onSelected", "scStopAtEnds")}
         script = r"""
 const assert = require('node:assert/strict');
-const row = %s, wrapRule = %s, wrapDefault = %s;
+const row = %s, wrapRule = %s;
 const calls = [];
 const root = { scUIScale: 100, scCall(q) { calls.push(q); this.scUIScale = parseInt(q.split('=')[1]) } };
 const ids = eval(row.ids), values = eval(row.values);
-const wraps = stop => new Function('entry', 'return ' + wrapRule)({ scStopAtEnds: stop });
+const wraps = stop => new Function('entry', 'return ' + wrapRule)({ ids, scStopAtEnds: stop });
 const shown = () => new Function('ids', 'values', 'root', 'return ' + row.currentValue)(ids, values, root);
 const selected = new Function('ids', 'root', 'return ' + row.onSelected)(ids, root);
 function press(step) {
@@ -3385,8 +3388,8 @@ assert.equal(press(1), '80%%');
 assert.equal(calls.length, 10, 'a press at an end sends no setting: ' + calls);
 root.scUIScale = 93; // not one of the choices
 assert.equal(shown(), '100%%', 'an unknown value reads as the default, not as the smallest size');
-assert.equal(wraps(wrapDefault), true, 'every other stepper still wraps round');
-""" % (json.dumps(row), json.dumps(wrap), default.group(1))
+assert.equal(wraps(undefined), true, 'every other stepper still wraps round');
+""" % (json.dumps(row), json.dumps(wrap))
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -19630,8 +19633,10 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
-        self.assertIn('readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]', bp.PLAYBACK_ENTRIES)
-        self.assertIn('values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]', bp.PLAYBACK_ENTRIES)
+        # Lowest level first: seven levels are a stepper on the players' screen, where "+" went from Line down to Phono 2 mV and from
+        # Phono 20 mV straight on to full Line level.
+        self.assertEqual(bp.PLAYBACK_ENTRIES.count('readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]'), 2)
+        self.assertEqual(bp.PLAYBACK_ENTRIES.count('values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]'), 2)
         self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
         d = bp.load_dict()
@@ -19648,6 +19653,40 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         catch_part = fn_block.split("} catch (e) {")[1]
         self.assertNotIn("scCall(", catch_part)
         self.assertIn("console.warn(", catch_part)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the row's expressions")
+    def test_a_cancelled_phono_prompt_puts_the_stepper_back(self):
+        # The stepper moves itself on a press and follows the row's text only when that text changes. scConfirmPhono clears the setting and
+        # sets it again for that; with Line the first value of the list, cleared and Line read the same, and after Cancel the row went on
+        # showing the Phono level that was refused. An unknown setting still reads as Line.
+        fn_src = "function scConfirmPhono(layer, nextVal) " + extract_qml_js_block(bp.SERVICES_MAIN, "function scConfirmPhono(layer, nextVal)")
+        for layer in ("A", "B"):
+            row = bp.PLAYBACK_ENTRIES.split(f'text: "Layer {layer} Output"')[1].split("EntryBase.ListEntry {")[0]
+            part = {name: re.search(rf"^\s*(?:readonly property \w+ )?{name}: (.+)$", row, re.M).group(1) for name in ("ids", "values", "currentValue")}
+            script = r"""
+const assert = require('node:assert/strict');
+const part = %s, layer = %s, name = 'scPhono' + layer, store = { scPhonoA: 'line', scPhonoB: 'line' };
+const ids = eval(part.ids), values = eval(part.values);
+const text = () => new Function('ids', 'values', 'root', 'return ' + part.currentValue)(ids, values, store);
+let shown, last;
+const follow = () => { if (text() !== last) { last = text(); const at = values.indexOf(last); if (at >= 0) shown = at } }; // valueFromText
+for (const key of ['scPhonoA', 'scPhonoB'])
+    Object.defineProperty(globalThis, key, { get: () => store[key], set: v => { store[key] = v; follow() } });
+const scT = s => s, Prompt = { Warning: 1, RejectRole: 2, AcceptRole: 1 }, calls = [], root = { scCall: q => calls.push(q) };
+const PlanckGUI = { views: { prompts: { post: () => ({ message: '', finished: { connect: cb => cb(Prompt.RejectRole) } }) } } };
+%s
+for (const [from, to] of [['line', '20mv'], ['0.316v', '20mv'], ['2mv', 'line'], ['20mv', '0.316v']]) {
+    last = undefined; store[name] = from; follow();
+    shown = ids.indexOf(to); // the press
+    scConfirmPhono(layer, to);
+    assert.equal(ids[shown], from, `Cancel on ${from} -> ${to} leaves the row on ${ids[shown]}`);
+}
+assert.deepEqual(calls, []);
+store[name] = 'bogus';
+assert.equal(text(), 'Line');
+""" % (json.dumps(part), json.dumps(layer), fn_src)
+            result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for PHONO confirm fail-closed test")
     def test_phono_confirm_prompt_fails_closed_on_error_and_reject(self):
@@ -19764,16 +19803,13 @@ assert.equal(scPhonoA, '0.316v');
             for lang in ("zh-Hans", "zh-Hant", "es"):
                 self.assertNotEqual(d[key][lang], key, (key, lang))
 
-    def test_layer_output_rows_use_the_color_fx_stepper(self):
-        # Layer A/B Output moved to the Color FX-style stepper; the Phono confirm, mute and ramp stay as they were.
+    def test_layer_output_rows_use_the_shared_choice_row(self):
+        # Maintainer 2026-12-22: no row is forced onto a - / + stepper; the Phono confirm, mute and ramp stay as they were.
         for layer in ("A", "B"):
             block = bp.PLAYBACK_ENTRIES.split(f'text: "Layer {layer} Output"')[1].split("EntryBase.ListEntry {")[0]
-            self.assertIn("scEngineXStepper: true", block, layer)
+            self.assertNotIn("Stepper", block, layer)
             self.assertIn(f'root.scConfirmPhono("{layer}", ids[index])', block)
-        self.assertIn("Layer A Output", bp._STEPPER_LABELS)
-        self.assertIn("Layer B Output", bp._STEPPER_LABELS)
-        self.assertNotIn("Performance Mode", bp._STEPPER_LABELS)
-        self.assertNotIn("scEngineXStepper", bp.PERFORMANCE_MODE_ENTRY)
+        self.assertNotIn("Stepper", bp.PERFORMANCE_MODE_ENTRY)
 
     def test_performance_mode_confirm_texts_and_paused_hint_i18n(self):
         d = bp.load_dict()
@@ -28427,10 +28463,15 @@ console.log("OK_PENDING_BPM_460");
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
 
-class EngineXStepperSettingsTest(unittest.TestCase):
-    """EngineX multi-choice rows use the reusable Color FX-style stepper."""
+class EngineXChoiceRowsTest(unittest.TestCase):
+    """Maintainer 2026-12-22: "Language selection should no longer use plus/minus controls, and neither should ... some other options. It feels
+    less usable than before." Until 2026-12-16 a multi-choice row was a row of buttons (one tap picks a value) and became a spin box only
+    where the buttons do not fit; b0e051fdd forced about 38 rows onto the spin box. This replaces that commit's EngineXStepperSettingsTest,
+    whose rows and value writes are kept below."""
 
-    def test_engine_x_rows_mark_the_stepper_and_keep_their_value_writes(self):
+    LIST_ENTRY = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
+
+    def test_engine_x_rows_are_not_forced_onto_a_stepper_and_keep_their_value_writes(self):
         rows = {
             "Waveform Style": (bp.WAVEFORM_ENTRY, "scSetWave(ids[index])"),
             "Language": (bp.LANGUAGE_ENTRY, 'scCall("lang=" + ids[index])'),
@@ -28463,7 +28504,7 @@ class EngineXStepperSettingsTest(unittest.TestCase):
                 self.assertGreaterEqual(start, 0, label)
                 self.assertGreater(end, at, label)
                 body = qml[start:end]
-                self.assertIn("scEngineXStepper: true", body, label)
+                self.assertNotIn("Stepper", body, label)
                 self.assertIn(write, body, label)
                 self.assertRegex(body, r"values\s*:")
 
@@ -28476,7 +28517,7 @@ class EngineXStepperSettingsTest(unittest.TestCase):
         wrap = re.search(r"^ *wrap: (.+)$", entry, re.M).group(1)
         row = {}
         for name in ("ids", "values", "currentValue", "onSelected", "scStopAtEnds"):
-            found = re.search(rf"^\s*(?:readonly property var )?{name}: (.+)$", bp.LED_ENTRY, re.M)
+            found = re.search(rf"^\s*(?:readonly property \w+ )?{name}: (.+)$", bp.LED_ENTRY, re.M)
             row[name] = found.group(1) if found else "false"
         script = r"""
 const assert = require('node:assert/strict');
@@ -28484,7 +28525,7 @@ const row = %s, wrapRule = %s;
 const calls = [];
 const root = { scLedBrightness: 60, scCall(q) { calls.push(q); this.scLedBrightness = parseInt(q.split('=')[1]) } };
 const ids = eval(row.ids), values = eval(row.values);
-const wraps = new Function('entry', 'return ' + wrapRule)({ scStopAtEnds: eval(row.scStopAtEnds) });
+const wraps = new Function('entry', 'return ' + wrapRule)({ ids, scStopAtEnds: eval(row.scStopAtEnds) });
 const shown = () => new Function('ids', 'values', 'root', 'return ' + row.currentValue)(ids, values, root);
 const selected = new Function('ids', 'root', 'return ' + row.onSelected)(ids, root);
 function press(step) {
@@ -28503,6 +28544,136 @@ assert.equal(shown(), '100%%');
 """ % (json.dumps(row), json.dumps(wrap))
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
+    def test_language_is_a_row_of_buttons_on_every_screen(self):
+        # The maintainer named this row. Widths read in the real Engine (px at 100 %): the four names need 91, 106, 106 and 98; the longest
+        # label is "Language", 87. The narrowest row is the 800 px SYSTEM ONE's at UI Scale 110 %, 679 px.
+        shared = "\n".join(new for _, new in bp.edits(False)[self.LIST_ENTRY])
+        names = ["scAvailWidth", "scGaps", "scUniformWidth", "scFixedRowWidth", "scCompactRowWidth", "scSpinNeed", "scForcedSpin", "scSpinBeside",
+                 "scBesideControl", "scLabelCut", "scStacked", "scLineWidth", "scUseSpinBox"]
+        code = "".join(f"const {n} = " + re.search(r"readonly property \w+ " + n + r": (.*)\n", shared).group(1) + ";\n" for n in names)
+        script = r"""
+const assert = require('node:assert/strict');
+const rule = (width, label, scNeed, narrow) => new Function('entry', 'narrow', 'scNeed', 'scCount', 'scMaxNeed', %s + 'return {spin: scUseSpinBox, stacked: scStacked}')(
+    {width, rightMargin: 24, spacing: 0, entryWidth: narrow ? 128 : 136, scLabelWidth: label}, narrow, scNeed, scNeed.length, Math.max(...scNeed));
+for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, false], [1104, false], [1472, false]])
+    for (const label of [40, 61, 87])
+        assert.deepEqual(rule(width, label, [91, 106, 106, 98], narrow), {spin: false, stacked: false}, `${width} px, label ${label}`);
+""" % json.dumps(code)
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(bp.LANGUAGE_ENTRY, r'values: \["English", "简体中文", "繁體中文", "Español"\]')
+
+    @classmethod
+    def list_rows(cls):
+        """(label, block) of every ListEntry row the pack adds, whatever file or helper it comes from."""
+        rows, seen = [], set()
+        for body in bp.edits(False).values():
+            text = body if isinstance(body, str) else "\n".join(part[1] for part in body)
+            for m in re.finditer(r"\bListEntry \{", text):
+                depth, i = 1, m.end()
+                while depth and i < len(text):
+                    depth += (text[i] == "{") - (text[i] == "}")
+                    i += 1
+                block = text[m.start():i]
+                label = re.search(r"\btext: (.+)", block)
+                if label and block not in seen:
+                    seen.add(block)
+                    rows.append((label.group(1).strip().strip('"'), block))
+        return rows
+
+    # A spin box shows only where the buttons do not fit (Reverb Off Tail, four values, in Spanish at 110 % on 800 px). "+" takes the next
+    # value, so every list of sizes or levels runs from the smallest to the largest and stops there.
+    LEVELS = {
+        "UI Scale": [75, 80, 85, 90, 95, 100, 105, 110],
+        "Pad LED Brightness": [20, 40, 60, 80, 100],
+        "StageLinQ Timeout": [5, 10, 15, 20, 30],
+        "Hint Duration": [5, 10, 15, 30, 60, "Until dismissed"],
+        "Hint Text Size": ["Small", "Medium", "Large", "Extra Large"],
+        "PX Delay Time (ms)": [10, 18, 33, 60, 110, 200, 364, 500, 663, 1207, 2197, 4000],
+        "FX Select Popup": ["Manual", 1.5, 3, 5, 8],
+        "FX Knob Sensitivity": ["Slowest", "Slow", "Normal", "Fast", "Fastest"],
+        "Fine Tempo Range": [1, 2, 4, 6, 8],
+        "Track Gain on Load": ["Off", -6, -3, 0],
+        "Sync Guard Tolerance": ["Off", 10, 15, 20],
+        "Jog Max Bend": [100, 150, 200],
+        "Mic Echo Beats": [0.25, 0.5, 0.75, 1],
+        "Reverb Off Tail": ["Off", 5, 8, "Follow Knob"],
+        "Layer A Output": ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"],
+        "Layer B Output": ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"],
+    }
+
+    def test_a_list_of_sizes_or_levels_goes_up_and_stops_at_both_ends(self):
+        # #519, #475: "+" must mean more. Every row of the pack is looked at, so a new list of levels cannot come back wrapped or upside down.
+        number = re.compile(r"±?(-?\d+(?:\.\d+)?)(?:/(\d+)|-\d+)?\s*(?:%|s|ms|dB|MB|GB)?")
+        found = {}
+        for label, block in self.list_rows():
+            stops = re.search(r"readonly property bool scStopAtEnds: true\n", block) is not None
+            literal = re.search(r"\bvalues: (\[[^\]]*\])\n", block) or re.search(r"readonly property var times: (\[[^\]]*\])\n", block)
+            values = json.loads(literal.group(1)) if literal else []
+            levels = [float(m.group(1)) / float(m.group(2) or 1) if m else v for v in values for m in [number.fullmatch(str(v))]]
+            numbers = [v for v in levels if isinstance(v, float)]
+            if label in self.LEVELS:
+                found[label] = levels
+                self.assertTrue(stops, f"{label} jumps from one end to the other")
+            else:
+                self.assertFalse(stops, f"{label}: a list without an order wraps round; add it to LEVELS if it has one")
+                self.assertLess(len(numbers), 3, f"{label} is a list of levels and is not in LEVELS: {values}")
+                if len(values) > 3:
+                    self.assertRegex(block, r"readonly property var ids: ", f"{label}: the shared row wraps a list of choices by its ids")
+            self.assertEqual(numbers, sorted(numbers), f"{label}: + must take a larger value")
+        self.assertEqual(found, self.LEVELS)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rules")
+    def test_stock_rows_step_as_in_stock_and_the_probe_knows_a_list_of_levels(self):
+        # Stock's spin box never wraps (`wrap: false`); since 2026-12-04 the pack's did on every row, so on the 800 px SYSTEM ONE "-" on the
+        # shortest Default Loop Size or Fader Echo Beats went to the longest. An EngineX list of choices is a row with `ids`; stock has none.
+        shared = "\n".join(new for _, new in bp.edits(False)[self.LIST_ENTRY])
+        wrap = re.search(r"^ *wrap: (.+)$", shared, re.M).group(1)
+        probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
+        script = r"""
+const assert = require('node:assert/strict');
+const wraps = new Function('entry', 'return ' + %s);
+assert.equal(wraps({ values: ['1/4', '1/2', '1'] }), false, 'a stock row');
+assert.equal(wraps({ ids: [1, 2, 3], scStopAtEnds: true }), false, 'sizes and levels');
+assert.equal(wraps({ ids: ['a', 'b', 'c'] }), true, 'a list of choices');
+// The real-Engine walk fails on a spin box whose numbers fall, or rise and wrap; it reads the order from the values on the screen.
+function levels(values) %s
+for (const up of [['20%%', '40%%', '100%%'], ['Off', '58-115', '68-135', '78-155'], ['1/32', '1/16', '1/2', '1', '2'], ['Manual', '1.5 s', '3 s', '5 s'], ['-6 dB', '-3 dB', '0 dB']])
+    assert.equal(levels(up), 1, up.join());
+for (const down of [['110%%', '105%%', '75%%'], ['Off', '0 dB', '-3 dB', '-6 dB']]) assert.equal(levels(down), -1, down.join());
+for (const none of [['English', 'Español'], ['Auto', '1+3', '2+4', '1+2'], ['Default', 'Hot Cue', 'Roll'], ['1', '2'], ['Off', 'On']]) assert.equal(levels(none), 0, none.join());
+""" % (json.dumps(wrap), extract_qml_js_block(probe, "function levels(values)"))
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rows_only_set_what_every_list_entry_has(self):
+        # The community Mod settings-polish replaces ListEntry.qml while it is enabled. QML refuses a whole page when a row assigns a property
+        # its type does not have, and the Bluetooth popup is part of the main view: scEngineXStepper (2026-12-16) left the Mod's users without any
+        # Engine screen ("Type EmbeddedView unavailable"), and scStopAtEnds (#519) was set the same way. A row declares what the shared row did
+        # not have when the Mod was written; the shared row reads it if it is there.
+        mod = (REPO / "docs/mods/src/settings-polish/qml/ListEntry.qml").read_text(encoding="utf-8")
+        known = set(re.findall(r"^    (?:readonly )?property \w+ (\w+)", mod, re.M)) | {"text", "textColor", "visible", "enabled", "objectName", "id",
+                                                                                      "implicitHeight", "onSelected"}
+        self.assertIn("entryWidth", known)
+        for label, block in self.list_rows():
+            depth = 0
+            for line in block.splitlines():
+                m = re.match(r"\s*([A-Za-z][\w.]*)\s*:(?!:)", line)
+                if depth == 1 and m:
+                    self.assertIn(m.group(1).split(".")[0], known, f"{label} sets {m.group(1)}, which settings-polish's ListEntry.qml does not have")
+                depth += line.count("{") - line.count("}")
+
+    def test_no_row_in_the_pack_forces_the_spin_box(self):
+        # Every file of the pack, so a row marked by hand (Output Source, Fader Echo) or by a helper is seen too.
+        for path, body in bp.edits(False).items():
+            text = body if isinstance(body, str) else "\n".join(part[1] for part in body)
+            self.assertNotIn("scEngineXStepper", text, path)
+        shared = "\n".join(new for _, new in bp.edits(False)[self.LIST_ENTRY])
+        # Only a list of more than eight values is a stepper whatever its width. Stock also takes the stepper for more than four values on a
+        # narrow screen, because its buttons all have one fixed width; here every value is measured, so the room decides there too.
+        self.assertIn("readonly property bool scForcedSpin: scCount > 8\n", shared)
 
     def test_stepper_wraps_and_preserves_each_choice_index(self):
         # This is the same index rule used by the Color FX tile: every choice is

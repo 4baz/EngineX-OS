@@ -11825,9 +11825,9 @@ BLUETOOTH_OUT_ENTRY = """            PrefsConditionalEntry {
                 sourceComponent: ListEntry {
                     implicitHeight: 72
                     text: "Output Source"
-                scEngineXStepper: true
                     objectName: "Bluetooth_OutputSource"
                     textColor: Style.font02Color
+                    readonly property var ids: root.scBtLayers
                     values: root.scBtLabels(root.scBtLayers)
                     currentValue: root.scBtLabel(root.scBtLayer)
                     onSelected: index => {
@@ -12231,6 +12231,7 @@ MIC_FX_ENTRIES = """
 			readonly property var ids: ["0.25", "0.5", "0.75", "1"]
 			values: ["1/4", "1/2", "3/4", "1"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scMicFxBeats))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("micFxBeats=" + ids[index]) }
 		},
 """
@@ -12245,6 +12246,7 @@ STAGELINQ_TIMEOUT_ENTRY = """
 			readonly property var ids: [5, 10, 15, 20, 30]
 			values: ["5 s", "10 s", "15 s", "20 s", "30 s"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStagelinqTimeout))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { if (ids[index] !== root.scStagelinqTimeout) root.scRestartCall("stagelinqTimeout=" + ids[index]) }
 		},
 """
@@ -12285,6 +12287,7 @@ SERVICES_ENTRIES = (PAUSED_HINT_ENTRY + QUALITY_ENTRY + INSTANT_STEMS_ENTRY
 			visible: root.scRemoteLoad
 			values: ["5 s", "10 s", "15 s", "30 s", "60 s", "Until dismissed"]
 			currentValue: values[Math.max(0, [5, 10, 15, 30, 60, 0].indexOf(root.scHintSeconds))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("hintSeconds=" + [5, 10, 15, 30, 60, 0][index]) }
 		},
 		EntryBase.ListEntry {
@@ -12292,6 +12295,7 @@ SERVICES_ENTRIES = (PAUSED_HINT_ENTRY + QUALITY_ENTRY + INSTANT_STEMS_ENTRY
 			visible: root.scRemoteLoad
 			values: ["Small", "Medium", "Large", "Extra Large"]
 			currentValue: values[root.scHintSizeOf(root.scHintSize)]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("hintSize=" + index) }
 		},
 """)
@@ -12337,9 +12341,10 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Track Gain on Load"
 			visible: root.scHasTrackGain && !root.scOff("track-gain")
-			readonly property var ids: ["off", "0", "-3", "-6"]
-			values: ["Off", "0 dB", "-3 dB", "-6 dB"]
+			readonly property var ids: ["off", "-6", "-3", "0"]
+			values: ["Off", "-6 dB", "-3 dB", "0 dB"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scTrackGain))]
+			readonly property bool scStopAtEnds: true
 			// Off to a level while the hook is not patched in (the setting was Off as Engine started): it applies after an Engine restart.
 			onSelected: function(index) {
 				if (ids[index] === root.scTrackGain) return
@@ -12366,17 +12371,21 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Layer A Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
+			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
+			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
+			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
+			currentValue: root.scPhonoA === "" ? "" : (values[ids.indexOf(root.scPhonoA)] || "Line")
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
 		},
 		EntryBase.ListEntry {
 			text: "Layer B Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
+			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
+			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
+			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
+			currentValue: root.scPhonoB === "" ? "" : (values[ids.indexOf(root.scPhonoB)] || "Line")
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
 		},
 		Text {
@@ -12480,6 +12489,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			readonly property var times: [10, 18, 33, 60, 110, 200, 364, 500, 663, 1207, 2197, 4000]
 			values: times.map(n => String(n))
 			currentValue: String(root.scFxTimeMs)
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("fxTimeMs=" + times[index]) }
 		},
 		EntryBase.ListEntry {
@@ -12488,6 +12498,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			readonly property var ids: [0, 1500, 3000, 5000, 8000]
 			values: ["Manual", "1.5 s", "3 s", "5 s", "8 s"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scFxSelectTimeoutMs))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("fxSelectTimeoutMs=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
@@ -12496,6 +12507,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			readonly property var ids: [6, 4, 3, 2, 1]
 			values: ["Slowest", "Slow", "Normal", "Fast", "Fastest"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scFxKnobStep))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("fxKnobStep=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
@@ -12505,6 +12517,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			readonly property var ids: ["off", "5-8s", "8-12s", "follow"]
 			values: ["Off", "5-8 s", "8-12 s", "Follow Knob"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scReverbOffTail))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("reverbOffTail=" + ids[index]) }
 		},
 """)
@@ -12534,6 +12547,7 @@ def mixstream_fx_entries():
         out.append(f"""\t\t\tEntryBase.ListEntry {{
 \t\t\t\tvisible: root.scIsMixstream
 \t\t\t\ttext: "{label}"
+\t\t\t\treadonly property var ids: values
 \t\t\t\tvalues: {vals_js}
 \t\t\t\tcurrentValue: (root.scMixstreamFx && root.scMixstreamFx[{i}]) || "{defaults[i]}"
 \t\t\t\tonSelected: function(index) {{ root.scCall("mixstreamFx{i + 1}=" + encodeURIComponent(values[index])) }}
@@ -12587,6 +12601,7 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
 				readonly property var ids: [1, 2, 4, 6, 8]
 				values: ["±1%", "±2%", "±4%", "±6%", "±8%"]
 				currentValue: values[Math.max(0, ids.indexOf(root.scFineTempoRange))]
+				readonly property bool scStopAtEnds: true
 				onSelected: function(index) { root.scCall("fineTempoRange=" + ids[index]) }
 			},
 """
@@ -12622,6 +12637,7 @@ SAFETY_ENTRIES = """
 			readonly property var ids: [0, 10, 15, 20]
 			values: ["Off", "10%", "15%", "20%"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scSyncGuardPct))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("syncGuardPct=" + ids[index]) }
 		},
 """
@@ -12727,7 +12743,7 @@ UI_SCALE_ENTRY = """
 			readonly property var ids: ["75", "80", "85", "90", "95", "100", "105", "110"]
 			values: ["75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%"]
 			currentValue: values[ids.indexOf(String(root.scUIScale))] || "100%"
-			scStopAtEnds: true
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { if (ids[index] !== String(root.scUIScale)) root.scCall("uiScale=" + ids[index]) }
 		},
 """
@@ -12918,7 +12934,7 @@ LED_ENTRY = """
 			readonly property var ids: [20, 40, 60, 80, 100]
 			values: ["20%", "40%", "60%", "80%", "100%"]
 			currentValue: values[ids.indexOf(root.scLedBrightness)] || "100%"
-			scStopAtEnds: true
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("ledBrightness=" + ids[index]) }
 		},
 """
@@ -13254,6 +13270,7 @@ JOG_INVERT_ENTRIES = """
 			readonly property var ids: ["100", "150", "200"]
 			values: ["100%", "150%", "200%"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scNudgeMax))]
+			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("jogNudgeMax=" + ids[index]) }
 		},
 """
@@ -17360,51 +17377,6 @@ EQ_BADGES = """            Grid {
 """
 
 
-_STEPPER_LABELS = (
-    "Waveform Style", "Language", "Stems Processing", "Spotify Audio Source",
-    "StageLinQ Timeout", "Hint Duration", "Hint Text Size", "Color FX Button",
-    "Global Color FX Style", "Track Gain on Load", "Filter Button", "Noise Button", "Echo Button",
-    "Wash Button", "Reverb Button", "PX Delay Time (ms)", "FX Select Popup",
-    "FX Knob Sensitivity", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4",
-    "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
-    "Fine Tempo Range", "Deck Bar Quick Action", "Sync Guard Tolerance",
-    "rekordbox Library View", "UI Scale", "Copy settings from another deck",
-    "Copy logins from another deck", "Pad LED Brightness", "Deck Role", "Shadow Deck Mode",
-    "Fader Echo", "Layer A Output", "Layer B Output",
-)
-
-
-def _mark_engine_x_steppers(text: str, component: str = "EntryBase.ListEntry") -> str:
-    """Mark only EngineX-added multi-choice rows for the Color FX-style stepper."""
-    stop = r"EntryBase\.[A-Za-z0-9_]+ \{" if component.startswith("EntryBase.") else rf"{re.escape(component)} \{{"
-    for label in _STEPPER_LABELS:
-        pattern = re.compile(
-            rf"{re.escape(component)} \{{(?:(?!{stop}).)*?text: {re.escape(json.dumps(label))}",
-            re.S,
-        )
-        text = pattern.sub(
-            lambda match: match.group(0).replace(
-                f'text: {json.dumps(label)}',
-                f'text: {json.dumps(label)}\n\t\t\tscEngineXStepper: true',
-                1,
-            ),
-            text,
-        )
-    return text
-
-
-for _name in (
-    "LANGUAGE_ENTRY", "STEMS_ANALYSIS_ENTRY", "QUALITY_ENTRY", "SERVICES_ENTRIES",
-    "PLAYBACK_ENTRIES", "BEAT_JUMP_ENTRIES", "SAFETY_ENTRIES", "LIBRARY_ENTRIES",
-    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "UI_SCALE_ENTRY", "FOUR_DECK_ENTRIES",
-):
-    globals()[_name] = _mark_engine_x_steppers(globals()[_name])
-WAVEFORM_ENTRY = _mark_engine_x_steppers(WAVEFORM_ENTRY, "ListEntry")
-BLUETOOTH_OUT_ENTRY = _mark_engine_x_steppers(BLUETOOTH_OUT_ENTRY, "ListEntry")
-_view_head = VIEW_ENTRIES.split(CUE_COUNTDOWN_ENTRY, 1)[0]
-VIEW_ENTRIES = _view_head + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + FOUR_DECK_ENTRIES + CONSOLE_LINE_ENTRIES + CONSOLE_DECKS_ENTRIES + SHARE_DECKS_ENTRIES
-
-
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -17688,10 +17660,7 @@ def edits(dev: bool):
              # buttons (scSpinNeed). Where not even that fits, stock's narrow answer is to stack, as OverlayHeader and the tab bar do:
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
              "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
-             "    property bool scEngineXStepper: false\n"
-             # #519: a stepper over a list of choices wraps round; one over a size stops at its smallest and largest value.
-             "    property bool scStopAtEnds: false\n"
-             "    readonly property bool scForcedSpin: (typeof scEngineXStepper !== \"undefined\" && scEngineXStepper) || scCount > 8 || (narrow && scCount > 4)\n"
+             "    readonly property bool scForcedSpin: scCount > 8\n"
              "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              # A label that Engine would have to elide beside its control (a long translation) stacks too, and keeps its whole text.
              "    readonly property real scBesideControl: scSpinBeside ? Math.min(Math.floor(scAvailWidth), scSpinNeed) : (scFixedRowWidth > scAvailWidth ? scCompactRowWidth : scFixedRowWidth)\n"
@@ -17734,7 +17703,10 @@ def edits(dev: bool):
              "            onValueModified: entry.selected(value)\n"
              "            from: 0\n"
              "            to: Math.max(0, entry.values.length - 1)\n"
-             "            wrap: !entry.scStopAtEnds\n"),
+             # Stock's spin box never wraps, and stock's rows keep that. An EngineX list of choices (its row has `ids`) goes round; one over a
+             # size or a level declares `readonly property bool scStopAtEnds: true` and stops at its smallest and largest value (#519). Rows
+             # declare both themselves, so they also load on the ListEntry of the community Mod settings-polish.
+             "            wrap: entry.ids !== undefined && !entry.scStopAtEnds\n"),
             ("            valueFromText: function (text) {\n"
              "                for (let i = 0; i < entry.values.length; ++i) {\n"
              "                    if (entry.values[i].toLowerCase() === text.toLowerCase()) {\n"
@@ -17854,7 +17826,6 @@ def edits(dev: bool):
             ("CrossfaderCalibration {}",
              """EntryBase.ListEntry {
 \t\t\t\ttext: "Fader Echo"
-\t\t\t\tscEngineXStepper: true
 \t\t\t\tvisible: root.scHasMixer
 \t\t\t\treadonly property var vfx: PlanckGUI.views.transitionFx
 \t\t\t\tvalues: ["Off", "All Faders", "Upfader Only"]
