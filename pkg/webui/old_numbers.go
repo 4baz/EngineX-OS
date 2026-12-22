@@ -187,6 +187,7 @@ func (g *tidalGateway) newNumber(id int64) int64 {
 			return id
 		}
 		g.ids[refKey(ref)], g.tracks[n] = n, ref
+		g.journal.track(n)
 		log.Printf("stream-sync: track=%d is another song in a library here; this player's song is track=%d from now on", id, n)
 	}
 	g.seq++

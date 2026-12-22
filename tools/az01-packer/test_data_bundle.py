@@ -8,6 +8,7 @@ import io
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -65,6 +66,13 @@ class DataBundleTest(unittest.TestCase):
             shim = shim_bin / name
             shim.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$HOST_COMMAND_LOG"\nexit 0\n')
             shim.chmod(0o755)
+        # The activator stops the suite processes that pgrep finds with the shell's own kill, which no shim sees:
+        # with the machine's pgrep it stopped stream-sync in every other sandbox running there. Find nothing.
+        for name in ('pgrep', 'pidof'):
+            shim = shim_bin / name
+            shim.write_text('#!/bin/sh\nexit 1\n')
+            shim.chmod(0o755)
+        self.shim_bin = shim_bin
         # boot-activate.sh fails closed without a readable 5.4.0 Engine; hand every test a fake SC LIVE 4 one.
         self.engine_540 = self.tmp / 'Engine-540'
         self.engine_540.write_bytes(fake_engine_build_id('1e672e735deaef5f96f66a89bd0c22fc7942f47a'))
@@ -89,6 +97,16 @@ class DataBundleTest(unittest.TestCase):
             self.assertEqual(self.host_commands.read_text(), '', 'test called a host command')
         finally:
             shutil.rmtree(self.tmp)
+
+    def test_generated_scripts_cannot_reach_processes_of_the_machine(self):
+        """A run of this file stopped stream-sync in other sandboxes of the build host (12-22)."""
+        for name in ('pgrep', 'pidof', 'pkill', 'killall', 'systemctl'):
+            found = subprocess.run(['sh', '-c', 'command -v ' + name], env=self.env, capture_output=True, text=True)
+            self.assertEqual(found.stdout.strip(), str(self.shim_bin / name))
+        src = self.extract(self.build())
+        for script, kills in (('boot-activate.sh', 1), ('install.sh', 0), ('uninstall.sh', 0)):
+            # The one kill stops what pgrep found. Another one here needs a look at how it finds its process.
+            self.assertEqual(len(re.findall(r'\bkill (?!-0 )["$-]', (src / script).read_text())), kills, script)
 
     def ui_tar(self, files, name='packs.tar.gz'):
         path = self.tmp / name

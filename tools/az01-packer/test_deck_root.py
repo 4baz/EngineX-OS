@@ -29,7 +29,8 @@ WRITABLE.update(('az01-packer/' + name, TODO) for name in (
     'test_search_fields_sandbox.sh', 'test_settings_click_restart_sandbox.sh', 'test_settings_click_sandbox.sh', 'tidal-stems-sandbox.sh',
 ))
 # Fragments that another script writes into a sandbox of its own; the script that runs them is the one that is checked.
-FRAGMENTS = {'az01-packer/settings-copy-guest.sh', 'az01-packer/sandbox-root.sh', 'az01-packer/deck-root.sh'}
+FRAGMENTS = {'az01-packer/settings-copy-guest.sh', 'az01-packer/sandbox-root.sh', 'az01-packer/deck-root.sh',
+             'az01-packer/browse-storm-guest.sh'}  # the last one is read by ui-monkey.sh, whose root is mounted read-only
 
 ROOT = r'''["']?\$(?:R|TARGET)["']?'''
 CALL = re.compile(r'^(?!\s*#).*\bdeck_root_readonly "\$R"', re.M)

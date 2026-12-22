@@ -43,6 +43,14 @@
 #endif
 
 static struct dvs_rt_ring g_ring;
+/* The hook takes a ring's blocks when DVS is switched on (dvs_ring_memory); here every ring has its own from the start. */
+static void fresh_ring(struct dvs_rt_ring *r) {
+    static struct dvs_rt_slot slots[2][DVS_RT_SLOTS];
+    struct dvs_rt_slot *own = slots[r == &g_ring];
+    memset(own, 0, sizeof slots[0]);
+    memset(r, 0, sizeof *r);
+    r->slots = own;
+}
 
 static void test_board_matrix(void) {
     /* Standalone players have no line/phono input -> disabled. */
@@ -103,7 +111,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
     int32_t buf[2] = {(int32_t)(UINT32_C(0x1234) << 16), (int32_t)(UINT32_C(0x5678) << 16)};
     const uint32_t masks[] = {2u, 4u, 8u};
     for (unsigned i = 0u; i < sizeof masks / sizeof *masks; i++) {
-        memset(&ring, 0, sizeof ring);
+        fresh_ring(&ring);
         ring.active_mask = masks[i];
         int32_t before[2] = {buf[0], buf[1]};
         assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
@@ -111,7 +119,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
     }
 
     /* Settings transition while the already-bound stereo capture remains open. */
-    memset(&ring, 0, sizeof ring);
+    fresh_ring(&ring);
     ring.active_mask = 1u;
     buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
     buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
@@ -127,7 +135,7 @@ static void test_unavailable_pair_is_not_reported_muted(void) {
 
 static void test_zero_leakage_jc11_and_jp21(void) {
     /* 1. Off mode leaves buffer untouched. */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     int32_t buf[256 * 2];
     for (int i = 0; i < 256 * 2; i++) buf[i] = (int32_t)((uint32_t)(0x4000 + i) << 16);
     int muted = dvs_rt_capture_tap_and_mute(&g_ring, buf, 256, DVS_ALSA_FMT_S32_LE, 2, 8, 44100);
@@ -157,7 +165,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
 
     /* 2b. An eight-channel PRIME 4 capture carries four independent pairs.
      * Decks 3 and 4 are tapped and muted together; pairs 0 and 1 stay exact. */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = (1u << 2) | (1u << 3);
     int32_t multi[64 * 8];
     for (int i = 0; i < 64; i++) {
@@ -206,7 +214,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
      * channels while every inactive pair remains bit-exact. */
     const uint32_t masks[] = {1u, 3u, 15u};
     for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
-        memset(&g_ring, 0, sizeof g_ring);
+        fresh_ring(&g_ring);
         g_ring.active_mask = masks[mi];
         for (int i = 0; i < 64; i++) {
             for (unsigned p = 0u; p < 4u; p++) {
@@ -233,7 +241,7 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     }
 
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = 1u;
     g_ring.packed_aux_mic = 1;
     uint32_t jp21_buf[256 * 2];
@@ -290,7 +298,7 @@ static void *consumer_fn(void *arg) {
 }
 
 static void test_concurrent_spsc_decode(void) {
-    memset(&g_ring, 0, sizeof g_ring);
+    fresh_ring(&g_ring);
     g_ring.active_mask = 1u;
     g_ring.packed_aux_mic = 0;
     __atomic_store_n(&g_prod_done, 0, __ATOMIC_RELEASE);

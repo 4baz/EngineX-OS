@@ -38,6 +38,7 @@ static void seen(const char *name);
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <assert.h>
 #include <math.h>
 #include <poll.h>
@@ -250,6 +251,32 @@ static void rt_mic_block(int frames) {
     mic_fx_process(NULL, rt_mic_io);
 }
 
+static uint32_t rt_one_read(double at, void *self, uint32_t channels, float *o) {
+    (void)self; (void)channels;
+    o[0] = o[1] = 0.1f * wave[(uint32_t)at & (WAVE - 1)];
+    return 1;
+}
+/* Deck 1 plays Live Stems with a part out: one block with key lock, the next one frame at a time, faster, as Engine reads without key lock.
+ * Not in the blocks of MAX_FRAMES, which are longer than any Engine asks for: deck 4 is read that way too, and the clears of both decks' echo
+ * pieces, 9 KB each there, would not fit under the 64 KB for everything together. */
+static void rt_live_deck(int frames) {
+    static unsigned blocks;
+    static double at;
+    if (blocks++ & 1 || frames == MAX_FRAMES) {
+#if defined(__aarch64__)
+        assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
+#else
+        assert(hook_sfx_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1); /* and the echo of their parts */
+#endif
+        return;
+    }
+    for (int i = 0; i < frames; i++) {
+        float two[2];
+        assert(hook_ls_single(at, ls_rt_sas, 2, two) == 1);
+        at = at > LS_RT_MAX_FRAMES - 8 ? 0 : at + 1.0884;
+    }
+}
+
 #if !defined(__aarch64__)
 /* #511 Stems FX: four decks, every part of each taken out in the same block again and again, so 16 echoes start, ring and end; one deck
  * reads its Stems in short stretches (a tiny loop). The stand-in for Engine's Stems reader hands over eight channels, as the real one does. */
@@ -265,11 +292,6 @@ static int rt_sfx_read(void *self, float *const *ch, uint32_t channels, int64_t 
 static int rt_sfx_blocks_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) { /* Engine's own block and one-frame reads */
     (void)self; (void)channels;
     for (uint32_t i = 0; i < n; i++) ch[0][i] = ch[1][i] = 0.1f * wave[((uint32_t)at + i) & (WAVE - 1)];
-    return 1;
-}
-static uint32_t rt_sfx_one_read(double at, void *self, uint32_t channels, float *o) {
-    (void)self; (void)channels;
-    o[0] = o[1] = 0.1f * wave[(uint32_t)at & (WAVE - 1)];
     return 1;
 }
 static void rt_sfx_init(void) {
@@ -293,7 +315,7 @@ static void rt_sfx_init(void) {
     static _Alignas(4096) uintptr_t table[4096 / sizeof(uintptr_t)];
     const uint32_t playing_parts = 1;
     for (unsigned d = 0; d < 4; d++) memcpy(rt_sfx_sas[d] + build->ls_sas_active_src_off, &playing_parts, sizeof playing_parts);
-    sfx_single_original = rt_sfx_one_read;
+    ls_single_slot = table + 4;
     sfx_sas_slots = table;
     sfx_page = 4096;
     stem_fx_settings(1);
@@ -321,7 +343,7 @@ static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in
     ls_stem_read_original = engine;
     for (int i = 0; i < frames; i++) {
         float two[2];
-        assert(hook_sfx_single(single, rt_sfx_sas[3], 2, two) == 1);
+        assert(hook_ls_single(single, rt_sfx_sas[3], 2, two) == 1);
         single += 1.0884;
     }
     for (unsigned d = 0; d < 4; d++) for (unsigned k = 0; k < 4; k++) rt_sfx_rang += sfx_decks[d].part[k].beat != 0;
@@ -343,10 +365,8 @@ static void audio_block(int channels, int frames) {
 #endif
     hook_cfx_process(cfx_nodes, 2, pair, 2, pair, frames, NULL, NULL);
     hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, frames, NULL, NULL);
-#if defined(__aarch64__)
-    assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
-#else
-    assert(hook_sfx_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1); /* deck 1: Live Stems, and the echo of their parts */
+    rt_live_deck(frames);
+#if !defined(__aarch64__)
     rt_sfx_block(frames);
 #endif
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
@@ -480,6 +500,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_FRAMES; i++) rt_mic[c][i] = 0.3f * wave[(unsigned)(i + c) & (WAVE - 1)];
         rt_mic_io[0x2c + c] = rt_mic[c];
     }
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;
@@ -533,6 +554,7 @@ int main(int argc, char **argv) {
             build = &engine_builds[i];
     assert(build && build->ls_stem_read_fn);
     ls_stem_read_original = fake_ls_stem_read;
+    ls_single_original = rt_one_read;
     memset(ls_rt_pb, 0, sizeof ls_rt_pb);
     memset(ls_rt_sas, 0, sizeof ls_rt_sas);
     void *pb_ptr = ls_rt_pb;
@@ -558,6 +580,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].sas = ls_rt_sas;
     ls_hook_decks[0].slots[0].shm = (const struct ls_shm_region *)ls_rt_shm_bytes;
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
+    assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
 #if !defined(__aarch64__)
     rt_sfx_init();
@@ -684,8 +707,8 @@ int main(int argc, char **argv) {
          * engine above, so this stage must keep its original classic-bank assertions. */
         __atomic_store_n(&cfx_engine_new, 0, __ATOMIC_RELEASE);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
@@ -726,16 +749,16 @@ int main(int argc, char **argv) {
         __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
         rc_misses = 0;
         rc_worst = 0;
-        memset(cfxn, 0, sizeof cfxn);
-        memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+        fresh_cfxn();
+        fresh_instance(&cfx_channels[0].dsp);
         __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
         cfx_control_type("Filter");
         hook_cfx_value(&cfx_control, 0.95f);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             hook_cfx_value(&cfx_control, 0.95f);
             for (unsigned block = 0; block < RC_BLOCKS; block++) {
                 const unsigned rate = block < 360 ? 0u : (block < 720 ? 48000u : (block < 1080 ? 96000u : 44100u));

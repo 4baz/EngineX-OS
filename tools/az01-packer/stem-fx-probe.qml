@@ -87,14 +87,10 @@ Item {
         t.start()
         return "set"
     }
-    function pressPlay(on, tries) { // until the deck does it
-        if (deck(1).playing === on || !tries) return
-        act("Play")
-        later(400, "pressPlay(" + on + ", " + (tries - 1) + ")")
-    }
-    function openPlayback() { // Settings, Playback: the page that has the row
+    function setPlay(on) { tr("/Engine/Deck1/Play").state = on; return deck(1).playing }
+    function openPlayback() { // Profile, Playback: the page that has the row
         const cc = PlanckGUI.views.controlCenter, bar = find(o => o.objectName === "ControlCenter_SubTabBar")[0]
-        if (!cc.isOpen || !bar) { cc.openTab(ControlCenterTabNameSettings); return -1 }
+        if (!cc.isOpen || !bar) { cc.openTab(ControlCenterTabNameUserProfile); return -1 }
         if (find(o => o.text === "Stems FX Pads" && "font" in o).length) return 1
         bar.currentIndex = (bar.currentIndex + 1) % 8
         return 0
@@ -165,14 +161,20 @@ Item {
         let s = ev.touchEvent(item)
         s.press(0, item, item.width / 2, item.height / 2)
         s.commit()
-        s = ev.touchEvent(item)
-        s.release(0, item, item.width / 2, item.height / 2)
-        s.commit()
+        tapped = item
+        later(150, "const s = ev.touchEvent(tapped); s.release(0, tapped, tapped.width / 2, tapped.height / 2); s.commit()") // as long as a finger stays
         return "tapped"
     }
+    property var tapped: null
     function tapText(text, nth) {
         const hit = find(o => o.text === text && "font" in o && shown(o))[nth || 0]
         return hit ? tap(hit) : "no such text"
+    }
+    function tapSwitch(text) { // the switch in the row with this text
+        const label = find(o => o.text === text && "font" in o && shown(o))[0]
+        const y = label ? box(label).y + label.height / 2 : 0
+        const hit = find(o => o.checkedExternally !== undefined && o.width < 200 && shown(o) && Math.abs(box(o).y + o.height / 2 - y) < 20)[0]
+        return hit ? tap(hit) : "no such switch"
     }
     function shot(name) {
         scene.grabToImage(function (r) { r.saveToFile("/tmp/shots/" + name + ".png"); shots = shots.concat([name]) })

@@ -113,7 +113,9 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #define A32_ONLY
 #endif
 
+#ifndef UI_ROOT
 #define UI_ROOT "/data/enginex/ui"
+#endif
 #ifndef SHADOW_POSITION_FEED_PATH
 #define SHADOW_POSITION_FEED_PATH "/run/enginex/shadow-position"
 #endif
@@ -944,7 +946,7 @@ static void alsa_pcm_record_capture(void *pcm, const char *name, unsigned rate, 
  * preserving live_capture_push's Master Recording invariants across all boards. */
 static void start_dvs_worker_once(void);
 
-static struct dvs_rt_ring dvs_ring; /* .bss (~66 KiB), zero-cost in .so file */
+static struct dvs_rt_ring dvs_ring; /* its blocks (260 KB) are taken when a deck is first set to DVS */
 static uintptr_t dvs_capture_pcm;
 static uint32_t dvs_capture_meta;
 static uint32_t dvs_capture_epoch = 1u;
@@ -1061,6 +1063,13 @@ static void dvs_pairs_publish(void) {
     for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&dvs_ring.pair[d], dvs_pair_now[d], __ATOMIC_RELEASE);
 }
 
+/* Settings and capture-open threads, under dvs_pair_mu, before a deck is published in active_mask. 0: no memory, DVS stays off. */
+static int dvs_ring_memory(void) {
+    static int said;
+    if (!dvs_ring.slots) dvs_ring.slots = sc_mem_take(DVS_RT_SLOTS * sizeof *dvs_ring.slots, "DVS", &said);
+    return dvs_ring.slots != NULL;
+}
+
 static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
@@ -1083,6 +1092,14 @@ static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_
         if (requested) mask |= UINT32_C(1) << d;
     }
     pthread_mutex_lock(&dvs_pair_mu);
+    if (mask && !dvs_ring_memory()) { /* off, and the page says why */
+        for (unsigned d = 0u; d < 4u; d++) {
+            if (!(mask & (UINT32_C(1) << d))) continue;
+            __atomic_store_n(&dvs_deck_modes[d], 0, __ATOMIC_RELEASE);
+            snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d], "deck%u:no-memory", d + 1u);
+        }
+        mask = 0u;
+    }
     int start = mask != dvs_pair_mask || memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
     memcpy(dvs_pair_home, home, sizeof home);
     memcpy(dvs_pair_order, order, sizeof order);
@@ -2285,10 +2302,10 @@ static struct cfx_channel {
 } cfx_channels[CFX_CHANNELS];
 /* Each channel's knob (float bits), written by setValue's thread. It starts at centre (0.5f): hook_cfx_value claims
  * a channel with a CAS on node and stores the knob after it, so a node the audio thread sees claimed for the first
- * time must read centre, which is stock, never full wet. Kept out of cfx_channels on purpose: one non-zero
- * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
+ * time must read centre, which is stock, never full wet. */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
 static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
+static int cfx_classic_off; /* atomic: there was no memory for the classic banks: stock plays, and the next change of the settings tries again */
 /* The rate ChannelSweepFx::process runs at, measured on the wall clock by the master callback (bt_measure, snapped to
  * 44.1 / 48 / 88.2 / 96 kHz): 0 until the first answer, and Color FX then keeps its 48 kHz tuning. The ALSA rate says
  * nothing about it (a Gen-1 deck renders at 48 kHz into a 96 kHz device), so master_rate is not used here. */
@@ -2353,8 +2370,10 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
 }
 
 /* ---- The new Color FX engine (colorfx/): banks, worker, audio glue ----
- * Everything the audio thread touches of the processors is fixed storage: two `union cfx_any` slots per channel in zero-
- * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
+ * What the audio thread touches of the processors is one block per channel (struct cfxn_memory, 2 MB): two `union cfx_any`
+ * slots (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it), the input's history and three scratch
+ * planes. The worker takes it when the channel first has a style to play, and never on a player. The audio thread reads the
+ * pointers to it only once it took a READY bank.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 /* CFXN_PREPARE_MAX_MS: how long a knob that left the centre band with no READY bank stays on the dry input before stock gets it
@@ -2364,6 +2383,11 @@ enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE
        CFXN_PREPARE_MAX_MS = 100 };
 #define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
+struct cfxn_memory {
+    union cfx_any bank[2];
+    float hist[2][CFXN_HIST_LEN];
+    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+};
 struct cfxn_chan {
     /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
      * again is never mistaken for the one the audio thread looked at); effect, rate: set before READY */
@@ -2379,11 +2403,11 @@ struct cfxn_chan {
     int stock_offcentre;/* stock ran an audible Sweep FX on the preceding block */
     unsigned prepare_wait; /* audio samples spent waiting for a READY bank after a centre-to-off-centre move */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
-    float hist[2][CFXN_HIST_LEN];
     unsigned hist_pos, hist_valid;
-    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+    /* NULL until cfxn_memory_take; written by the worker before the channel's first READY bank, never again */
+    struct cfxn_memory *mem;
+    float (*hist)[CFXN_HIST_LEN], (*x)[CFXN_MAXF], (*y)[CFXN_MAXF], (*z)[CFXN_MAXF]; /* parts of *mem */
 };
-static union cfx_any cfxn_mem[CFX_CHANNELS][2];
 static struct cfxn_chan cfxn[CFX_CHANNELS];
 static unsigned cfxn_failed_any; /* atomic: a new bank could not be made (the classic twins are prepared as fallback) */
 
@@ -2416,10 +2440,24 @@ static unsigned cfxn_rate_want(void) {
 }
 static int cfxn_rate_ok(unsigned r) { return r >= CFX_MIN_RATE && r <= CFX_MAX_RATE; }
 static unsigned cfxn_fail_word(int effect, unsigned rate) { return ((unsigned)(effect + 1) << 20) | (rate & 0xfffffu); }
-static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn_mem[ci][bank]; }
+static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn[ci].mem->bank[bank]; }
 #define CFXN_STATE(w) ((w) & 3u)
 #define CFXN_GEN(w) ((w) >> 2)
 #define CFXN_WORD(gen, st) ((((gen) << 2) | (st)))
+
+/* Ordinary polling worker only. */
+static int cfxn_memory_take(struct cfxn_chan *n) {
+    static int said;
+    if (n->mem) return 1;
+    struct cfxn_memory *m = sc_mem_take(sizeof *m, "a Color FX style", &said);
+    if (!m) return 0;
+    n->hist = m->hist;
+    n->x = m->x;
+    n->y = m->y;
+    n->z = m->z;
+    n->mem = m;
+    return 1;
+}
 
 /* Ordinary polling worker only. Makes sure channel ci has a READY or LIVE bank of `effect` at `rate`. */
 static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
@@ -2443,7 +2481,7 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
                 claimed = (int)b;
         }
     if (claimed < 0) return; /* both banks are playing: retry at the next poll */
-    struct cfx_processor *p = cfx_create(effect, &cfxn_mem[ci][claimed], sizeof cfxn_mem[ci][claimed]);
+    struct cfx_processor *p = cfxn_memory_take(n) ? cfx_create(effect, &n->mem->bank[claimed], sizeof n->mem->bank[claimed]) : NULL;
     if (!p || cfx_prepare(p, rate, 225u, 2u) != 0) {
         __atomic_store_n(&n->fail, cfxn_fail_word(effect, rate), __ATOMIC_RELEASE);
         __atomic_store_n(&cfxn_failed_any, 1u, __ATOMIC_RELEASE);
@@ -2766,6 +2804,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
             return;
         }
     }
+    if (__atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) style = 0; /* no memory for its banks: the knob is stock's */
     if (!style || amount == 0.0f) {
         if (stereo && c) {
             cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
@@ -2829,8 +2868,8 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and
- * pkg/webui check before they show Color FX Style. Delay banks in .bss stay unfaulted until
- * a Color FX style is actually enabled. */
+ * pkg/webui check before they show Color FX Style. The delay banks are taken when a Color FX
+ * style is first enabled. */
 static int cfx_ever_armed;
 static int cfx_classic_armed; /* new engine: the classic banks are wanted too (set by the worker) */
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
@@ -2842,8 +2881,15 @@ static void cfxn_reset_failures(void) {
         __atomic_store_n(&cfxn[ci].fail, 0u, __ATOMIC_RELEASE);
 }
 
+static void cfx_classic_prepare(void) {
+    if (__atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) return;
+    int ok = 1;
+    for (unsigned i = 0; i < CFX_CHANNELS; ++i) ok &= sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+    if (!ok) __atomic_store_n(&cfx_classic_off, 1, __ATOMIC_RELEASE);
+}
+
 static int cfx_any_dirty(void) {
-    if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (!cfx_installed || !cfx_ever_armed || __atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) return 0;
     if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) && !cfx_classic_armed) return 0; /* classic banks are not wanted */
     for (unsigned i = 0; i < CFX_CHANNELS; ++i)
         for (unsigned b = 0; b < 2; ++b)
@@ -2904,8 +2950,7 @@ static void cfx_poll(void) {
     unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE);
     if (cfx_ever_armed || cfx_any_style()) {
         cfx_ever_armed = 1;
-        if (cfx_classic_wanted(engine_new, style, slot, overrides))
-            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(engine_new, style, slot, overrides)) cfx_classic_prepare();
         cfx_new_service(engine_new, style, slot, overrides);
     }
     uint64_t now_ms = mono_ms_now();
@@ -2968,12 +3013,11 @@ static void fx_selector_poll_mode(int check_req) {
         if (f) fclose(f);
         if (n == 6 && millis < expires && expires - millis <= 1000 && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
             (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
-            (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
-            if (mode != 0) {
-                px_unit_ever_armed[unit - 1] = 1;
-                sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp);
-                sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms); /* echo times and Slip Roll follow the beats (#342) */
-            }
+            (b & 0x7f800007u) == (0x36000000u | (unit - 1)) &&
+            /* The banks, and the ring: echo times and Slip Roll follow the beats (#342). No memory for the unit: no answer, so
+             * the screen keeps the stock effect. */
+            (mode == 0 || (sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp) && sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms)))) {
+            if (mode != 0) px_unit_ever_armed[unit - 1] = 1;
             int reused = sc_pfx_arm(unit - 1, mode, a, b);
             f = fopen(UI_ROOT "/fx-selector.ack.tmp", "w");
             if (f) {
@@ -3516,8 +3560,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
     if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
-        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides))
-            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (__atomic_exchange_n(&cfx_classic_off, 0, __ATOMIC_RELAXED)) cfxn_reset_failures(); /* there was no memory: try again */
+        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides)) cfx_classic_prepare();
         cfx_new_service(effective_engine, effective_cfx, slot, effective_overrides);
     }
     if (timing.enabled) {
@@ -3738,6 +3782,9 @@ static void *live_tap_drain(void *arg) {
     return NULL;
 }
 
+/* The stack of every thread the hook starts. Without a size it is glibc's 8 MB, and Engine locks all of it. The deepest thread
+ * used 73 KB in the real Engine, its TLS included; this is four times that. check_thread_stacks.py proves the worst case. */
+enum { HOOK_THREAD_STACK = 320 * 1024 };
 static void start_thread(void *(*fn)(void *)) {
     pthread_attr_t attr;
     struct sched_param param = {.sched_priority = 0};
@@ -3748,6 +3795,7 @@ static void start_thread(void *(*fn)(void *)) {
     pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
     pthread_attr_setschedparam(&attr, &param);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, HOOK_THREAD_STACK); /* the thread's TLS and the guard page are in it */
     pthread_create(&thread, &attr, fn, NULL);
     pthread_attr_destroy(&attr);
 }
@@ -4207,16 +4255,16 @@ struct engine_build {
     uchar ls_deck_ctor_prefix[16];
     uint32_t ls_deck_idx_off, ls_deck_sas_off, ls_deck_stemmed_qobj_off;
     uint32_t ls_stem_read_slot, ls_stem_read_fn;
+    uint32_t ls_single_fn; // the same vtable's slot 4: one frame of a deck without key lock, at a place between two frames of its track
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
     uint32_t ls_sas_gain_off[4]; // [Vocal, Bass, Drums, Melody]
     uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
     uchar ls_can_use_stems_prefix[16];
     uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
-    // #511: EngineX's Stems FX (stem_fx.h). sfx_single_fn: slot 4 of StemAccessSource's vtable (ls_stem_read_slot is its slot 2), one frame
-    // of a deck without key lock. sfx_pad_vtable: the address point of StemsPadController's vtable, by which its functions are recognized: slots
-    // 12-18 are a press for Vocal, Bass, Drums, Melody, Acapella, Instrumental, and the parts' state.
-    uint32_t sfx_single_fn, sfx_pad_vtable, sfx_pad_fn[7];
+    // #511: EngineX's Stems FX (stem_fx.h). sfx_pad_vtable: the address point of StemsPadController's vtable, by which its functions are
+    // recognized: slots 12-18 are a press for Vocal, Bass, Drums, Melody, Acapella, Instrumental, and the parts' state.
+    uint32_t sfx_pad_vtable, sfx_pad_fn[7];
     uint32_t sfx_deck_bpm_off, sfx_sas_rate_off; // the track's own tempo in Deck::Deck and its sample rate in StemAccessSource, both doubles
     uint32_t sfx_reader_vtable, sfx_reader_fn, sfx_attach_fn; // DirectAccessSource, what StemAccessSource reads the track and its Stems with; the functions are its slots 2 (read) and 11 (a load gives it its source)
     // HF_TRACK_GAIN (see the block before lim_poll_step). tg_bl_site: the BL in MixerChannelControl::initDsp that builds
@@ -4618,11 +4666,14 @@ static int tidal_profile_sso(void *provider) {
 
 // A tagged vtable write restores the original read-only data protection.
 static void patch_pointer(int feature, uintptr_t *slot, uintptr_t value, size_t page) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; // two threads of ours may change the same page while Engine runs (ls_take_single)
     if (!hf_on(feature)) return;
     void *start = (void *)((uintptr_t)slot & ~(uintptr_t)(page - 1));
+    pthread_mutex_lock(&mu);
     if (mprotect(start, page, PROT_READ | PROT_WRITE)) _exit(127);
     *slot = value;
     if (mprotect(start, page, PROT_READ)) _exit(127);
+    pthread_mutex_unlock(&mu);
 }
 
 static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
@@ -5490,7 +5541,7 @@ static struct sc_gain master_gain[8];
 // render into scratch pairs (deck n into pair n-1); the deck's role (four_deck_role)
 // picks which deck each of the card's pairs (RCA A, RCA B) plays. The other decks
 // show and advance but stay silent here: another player or a CDJ plays them.
-#define FOUR_DECK_PAD_FRAMES 8192
+#define FOUR_DECK_PAD_FRAMES 2048 // a block is 225 frames; the Color FX planes have the same bound
 static float four_deck_pad[8][FOUR_DECK_PAD_FRAMES];
 static int four_deck_pad_on;
 static signed char four_deck_route[2] = {0, 1}; // deck (0-3) on RCA A and RCA B, -1 silent
@@ -6462,9 +6513,9 @@ static void *function_trampoline(uintptr_t entry, size_t page);
 static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page);
 #endif
 
-// #197: External-compute real-time stems hooks (EXLS v1 SHM). All RT state lives
-// zero-initialized in .bss so libengine-ui-hook.so stays small and the RT thread
-// never touches locks, allocations, syscalls, or the seqlock deck index file.
+// #197: External-compute real-time stems hooks (EXLS v1 SHM). The RT thread never touches
+// locks, allocations, syscalls, or the seqlock deck index file; the poll thread takes a deck's
+// scratch (96 KB) before it publishes the deck's first region.
 struct ls_map_slot {
     const struct ls_shm_region *shm;
     size_t bytes;
@@ -6480,7 +6531,7 @@ struct ls_hook_deck {
     int rt_busy_slot;   // Dekker hazard slot held by hook_ls_stem_read
     struct ls_map_slot slots[2];
     struct ls_deck_rt_state rt;
-    float mono_scratch[LS_MAX_BLOCK];
+    float *mono_scratch; // LS_MAX_BLOCK, behind rt.scratch in the same block
 };
 
 static struct ls_hook_deck ls_hook_decks[LS_INDEX_DECKS];
@@ -6542,6 +6593,27 @@ static void ls_rt_clear(struct ls_hook_deck *d) {
 static void sfx_live(const void *sas, const struct ls_map_slot *slot, float *l, float *r, uint32_t frames); // #511, below
 #endif
 
+// The Live Stems this deck plays now, held until ls_release. NULL: it has none, or Engine plays Stems of its own.
+static const struct ls_map_slot *ls_hold(struct ls_hook_deck *d, const void *sas) {
+    int s = __atomic_load_n(&d->published_slot, __ATOMIC_ACQUIRE);
+    if (s != 1 && s != 2) return NULL;
+    __atomic_store_n(&d->rt_busy_slot, s, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&d->published_slot, __ATOMIC_SEQ_CST) == s &&
+        !__atomic_load_n((const uintptr_t *)((const char *)sas + build->ls_sas_active_src_off), __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n((const uintptr_t *)((const char *)sas + build->ls_sas_pending_src_off), __ATOMIC_ACQUIRE) && d->slots[s - 1].shm)
+        return &d->slots[s - 1];
+    __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+static struct ls_single ls_singles[LS_INDEX_DECKS]; // the decks' render threads: without key lock (hook_ls_single)
+static void ls_release(struct ls_hook_deck *d) { __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE); }
+
+// Whether the deck runs in reverse: the places it asks for are not those of the track then.
+static int ls_in_reverse(const void *sas) {
+    void *pb = *(void *const *)((const char *)sas + build->ls_sas_playback_state_off);
+    return pb && *(const uint32_t *)((const char *)pb + build->ls_sas_direction_off);
+}
+
 static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels,
                              int64_t start_sample, uint32_t num_frames) {
     int ret = ls_stem_read_original(self, channels, num_channels, start_sample, num_frames);
@@ -6559,38 +6631,15 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
     }
     if (!d) return ret;
 
-    int s = __atomic_load_n(&d->published_slot, __ATOMIC_ACQUIRE);
-    if (s != 1 && s != 2) {
+    const struct ls_map_slot *slot = ls_hold(d, self);
+    if (!slot) {
         ls_rt_clear(d);
-        return ret;
-    }
-    __atomic_store_n(&d->rt_busy_slot, s, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&d->published_slot, __ATOMIC_SEQ_CST) != s) {
-        ls_rt_clear(d);
-        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
-        return ret;
-    }
-
-    uintptr_t act = __atomic_load_n((const uintptr_t *)((const char *)self + build->ls_sas_active_src_off), __ATOMIC_ACQUIRE);
-    uintptr_t pend = __atomic_load_n((const uintptr_t *)((const char *)self + build->ls_sas_pending_src_off), __ATOMIC_ACQUIRE);
-    if (act || pend) {
-        ls_rt_clear(d);
-        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
-        return ret;
-    }
-
-    const struct ls_map_slot *slot = &d->slots[s - 1];
-    if (!slot->shm) {
-        ls_rt_clear(d);
-        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
         return ret;
     }
 
     int64_t start0 = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
-    void *pb = *(void *const *)((const char *)self + build->ls_sas_playback_state_off);
-    uint32_t dir = pb ? *(const uint32_t *)((const char *)pb + build->ls_sas_direction_off) : 0u;
     float gains[4];
-    if (dir != 0u) {
+    if (ls_in_reverse(self)) {
         gains[0] = gains[1] = gains[2] = gains[3] = 1.f;
     } else {
         for (unsigned k = 0; k < 4; k++)
@@ -6600,10 +6649,12 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
     if (d->rt.bound != slot->shm || d->rt.bytes != slot->bytes) {
         ls_rt_clear(d);
         if (!ls_rt_bind(&d->rt, slot->shm, slot->bytes)) {
-            __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+            ls_release(d);
             return ret;
         }
     }
+
+    ls_to_blocks(&ls_singles[d - ls_hook_decks], &d->rt);
 
     int64_t base_frame = (int64_t)((uint64_t)start_sample - (uint64_t)start0);
     float *ch_l = channels[0];
@@ -6622,8 +6673,57 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
     if (num_channels >= 2) sfx_live(self, slot, ch_l, ch_r, num_frames);
 #endif
 
-    __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+    ls_release(d);
     return ret;
+}
+
+/* A deck without key lock, one output frame at a time (vtable slot 4). Engine's function is only replaced when a deck gets Live Stems, or Stems
+ * FX is switched on, for the first time. */
+typedef uint32_t (*ls_single_fn)(double at, void *self, uint32_t channels, float *out);
+static ls_single_fn ls_single_original; // NULL: not this Engine
+static uintptr_t *ls_single_slot;
+#if !defined(__aarch64__)
+static void sfx_one(const void *sas, const struct ls_map_slot *slot, double at, float *out); // #511, below
+#endif
+
+static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *out) {
+    uint32_t ret = ls_single_original(at, self, channels, out);
+    if (!ret || channels < 2 || !(at > -1e12 && at < 1e12)) return ret;
+    unsigned i = 0;
+    while (i < LS_INDEX_DECKS && __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) != self) i++;
+    if (i == LS_INDEX_DECKS) return ret;
+    const struct ls_map_slot *slot = ls_hold(&ls_hook_decks[i], self);
+    if (slot || ls_singles[i].wet > 0.f) {
+        const int64_t start = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
+        float gains[4];
+        for (unsigned k = 0; k < 4; k++) gains[k] = *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
+        const int now = slot && !ls_in_reverse(self);
+        ls_to_single(&ls_singles[i], &ls_hook_decks[i].rt, gains);
+        ls_single_frame(&ls_singles[i], now ? slot->shm : NULL, now ? slot->bytes : 0, at - (double)start, gains, out);
+    }
+#if !defined(__aarch64__)
+    sfx_one(self, slot, at, out);
+#endif
+    if (slot) ls_release(&ls_hook_decks[i]);
+    return ret;
+}
+
+// Slot 4 of StemAccessSource's vtable, if it is the function we know. install_stem_fx needs it too.
+static void find_ls_single(uintptr_t base) {
+#if defined(__aarch64__)
+    return; // the 64-bit slot is known and checked against the file, but this has not run in the real 64-bit Engine yet
+#endif
+    uintptr_t *slot = (uintptr_t *)(base + build->ls_stem_read_slot) + 2;
+    if (!build->ls_single_fn || *slot != base + build->ls_single_fn) return;
+    ls_single_original = (ls_single_fn)*slot;
+    ls_single_slot = slot;
+}
+
+// On the Live Stems' own thread or the settings': whichever needs it first.
+static void ls_take_single(size_t page) {
+    if (!ls_single_slot || *ls_single_slot == (uintptr_t)hook_ls_single) return;
+    patch_pointer(HF_STEMS, ls_single_slot, (uintptr_t)hook_ls_single, page);
+    fprintf(stderr, "engine-ui-hook: decks without key lock are read through hook_ls_single\n");
 }
 
 /* #511: EngineX's own Stems FX. A pad takes one part out of a playing deck and leaves its echo (stem_fx.h). Off by default (stems_fx=1).
@@ -6636,9 +6736,9 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
  *
  * Sound. A deck takes its track from StemAccessSource, in its own render thread: with key lock in blocks (vtable slot 2, `read`), ahead of
  * what is heard; without it one output frame at a time, at the place that is heard (slot 4). Both apply the parts' gains and return the sum. The echo
- * is added to that, in the track's own time, for the part whose gain went to zero; for Live Stems it is added after ls_mix_block (with key
- * lock only, as Live Stems themselves). While the setting is on, a deck's parts are read once more, always just where it plays, also while Engine
- * plays the plain mix, and the last beat of them stays on a tape: that beat is what the echo repeats.
+ * is added to that, in the track's own time, for the part whose gain went to zero; for Live Stems after ls_mix_block and ls_single_frame. While
+ * the setting is on, a deck's parts are read once more, always just where it plays, also while Engine plays the plain mix, and the last beat of
+ * them stays on a tape: that beat is what the echo repeats.
  *
  * Until the setting is on for the first time, Engine's way to read a deck is not touched at all. */
 #if !defined(__aarch64__)
@@ -6663,6 +6763,7 @@ struct sfx_deck {
     const void *track, *id;
     unsigned ticks, cuts_done, loads_seen;
     int backwards, taped;
+    const struct ls_map_slot *live; /* the Live Stems of the frame that is played now, without key lock */
     int64_t start; /* of the block that is read now */
     /* After a jump Engine fills its time stretcher anew: it reads up to where it was ahead of the sound before, all at once. */
     int refilling;
@@ -6681,10 +6782,8 @@ struct sfx_deck {
 _Static_assert((unsigned)SC_SFX_PIECE <= (unsigned)LS_MAX_BLOCK, "ls_read_part takes a piece");
 static struct sfx_deck sfx_decks[LS_INDEX_DECKS];
 
-typedef uint32_t (*sfx_single_fn)(double at, void *self, uint32_t channels, float *out);
 typedef void (*sfx_pad_fn)(void *self, int with_fx);
 typedef uint32_t (*sfx_state_fn)(void *self); // four booleans, Vocal in the low byte
-static sfx_single_fn sfx_single_original;
 static uintptr_t *sfx_sas_slots; // StemAccessSource's vtable, checked; NULL: not this Engine
 static uintptr_t sfx_reader_vtable; // DirectAccessSource's
 static void *(*sfx_attach_original)(void *reader, void *source);
@@ -6795,6 +6894,19 @@ static int sfx_stems(const void *sas, struct sfx_source *src, int *mixing) {
     return src->id != NULL;
 }
 
+static struct sfx_source sfx_live_source(const void *sas, const struct ls_map_slot *slot) {
+    return (struct sfx_source){.track = sfx_loaded(SFX_FIELD(sas, build->ls_sas_active_src_off + 8, const void *)), .id = slot->shm, .shm = slot->shm, .bytes = slot->bytes,
+                               .zero = SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t)};
+}
+
+// The same without key lock, where the Live Stems are the deck's if it has none of Engine's.
+static int sfx_parts(const struct sfx_deck *d, const void *sas, struct sfx_source *src, int *mixing) {
+    if (sfx_stems(sas, src, mixing)) return 1;
+    if (!d->live) return 0;
+    *src = sfx_live_source(sas, d->live);
+    return *mixing = 1;
+}
+
 // The deck plays these frames of the track: its parts go on the tape.
 static void sfx_tape(struct sfx_deck *d, struct sfx_source *src, int64_t at, uint32_t frames) {
     const unsigned loads = __atomic_load_n(&d->loads, __ATOMIC_ACQUIRE);
@@ -6817,7 +6929,7 @@ static void sfx_flush(struct sfx_deck *d, const void *sas) {
     const uint32_t n = d->pending;
     d->pending = 0;
     if (!n) return;
-    (void)sfx_stems(sas, &src, &mixing);
+    (void)sfx_parts(d, sas, &src, &mixing);
     sfx_tape(d, &src, d->pending_at, n);
 }
 
@@ -6894,7 +7006,7 @@ static void sfx_live(const void *sas, const struct ls_map_slot *slot, float *l, 
     struct sfx_source src;
     int mixing;
     if (!d || sfx_stems(sas, &src, &mixing)) return; // Engine has the track's Stems by now: hook_sfx_read
-    src = (struct sfx_source){.track = src.track, .id = slot->shm, .shm = slot->shm, .bytes = slot->bytes, .zero = SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t)};
+    src = sfx_live_source(sas, slot);
     sfx_tape(d, &src, d->start, frames);
     sfx_run(d, sas, 1, d->tape.total - frames, l, r, frames);
 }
@@ -6909,7 +7021,7 @@ static void sfx_render(struct sfx_deck *d, const void *sas) {
     d->ready[0][1] = d->ready[SFX_SINGLE][1];
     sfx_block(d, sas);
     sfx_flush(d, sas);
-    if (sfx_stems(sas, &src, &mixing)) sfx_run(d, sas, mixing, d->ready_at, l, r, SFX_SINGLE);
+    if (sfx_parts(d, sas, &src, &mixing)) sfx_run(d, sas, mixing, d->ready_at, l, r, SFX_SINGLE);
     for (unsigned i = 0; i < SFX_SINGLE; i++) {
         d->ready[i + 1][0] = l[i];
         d->ready[i + 1][1] = r[i];
@@ -6959,11 +7071,12 @@ static void sfx_single(struct sfx_deck *d, const void *sas, double at, float *ou
     out[1] += d->ready[i][1] + (d->ready[i + 1][1] - d->ready[i][1]) * t;
 }
 
-static uint32_t hook_sfx_single(double at, void *self, uint32_t channels, float *out) {
-    uint32_t ret = sfx_single_original(at, self, channels, out);
-    struct sfx_deck *d = sfx_deck_of(self);
-    if (d && ret && channels >= 2 && at > -1e12 && at < 1e12 && SFX_FIELD(self, build->ls_sas_active_src_off + 12, void *)) sfx_single(d, self, at, out);
-    return ret;
+static void sfx_one(const void *sas, const struct ls_map_slot *slot, double at, float *out) {
+    struct sfx_deck *d = sfx_deck_of(sas);
+    if (!d || (!slot && !SFX_FIELD(sas, build->ls_sas_active_src_off + 12, void *))) return;
+    d->live = slot;
+    sfx_single(d, sas, at, out);
+    d->live = NULL;
 }
 
 static void sfx_count_load(const void *reader) {
@@ -7033,7 +7146,7 @@ static void stem_fx_settings(int on) {
         __atomic_store_n(&sfx_ready, 1, __ATOMIC_RELEASE);
         patch_pointer(HF_STEMS, (uintptr_t *)sfx_reader_vtable + 11, (uintptr_t)hook_sfx_attach, sfx_page);
         patch_pointer(HF_STEMS, sfx_sas_slots + 2, (uintptr_t)hook_sfx_read, sfx_page);
-        patch_pointer(HF_STEMS, sfx_sas_slots + 4, (uintptr_t)hook_sfx_single, sfx_page);
+        ls_take_single(sfx_page);
         fprintf(stderr, "engine-ui-hook: Stems FX pads on\n");
     }
     if (__atomic_exchange_n(&sfx_enabled, on, __ATOMIC_ACQ_REL) && !on)
@@ -7042,11 +7155,11 @@ static void stem_fx_settings(int on) {
 
 AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads")
 static void install_stem_fx(uintptr_t base, size_t page) {
-    if (!hf_on(HF_STEMS) || !build || !build->sfx_single_fn || !build->sfx_deck_bpm_off || !ls_stem_read_original) return;
+    if (!hf_on(HF_STEMS) || !build || !build->sfx_deck_bpm_off || !ls_stem_read_original || !ls_single_slot) return;
     static const sfx_pad_fn hooks[6] = {hook_sfx_vocal, hook_sfx_bass, hook_sfx_drums, hook_sfx_melody, hook_sfx_arm, hook_sfx_end};
     uintptr_t *sas = (uintptr_t *)(base + build->ls_stem_read_slot) - 2, *pads = (uintptr_t *)(base + build->sfx_pad_vtable) + 12;
     const uintptr_t *reader = (const uintptr_t *)(base + build->sfx_reader_vtable);
-    if (sas[2] != (uintptr_t)hook_ls_stem_read || sas[4] != base + build->sfx_single_fn || reader[2] != base + build->sfx_reader_fn ||
+    if (sas[2] != (uintptr_t)hook_ls_stem_read || reader[2] != base + build->sfx_reader_fn ||
         reader[11] != base + build->sfx_attach_fn)
         return;
     for (unsigned i = 0; i < 7; i++) {
@@ -7063,7 +7176,6 @@ static void install_stem_fx(uintptr_t base, size_t page) {
         if (!sfx_pad_original[i]) return;
     }
     sfx_state = (sfx_state_fn)pads[6];
-    sfx_single_original = (sfx_single_fn)sas[4];
     sfx_reader_vtable = (uintptr_t)reader;
     sfx_attach_original = (void *(*)(void *, void *))reader[11];
     sfx_page = page;
@@ -7083,6 +7195,16 @@ static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
         ms->bytes = 0;
         ms->path[0] = '\0';
     }
+}
+
+static int ls_deck_memory(struct ls_hook_deck *d) {
+    static int said;
+    if (d->rt.scratch) return 1;
+    float *block = sc_mem_take(3u * LS_MAX_BLOCK * sizeof *block, "Live Stems", &said);
+    if (!block) return 0;
+    d->mono_scratch = block + 2u * LS_MAX_BLOCK;
+    d->rt.scratch = (float (*)[2])block; // read by the audio thread only after it saw published_slot
+    return 1;
 }
 
 static void ls_poll_once(const char *index_path) {
@@ -7137,7 +7259,7 @@ static void ls_poll_once(const char *index_path) {
         if (d->slots[spare - 1].shm)
             continue;
 
-        int sfd = open(entries[i].shm_path, O_RDONLY | O_CLOEXEC);
+        int sfd = ls_deck_memory(d) ? open(entries[i].shm_path, O_RDONLY | O_CLOEXEC) : -1;
         if (sfd < 0) {
             __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
@@ -7185,6 +7307,7 @@ static void ls_poll_once(const char *index_path) {
         memcpy(ms->path, entries[i].shm_path, plen);
         ms->path[plen] = '\0';
 
+        ls_take_single(page_sz);
         __atomic_store_n(&d->published_slot, spare, __ATOMIC_SEQ_CST);
         __atomic_store_n(&d->live_active, 1, __ATOMIC_RELEASE);
         ls_retire_slot(d, cur);
@@ -7264,6 +7387,7 @@ static int install_live_stems_hooks(uintptr_t base, size_t page) {
 
     ls_deck_ctor_original = (ls_deck_ctor_fn)ctor_orig;
     ls_stem_read_original = (ls_stem_read_fn)read_fn;
+    find_ls_single(base);
     ls_can_use_stems_original = (ls_can_use_stems_fn)can_orig;
 
     redirect_function(HF_STEMS, ctor_entry, hook_ls_deck_ctor, page);
@@ -7973,7 +8097,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1,
                              0x87, 0xf4, 0x00, 0x90, 0x08, 0xfa, 0x00, 0xf0},
      .ls_deck_idx_off = 0xc0, .ls_deck_sas_off = 0xe0, .ls_deck_stemmed_qobj_off = 0x2d0,
-     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0,
+     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0, .ls_single_fn = 0x10a4630,
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
@@ -8174,14 +8298,14 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1c5b6e8, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350,
+     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350, .ls_single_fn = 0xfea544,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_single_fn = 0xfea544, .sfx_pad_vtable = 0x2ceb16c, .sfx_deck_bpm_off = 0x370, .sfx_sas_rate_off = 0x300,
+     .sfx_pad_vtable = 0x2ceb16c, .sfx_deck_bpm_off = 0x370, .sfx_sas_rate_off = 0x300,
      .sfx_reader_vtable = 0x2c7a4c0, .sfx_reader_fn = 0xf078cc, .sfx_attach_fn = 0xf076a0,
      .sfx_pad_fn = {0xec201c, 0xec27e0, 0xec2fa4, 0xec3768, 0xeb5760, 0xec3f2c, 0xeaba78},
      // Track Gain on Load: Engine 5.4.0 Gen-1 (sha256 a7f9b5ce..., Build ID cc223c87...). Found like the sclive4 sites below, by
@@ -8242,14 +8366,14 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1ccbc78, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840,
+     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840, .ls_single_fn = 0xffbde8,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_single_fn = 0xffbde8, .sfx_pad_vtable = 0x2d6d028, .sfx_deck_bpm_off = 0x370, .sfx_sas_rate_off = 0x300,
+     .sfx_pad_vtable = 0x2d6d028, .sfx_deck_bpm_off = 0x370, .sfx_sas_rate_off = 0x300,
      .sfx_reader_vtable = 0x2cfbb04, .sfx_reader_fn = 0xf17b10, .sfx_attach_fn = 0xf178e4,
      .sfx_pad_fn = {0xecf914, 0xed00d8, 0xed089c, 0xed1060, 0xec4b30, 0xed1824, 0xebc668},
      // Track Gain on Load: Engine 5.4.0 SC LIVE 4 (sha256 3e6342d9...), found by disassembly, not yet run on a deck.

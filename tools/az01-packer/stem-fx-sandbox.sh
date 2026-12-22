@@ -146,6 +146,7 @@ if [ "$kind" != gen1 ]; then
     cp "$R/usr/local/bin/stems-processor" "$R/secure-media/stems-child-process.sqsh/"
 fi
 mkdir -p "$R/media/STICK/music"
+ln -s /media/STICK "$R/data/STICK" # Engine finds no drive name here, and calls the track's place "(Unknown)": that is /data for stream-sync
 if [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
 else for n in $(seq 8); do cp "$W/parts.wav" "$R/media/STICK/music/parts-$n.wav"; done; fi
 cp "$W/other.wav" "$R/media/STICK/music/other.wav"
@@ -153,6 +154,13 @@ cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"; cp -a "$W/packs/icons" "$R/data
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@PORT@/$PORT/" "$HERE/stem-fx-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\nsources=deezer\nscope=\n%b' "${SFX_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
+# A renderer in the LAN, for Live Stems (case live): as stream-sync finds it, by its state file.
+ip addr add 192.168.77.1/32 dev lo # a loopback address is none in the LAN
+"$R/mnt/ex/stem-fx-parts" renderer 192.168.77.1:9130 > "$O/renderer.log" 2>&1 &
+printf '{"endpoint":"http://192.168.77.1:9130","backend":"htdemucs","realtime":true,"realtime_protocol":1,"online":true,"checked":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$R/data/enginex/state/stems-lan.json"
+. "$REPO/tools/az01-packer/deck-root.sh"
+deck_root_readonly "$R" # as every deck mounts it (#451)
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &

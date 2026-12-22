@@ -71,8 +71,8 @@ LS_OFFSET(ls_shm_slot, channels_flags, 36);
 LS_OFFSET(ls_shm_slot, pcm, 40);
 #undef LS_OFFSET
 
-/* One zero-initialized instance per deck and single audio reader. Pre-touch
- * the scratch and mapping outside RT; never put this on the callback stack. */
+/* One zero-initialized instance per deck and single audio reader. The owner takes the scratch and
+ * pre-touches it and the mapping outside RT, before the reader can see either; without it nothing is mixed. */
 struct ls_deck_rt_state {
     uint32_t fade_frames; /* 0 => 128, range 1..256 */
     const struct ls_shm_region *bound;
@@ -82,7 +82,7 @@ struct ls_deck_rt_state {
     unsigned mode; /* 0 = original mix; otherwise slot index + 1 */
     unsigned remaining, fade_len, from_mix;
     float edge[2], source[2];
-    float scratch[LS_MAX_BLOCK][2]; /* do not commit before validation */
+    float (*scratch)[2]; /* LS_MAX_BLOCK of them; do not commit before validation */
 };
 
 /* Every load of a concurrently mutable field matches the Go store width.
@@ -246,7 +246,7 @@ static inline int ls_mix_block(const struct ls_shm_region *shm,
 {
     if (!frames || !in_l || !in_r || !out_l || !out_r)
         return 0;
-    if (!rt || !shm || shm != rt->bound || !stem_gains ||
+    if (!rt || !rt->scratch || !shm || shm != rt->bound || !stem_gains ||
         frames > LS_MAX_BLOCK || start_frame < 0 ||
         start_frame > INT64_MAX - frames)
         goto bypass;
@@ -330,7 +330,8 @@ static inline int ls_read_part(const struct ls_shm_region *shm, size_t bytes, un
     size_t stride = ls_stride(shm, bytes);
     if (!stride || part > 3 || !n || n > LS_MAX_BLOCK || LS_LOAD(shm->header.active) != 1)
         return 0;
-    struct ls_span p[2] = {{0}};
+    struct ls_span p[2];
+    p[0].slot = p[1].slot = NULL;
     unsigned cut = n;
     if (!ls_find(shm, stride, LS_LOAD(shm->header.generation), at, at + n, p, &cut) || p[0].planes <= part ||
         (cut < n && p[1].planes <= part))
@@ -339,6 +340,146 @@ static inline int ls_read_part(const struct ls_shm_region *shm, size_t bytes, un
     if (cut < n)
         ls_plane(&p[1], shm->header.channels, part, 0, n - cut, dst + cut);
     return LS_LOAD(p[0].slot->seq) == p[0].seq && (cut == n || LS_LOAD(p[1].slot->seq) == p[1].seq);
+}
+
+/* ---- a deck without key lock ----
+ * Engine reads such a deck one output frame at a time, anywhere between two frames of the track, in any direction and at any speed, through
+ * another function than the blocks above. What it gives is the mix. ls_single_frame puts the parts in its place, read between the same four
+ * frames with the same curve, so that a part which stays on sounds as before. While every part is on, Engine's frame is not touched. */
+enum { LS_WINDOW = 64, LS_RAMP = 128 };
+struct ls_single {
+    float part[4][LS_WINDOW][2]; /* the parts from frame `from` of the track on */
+    int64_t from;
+    unsigned planes; /* how many of them are there; 0: none, 3: the melody is what the others leave of the mix */
+    unsigned wait;   /* frames until the memory is asked again */
+    unsigned tick;
+    const struct ls_shm_region *bound;
+    uint64_t generation;
+    double was;
+    float gain[4], wet, apart[2]; /* wet: how far Engine's mix is replaced; apart: by what it differs */
+    float edge[2];                /* the last frame that was played */
+};
+
+/* Key lock switched while a part is out: the other way of reading goes on from here, or the part would flash up. */
+static inline void ls_to_single(struct ls_single *s, struct ls_deck_rt_state *rt, const float gains[4])
+{
+    if (rt->mode) {
+        s->wet = 1.f;
+        for (unsigned k = 0; k < 4; k++)
+            s->gain[k] = gains[k];
+    }
+    rt->mode = rt->remaining = 0;
+    rt->next_frame = -1;
+}
+static inline void ls_to_blocks(struct ls_single *s, struct ls_deck_rt_state *rt)
+{
+    if (s->wet > 0.f && !rt->mode) {
+        rt->mode = LS_MAX_SLOTS + 1; /* no slot has this one: ls_transition fades from the edge */
+        rt->edge[0] = s->edge[0];
+        rt->edge[1] = s->edge[1];
+    }
+    s->wet = 0.f;
+}
+
+/* Engine's own curve through four frames, at `t` between the second and the third (DirectAccessSource, the same in all three builds). */
+static inline float ls_between(float a, float b, float c, float d, float t)
+{
+    const float x = (b + d) * 0.5f - c, y = (a + c) * 0.5f - b, s = t + 1.f;
+    return t * (b + t * t * x + t * ((c - b) - x)) + (1.f - t) * (a + y * s * s + ((b - a) - y) * s);
+}
+
+/* The parts of LS_WINDOW frames from `at` on; before and after the track they are silent. Returns how many, 0 if they are not in memory. */
+static inline unsigned ls_window(const struct ls_shm_region *shm, size_t bytes, int64_t at, float part[4][LS_WINDOW][2])
+{
+    size_t stride = ls_stride(shm, bytes);
+    if (!stride || LS_LOAD(shm->header.active) != 1)
+        return 0;
+    const int64_t total = LS_LOAD(shm->header.total_frames);
+    const int64_t lo = at < 0 ? 0 : at, hi = at + LS_WINDOW > total ? total : at + LS_WINDOW;
+    for (unsigned i = 0; i < LS_WINDOW; i++)
+        if (at + i < lo || at + i >= hi)
+            for (unsigned k = 0; k < 4; k++)
+                part[k][i][0] = part[k][i][1] = 0.f;
+    if (lo >= hi)
+        return 3;
+    struct ls_span p[2];
+    p[0].slot = p[1].slot = NULL;
+    unsigned cut = (unsigned)(hi - lo), n = cut, first = (unsigned)(lo - at);
+    if (!ls_find(shm, stride, LS_LOAD(shm->header.generation), lo, hi, p, &cut))
+        return 0;
+    const unsigned planes = cut < n && p[1].planes < p[0].planes ? p[1].planes : p[0].planes;
+    for (unsigned k = 0; k < planes; k++) {
+        ls_plane(&p[0], shm->header.channels, k, (unsigned)(lo - p[0].start), cut, part[k] + first);
+        if (cut < n)
+            ls_plane(&p[1], shm->header.channels, k, 0, n - cut, part[k] + first + cut);
+    }
+    return LS_LOAD(p[0].slot->seq) == p[0].seq && (cut == n || LS_LOAD(p[1].slot->seq) == p[1].seq) ? planes : 0;
+}
+
+static inline float ls_towards(float v, float to)
+{
+    const float step = 1.f / LS_RAMP;
+    return v < to - step ? v + step : v > to + step ? v - step : to;
+}
+
+/* out: Engine's frame at `at` of the track, left and right. shm NULL: the deck has no Live Stems (any more), or they do not count now. */
+static inline void ls_single_frame(struct ls_single *s, const struct ls_shm_region *shm, size_t bytes, double at, const float gains[4], float out[2])
+{
+    int all = 1, there = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        if (!ls_finite(gains[k]) || gains[k] < 0.f || gains[k] > 4.f)
+            shm = NULL;
+        all &= __builtin_fabsf(gains[k] - 1.f) < 1e-6f;
+    }
+    if ((all || !shm) && s->wet == 0.f)
+        return;
+    if (s->wet == 0.f) /* so far Engine's mix, with every part in it */
+        s->gain[0] = s->gain[1] = s->gain[2] = s->gain[3] = 1.f;
+    if (shm != s->bound || (shm && !(s->tick++ & 31) && (LS_LOAD(shm->header.active) != 1 || LS_LOAD(shm->header.generation) != s->generation))) {
+        s->bound = shm;
+        s->generation = shm ? LS_LOAD(shm->header.generation) : 0;
+        s->planes = s->wait = 0;
+    }
+    int64_t place = (int64_t)at;
+    place -= at < (double)place;
+    const float t = (float)(at - (double)place);
+    if (shm) {
+        there = s->planes && place > s->from && place + 2 < s->from + LS_WINDOW;
+        if (!there && s->wait)
+            s->wait--;
+        else if (!there) {
+            s->from = at < s->was ? place + 3 - LS_WINDOW : place - 1; /* the way the deck goes */
+            s->planes = ls_window(shm, bytes, s->from, s->part);
+            s->wait = s->planes ? 0 : LS_WINDOW / 2;
+            there = s->planes != 0;
+        }
+    }
+    s->was = at;
+    if (there) {
+        const unsigned i = (unsigned)(place - s->from);
+        for (unsigned k = 0; k < 4; k++)
+            s->gain[k] = ls_towards(s->gain[k], gains[k]);
+        for (unsigned c = 0; c < 2; c++) {
+            float y = 0.f, sum = 0.f;
+            for (unsigned k = 0; k < s->planes; k++) {
+                const float (*f)[2] = (const float (*)[2])&s->part[k][i];
+                const float v = t == 0.f ? f[0][c] : ls_between(f[-1][c], f[0][c], f[1][c], f[2][c], t);
+                y += s->gain[k] * v;
+                sum += v;
+            }
+            if (s->planes == 3)
+                y += s->gain[3] * (out[c] - sum);
+            s->apart[c] = y - out[c];
+        }
+        all &= s->gain[0] == gains[0] && s->gain[1] == gains[1] && s->gain[2] == gains[2] && s->gain[3] == gains[3];
+    }
+    s->wet = ls_towards(s->wet, there && !all ? 1.f : 0.f);
+    for (unsigned c = 0; c < 2; c++) {
+        const float y = out[c] + s->wet * s->apart[c];
+        if (ls_finite(y))
+            out[c] = y;
+        s->edge[c] = out[c];
+    }
 }
 
 #ifndef LS_DECK_INDEX_PATH

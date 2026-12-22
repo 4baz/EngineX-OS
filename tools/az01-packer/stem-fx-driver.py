@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -197,7 +198,7 @@ def play(on=True):
     for _ in range(3):
         if js("deck(1)")["playing"] == on:
             return
-        js("act('Play')")
+        js("setPlay(%s)" % ("true" if on else "false"))
         until(lambda: js("deck(1)"), lambda v: v["playing"] == on, 3)
 
 
@@ -205,8 +206,18 @@ def pads_mode(name):
     js("(tr('/Engine/Deck1/Pads/View').string = %s, 1)" % json.dumps(name))
 
 
+def ui(q):
+    """A setting, as the deck's screen sends it. False: refused."""
+    try:
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/v1/enginex/ui?" + q, method="POST"), timeout=10).read()
+        return True
+    except urllib.error.HTTPError as e:
+        print("refused:", q, e.code, e.read()[:200], flush=True)
+        return False
+
+
 def setting(on):
-    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/v1/enginex/ui?stemsFx=%d" % on, method="POST"), timeout=10).read()
+    ui("stemsFx=%d" % on)
     v = until(lambda: js("[root.scStemsFxOn, globalConfig.scStemsFx]"), lambda v: v == [bool(on)] * 2, 15)
     time.sleep(2.5)  # the hook reads settings.conf at its own pace
     return v == [bool(on)] * 2
@@ -264,7 +275,7 @@ def curve(hz):
 def heard_echo(x, hz, beat):
     """The press in the sound itself (how long it takes to be heard depends on how busy the host is): where the part went out, in beats from
     the start; how far that and the repeats' levels are from what was played; each repeat's level; and how many ms the repeats are beside the beat."""
-    env, per = level(x, hz, 0.02 if hz > 500 else 0.05), beat / (rate / 200)
+    env, per = level(x, hz, 0.02 if hz > 500 else 0.05), beat / (rate // 200)
     t, first = np.arange(len(env)), env[:int(per)]
 
     def before(at):  # the part as it was, one beat long, again and again
@@ -317,6 +328,11 @@ def db(x):
 def seek(share):
     js("(tr('/Engine/Deck1/Track/SetSongPosition').value = %.4f, 1)" % share)
     time.sleep(0.3)
+
+
+def fx_on():
+    if not js("root.scStemsFxOn"):
+        setting(1)
 
 
 def ready():
@@ -376,23 +392,23 @@ def case_off():
 
 @case
 def case_settings():
-    """The row in Settings, Playback: where a DJ finds it, and a finger on it switches it."""
+    """The row in Profile, Playback: where a DJ finds it, and a finger on it switches it."""
     setting(0)
     row = "find(o => o.text === 'Stems FX Pads' && 'font' in o)"
-    if not check(until(lambda: js("openPlayback()"), lambda v: v == 1, 30, 1) == 1, "Settings, Playback has the row", js("texts().map(t => t[0]).slice(0, 40)")):
-        js("shot('settings-missing')")
+    if not check(until(lambda: js("openPlayback()"), lambda v: v == 1, 30, 1) == 1, "Profile, Playback has the row", js("texts().map(t => t[0]).slice(0, 40)")):
+        js("(PlanckGUI.views.controlCenter.close(), 1)")
         return
     js("(function () { const f = PlanckGUI.views.controlCenter.currentFlickable, y = %s[0].mapToItem(scene, 0, 0).y;"
        " f.contentY = Math.max(0, Math.min(f.contentHeight - f.height, f.contentY + y - 400)); return y })()" % row)
     time.sleep(1)
     near = js("(function () { const y = %s[0].mapToItem(scene, 0, 0).y; return texts().filter(t => Math.abs(t[2] - y) < 130).map(t => t[0]) })()" % row)
     say("INFO", "the row and its neighbours", near)
-    js("tapText('Stems FX Pads')")
+    say("INFO", "a finger on its switch", js("tapSwitch('Stems FX Pads')"))
     v = until(lambda: js("[root.scStemsFxOn, globalConfig.scStemsFx]"), lambda v: v == [True, True], 10)
     check(v == [True, True], "a tap on the row switches it on", v)
     js("shot('settings')")
     time.sleep(1)
-    js("tapText('Stems FX Pads')")
+    say("INFO", "a finger on its switch", js("tapSwitch('Stems FX Pads')"))
     v = until(lambda: js("[root.scStemsFxOn, globalConfig.scStemsFx]"), lambda v: v == [False, False], 10)
     check(v == [False, False], "and another one off", v)
     js("(PlanckGUI.views.controlCenter.close(), 1)")
@@ -431,6 +447,7 @@ def key_lock(on):
 
 
 def echoes(how, parts):
+    fx_on()
     for part in parts:
         ready()
         time.sleep(2)
@@ -472,7 +489,7 @@ def echoes(how, parts):
 
 def quarters(x):
     """The vocal over time, against itself in the first beat: [(beat, share)], for every quarter beat it sings in."""
-    env, per = level(x, 1400.0, 0.02), BEAT / (rate / 200)
+    env, per = level(x, 1400.0, 0.02), BEAT / (rate // 200)
     was = np.interp(np.mod(np.arange(len(env)), per), np.arange(int(per)), env[:int(per)])
     out = []
     for q in range(4, int(len(env) / per * 4)):
@@ -484,8 +501,7 @@ def quarters(x):
 
 def ends_case(name, code, most, back=False):
     """The FX pad, and 1.6 beats later what should end its echo, both from inside Engine: the echo rang, and was over soon after."""
-    if not js("root.scStemsFxOn"):
-        setting(1)
+    fx_on()
     ready()
     time.sleep(2)
     n = 5 if js("Config.device.hardwarePadsCount") > 4 else 1
@@ -494,7 +510,7 @@ def ends_case(name, code, most, back=False):
     until(lambda: js("parts()"), lambda v: not v[0], 5, 0.05) if not back else None
     wait(11)
     x = pcm(at - 2 * BEAT, frames() - at + 2 * BEAT)
-    keep("ends-" + name.split(",")[0].replace(" ", "-"), at - 2 * BEAT, len(x))
+    keep("ends-" + name.replace(", ", "-").replace(" ", "-"), at - 2 * BEAT, len(x))
     x = x[:, 0]
     q = quarters(x)
     out = next((b for b, v in q if v < 0.9), None)
@@ -507,11 +523,15 @@ def ends_case(name, code, most, back=False):
         check(came is not None and came - out < most and all(abs(v - 1) < 0.07 for b, v in q if b > came + 0.25), name + ": the part is back as it was, without an echo on top",
               "%s beats later" % (came - out if came else None))
         return
-    last = max(b for b, v in q if v > 0.004)
-    check(last - out < most, name + ": nothing goes on ringing", "the last of it %.2f beats after the part went out (12 if it is left alone)" % (last - out))
-    if "stop" in name:
+    if "stop" in name:  # with key lock Engine has read 0.12 s ahead when the deck stops: that much, the echo in it too, is heard at the next Play
         m = level(x, 523.0, 0.05)
-        check(np.sum(m < 0.01 * m.max()) > 100, name + ": the deck stood still", "%.1f s" % (np.sum(m < 0.01 * m.max()) / 200))
+        still = np.flatnonzero(m < 0.01 * m.max())
+        check(len(still) > 100, name + ": the deck stood still", "%.1f s" % (len(still) / 200))
+        rest = x[int((still[-1] / 200 + 0.17) * rate):] if len(still) else x
+        check(loud(rest, 1400) < 0.003 * loud(x[:BEAT], 1400), name + ": nothing goes on ringing", "%.4f of the part after Play" % (loud(rest, 1400) / loud(x[:BEAT], 1400)))
+    else:
+        last = max(b for b, v in q if v > 0.004)
+        check(last - out < most, name + ": nothing goes on ringing", "the last of it %.2f beats after the part went out (12 if it is left alone)" % (last - out))
     check(loud(x[-2 * BEAT:], 523) > 0.003, name + ": the music plays on", db(loud(x[-2 * BEAT:], 523)))
 
 
@@ -522,7 +542,7 @@ def case_ends():
     pads_mode("STEMS")
     time.sleep(0.3)
     check(js("parts()") == [False, True, True, True], "leaving the Stems pads: the part stays out, as with the normal pad", js("parts()"))
-    again = "pressPlay(false, 6); later(1800, 'pressPlay(true, 6)')"
+    again = "setPlay(false); later(1500, 'setPlay(true)')"
     for lock in (True, False):
         key_lock(lock)
         ends_case("stop and play, key lock %s" % ("on" if lock else "off"), again, 3)
@@ -536,8 +556,7 @@ def case_ends():
 @case
 def case_load():
     """Another track while the echo rings, on a deck that plays on: nothing of the old one is heard in it."""
-    if not js("root.scStemsFxOn"):
-        setting(1)
+    fx_on()
     for lock in (True, False):
         key_lock(lock)
         ready()
@@ -555,7 +574,7 @@ def case_load():
         new = level(x[:, 0], 300.0, 0.02)
         began = next((i for i, v in enumerate(new) if v > 0.3 * new.max()), None)
         check(len(rang) >= 2, "a new track, key lock %s: the echo rang" % ("on" if lock else "off"), " ".join("%.2f" % v for b, v in q[:16]))
-        rest = x[int((began + 20) * rate / 200):, 0] if began else x[:0, 0]
+        rest = x[int((began + 20) * (rate // 200)):, 0] if began else x[:0, 0]
         check(len(rest) > 4 * BEAT and loud(rest, 1400) < 0.003 * loud(rest, 300), "a new track, key lock %s: none of the old echo in it" % ("on" if lock else "off"),
               "%s, the new track %s, %.1f beats of it" % (db(loud(rest, 1400)), db(loud(rest, 300)), len(rest) / BEAT))
         for _ in range(3):
@@ -568,6 +587,7 @@ def case_load():
 @case
 def case_tempo():
     """A faster deck, with and without key lock: the echo keeps to the beat of what is heard."""
+    fx_on()
     for lock in (True, False):
         key_lock(lock)
         ready()
@@ -593,6 +613,7 @@ def case_tempo():
 @case
 def case_loop():
     """In a four beat loop, with and without key lock: the echo stays on the beat of what is heard over the loop's seams, and is over after 12 beats."""
+    fx_on()
     for lock in (True, False):
         key_lock(lock)
         ready()
@@ -612,6 +633,58 @@ def case_loop():
         js("act('Track/AutoLoopEnable')")
         all_on()
     key_lock(True)
+
+
+def live_ready():
+    """Whether deck 1 has Live Stems now (the index the hook reads, live_stems.h)."""
+    try:
+        with open(a.root + "/dev/shm/enginex-live-stems-index", "rb") as f:
+            b = f.read(320)
+    except OSError:
+        return False
+    return len(b) == 320 and int.from_bytes(b[4:8], "little") == 1
+
+
+@case
+def case_live():
+    """Live Stems (a renderer in the LAN, no stored Stems): each pad takes its part out, with and without key lock. Goes last: the deck is left with
+    a track that has no Stems of its own."""
+    if not check(ui("stemsTarget=lan") and until(lambda: ui("instantStems=1"), bool, 20, 1), "Live Stems: the renderer in the LAN is taken"):
+        return
+    for n in range(2, 9):
+        js("load('/media/STICK/music/parts-%d.wav', 1)" % n)
+        there = lambda v: ("parts-%d.wav" % n) in v[1] and v[0]["loaded"] and abs((v[0]["bpm"] or 0) - 126.85) < 0.1  # not the track before
+        if there(until(lambda: js("[deck(1), String(tr('/Engine/Deck1/Track/TrackNetworkPath').string)]"), there, 12, 0.5)):
+            break
+    time.sleep(1)
+    play()
+    seek(0.03)
+    if not check(until(live_ready, bool, 30, 0.5) and not js("deck(1)")["stemmed"], "Live Stems: the deck has them, and no stored ones", js("deck(1)")):
+        say("INFO", "what the screen tells stream-sync, and its answer", js("[root.scDeckClock, root.scFourDeckRole, root.scDeckClockOut, root.scLiveStemsMask]"))
+        return
+    time.sleep(3)
+    pads_mode("STEMS")
+    for lock in (True, False):
+        key_lock(lock)
+        seek(0.03)
+        time.sleep(1)
+        for part in PARTS:
+            name, at = "Live Stems, %s, %s" % ("key lock" if lock else "no key lock", part), frames()
+            press(PARTS.index(part) + 1)
+            out = until(lambda: js("parts()"), lambda v: not v[PARTS.index(part)], 5, 0.05)
+            check(out == [p != part for p in PARTS], name + ": the pad shows it", out)
+            wait(4)
+            x, y = pcm(at - 2 * BEAT, 2 * BEAT)[:, 0], pcm(frames() - 2 * BEAT, 2 * BEAT)[:, 0]
+            keep("live-%s-%s" % ("lock" if lock else "no", part), at - 2 * BEAT, frames() - at + 2 * BEAT)
+            size = lambda z, k: float(level(z, HZ[k]).max()) if k == "drums" else loud(z, HZ[k])
+            check(size(y, part) < 0.03 * size(x, part), name + ": the pad takes it out", "%.4f of it is left" % (size(y, part) / size(x, part)))
+            shares = {k: size(y, k) / size(x, k) for k in PARTS if k != part}
+            check(all(abs(v - 1) < 0.05 for v in shares.values()), name + ": the others play on", {k: round(v, 3) for k, v in shares.items()})
+            press(PARTS.index(part) + 1)
+            until(lambda: js("parts()"), all, 5, 0.05)
+            wait(1.5)
+    key_lock(True)
+    ui("instantStems=0"), ui("stemsTarget=local")
 
 
 def cpu():
@@ -682,7 +755,7 @@ def case_probe():
     mark("pad 1", "parts()", 1)
 
 
-order = [c for c in CASES if c not in ("ready", "probe", "cost")]  # off, settings, echo, free, ends, load, tempo, loop
+order = [c for c in CASES if c not in ("ready", "probe", "cost")]  # off, settings, echo, free, ends, load, tempo, loop, live
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -703,7 +776,10 @@ try:
                 continue
             for rate in (44100, 48000, 96000):  # of the recording: Engine renders at 44.1 kHz on consoles and 48 kHz on players
                 tones[main_pair, rate] = min(loud(x, HZ["melody"]), loud(x, HZ["bass"])) / float(np.sqrt(np.mean(x ** 2)))
-        main_pair, rate = max(tones, key=tones.get)
+        if not tones:
+            raise RuntimeError("the sound card gets silence")
+        best = max(tones.values())
+        main_pair, rate = next(k for k in sorted(tones) if tones[k] > 0.95 * best)  # the main outputs come first; others play the same
         BEAT, x = round(track_beat * rate / rate_track), pcm(at, 90000)[:, 0]
         if not check(tones[main_pair, rate] > 0.4, "the recording has the test tones where they belong",
                      "outputs %d and %d, %d Hz, melody %s, bass %s, all %s" % (2 * main_pair + 1, 2 * main_pair + 2, rate, db(loud(x, HZ["melody"])),
