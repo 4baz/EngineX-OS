@@ -324,35 +324,74 @@ func match(missing []missingTrack, files []driveFile, taken map[string]bool) []M
 		}
 		return pick[0], true
 	}
-	var moves []Move
-	for _, t := range missing {
+	// pick is the one free file a track's names point at, the closest names first.
+	pick := func(t missingTrack) (driveFile, int, bool) {
 		old := filepath.Base(filepath.FromSlash(t.path))
 		if t.name != "" {
 			old = t.name
 		}
-		var f driveFile
-		var tier int
-		var ok bool
 		oldNFC := norm.NFC.String(old)
-		if f, ok = free(byName[oldNFC], t.bytes); ok {
-			tier = TierExact
-		} else if f, ok = free(byLower[strings.ToLower(oldNFC)], 0); ok {
-			tier = TierNoCase
-		} else {
-			ext := strings.ToLower(filepath.Ext(old)) + "\x00"
-			for _, key := range []string{clean(stem(old)), clean(t.title), clean(t.artist + t.title)} {
-				if key == "" {
-					continue
-				}
-				if f, ok = free(byClean[ext+key], 0); ok {
-					tier = TierCleaned
-					break
-				}
+		if f, ok := free(byName[oldNFC], t.bytes); ok {
+			return f, TierExact, true
+		}
+		if f, ok := free(byLower[strings.ToLower(oldNFC)], 0); ok {
+			return f, TierNoCase, true
+		}
+		ext := strings.ToLower(filepath.Ext(old)) + "\x00"
+		for _, key := range []string{clean(stem(old)), clean(t.title), clean(t.artist + t.title)} {
+			if key == "" {
+				continue
+			}
+			if f, ok := free(byClean[ext+key], 0); ok {
+				return f, TierCleaned, true
 			}
 		}
-		if ok {
-			claimed[f.rel] = true
-			moves = append(moves, Move{ID: t.id, Title: t.title, OldPath: t.path, NewPath: "../" + f.rel, Tier: tier})
+		return driveFile{}, 0, false
+	}
+	var moves []Move
+	done := map[int64]bool{}
+	move := func(t missingTrack, f driveFile, tier int) {
+		claimed[f.rel], done[t.id] = true, true
+		moves = append(moves, Move{ID: t.id, Title: t.title, OldPath: t.path, NewPath: "../" + f.rel, Tier: tier})
+	}
+	// Name and size first, for every track: a looser match must not take such a file.
+	for _, t := range missing {
+		if t.bytes > 0 {
+			if f, tier, ok := pick(t); ok && tier == TierExact {
+				move(t, f, tier)
+			}
+		}
+	}
+	// Then a file goes to the one track that names it most closely. Two that name it equally
+	// well leave it: a wrong pick puts one song's cues on another.
+	type claim struct {
+		t    missingTrack
+		f    driveFile
+		tier int
+		tied bool
+	}
+	best := map[string]*claim{}
+	var order []string
+	for _, t := range missing {
+		if done[t.id] {
+			continue
+		}
+		f, tier, ok := pick(t)
+		if !ok {
+			continue
+		}
+		switch c := best[f.rel]; {
+		case c == nil:
+			best[f.rel], order = &claim{t: t, f: f, tier: tier}, append(order, f.rel)
+		case tier < c.tier:
+			*c = claim{t: t, f: f, tier: tier}
+		case tier == c.tier:
+			c.tied = true
+		}
+	}
+	for _, rel := range order {
+		if c := best[rel]; !c.tied {
+			move(c.t, c.f, c.tier)
 		}
 	}
 	sort.SliceStable(moves, func(i, j int) bool { return moves[i].ID < moves[j].ID })
