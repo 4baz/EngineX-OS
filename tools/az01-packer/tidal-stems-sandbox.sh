@@ -12,6 +12,8 @@
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
 #                         tidal-stems-driver.py --js '<expression>')
+#   TIDAL_OLDER_LOGIN=1   the gateway starts with the login it had before the stock Engine renewed it at TIDAL (a second-generation start):
+#                         its tokens are dead, Engine's own are good. The dead grant must not be sent.
 #   TIDAL_REPO=<checkout> take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   TIDAL_CARD=<name>     name of the null sound card; TIDAL_SECONDS (default 1200) caps one board; TIDAL_LOG sets QT_LOGGING_RULES
 #   TIDAL_HOLD=fail       run the scenario, and stay up as with TIDAL_HOLD=1 only when something failed
@@ -190,6 +192,11 @@ import json, sys
 login = {"provider": "TIDAL", "providerType": "TIDAL", "accessToken": "sandbox-access", "refreshToken": "sandbox-refresh"}
 open(sys.argv[1], "w").write(json.dumps({"TIDAL": json.dumps(login)}))
 PY
+if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then
+    printf '{"accessToken":"older-access","refreshToken":"older-refresh"}' > "$R/data/enginex/state/tidal-auth.json"
+    for t in older-access older-refresh; do printf %s $t | sha256sum | cut -d' ' -f1; done > "$R/data/enginex/state/tidal-login-seen"
+    chmod 600 "$R/data/enginex/state/tidal-auth.json" "$R/data/enginex/state/tidal-login-seen"
+fi
 # Another EngineX service signed in, with an invented login too: Deezer, whose public charts the stand-in has. Nothing leaves the sandbox.
 printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data/enginex/state/deezer-owner.json"
 
@@ -230,6 +237,13 @@ if [ "${TIDAL_HOLD:-0}" = 1 ] || { [ "${TIDAL_HOLD:-0}" = fail ] && [ $rc = 1 ];
         sleep 1
     done
     kill -0 "$engine" 2>/dev/null || echo "FAIL Engine is gone" >> "$O/results.txt"
+fi
+if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then # Engine asks again after a refusal and may stay signed in all the same, so the refusal itself counts
+    if grep -q '/v1/oauth2/token.*"status": 200' "$O/tidal.log" && ! grep -q '/v1/oauth2/token.*"status": 400' "$O/tidal.log"; then
+        echo "PASS $b Engine's own grant was sent, not the used-up one" >> "$O/results.txt"
+    else
+        echo "FAIL $b the gateway sent its used-up grant in place of Engine's" >> "$O/results.txt"; rc=1
+    fi
 fi
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db" "$O/m.db" 2>/dev/null || true
