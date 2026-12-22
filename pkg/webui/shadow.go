@@ -67,10 +67,11 @@ type deckState struct {
 	emptyPeer    bool
 	baseKey      string  // source-only file identity; Key also identifies the loaded session
 	Deck         int     `json:"deck"`
-	Src          int     `json:"src,omitempty"`  // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
-	Path         string  `json:"path,omitempty"` // a file on this deck
-	Net          string  `json:"net,omitempty"`  // Engine's TrackNetworkPath, posted by the QML
-	Key          string  `json:"key,omitempty"`  // changes with the track
+	Src          int     `json:"src,omitempty"`          // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
+	Path         string  `json:"path,omitempty"`         // a file on this deck
+	Net          string  `json:"net,omitempty"`          // Engine's TrackNetworkPath, posted by the QML
+	Key          string  `json:"key,omitempty"`          // changes with the track
+	DisplayTrack string  `json:"displayTrack,omitempty"` // to the QML, beside a Key that changes with the source's grid too: the same track keeps its picture meanwhile
 	Ext          string  `json:"ext,omitempty"`
 	Name         string  `json:"name,omitempty"`  // the file's name, which the copy keeps
 	Title        string  `json:"title,omitempty"` // a streaming track's real title (QML or stm.db): the copy is named after it
@@ -196,6 +197,8 @@ type deckState struct {
 	// DisplayDetail (display compose only): the detail waveform of this deck's
 	// display data is ready here, so the QML re-reads it once instead of polling.
 	DisplayDetail bool `json:"displayDetail,omitempty"`
+	// DisplayTiles, while that waveform is still coming: how many of its pictures are here, from the start of the track.
+	DisplayTiles int `json:"displayTiles,omitempty"`
 	// rbx: a track from the rekordbox source, as our player's status reports it.
 	rbx prolink.ExportDeck
 	// rbxAnalysis: that track's analysis as the rekordbox load leaves it for Engine
@@ -219,6 +222,9 @@ type deckState struct {
 	// StreamURI is a streamed deck's streaming:// ID, sent to peers only (ownForPeer): a copy looks for the row in
 	// its own libraries when the source has none (see peerAnalysisPair).
 	StreamURI string `json:"streamUri,omitempty"`
+	// Analysed is this deck's own SongAnalyzed: false while its Engine works on the track. A copy then waits for that
+	// analysis (its row is on the way) and brings the audio over meanwhile. Absent from an older sender and a CDJ.
+	Analysed *bool `json:"analysed,omitempty"`
 	// GridGen names the beat grid (bpm + beatData) of an Engine library track.
 	// Peers update their already-loaded copy's grid in-place when it changes.
 	GridGen string `json:"gridGen,omitempty"`
@@ -252,6 +258,7 @@ type peerDeck struct {
 	local     string // this deck's own copy of the track, see localPeerTrack
 	netHostIP string // receiver address for a third-host net:// display source
 	head      bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
+	few       bool   // asked for by the compose, which never stops asking: shadowCoverTries answers without data are enough
 }
 
 // speed is how fast the deck's position runs on this machine's clock.
@@ -270,6 +277,13 @@ func (p peerDeck) carried(d time.Duration) (pos, rate float64) {
 type peerLocalFile struct {
 	file, key string
 	at        time.Time
+}
+
+// ownFileWait: a track of this unit's own drive that the peer has loaded and its Engine analyses. Under sh.mu.
+type ownFileWait struct {
+	net  string
+	done bool
+	told time.Time // when the peer said that its analysis is finished
 }
 
 type peerLink struct {
@@ -327,7 +341,7 @@ func samePeerPicture(old peerDeck, d deckState, now time.Time) bool {
 
 func samePeerPictureWithDrift(old peerDeck, d deckState, now time.Time, playingDriftMS float64) bool {
 	o := old.deckState
-	if o.Deck != d.Deck || o.Path != d.Path || o.Net != d.Net || o.Key != d.Key || o.PerfGen != d.PerfGen || o.GridGen != d.GridGen || o.Ext != d.Ext || o.Name != d.Name ||
+	if o.Deck != d.Deck || o.Path != d.Path || o.Net != d.Net || o.Key != d.Key || o.PerfGen != d.PerfGen || !sameOptionalBool(o.Analysed, d.Analysed) || o.GridGen != d.GridGen || o.Ext != d.Ext || o.Name != d.Name ||
 		o.Title != d.Title || o.Artist != d.Artist || o.KeyName != d.KeyName || o.Loading != d.Loading || o.Active != d.Active || o.Stale != d.Stale || o.MetadataOnly != d.MetadataOnly ||
 		o.Playing != d.Playing || o.Pitch != d.Pitch || !sameOptionalBool(o.Master, d.Master) || !sameOptionalBool(o.Lead, d.Lead) ||
 		!sameOptionalBool(o.Aligned, d.Aligned) || !sameOptionalBool(o.PhaseActive, d.PhaseActive) || !sameOptionalBool(o.PhaseMeter, d.PhaseMeter) || !sameOptionalFloat(o.Phase, d.Phase) || o.Loop != d.Loop || !sameOptionalInt(o.LoopStatus, d.LoopStatus) || !sameOptionalInt(o.LoopIndex, d.LoopIndex) || o.LoopIn != d.LoopIn || o.LoopOut != d.LoopOut || o.KeyOffset != d.KeyOffset || o.Stems != d.Stems || o.Slip != d.Slip || o.ShadowMaster != d.ShadowMaster || o.Sync != d.Sync || o.BPM != d.BPM || o.Service != d.Service ||
@@ -449,6 +463,7 @@ type shadowState struct {
 	peerLinks      map[string]peerLink      // Engine Link UUID to freshest peer address
 	ownLink        string                   // this unit's Engine Link UUID, learned from QML posts
 	peerLocal      map[string]peerLocalFile // by TrackNetworkPath
+	ownWaits       map[int]*ownFileWait     // by shadow deck
 	peerSeq        map[string]int64         // newest Seq per peer (Engine Link id, else address)
 	ver            uint64                   // bumped on every new peer update
 	notify         chan struct{}            // closed on the bump: wakes the long polls
@@ -625,6 +640,7 @@ func (s *Server) releaseShadowMemory() {
 	sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	clear(sh.peers)
 	clear(sh.peerLocal)
+	clear(sh.ownWaits)
 	clear(sh.peerSeq)
 	clear(sh.peerTaken)
 	clear(sh.peerClock)
@@ -1054,6 +1070,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				log.Printf("stream-sync: shadow: deck %d track %q has no local file", d.Deck, np)
 			}
 		}
+		if d.Key == "" && !strings.HasPrefix(d.Net, "net://") {
+			d.Analysed = nil // no track. One on another unit's drive has no key here: that unit waits for this analysis too
+		}
 		if d.Key != "" {
 			d.PerfGen = s.perfGen(r.Context(), d)
 			if d.rbxAnalysis == "" && d.Path != "" {
@@ -1244,6 +1263,7 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	ownCopy := append([]deckState(nil), sh.own...)
 	sh.mu.Unlock()
 	s.refreshOwnGridGens(r.Context(), ownCopy)
+	s.refreshOwnPerfGens(r.Context())
 	s.recordHistory(ownCopy, now, "local", true)
 	s.noteDeckPriority(ownCopy, now)
 	if consoleLineBoards[sh.model] {
@@ -2458,6 +2478,9 @@ func (s *Server) perfAnalysisPending(d deckState, err error, rbxWasRunning bool)
 	if d.SongLoading {
 		return true
 	}
+	if d.Analysed != nil && !*d.Analysed && (d.loadedAt.IsZero() || time.Since(d.loadedAt) < shadowStreamAnalysisWait) {
+		return true // this deck's Engine analyses the track now: the copy waits for that result, B never starts its own
+	}
 	if d.streamURI != "" && (d.loadedAt.IsZero() || time.Since(d.loadedAt) < shadowStreamAnalysisWait) {
 		return true
 	}
@@ -3116,6 +3139,38 @@ func (s *Server) refreshOwnGridGens(ctx context.Context, own []deckState) {
 	for _, u := range updates {
 		sh.dbg.event("grid-gen", map[string]any{"deck": u.deck, "gen": u.gg})
 	}
+}
+
+// refreshOwnPerfGens tells the peers of an analysis that came after the deck's post: Engine writes a track's row
+// seconds (a streamed one: up to a minute) after the load, and the QML's next full post is up to 5 s away. Stat calls
+// only until a library changed (perfGen). True when a generation is new.
+func (s *Server) refreshOwnPerfGens(ctx context.Context) bool {
+	sh := s.shadow
+	sh.mu.Lock()
+	var wait []deckState
+	for _, d := range sh.own {
+		if d.Key != "" && d.Path != "" && d.PerfGen == "" {
+			wait = append(wait, d)
+		}
+	}
+	sh.mu.Unlock()
+	changed := false
+	for _, d := range wait {
+		gen := s.perfGen(ctx, d)
+		if gen == "" {
+			continue
+		}
+		sh.mu.Lock()
+		for i := range sh.own {
+			if sh.own[i].Deck == d.Deck && sh.own[i].Key == d.Key && sh.own[i].PerfGen == "" {
+				sh.own[i].PerfGen = gen
+				changed = true
+			}
+		}
+		sh.mu.Unlock()
+		sh.dbg.event("perf-gen", map[string]any{"deck": d.Deck, "gen": gen})
+	}
+	return changed
 }
 
 // regularAudioFileWithinRoot reports whether cand resolves (after following any
@@ -3784,7 +3839,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	// display cache (stale, loading, the placed slot and key) goes in a digest.
 	h := fnv.New64a()
 	for _, d := range out {
-		fmt.Fprintf(h, "%d|%s|%t|%t|%t|%t|%.2f;", d.Deck, d.Key, d.Loading, d.Stale, d.MetadataOnly, d.DisplayDetail, d.Progress)
+		fmt.Fprintf(h, "%d|%s|%t|%t|%t|%t|%d|%.2f;", d.Deck, d.Key, d.Loading, d.Stale, d.MetadataOnly, d.DisplayDetail, d.DisplayTiles, d.Progress)
 	}
 	for _, c := range conflict {
 		fmt.Fprintf(h, "C%d;", c)
@@ -4044,7 +4099,12 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		// A file of this player's own is named by its path. Not by the peer's key
 		// then: that appears once the peer's Engine has cached the file, mid-track.
 		d.ID = d.Net
-		if d.Path == "" && d.Key != "" {
+		own, held := d.Path, false
+		if own != "" {
+			if held = s.ownFileHeldLocked(deck, p, own); held {
+				d.Path, d.Error = "", shadowAnalysing
+			}
+		} else if d.Key != "" {
 			// Not by address (eth0+wlan0), and keyed by the source's file identity
 			// without the per-load session suffix so reloading the same track reuses
 			// the local copy and its Engine m.db analysis.
@@ -4055,6 +4115,9 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			if d.Path == "" {
 				s.shadowFetchPeer(key, p)
 				d.Progress, d.Error = sh.copyShown(key)
+				if p.Analysed != nil && !*p.Analysed && p.PerfGen == "" && (d.Progress == 0 || d.Progress == 1) && (d.Error == "" || strings.HasPrefix(d.Error, "no analysis")) {
+					d.Progress, d.Error = 0, shadowAnalysing // the audio is here or on its way; its Engine works on the track
+				}
 			} else if p.GridGen != "" {
 				if p.GridGen != sh.copyGridGens[key] && now.Sub(p.gridSince) >= shadowGridSettle {
 					// The source edited this track's beat grid. Refresh sidecars
@@ -4076,13 +4139,25 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		// Audio still on its way: the QML shows the deck as loading. No track on
 		// the peer at all: nothing to hold, so the QML unloads the shadow deck.
-		d.Loading = d.Path == "" && d.Key != ""
+		d.Loading = d.Path == "" && (d.Key != "" || held)
 		if p.Net == "" && p.Key == "" {
 			d.Path, d.Loading = "", false
+			delete(sh.ownWaits, deck)
+		}
+		same := p // names the track the lane shows, whatever its key becomes
+		if own != "" {
+			same = sh.localPeerTrackLocked(p, own, now)
+			if p.Key == "" {
+				p = same // this unit's own library has its cover and waveform
+			}
 		}
 		// The key of the source's display data: the QML covers the deck with the
 		// source's cover and key until Engine holds the track.
-		d.Key, d.Ext, d.Net = displayTrackKey(p), "", ""
+		d.Key, d.Ext, d.Net, d.DisplayTrack = displayTrackKey(p), "", "", displayTrack(same)
+		if p.Key != "" { // the lane's cover: asked for with the track, not when the screen first misses it
+			p.head, p.few = displayHead(p), true
+			d.told(s.ensureShadowDisplay(p, now))
+		}
 		d.At = atMS
 		out = append(out, d)
 	}
@@ -4367,16 +4442,80 @@ var shadowIsPlayerBoard = func() bool {
 	return playerBoards[imagePrefix(deviceCompatible())]
 }
 
+// ownFileHeldLocked is true while the peer's Engine analyses file, a track of this unit's own drive: loaded here at the
+// same time, this unit's Engine analysed it a second time beside the other. The result goes into this unit's library,
+// and the shadow deck takes it from there. Not when the library has the analysis already, not for an older peer that
+// does not say, and never again once the track was let go. The caller holds sh.mu.
+func (s *Server) ownFileHeldLocked(deck int, p peerDeck, file string) bool {
+	sh := s.shadow
+	w := sh.ownWaits[deck]
+	if w == nil || w.net != p.Net {
+		w = &ownFileWait{net: p.Net, done: p.Analysed == nil || *p.Analysed}
+		if sh.ownWaits == nil {
+			sh.ownWaits = map[int]*ownFileWait{}
+		}
+		sh.ownWaits[deck] = w
+		if !w.done {
+			go s.waitOwnAnalysis(deck, w, file)
+		}
+	}
+	if p.Analysed == nil || *p.Analysed {
+		if w.told.IsZero() {
+			w.told = time.Now()
+		}
+	} else {
+		w.told = time.Time{}
+	}
+	return !w.done
+}
+
+const (
+	ownAnalysisEvery = 300 * time.Millisecond
+	ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
+)
+
+func (s *Server) waitOwnAnalysis(deck int, w *ownFileWait, file string) {
+	sh := s.shadow
+	for start := time.Now(); ; {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := libraryDisplay(ctx, file, sh.dataRoot, sh.mediaRoot)
+		cancel()
+		sh.mu.Lock()
+		if sh.ownWaits[deck] != w {
+			sh.mu.Unlock()
+			return
+		}
+		if err == nil || time.Since(start) > shadowStreamAnalysisWait || !w.told.IsZero() && time.Since(w.told) > ownAnalysisGrace {
+			w.done = true
+			sh.bump()
+			sh.mu.Unlock()
+			return
+		}
+		sh.mu.Unlock()
+		select {
+		case <-s.closed:
+			return
+		case <-time.After(ownAnalysisEvery):
+		}
+	}
+}
+
+type errPeerAudioTooBig int64
+
+func (e errPeerAudioTooBig) Error() string {
+	return fmt.Sprintf("peer audio exceeds %d byte limit", int64(e))
+}
+
 func copyShadowAudio(dst io.Writer, resp *http.Response, limit int64) error {
 	if resp.ContentLength > limit {
-		return fmt.Errorf("peer audio exceeds %d byte limit", limit)
+		return errPeerAudioTooBig(limit)
 	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("copy peer audio: %w", err)
 	}
 	if n > limit {
-		return fmt.Errorf("peer audio exceeds %d byte limit", limit)
+		return errPeerAudioTooBig(limit)
 	}
 	return nil
 }
@@ -4403,48 +4542,64 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		dir = filepath.Join(dir, "Contents")
 	}
 	local := filepath.Join(dir, name)
-	s.shadowFetchForStreamed(key, p.Key, p.PerfGen, p.StreamURI, p.StreamURI != "" || p.Service != "", func(ctx context.Context, cp *shadowCopy) (string, error) {
-		// Fail-closed: fetch and validate generation-matched analysis BEFORE
-		// downloading or publishing audio, sharing one bounded deadline across
-		// both EXPF and native format fetches.
+	// A source that says how far its analysis is also says when it is ready (PerfGen): the audio comes over beside the
+	// analysis, and an attempt that finds none ends at once instead of asking every 500 ms.
+	tells := p.Analysed != nil
+	s.shadowFetchCopy(key, p.Key, p.PerfGen, p.StreamURI, p.StreamURI != "" || p.Service != "" || tells && !*p.Analysed, tells, func(ctx context.Context, cp *shadowCopy) (string, error) {
+		step := func(name string) { s.shadow.dbg.event("copy", map[string]any{"step": name, "key": key}) }
+		step("start")
+		var audio chan error
+		takeAudio := func() {
+			audio = make(chan error, 1)
+			go func() { audio <- s.takePeerAudio(ctx, cp, dir, audioURL) }()
+		}
+		if tells {
+			takeAudio()
+		}
+		// Fail-closed: a validated, generation-matched analysis before anything is published, sharing one bounded
+		// deadline across both EXPF and native format fetches.
 		perfURL := strings.Replace(audioURL, "/audio?", "/perf?", 1)
 		analysisCtx, analysisCancel := context.WithDeadline(ctx, cp.analysisDeadline)
+		if tells {
+			analysisCtx = context.WithValue(analysisCtx, perfOnceKey{}, true)
+		}
 		pair, err := s.peerAnalysisPair(analysisCtx, perfURL, p)
 		analysisCancel()
 		if err != nil {
 			if errors.Is(err, errAnalysisUnavailable) && pair.noFill != "" && pair.noFill != "not a player" {
 				log.Printf("stream-sync: shadow: copy %s %q native analysis unavailable (%s)", key, name, pair.noFill)
 			}
+			step("no-analysis")
+			if audio != nil {
+				<-audio // stays with cp, unpublished, for the attempt that finds the analysis
+				step("audio")
+			}
 			return "", err
 		}
+		step("analysis")
 		local := s.shadowCopyForBPM(ctx, key, local, pair.expf)
-		req, _ := http.NewRequestWithContext(ctx, "GET", audioURL, nil)
-		resp, err := peerFileClient.Do(req)
-		if err != nil {
+		if audio == nil {
+			takeAudio()
+		}
+		ext := filepath.Ext(local)
+		var cover chan []byte
+		if ext == ".mp3" || ext == ".flac" { // the only files a cover is put in (deemixclient.EmbedPicture)
+			cover = make(chan []byte, 1)
+			go func() { cover <- fetchPeerCover(ctx, strings.Replace(audioURL, "/audio?", "/art?", 1)) }()
+		}
+		pair.rgb = make(chan []byte, 1)
+		go func() { pair.rgb <- fetchShadowRGB(ctx, perfURL) }()
+		if err := <-audio; err != nil {
 			return "", err
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return "", fmt.Errorf("peer audio: %s: %w", resp.Status, errShadowUnavailable)
-		}
-		cp.total.Store(max(0, resp.ContentLength)) // -1: the peer did not say
+		step("audio")
 		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 			return "", err
 		}
-		f, err := os.CreateTemp(filepath.Dir(local), ".fetch-*")
-		if err != nil {
-			return "", err
-		}
-		defer os.Remove(f.Name())
-		err = copyShadowAudio(io.MultiWriter(f, countWriter{&cp.done}), resp, 1<<30)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return "", err
-		}
 		// The source's cover in the copy's tags, before Engine first sees the copy.
-		embedPeerCover(ctx, f.Name(), filepath.Ext(local), strings.Replace(audioURL, "/audio?", "/art?", 1))
+		if cover != nil {
+			embedPeerCover(cp.staged, ext, <-cover)
+		}
 		// Install validated sidecars before exposing local so Engine can never
 		// observe a published audio path without playable analysis on disk.
 		if err := installShadowSidecars(ctx, local, perfURL, pair); err != nil {
@@ -4452,10 +4607,15 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		_ = os.Remove(local + ".perf.regrid")
 		_ = os.Remove(local + ".perf.regrid.run")
-		if err := os.Rename(f.Name(), local); err != nil {
+		if err := os.Rename(cp.staged, local); err != nil {
 			removeShadowSidecars(local)
 			return "", err
 		}
+		cp.staged = ""
+		if filepath.Dir(local) != dir {
+			_ = os.Remove(dir) // the copy went under another path (its BPM): its waiting place is empty
+		}
+		step("ready")
 		gotGen := pair.gen
 		if gotGen == "" {
 			gotGen = p.PerfGen
@@ -4477,33 +4637,111 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 	})
 }
 
+// takePeerAudio brings the source's file to a hidden name in dir (cp.staged): nothing there is a copy yet. What an
+// earlier attempt brought stays; one that broke off is carried on where it stopped, if the source still has that file.
+func (s *Server) takePeerAudio(ctx context.Context, cp *shadowCopy, dir, audioURL string) (err error) {
+	if cp.staged != "" && cp.whole {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var f *os.File
+	have := int64(0)
+	if cp.staged != "" {
+		if f, err = os.OpenFile(cp.staged, os.O_WRONLY, 0o600); err == nil {
+			have, err = f.Seek(0, io.SeekEnd)
+		}
+		if err != nil {
+			cp.dropStaged()
+			f, have = nil, 0
+		}
+	}
+	if f == nil {
+		if f, err = os.CreateTemp(dir, ".fetch-*"); err != nil {
+			return err
+		}
+		cp.staged = f.Name()
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		var tooBig errPeerAudioTooBig
+		if cp.whole = err == nil; err != nil && (cp.modified == "" || errors.As(err, &tooBig) || errors.Is(err, syscall.ENOSPC)) {
+			cp.dropStaged() // no version to ask the rest of, or nothing to carry on: never a half file on a full drive
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, "GET", audioURL, nil)
+	if err != nil {
+		return err
+	}
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+		req.Header.Set("If-Range", cp.modified)
+	}
+	resp, err := peerFileClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch {
+	case have > 0 && resp.StatusCode == http.StatusPartialContent && strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)):
+	case resp.StatusCode == http.StatusOK:
+		if have > 0 { // another version of the file
+			have = 0
+			if _, err = f.Seek(0, io.SeekStart); err == nil {
+				err = f.Truncate(0)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("peer audio: %s: %w", resp.Status, errShadowUnavailable)
+	}
+	cp.modified = resp.Header.Get("Last-Modified")
+	if resp.ContentLength > 0 { // -1: the peer did not say
+		cp.total.Store(have + resp.ContentLength)
+	}
+	cp.done.Store(have)
+	return copyShadowAudio(io.MultiWriter(f, countWriter{&cp.done}), resp, 1<<30-have)
+}
+
 // embedPeerCover puts the cover the peer shows for its track into the tags of the copy at path,
 // when the copy has none: Engine shows a local file's cover from its tags, and a track whose
 // cover lives in the source's library (rekordbox export, Artwork folder) reached the copy without
 // one (2026-11-29). A peer without the cover, or an older one, leaves the copy as it was; so does
 // a copy that is no MP3 or FLAC by both its name (ext) and its content (deemixclient.EmbedPicture).
-func embedPeerCover(ctx context.Context, path, ext, artURL string) {
+func embedPeerCover(path, ext string, pic []byte) {
+	if len(pic) == 0 {
+		return
+	}
+	if err := deemixclient.EmbedPicture(path, ext, pic); err != nil {
+		log.Printf("stream-sync: shadow: cover not put in the copy: %v", err)
+	}
+}
+
+func fetchPeerCover(ctx context.Context, artURL string) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", artURL, nil)
 	if err != nil {
-		return
+		return nil
 	}
 	resp, err := peerFileClient.Do(req)
 	if err != nil {
-		return
+		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return
+		return nil
 	}
 	pic, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
-	if err != nil || len(pic) == 0 || len(pic) > 8<<20 {
-		return
+	if err != nil || len(pic) > 8<<20 {
+		return nil
 	}
-	if err = deemixclient.EmbedPicture(path, ext, pic); err != nil {
-		log.Printf("stream-sync: shadow: cover not put in the copy: %v", err)
-	}
+	return pic
 }
 
 func (s *Server) shadowCopyGen(key, gen string) {
@@ -4876,11 +5114,26 @@ type shadowCopy struct {
 	terminal         bool      // true once pending timed out or analysis unavailable; cleared on new gen/key
 	sourceKey        string
 	sourceGen        string
+	staged, modified string    // the audio brought so far, under a hidden name, and the source's version of it (Last-Modified)
+	whole            bool      // staged is the whole file
 	libsID           string    // a streamed copy: its own libraries' identities when the attempt began
 	libsAt           time.Time // when libsID was last compared
 }
 
+// dropStaged removes audio that waited for its analysis. Its worker is the only one to touch it while it runs.
+func (c *shadowCopy) dropStaged() {
+	if c.staged != "" {
+		_ = os.Remove(c.staged)
+		_ = os.Remove(filepath.Dir(c.staged)) // the copy's own directory, once empty
+	}
+	c.staged, c.modified, c.whole = "", "", false
+}
+
 var errShadowUnavailable = errors.New("the source does not have the track")
+
+// shadowAnalysing is the Error of a copy that waits for the source's Engine to finish the track: no failure, the QML says
+// "Waiting for source analysis".
+const shadowAnalysing = "analysing"
 
 // errPerfPending: the source is still reading the track's analysis.
 var errPerfPending = errors.New("the source's analysis is not ready")
@@ -4999,6 +5252,13 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 }
 
 func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI string, streamed bool, fetch func(context.Context, *shadowCopy) (string, error)) {
+	s.shadowFetchCopy(key, sourceKey, sourceGen, streamURI, streamed, false, fetch)
+}
+
+// shadowFetchCopy: streamed is a track whose analysis can take the source minutes. tells is a source that says
+// itself when the analysis is there (sourceGen changes): an attempt before that is one short request, so only the time
+// ends the wait, and the pause between two attempts stays short.
+func (s *Server) shadowFetchCopy(key, sourceKey, sourceGen, streamURI string, streamed, tells bool, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
 	if sh.copyWorkers.closing {
@@ -5025,6 +5285,10 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 		c.retry = time.Time{}
 		c.err = ""
 	}
+	if c != nil && c.pendingFails > 0 && sourceGen != "" && sourceGen != c.sourceGen {
+		// What the copy waits for is there: not the rest of a backoff of up to 15 s first.
+		c.retry, c.pendingFails, c.pendingSince = time.Time{}, 0, time.Time{}
+	}
 	// A copy that failed is not asked for again on every compose (8 a second).
 	if c != nil && time.Now().Before(c.retry) {
 		return
@@ -5039,6 +5303,8 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
 	if streamed {
 		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
+	} else if tells {
+		maxFails = math.MaxInt
 	}
 	deadline := c.pendingSince.Add(waitFor)
 	if c.pendingFails > 0 && !time.Now().Before(deadline) {
@@ -5061,9 +5327,11 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 		path, err := fetch(ctx, c)
 		sh.mu.Lock()
 		defer sh.mu.Unlock()
+		defer sh.bump() // the file, or why there is none: at once, not at the next poll
 		delete(sh.busy, key)
 		for k := range sh.copies {
 			if k != key && !sh.busy[k] && time.Since(sh.used[k]) > 2*time.Minute {
+				sh.copies[k].dropStaged()
 				delete(sh.copies, k)
 			}
 		}
@@ -5102,7 +5370,11 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 			}
 			c.fails++
 			if !c.terminal {
-				c.retry = time.Now().Add(min(sh.copyRetry<<min(c.fails-1, 4), 15*sh.copyRetry))
+				longest := 15 * sh.copyRetry
+				if tells && errors.Is(err, errPerfPending) {
+					longest = 2 * sh.copyRetry
+				}
+				c.retry = time.Now().Add(min(sh.copyRetry<<min(c.fails-1, 4), longest))
 			}
 			c.done.Store(0)
 			fmt.Fprintf(os.Stderr, "stream-sync: shadow deck copy %s: %v\n", key, err)
@@ -5121,11 +5393,7 @@ func (s *Server) shadowCleanCopies(keep string) {
 	for k, f := range sh.files {
 		if k != keep && !sh.busy[k] && time.Since(sh.used[k]) > 2*time.Minute {
 			os.Remove(f)
-			os.Remove(f + ".perf")
-			os.Remove(f + ".perf.rgb")
-			os.Remove(f + ".perf.regrid")
-			os.Remove(f + ".perf.regrid.run")
-			os.Remove(f + ".analysis")
+			removeShadowSidecars(f)
 			for dir := filepath.Dir(f); dir != s.shadowDir() && strings.HasPrefix(dir, s.shadowDir()); dir = filepath.Dir(dir) {
 				os.Remove(dir) // the copy's own directories, once empty
 			}
@@ -5245,6 +5513,9 @@ func (s *Server) shadowLoop() {
 			for _, p := range pingPeers {
 				sh.sendUDPPingPeer(conn, p, port, time.Now())
 			}
+		}
+		if s.refreshOwnPerfGens(context.Background()) {
+			s.shadowPush()
 		}
 		s.shadowPollPeers()
 	}

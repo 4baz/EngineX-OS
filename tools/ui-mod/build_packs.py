@@ -2623,7 +2623,7 @@ SERVICES_MAIN = """
 		if (!scShadowVisible(d) || !s || !key || s.key !== key || s.metadataOnly) return
 		const old = scShadowDisplayRequests[d]
 		if (old && old.key === key && ((old.busy && Date.now() - old.started < 10000) || Date.now() < old.next)) return
-		if (s.meta && !s.meta.detailPending) return // completed overview-only is a valid fallback
+		if (s.meta && !s.meta.detailPending && (s.meta.key || key) === key) return // completed overview-only is a valid fallback
 		const req = {key: key, busy: true, started: Date.now(), next: 0, tries: old && old.key === key ? old.tries + 1 : 1}
 		scShadowDisplayRequests[d] = req
 		const x = new XMLHttpRequest()
@@ -2766,8 +2766,8 @@ SERVICES_MAIN = """
 			s.cuePos !== (typeof e.cuePos === "number" ? e.cuePos : undefined) || s.master !== !!e.master ||
 			s.lead !== (e.lead !== undefined && e.lead !== null ? !!e.lead : !!e.master) || s.sync !== !!e.sync || s.keylock !== !!e.keylock ||
 			s.bpm !== (Number(e.bpm) || 0) || s.currentBpm !== (Number(e.currentBpm) || 0) || s.range !== (Number(e.range) || 0) ||
-			s.loading !== !!e.loading || s.displayDetail !== !!e.displayDetail || s.progress !== (Number(e.progress) || 0) || s.error !== (e.error || "") ||
-			s.engine !== !!e.engine || s.copying !== !!e.copying || s.durationMs !== (Number(e.durationMs) || 0) || s.fallback !== (e.fallback || "") ||
+			s.loading !== !!e.loading || s.displayDetail !== !!e.displayDetail || s.displayTiles !== (Number(e.displayTiles) || 0) || s.progress !== (Number(e.progress) || 0) || s.error !== (e.error || "") ||
+			s.engine !== !!e.engine || s.placed !== !!e.placed || s.copying !== !!e.copying || s.durationMs !== (Number(e.durationMs) || 0) || s.fallback !== (e.fallback || "") ||
 			s.player !== (Number(e.player) || 0) || s.model !== (e.model || "") || s.console !== (Number(e.console) || 0)) return false
 		if (Array.isArray(e.cues)) {
 			const a = s.liveCues, b = e.cues
@@ -2811,11 +2811,12 @@ SERVICES_MAIN = """
 				pitch: Number(e.pitch) || 0, rate: Number(e.rate) || 0, lineIn: isLine, player: Number(e.player) || 0, model: e.model || "", console: Number(e.console) || 0,
 				cuePos: typeof e.cuePos === "number" ? e.cuePos : undefined, master: !!e.master,
 				lead: e.lead !== undefined && e.lead !== null ? !!e.lead : !!e.master, sync: !!e.sync, keylock: !!e.keylock,
-				beat: Number(e.beat) || 0, bpm: Number(e.bpm) || 0, currentBpm: Number(e.currentBpm) || 0, range: Number(e.range) || 0, loading: !!e.loading, displayDetail: !!e.displayDetail,
+				beat: Number(e.beat) || 0, bpm: Number(e.bpm) || 0, currentBpm: Number(e.currentBpm) || 0, range: Number(e.range) || 0, loading: !!e.loading, displayDetail: !!e.displayDetail, displayTiles: Number(e.displayTiles) || 0,
 				jumps: Number(e.jumps) || 0,
-				progress: Number(e.progress) || 0, error: e.error || "", engine: !!e.engine, copying: !!e.copying, durationMs: Number(e.durationMs) || 0,
+				progress: Number(e.progress) || 0, error: e.error || "", engine: !!e.engine, placed: !!e.placed, copying: !!e.copying, durationMs: Number(e.durationMs) || 0,
 				fallback: e.fallback || "",
-				meta: old && old.key === key && !fromCover ? old.meta : null,
+				track: e.displayTrack || "", // the source finished its analysis or its DJ edited the grid: the picture stays until the new one is here
+				meta: old && !fromCover && (old.key === key || (!!e.displayTrack && old.track === e.displayTrack)) ? old.meta : null,
 				liveCues: Array.isArray(e.cues) ? (same ? old.liveCues : e.cues) : old && old.key === key ? old.liveCues : null}
 			if (!next) next = Object.assign({}, scShadowDisplay)
 			next[d] = sample
@@ -2824,9 +2825,10 @@ SERVICES_MAIN = """
 		if (next) scShadowDisplay = next
 		for (let d = 1; d <= 4; d++) {
 			const s = scShadowDisplay[d]
-			if (!s || !s.key || (s.meta && !s.meta.detailPending)) continue
+			if (!s || !s.key || (s.meta && !s.meta.detailPending && (s.meta.key || s.key) === s.key)) continue
 			const r = scShadowDisplayRequests[d]
-			if (s.meta && s.displayDetail && r && r.key === s.key && !r.busy) r.next = 0 // ready here now
+			// Ready here now, or its next picture is. Without any yet, not more than a few times: an answer may be refused.
+			if (r && r.key === s.key && !r.busy && (s.meta ? s.displayDetail || s.displayTiles > (s.meta.tilesReady || 0) : (s.displayDetail || s.displayTiles) && r.tries < 4)) r.next = 0
 			scShadowDisplayFetch(d, s.key)
 		}
 	}
@@ -4173,6 +4175,12 @@ SERVICES_MAIN = """
 		// Rare signals: a play or CUE press, or a hand on the platter, restores 25 Hz sampling at once
 		// (at the 5 Hz of a resting deck a scratch began up to 200 ms late on the other player: measured).
 		for (const t of [p.play, p.cueLED, p.touch, p.platterTouch]) if (t.stateChanged) t.stateChanged.connect(root.scShadowWake)
+		// So does another track, and the end of its analysis: the other player hears of it now, not at a resting deck's
+		// next look (200 ms) after the name was read again (500 ms).
+		// On a shadow deck it says that Engine began the load that was asked for, however short it is (scShadowHolds).
+		const track = () => { if (scShadowPrev[d]) scShadowPrev[d].netAt = 0; if (scShadowAt[d] && p.loading.state) scShadowAt[d].began = true; root.scShadowWake() }
+		for (const t of [p.loaded, p.loading, p.analyzed]) if (t.stateChanged) t.stateChanged.connect(track)
+		for (const t of [p.uri, p.net]) if (t.stringChanged) t.stringChanged.connect(track)
 		scShadowDeckProperties[d] = p
 		return p
 	}
@@ -4228,6 +4236,7 @@ SERVICES_MAIN = """
 			s.bpm = ob; s.currentBpm = cb; s.at = now; s.jumps = p ? p.jumps : 0
 			s.loaded = !!g.loaded.state
 			s.songLoading = !!g.loading.state
+			s.analysed = !!(g.analyzed && g.analyzed.state)
 			if (p && p.loaded === s.loaded && now - p.netAt < 500) { s.net = p.net; s.netAt = p.netAt }
 			else { s.net = s.loaded ? g.uri.string || g.net.string || "" : ""; s.netAt = now }
 			const touch = !!(g.touch.state || g.platterTouch.state)
@@ -4312,7 +4321,7 @@ SERVICES_MAIN = """
 				} else if (s.scratch && p.scratch && s.net === p.net && Math.abs(s.rawPos - p.rawPos) > 500) {
 					s.jumps++
 				}
-				if (s.jumps !== p.jumps || s.playing !== p.playing || s.songLoading !== p.songLoading || s.net !== p.net || Math.abs(s.pitch - p.pitch) > 0.02 || s.master !== p.master || s.sync !== p.sync || s.range !== p.range || s.keylock !== p.keylock) edge = true
+				if (s.jumps !== p.jumps || s.playing !== p.playing || s.songLoading !== p.songLoading || s.analysed !== p.analysed || s.net !== p.net || Math.abs(s.pitch - p.pitch) > 0.02 || s.master !== p.master || s.sync !== p.sync || s.range !== p.range || s.keylock !== p.keylock) edge = true
 				if (s.loop !== p.loop || s.loopStatus !== p.loopStatus || s.loopIn !== p.loopIn || s.loopOut !== p.loopOut || s.loopIndex !== p.loopIndex) edge = true
 				if (!s.ps && s.posMs !== p.posMs) busy = true // scrub, seek or CUE preview while paused
 			}
@@ -4492,7 +4501,7 @@ SERVICES_MAIN = """
 			const fresh = o.net !== s.net || !(now - (scShadowTextAt[d] || 0) < 2000) || o.keyOffset !== shift
 			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
-			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
+			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.analysed = !!s.analysed; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
@@ -4639,15 +4648,17 @@ SERVICES_MAIN = """
 	// The Engine slots whose track is still on its way: stream-sync copies it, or
 	// Engine loads it. Until Engine holds it (at.ready) the display renderer covers
 	// the slot with the source's title, cover and the progress, as a stock deck
-	// shows a track before its waveform; never "No Track Loaded" in between.
+	// shows a track before its waveform; never "No Track Loaded" in between. It
+	// is the source's deck as it is now (position, play state, cues): where the
+	// source has a detail waveform to give, the lane runs with it meanwhile.
 	function scShadowCovers(decks) {
 		const out = []
 		for (const e of decks) {
 			const d = Number(e.deck), at = scShadowAt[d]
 			if (e.displayOnly === true || e.lineIn || scFourDeckRole.indexOf(String(d)) >= 0 || !(e.path || e.loading)) continue
 			if (e.path && at && at.ready && at.path === e.path) continue
-			out.push({deck: d, key: e.key || "", title: e.title, artist: e.artist, bpm: e.bpm, currentBpm: e.currentBpm, pitch: e.pitch, durationMs: e.durationMs,
-				loading: true, engine: true, copying: !e.path, progress: e.progress, error: e.error})
+			out.push(Object.assign({}, e, {deck: d, key: e.key || "", loading: true, engine: true, placed: typeof e.positionMs === "number", copying: !e.path,
+				playing: !!e.playing && !e.stale, stale: false, metadataOnly: false}))
 		}
 		return out
 	}
@@ -4657,7 +4668,8 @@ SERVICES_MAIN = """
 	// 7 the copy stopped waiting for source analysis (no further polling until the source updates).
 	function scShadowBusy(s, meta, detailed) {
 		if (!s || s.stale || s.metadataOnly) return 0
-		if (s.engine) return !s.copying ? 2 : s.error === "" ? 1 : s.error === "unavailable" ? 4 : s.error === "timeout" ? 5 : (s.error === "no analysis yet" || s.error === "no analysis") ? 7 : 6
+		if (s.engine && detailed && (s.error === "" || s.error === "analysing")) return 0 // the source's own waveform runs meanwhile
+		if (s.engine) return !s.copying ? 2 : s.error === "" ? 1 : s.error === "analysing" ? 3 : s.error === "unavailable" ? 4 : s.error === "timeout" ? 5 : (s.error === "no analysis yet" || s.error === "no analysis") ? 7 : 6
 		return s.loading || !meta || (meta.detailPending && !detailed) ? 3 : 0
 	}
 	// Engine mode: what the source deck's header shows and its copy here cannot know. The copy stays
@@ -5460,6 +5472,7 @@ SERVICES_MAIN = """
 		// A live peer is polled even when paused; the next poll carries its latest track.
 		at.pendingLoad = root.scBrowserVisible() || root.dialogOpen
 		if (at.pendingLoad) { at.ready = false; return }
+		at.before = root.scShadowProperties(d).net.string || ""; at.began = false // its signals tell of the load
 		root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = "file://" + encodeURI(e.path)
 		at.loads = (at.loads || 0) + 1
 		at.tries = (at.tries || 0) + 1
@@ -5506,15 +5519,25 @@ SERVICES_MAIN = """
 	// deck steered. Checked again when the track's length changes and every second
 	// (strings), so a track Engine swapped in later is found and loaded again.
 	function scShadowHolds(d, at, e, now) {
-		if (((scShadowEngineMask >> d) & 1) === 0 || now < at.loadUntil) return false
+		if (((scShadowEngineMask >> d) & 1) === 0) return false
+		const loading = !!(root.scTr("/Engine/Deck" + d + "/Track/SongLoading") || scShadowEmptyObject).state
+		// For 1.2 s after the request the deck may still show the track before it. It is the new one's turn once Engine
+		// began to load, or names another file than at the request.
+		const early = now < at.loadUntil
+		if (early) {
+			const net = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+			if (loading) at.began = true
+			if (loading || !(at.began || (net && net.string || "") !== at.before)) return false
+		}
 		const len = (root.scTr("/Engine/Deck" + d + "/Track/TrackLength") || scShadowEmptyObject).unnormalized
 		if (at.held && len === at.len && now - at.heldAt < 1000) return true
 		// Engine is still loading (a long file, a slow drive): asking again would start it over.
-		if ((root.scTr("/Engine/Deck" + d + "/Track/SongLoading") || scShadowEmptyObject).state && now - at.askedAt < 60000) {
+		if (loading && now - at.askedAt < 60000) {
 			at.ready = false
 			return false
 		}
 		const why = root.scShadowWrong(d, e)
+		if (early && why !== "") return false // Engine is between the two tracks: no verdict yet
 		if (why === "") {
 			at.held = true; at.heldAt = now; at.len = len; at.tries = 0; at.why = ""
 			// The other unit's Instant Double leaves a copy out: stock InstantDoubleBlocked, which its
@@ -5709,7 +5732,12 @@ SERVICES_MAIN = """
 		if (!(sr > 0 && len > 0)) return
 		const lenMs = len / sr * 1000
 		const target = Math.max(0, Math.min(ms, lenMs - root.scShadowEndGap()))
-		g("/Track/SetSongPosition").value = target / lenMs
+		// Engine takes no notice of a position it was given last, also when something else moved the deck since (a new grid,
+		// its own cue at a load): a paused copy then stayed there until the source moved. A hair beside it is a new one:
+		// a ten-millionth of the track. Only where the deck really is elsewhere (a paused one reads up to 93 ms late).
+		const p = g("/Track/SetSongPosition"), v = target / lenMs
+		const same = Math.abs(v - p.value) < 6e-8 && Math.abs(g("/Track/TrackPosition").unnormalized / sr * 1000 - target) > 120
+		p.value = same ? v + (v < 0.5 ? 1e-7 : -1e-7) : v
 		at.seekAt = Date.now()
 		at.env = undefined
 		return target
@@ -14594,6 +14622,7 @@ SHADOW_LAYER = r"""
         readonly property int tilePixels: metaTilePixels(meta)
         readonly property bool tiled: wave && totalPixels > 0 && tiles.length > 0 && tiles.length <= 32
         readonly property bool detailed: !!meta && !!meta.detail && (!!meta.waveformUrl || tiled)
+        readonly property bool placed: !!sample && (!sample.engine || !!sample.placed)
         readonly property int busyState: live && wave ? root.scShadowBusy(sample, meta, detailed) : 0
         // While the detail is still coming, the scrolling lane shows only grid + playhead; a stretched overview there looks like the whole song (user report 11-10).
         readonly property string imageUrl: !meta ? "" : (overview ? meta.overviewUrl || meta.waveformUrl : detailed ? meta.waveformUrl || meta.overviewUrl : meta.detailPending ? "" : meta.overviewUrl || meta.waveformUrl) || ""
@@ -14704,7 +14733,7 @@ SHADOW_LAYER = r"""
                 sourceComponent: Component { Item {
         Image {
             visible: scDisplay.wave && source !== ""
-            source: scDisplay.wave && !scDisplay.tiled && !(scDisplay.sample && scDisplay.sample.engine) ? scDisplay.waveAsset(scDisplay.imageUrl) : "" // a covered Engine slot has the overview only: not stretched over the scrolling lane
+            source: scDisplay.wave && !scDisplay.tiled && !(scDisplay.sample && scDisplay.sample.engine && !scDisplay.detailed) ? scDisplay.waveAsset(scDisplay.imageUrl) : "" // a covered Engine slot may have the overview only: not stretched over the scrolling lane
             sourceSize.width: scDisplay.overview || !scDisplay.detailed ? 1024 : 2048
             sourceSize.height: scDisplay.overview || !scDisplay.detailed ? 64 : 128
             asynchronous: true
@@ -14904,7 +14933,7 @@ SHADOW_LAYER = r"""
         }
         Rectangle {
             objectName: "Deck_WaveformOverview_TimeBar"
-            visible: scDisplay.overview && !!scDisplay.sample && !scDisplay.sample.engine
+            visible: scDisplay.overview && scDisplay.placed
             readonly property var tv: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.timeInfoViewController && scDisplay.deck > 0 ? PlanckGUI.views.timeInfoViewController.timeInfoViews[scDisplay.deck - 1] : null
             readonly property bool showElapsed: !!(tv && tv.flipped)
             readonly property real nowX: Math.max(0, Math.min(scDisplay.playhead * scDisplay.width - 2, scDisplay.width - 4))
@@ -14929,7 +14958,7 @@ SHADOW_LAYER = r"""
             Behavior on opacity { OpacityAnimator { duration: 280 } }
         }
         Rectangle {
-            visible: scDisplay.graphical && !!scDisplay.sample && !scDisplay.sample.engine // a track on its way has no position yet
+            visible: scDisplay.graphical && scDisplay.placed && (scDisplay.overview || scDisplay.busyState === 0 || !scDisplay.sample.engine) // a track on its way without a waveform has no line
             x: Math.max(0, Math.min(scDisplay.width - width, Math.round(scDisplay.playhead * scDisplay.width - width / 2)))
             width: scDisplay.wave ? 6 : 4; height: scDisplay.height; color: scDisplay.wave ? Style.surface01Color : Style.icon02Color
             Rectangle {

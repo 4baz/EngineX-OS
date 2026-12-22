@@ -103,3 +103,23 @@ tools/shadow-twin/shadow-twin.sh ping -c 50
 # 9. Stop sandbox and clean up all mounts, namespaces, worktrees, and scratch files
 tools/shadow-twin/shadow-twin.sh down --clean
 ```
+
+### How long a shadow track takes: `check_load_times.py`
+
+The time from a load on unit A to the finished track on unit B, step by step, with limits. Build outside the host's
+slot, then hold the slot for the run only (about 3 minutes for `basic`):
+
+```bash
+export SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_HEADLESS=640x400
+python3 tools/shadow-twin/twin.py build --local
+enginex-run sandbox -- sh -c 'python3 tools/shadow-twin/twin.py up --local --prebuilt --mode auto &&
+    python3 tools/shadow-twin/check_load_times.py --groups basic'       # also: formats, sticks
+SHADOW_TWIN_SETTINGS=waveform=rgb ...                                   # the same with RGB waveforms
+```
+
+Each `LOADTIMES` line is one load, in milliseconds after A's Engine names the track: `A_*` are A's Engine, `go_*`
+`stream-sync` on B (`heard`, the copy's `analysis` and `audio`, `ready`), `B_*` B's screen and Engine (`title`,
+`overview`, `path` handed to Engine, `loaded`, `ready`, `follows`). `tick_*` is the longest gap between two looks at a
+unit's screen thread (`STALLS` lists them all): three times it is added to every limit, and a run with a gap above
+1.5 s is not judged (exit code 2).
+`B_own_analysis` must be 0: the receiving Engine never analyses a track the source has analysed or is analysing.

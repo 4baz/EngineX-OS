@@ -13134,6 +13134,7 @@ static int stream_ov_replay_a32_impl(uintptr_t base, size_t page) {
 // Engine's RGB-only analysis (no grid, no 3-band overview), and skipping it left the copy's
 // mini overview empty (LEFT, 2026-11-20: black, no request in the log; let through, Engine
 // built a file byte-identical to the source's). prefs byte 12 is set only later, in the job.
+// A copy that came with the source's own RGB overview has that file already (sc_shadow_rgb_place).
 #ifndef SC_UI_SETTINGS
 #define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
 #endif
@@ -13152,10 +13153,10 @@ static int shadow_analysis_skipped(const void *obj, const unsigned char *prefs) 
     const unsigned char *self = obj, *track = *(const unsigned char *const *)(self + 0x48);
     const struct oa_string *path = (const void *)(self + 0x10);
     (void)prefs;
-    if (sc_rgb_waveform()) return 0;
     if (track && track[0x31d] && path->ptr && path->size > 0 && path->size < 512) {
         char text[512];
-        return utf16_to_utf8(path->ptr, path->size, text, sizeof text) && sc_shadow_analysis_staged(text);
+        return utf16_to_utf8(path->ptr, path->size, text, sizeof text) && sc_shadow_analysis_staged(text) &&
+            (!sc_rgb_waveform() || sc_shadow_rgb_staged(text));
     }
     return 0;
 }
