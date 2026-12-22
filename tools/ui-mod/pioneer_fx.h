@@ -569,6 +569,14 @@ static inline float sc_pfx_filter_chain(float x, float *ic1, float *ic2, const f
     return hp ? (s1 - k2 * v1 - v2) : v2;
 }
 
+/* #342: Space on a Beat FX unit has the deck's Feedback control: a short room at 0, the Color FX value at the deck's 80 %, a
+ * long tail at 1. Not inlined: a product shared with the Color FX formula changes that one's rounding (test_px_off_golden.c). */
+static __attribute__((noinline)) float sc_pfx_space_feedback(float param, float amt)
+{
+    float fb = 0.20f + param * 0.585f + amt * 0.12f;
+    return fb > 0.80f ? 0.80f : fb;
+}
+
 static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float *r, unsigned frames, int mode)
 {
     if (!s || !l || frames == 0)
@@ -875,11 +883,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float fb = 0.62f + amt * 0.12f + (param - 0.5f) * 0.16f;
             if (fb < 0.25f) fb = 0.25f;
             if (fb > 0.78f) fb = 0.78f;
-            /* #342: a Beat FX unit has a Feedback control: a short room at 0, the value above at the deck's 80 %, a long tail at 1. */
-            if (s->beat_fx) {
-                fb = 0.20f + param * 0.585f + amt * 0.12f;
-                if (fb > 0.80f) fb = 0.80f;
-            }
+            if (s->beat_fx) fb = sc_pfx_space_feedback(param, amt);
             s->buf_l[wpos] = sc_pfx_state(dl * 0.78f + sc_pfx_soft_clip(s->space_lp_l) * fb);
             s->buf_r[wpos] = sc_pfx_state(dr * 0.78f + sc_pfx_soft_clip(s->space_lp_r) * fb);
 

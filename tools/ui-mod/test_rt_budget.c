@@ -137,8 +137,9 @@ int main(void)
         unsigned frames = sizes[n];
         uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
         for (unsigned path = 0; path < 4; ++path) {
-            for (unsigned ms_case = 0; ms_case < (path == 2 ? 3u : 1u); ++ms_case) {
-                unsigned ms = ms_case == 0 ? 0 : (ms_case == 1 ? 10 : 4000);
+            for (unsigned ms_case = 0; ms_case < (path == 2 ? 5u : 1u); ++ms_case) {
+                unsigned beat = ms_case < 3 ? 0 : (ms_case == 3 ? 10 : 4000); /* #342: the deck's beats as a time, on a 44.1 kHz unit */
+                unsigned ms = beat ? beat : (ms_case == 0 ? 0 : (ms_case == 1 ? 10 : 4000));
                 uint64_t maximum = 0, best[BLOCKS];
                 unsigned misses = 0;
                 for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
@@ -163,7 +164,9 @@ int main(void)
                     }
                     int mode = (int)((block / 8) % 7); /* OFF, all selector modes (#195), transitions */
                     if (path == 2) {
-                        selector.time_ms = ms;
+                        selector.time_ms = beat ? 0 : ms;
+                        selector.beat_ms = (float)beat; selector.unit_rate = beat ? 44100.0f : 0.0f;
+                        selector.beat_fx = beat != 0;
                         sc_pfx_instance_prepare(&selector);
                         sc_ms_prepare(&selector.ms);
                     }
@@ -192,7 +195,7 @@ int main(void)
                     if (best[block] > maximum) maximum = best[block];
                     if (best[block] > budget) ++misses;
                 }
-                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? "selector-1-pair" : "phono-4ch-96k")),
+                report(path == 0 ? "guards" : (path == 1 ? "master-4-pairs" : (path == 2 ? (beat ? "selector-beats" : "selector-1-pair") : "phono-4ch-96k")),
                        frames, ms, budget, maximum, misses);
                 failures += misses;
             }

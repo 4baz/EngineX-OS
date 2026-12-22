@@ -4,7 +4,7 @@
 # controls as the panel and the touch bar do, and records what Engine hands to the sound card (px-controls-fixture.c).
 #   bash tools/az01-packer/px-controls-sandbox.sh <new-private-dir> <board> [plan]
 # Boards: JP11 JC11 JC16 (first generation), JP20 JP21 JP11S JC11S (second generation). Plans are in px-controls-probe.qml
-# (default: controls). PXC_HOOK=<hook.so> (default: the tracked one), PXC_ROOTFS=<rootfs.ext2>, PXC_PACKS=<build_packs output> and
+# (look echo tone second restart steps; default: tone). PXC_HOOK=<hook.so> (default: the tracked one), PXC_ROOTFS=<rootfs.ext2>, PXC_PACKS=<build_packs output> and
 # PXC_SUITE=<armhf enginex-suite> reuse earlier builds. PXC_THEN=<plan>: then restart Engine on the same /data with that plan (restart). PXC_SETTINGS is extra settings.conf text, PXC_SECONDS (120) the limit.
 # Output: <dir>/qt.tsv, engine.log, marks.tsv, out.s32 (S32_LE stereo), and the report of px_controls_report.py.
 # Run it in an enginex-run sandbox slot.
@@ -14,7 +14,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?new private sandbox directory required}")
 BOARD=${2:?board required}
-PLAN=${3:-controls}
+PLAN=${3:-tone}
 LAB=$ENGINEX_LAB
 case "$BOARD" in
     JP11) KIND=gen1 IMAGE=fw-5.4.0/PRIMEGO ;;

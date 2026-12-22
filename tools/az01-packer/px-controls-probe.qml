@@ -13,7 +13,7 @@ Item {
     readonly property string fx: send ? "/Engine/Mixer/DJFxUnit1/" : "/Engine/Mixer/Channel1/DJFx/"
     readonly property var ctl: root.scFxControllers[unit - 1] || null
     readonly property var view: ctl ? ctl.djFxView : null
-    property var steps: []
+    property var todo: []
     property int at: 0
     property int polls: 0
 
@@ -48,7 +48,7 @@ Item {
     // The panel's Wet/Dry knob and FX button write to every channel of the unit (FxAssignmentConfig.channelNames).
     readonly property var paths: send ? [fx] : ["Channel1", "Channel2", "Channel3", "Channel4", "Main"].map(c => "/Engine/Mixer/" + c + "/DJFx/").filter(p => tr(p + "Mix"))
     function setAll(name, value) { for (const p of paths) if (typeof value !== "boolean" || val(tr(p + name)) !== (value ? "On" : "Off")) set(p + name, value) }
-    function add(label, wait, fn, until) { steps.push({label: label, wait: wait, fn: fn, until: until}) }
+    function add(label, wait, fn, until) { todo.push({label: label, wait: wait, fn: fn, until: until}) }
     // Choose an effect as the list on the screen does, and switch the unit on again: stock turns it off when the type changes.
     function pick(name) { select(name); add("on", 250, () => setAll("Active", true)) }
     function select(name) { add("select:" + name.replace(/ /g, "_"), 900, () => ctl.scFxCommit(ctl.scFxNames.indexOf(name), false), () => !ctl.scFxBusy && val(tr(fx + "Type")) === (name.indexOf("(PX)") > 0 ? "Flanger" : name)) }
@@ -199,6 +199,16 @@ Item {
         add("on", 400, () => { setAll("Active", false) }); add("on", 300, () => setAll("Active", true))
         add("m:Slip_Roll:0.25:newtrack", 1500, () => {})
     }
+    // One Beats step at a time, touch and hardware knob, on the stock Flanger and on a PX effect: each moves one division.
+    Connections { target: probe.view ? probe.param("Beats") : null; function onValueChanged() { if (probe.plan === "steps") probe.log("BEATS " + target.value + " at " + Date.now()) } }
+    function steps() {
+        start("pxc-noise")
+        for (const name of ["Flanger", "Jet Flanger (PX)"]) {
+            pick(name); add("settle", 1500, () => {})
+            for (const d of ["dec", "dec", "inc", "inc"]) add("touch-" + d, 800, () => { log("STEPPING " + d + " from " + param("Beats").value + " at " + Date.now()); if (d === "inc") param("Beats").incValue(); else param("Beats").decValue() })
+            for (const d of ["dec", "inc"]) add("knob-" + d, 800, () => { log("STEPPING knob " + d + " from " + param("Beats").value + " at " + Date.now()); const t = tr(fx + "FxHwParamTwist"); if (d === "inc") t.incValue(1, 1); else t.decValue(1, 1) })
+        }
+    }
     // PXC_THEN=restart: what the unit comes back with, and that a PX effect chosen then follows its controls.
     function restart() {
         add("m:any:0:restarted", 300, () => {})
@@ -209,7 +219,7 @@ Item {
         id: stepper
         interval: 100
         onTriggered: {
-            const prev = probe.at > 0 ? probe.steps[probe.at - 1] : null
+            const prev = probe.at > 0 ? probe.todo[probe.at - 1] : null
             if (prev && prev.until && probe.polls >= 0) {
                 let ok = false
                 try { ok = !!prev.until() } catch (e) {}
@@ -222,8 +232,8 @@ Item {
             }
             probe.polls = 0
             if (prev) probe.log("STEP " + prev.label + " " + probe.state())
-            if (probe.at >= probe.steps.length) { probe.mark("end"); probe.log("DONE|"); return }
-            const s = probe.steps[probe.at++]
+            if (probe.at >= probe.todo.length) { probe.mark("end"); probe.log("DONE|"); return }
+            const s = probe.todo[probe.at++]
             probe.mark(s.label)
             try { s.fn() } catch (e) { probe.log("ERROR " + s.label + " " + e) }
             interval = s.until ? 100 : s.wait
