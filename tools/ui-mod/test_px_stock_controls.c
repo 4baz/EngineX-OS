@@ -221,6 +221,21 @@ static void test_bands(unsigned mode, const char *name) {
     CHECK(high[0] - all[0] < -30 && high[1] - all[1] < -10 && fabs(high[3] - all[3]) < 4, "%s: Frequency > 1.8 kHz: %+.0f %+.0f %+.0f %+.0f dB", name,
           high[0] - all[0], high[1] - all[1], high[2] - all[2], high[3] - all[3]);
 }
+/* What the deck starts with (Feedback 80 %, full Wet, each effect's own beats) and Feedback at its end: about as loud as the track. */
+static float music(unsigned long long t) { static float low; low += 0.15f * (noise(t) / 0.3f - low); return 0.8f * low; }
+static void test_level(unsigned mode, const char *name, float start_beats) {
+    double level[2];
+    for (int k = 0; k < 2; ++k) {
+        choose(mode, 1.0f);
+        beats(start_beats); feedback(k ? 1.0f : 0.8f);
+        play(music, RATE * 4, NULL);
+        unsigned n = play(music, RATE * 3, NULL);
+        double e = 0, d = 0; unsigned long long from = clock_frames - n;
+        for (unsigned i = 0; i < n; ++i) { e += (double)out[i] * out[i]; float x = music(from + i); d += (double)x * x; }
+        level[k] = 10 * log10(e / d);
+    }
+    CHECK(level[0] > -6 && level[0] < 4 && level[1] < 6, "%s at full Wet: %+.1f dB against the track at Feedback 80 %%, %+.1f dB at 100 %%", name, level[0], level[1]);
+}
 /* Beats, tempo and Feedback moved while a 200 Hz tone goes through: no step larger than the tone itself could make. */
 static void moves(unsigned done) {
     static const float list[8] = { 1, 0.25f, 2, 0.5f, 0.0625f, 4, 0.75f, 1 };
@@ -297,6 +312,12 @@ int main(int argc, char **argv) {
     test_sweep();
     test_bands(SC_PFX_SPIRAL, "Spiral");
     test_bands(SC_PFX_SPACE, "Space");
+    test_level(SC_PFX_SPIRAL, "Spiral", 1);
+    test_level(SC_PFX_PITCH_ECHO, "Pitch Echo", 1);
+    test_level(SC_PFX_SLIP_ROLL, "Slip Roll", 0.25f);
+    test_level(SC_PFX_DUB_ECHO, "Dub Echo", 0.25f);
+    test_level(SC_PFX_SPACE, "Space", 1);
+    test_level(SC_PFX_FLANGER, "Jet Flanger", 4);
     test_clicks(SC_PFX_SPIRAL, "Spiral", 0.06f);
     test_clicks(SC_PFX_PITCH_ECHO, "Pitch Echo", 0.06f);
     test_clicks(SC_PFX_DUB_ECHO, "Dub Echo", 0.06f);
