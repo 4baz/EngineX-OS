@@ -910,6 +910,7 @@ def cmd_build(args) -> None:
 
 
 def cmd_up(args) -> None:
+    prebuilt = getattr(args, "prebuilt", False)  # a check that starts the twin itself passes its own namespace
     t0 = time.time()
     cmd_down(argparse.Namespace(clean=False), quiet=True)
     src_dir, ver_info = prepare_build_source(
@@ -921,9 +922,9 @@ def cmd_up(args) -> None:
     ensure_base_artifacts(
         src_dir=src_dir,
         ver_info=ver_info,
-        build_suite=not args.prebuilt,
-        build_packs=not args.prebuilt,
-        build_hook=args.build_hook and not args.prebuilt,
+        build_suite=not prebuilt,
+        build_packs=not prebuilt,
+        build_hook=args.build_hook and not prebuilt,
     )
     print(f"==> Configuring veth pair + tc netem between {SIDE_CFG['A']['netns']} and {SIDE_CFG['B']['netns']}...", flush=True)
     setup_network(delay_ms=args.delay_ms, jitter_ms=args.jitter_ms)
