@@ -16,8 +16,10 @@ Run it under the host's sandbox lock (enginex-run sandbox -- ...).
 
 import argparse
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -43,7 +45,13 @@ def established(s):
 
 
 def cut(s, how, on):
-    """refuse: unit s answers its Link port with a reset. silent: nothing to or from it arrives, and nobody is told."""
+    """refuse: unit s answers its Link port with a reset. silent: nothing to or from it arrives, and nobody is told.
+    stopped: its Engine is frozen, so its listener still accepts and never answers."""
+    if how == "stopped":
+        pid = cld.engine_pid(s)
+        if pid:
+            os.kill(pid, signal.SIGSTOP if on else signal.SIGCONT)
+        return
     ns = twin.SIDE_CFG[s]["netns"]
     twin.sh(f"ip netns exec {ns} iptables -F", check=False)
     if on and how == "refuse":
@@ -144,7 +152,7 @@ def main():
     ap.add_argument("--before", type=Path, help="libengine-ui-hook.so without the fix")
     ap.add_argument("--after", type=Path, help="libengine-ui-hook.so with it")
     ap.add_argument("--late-ms", type=int, default=100)
-    ap.add_argument("--how", default="refuse", help="comma list of refuse, silent")
+    ap.add_argument("--how", default="refuse", help="comma list of refuse, silent, stopped")
     ap.add_argument("--seconds", type=float, default=20.0, help="how long the port stays cut")
     ap.add_argument("--perturb", action="store_true", help="glibc fills freed memory (the crash then comes at the first use)")
     ap.add_argument("--keep", action="store_true", help="leave the twin up")
