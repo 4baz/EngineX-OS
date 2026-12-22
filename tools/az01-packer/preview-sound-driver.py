@@ -27,7 +27,8 @@ p.add_argument("cases", nargs="*")
 a = p.parse_args()
 BLOCK = struct.Struct("<Q4I4I")
 RING = 131072
-AUDIBLE = 1 << 24  # of 2^31: -42 dB, far below the tones and above a FLAC's noise floor
+AUDIBLE = 1 << 18  # of 2^31: -78 dB. An all-in-one's headphones start at a low volume; silence is all but zero
+FRAME_MS = 40  # a pitch needs some length: a block is 5 to 9 ms
 HZ = {"Wav One": 500, "Wav Two": 700, "Wav Three": 900, "Mp3 One": 1100, "Mp3 Two": 1300, "Flac Big": 1500, "Flac New": 1700, "M4a One": 1900,
       "M4a New": 2100, "Deck Song": 2500, "Wav Last": 2700, "Aif One": 2900, "Ogg One": 3100, "Aac One": 3300}
 
@@ -77,21 +78,28 @@ class Sound:
         return out[::-1]
 
     def segments(self, ms, only=None):
-        """What is heard from `ms` on: [first ms after, last ms after, pair, Hz]. A block is short, so its pitch is taken over a run."""
-        open_, out = {}, []
-        for t, peak, hz in self.since(ms):
-            for pair in range(4):
-                if peak[pair] < AUDIBLE:
-                    continue
-                s = open_.get(pair)
-                if s and t - s["to"] < 40 and abs(hz[pair] - sum(s["hz"]) / len(s["hz"])) < 130:
-                    s["to"] = t
-                    s["hz"].append(hz[pair])
-                else:
-                    s = open_[pair] = {"from": t, "to": t, "hz": [hz[pair]]}
-                    out.append((pair, s))
-        return [[round(s["from"] - ms), round(s["to"] - ms), pair, round(sum(s["hz"][1:-1] or s["hz"]) / len(s["hz"][1:-1] or s["hz"]))] for pair, s in out
-                if only is None or pair in only]
+        """What is heard from `ms` on: [first ms after, last ms after, pair, Hz], split where the pitch changes."""
+        out, blocks = [], self.since(ms)
+        for pair in range(4):
+            if only is not None and pair not in only:
+                continue
+            seg, frame = None, []
+            for i, (t, peak, hz) in enumerate(blocks + [(float("inf"), (0,) * 4, (0,) * 4)]):
+                loud = peak[pair] >= AUDIBLE
+                if loud:
+                    frame.append((t, hz[pair]))
+                if frame and (not loud or t - frame[0][0] >= FRAME_MS):
+                    pitch = sum(h for _, h in frame) / len(frame)
+                    if seg and frame[0][0] - seg["to"] < 40 and abs(pitch - sum(seg["hz"]) / len(seg["hz"])) < 90:
+                        seg["to"] = frame[-1][0]
+                        if len(frame) > 2:
+                            seg["hz"].append(pitch)
+                    else:
+                        seg = {"from": frame[0][0], "to": frame[-1][0], "hz": [pitch]}
+                        out.append((pair, seg))
+                    frame = []
+        out.sort(key=lambda s: s[1]["from"])
+        return [[round(s["from"] - ms), round(s["to"] - ms), pair, round(sum(s["hz"][1:] or s["hz"]) / len(s["hz"][1:] or s["hz"]))] for pair, s in out]
 
 
 def near(hz, title):

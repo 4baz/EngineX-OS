@@ -50,6 +50,7 @@ const previewController = {
 const trackListView = { set currentRowIndex(i) {
     if (rows[i].isCurrentRow) return;
     for (const r of rows) r.isCurrentRow = r.isSelectedRow = r.index === i;
+    if (previewController.isPlaying) buttons[i].listening(); // for a moment the new row is current and the old track still plays
     previewController.stopPreview();
     for (const b of buttons) b.changed();
 } };
@@ -125,6 +126,7 @@ class PreviewButtonTest(unittest.TestCase):
             read(); assert.equal(previewController.currentPath, '/media/STICK/b.mp3'); assert.equal(starts, 1);
             now += 3000; tap(0); assert.equal(previewController.currentPath, '', 'the old one is silent at once'); read();
             assert.equal(previewController.currentPath, '/media/STICK/a.mp3');
+            for (let i = 1; i < 6; i++) { now += 3000; tap(i % 2); read(); assert.equal(previewController.currentPath, '/media/STICK/' + 'ab'[i % 2] + '.mp3', 'round ' + i) }
         """)
 
     def test_what_ends_a_preview_ends_the_waiting(self):

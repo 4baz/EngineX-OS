@@ -338,7 +338,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
 #ifdef LSW_PLAY
     if (pcm == play_pcm) trace_block(buf, frames);
 #endif
-    if (pcm == sound_pcm) sound_block(buf, frames, clock_hz);
+    if (pcm == sound_pcm) sound_block(buf, frames, hw_rate_hz < clock_hz ? hw_rate_hz : clock_hz); /* 44.1 kHz on the all-in-ones */
     pace_stream(0, frames);
     if (++n == 1) {
         fprintf(stderr, "SBXA WRITEI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
