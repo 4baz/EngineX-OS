@@ -606,6 +606,7 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 		j.mu.Unlock()
 		if done {
 			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				j.p.Deemix.MarkUsed(f.dl.Path)
 				if !j.queueImport(session, t, guest, f, gen) {
 					return "", errNASChanged
 				}
@@ -819,6 +820,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		}
 		if done {
 			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				j.p.Deemix.MarkUsed(f.dl.Path)
 				if !skipImport && !j.queueImport(session, t, guest, f, gen) {
 					return "", errNASChanged
 				}

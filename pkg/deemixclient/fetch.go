@@ -625,32 +625,55 @@ func (c *Client) rememberActive(path string) {
 	}
 }
 
+// openFilesInDir lists the files in dir that any process holds open: this one
+// serving a deck, and Engine or a helper reading a cache file by its path.
 func openFilesInDir(dir string) map[string]bool {
-	fds, err := os.ReadDir("/proc/self/fd")
+	pids, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
 	}
 	prefix := dir + string(filepath.Separator)
-	var out map[string]bool
-	for _, fd := range fds {
-		target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
-		if err != nil || !strings.HasPrefix(target, prefix) {
+	out := map[string]bool{}
+	for _, pid := range pids {
+		if _, err := strconv.Atoi(pid.Name()); err != nil {
 			continue
 		}
-		if out == nil {
-			out = make(map[string]bool)
+		base := filepath.Join("/proc", pid.Name(), "fd")
+		fds, err := os.ReadDir(base)
+		if err != nil {
+			continue // gone, or another user's
 		}
-		out[target] = true
+		for _, fd := range fds {
+			if target, err := os.Readlink(filepath.Join(base, fd.Name())); err == nil && strings.HasPrefix(target, prefix) {
+				out[target] = true
+			}
+		}
 	}
 	return out
 }
 
+// MarkUsed records that the file at path was just handed out, so that Trim takes
+// it last and the timer leaves it for a while.
+func (c *Client) MarkUsed(path string) { c.rememberActive(path) }
+
 // Trim removes the least recently used downloads while they exceed MaxCache or
 // the volume has less than MinFree left, never evicting open or kept files.
-func (c *Client) Trim(keep ...string) {
+// Names that share one file (LinkAs) go together: one alone frees nothing. A file
+// another folder also names (a Stems source, an Offline Library load) is neither
+// counted nor evicted: removing the name here frees nothing and takes the track
+// off its list.
+func (c *Client) Trim(keep ...string) { c.trim(0, keep) }
+
+// TrimIdle is Trim for a timer: it also leaves what was saved or handed out less
+// than grace ago, so that a track on its way to a deck is not taken from under it.
+func (c *Client) TrimIdle(grace time.Duration) { c.trim(grace, nil) }
+
+func (c *Client) trim(grace time.Duration, keep []string) {
 	if c.MaxCache <= 0 {
 		return
 	}
+	c.trimMu.Lock() // two sweeps at once would each count what the other removed
+	defer c.trimMu.Unlock()
 	short := func() bool { return false }
 	if c.MinFree > 0 {
 		short = func() bool {
@@ -665,15 +688,6 @@ func (c *Client) Trim(keep ...string) {
 	// keep may be symlink-resolved (SafePath) while DownloadDir is not: on a deck without SD
 	// it may be the legacy data directory/Stream, a link to /data/enginex since #103. Compare both resolved.
 	dir := resolvedDir(c.DownloadDir)
-	hardProtected := openFilesInDir(dir)
-	if hardProtected == nil {
-		hardProtected = make(map[string]bool)
-	}
-	for _, k := range keep {
-		if canon := canonicalCachePath(k); canon != "" {
-			hardProtected[canon] = true
-		}
-	}
 
 	c.mu.Lock()
 	usedSnapshot := make(map[string]time.Time, len(c.lastUsed))
@@ -682,40 +696,104 @@ func (c *Client) Trim(keep ...string) {
 	}
 	c.mu.Unlock()
 
+	type name struct{ path, canon string }
 	type file struct {
-		path  string
-		canon string
-		size  int64
-		used  time.Time
+		names  []name
+		links  uint64 // names the file has anywhere on the volume
+		size   int64
+		used   time.Time
+		recent bool
+		pinned bool // a name here that is not a cache name
 	}
-	var files []file
-	var total int64
+	var all []*file
+	byInode := map[[2]uint64]*file{}
+	now := time.Now()
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		total += info.Size()
+		var f *file
+		links := uint64(1)
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			key := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
+			links = uint64(st.Nlink)
+			if f = byInode[key]; f == nil {
+				f = &file{}
+				byInode[key] = f
+				all = append(all, f)
+			}
+		} else {
+			f = &file{}
+			all = append(all, f)
+		}
 		canon := filepath.Join(dir, e.Name())
-		path := filepath.Join(c.DownloadDir, e.Name())
-		if evictable.MatchString(e.Name()) && !hardProtected[canon] {
-			used := info.ModTime()
-			if t := usedSnapshot[canon]; t.After(used) {
+		f.names = append(f.names, name{filepath.Join(c.DownloadDir, e.Name()), canon})
+		f.links, f.size = links, info.Size()
+		f.pinned = f.pinned || !evictable.MatchString(e.Name())
+		used := info.ModTime()
+		// A file dated after now (the deck's clock went back) is not recent.
+		if age := now.Sub(used); age >= 0 && age < grace {
+			f.recent = true
+		}
+		if t, ok := usedSnapshot[canon]; ok {
+			if now.Sub(t) < grace {
+				f.recent = true
+			}
+			if t.After(used) {
 				used = t
 			}
-			files = append(files, file{path, canon, info.Size(), used})
+		}
+		if used.After(f.used) {
+			f.used = used
+		}
+	}
+	var total int64
+	files := all[:0]
+	for _, f := range all {
+		if f.links > uint64(len(f.names)) {
+			continue
+		}
+		total += f.size
+		if !f.pinned && !f.recent {
+			files = append(files, f)
+		}
+	}
+	if total <= c.MaxCache && !short() {
+		return
+	}
+	protected := openFilesInDir(dir)
+	if protected == nil {
+		protected = map[string]bool{}
+	}
+	for _, k := range keep {
+		if canon := canonicalCachePath(k); canon != "" {
+			protected[canon] = true
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
+next:
 	for _, f := range files {
 		if total <= c.MaxCache && !short() {
 			return
 		}
-		if os.Remove(f.path) == nil {
-			total -= f.size
+		for _, n := range f.names {
+			if protected[n.canon] {
+				continue next
+			}
+		}
+		gone := true
+		for _, n := range f.names {
+			if err := os.Remove(n.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				gone = false
+				continue
+			}
 			c.mu.Lock()
-			delete(c.lastUsed, f.canon)
+			delete(c.lastUsed, n.canon)
 			c.mu.Unlock()
+		}
+		if gone {
+			total -= f.size
 		}
 	}
 }

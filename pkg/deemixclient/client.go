@@ -66,6 +66,7 @@ type Client struct {
 	lastUsed map[string]time.Time
 	// One LinkAs at a time: two callers for one name share the temporary name.
 	linkMu sync.Mutex
+	trimMu sync.Mutex
 }
 type QueueStatus struct {
 	ID       string  `json:"id"`
