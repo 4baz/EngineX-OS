@@ -9,12 +9,16 @@
 # with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
 # changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
 # level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines).
-# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times. stock-source and enginex-source pick
-# another source with a playlist open, sixteen times. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times. The other arms, stock-* and enginex-*,
+# close lists in a hurry (a closed list still slides for 0.4 s): -source picks another source with a playlist open, -back leaves a
+# playlist folder while something happens to the list above, -filter leaves Search with a filter open and comes back, -usb changes,
+# ejects and pulls USB drives 24 times (UIMONKEY_PAGES=<drive>,<drive>[,<case>] of USB-A USB-B RB-C RB-D; "filter@before": a filter
+# was left open in Search). Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
-# UIMONKEY_SETTINGS=<extra settings.conf text>. To reuse earlier builds: UIMONKEY_ROOTFS=<rootfs.ext2>,
+# UIMONKEY_SETTINGS=<extra settings.conf text>, UIMONKEY_POISON=1 (every use of a destroyed object crashes; crash.txt says which
+# object, who destroyed it and who asked for it). To reuse earlier builds: UIMONKEY_ROOTFS=<rootfs.ext2>,
 # UIMONKEY_PACKS=<build_packs output>, UIMONKEY_SUITE=<enginex-suite for the board>, UIMONKEY_HOOK=<hook for the board>.
 # Output: <dir>/<arm>/qt.tsv (every Qt message, whole), engine.log, memory.tsv, shots/, quit-reason (UIMONKEY_KEEP=1 also keeps
 # the image and the stand-ins, which are removed at the end); report on stdout, exit 1 on a
@@ -102,6 +106,7 @@ PY
     $cc $flags -o "$W/identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
     $cc $flags -o "$W/ctlseq.so" "$REPO/tools/az01-packer/controller-seq-fixture.c" -ldl -lpthread
     $cc $flags -o "$W/qtlog.so" "$REPO/tools/az01-packer/ui-monkey-log.c" -ldl -lpthread
+    $cc $flags -fno-omit-frame-pointer -o "$W/gone.so" "$REPO/tools/az01-packer/ui-monkey-gone.c" -ldl -lpthread
     $cc -O2 -shared -fPIC -Wall -Wextra -o "$W/alsa-null.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
     # Four short tracks (a tone and a click each, 44.1 kHz stereo).
     python3 - "$W/music" <<'PY'
@@ -222,8 +227,8 @@ for f in /sbin/reboot /sbin/poweroff /sbin/shutdown /sbin/halt /usr/bin/systemct
     [ -n "$t" ] && [ -f "$R$t" ] && [ "${t##*/}" != busybox ] && [ "${t##*/}" != busybox.nosuid ] && mount --bind "$R/run/uimk/blocked" "$R$t"
 done
 mkdir -p "$R/tmp/lib"
-cp "$W/libengine-ui-hook.so" "$W/ctlseq.so" "$W/alsa-null.so" "$W/qtlog.so" "$R/tmp/lib/"
-preload=/tmp/lib/qtlog.so:/tmp/lib/alsa-null.so:/tmp/lib/libengine-ui-hook.so:/tmp/lib/ctlseq.so
+cp "$W/libengine-ui-hook.so" "$W/ctlseq.so" "$W/alsa-null.so" "$W/qtlog.so" "$W/gone.so" "$R/tmp/lib/"
+preload=/tmp/lib/qtlog.so:/tmp/lib/gone.so:/tmp/lib/alsa-null.so:/tmp/lib/libengine-ui-hook.so:/tmp/lib/ctlseq.so
 [ "$KIND" = gen1 ] || { cp "$W/identity.so" "$R/tmp/lib/"; preload=/tmp/lib/identity.so:$preload; }
 pack=$R/data/enginex/ui/packs/en
 case "$ui" in
@@ -320,7 +325,7 @@ echo -e 'seconds\tkind\tkB' > "$O/memory.tsv"
 while :; do
     runs=$((runs + 1))
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
-        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv \
+        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv ${UIMONKEY_POISON:+UIMONKEY_POISON=1} \
         SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
         /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$runs.log" 2>&1 &
     engine=$!
@@ -348,6 +353,7 @@ done
 [ -z "${fixture:-}" ] || kill "$fixture" 2>/dev/null || true
 cat "$R"/tmp/qt-*.tsv > "$O/qt.tsv" 2>/dev/null || true
 cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2>/dev/null || true
+cp "$R/tmp/uimk-crash.txt" "$O/crash.txt" 2>/dev/null || true
 cp "$R/tmp/blocked.log" "$O/" 2>/dev/null || true
 cp "$R/data/enginex/ui/settings.conf" "$O/settings-after.conf" 2>/dev/null || true
 echo "UIMONKEY $BOARD $arm: $(tail -n 1 "$O/runs.tsv" | tr '\t' ' '), $(wc -l < "$O/qt.tsv") messages"

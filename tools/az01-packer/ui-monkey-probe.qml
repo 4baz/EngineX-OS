@@ -758,12 +758,13 @@ Item {
     readonly property var backCases: [
         ["back only", function () {}],
         ["a playlist is made", function () { const c = craylist(); c.controller.createList(c.rootModelIndex, "UIMK new " + Date.now() % 100000) }],
-        ["the folder above goes", function () { const at = listIndex("UIMK Set"); if (at) craylist().controller.removeList(at) }],
         ["edit mode on", function () { setState("/Client/Librarian/SongEditMode", true) }],
         ["another source", function () { otherSource(0) }],
         ["the browser closes", function () { setState("/GUI/ShowBrowseView", false) }],
         ["back again and in", function () { const c = craylist(); c.push() }],
-        ["the language changes", function () { setLang(languages[1]) }]]
+        ["the language changes", function () { setLang(languages[1]) }],
+        // Last, and once: it takes the test's own folder away.
+        ["the folder above goes", function () { const at = listIndex("UIMK Set"); if (at) craylist().controller.removeList(at) }]]
     function listIndex(title) { // of a playlist of the first level, or null
         const c = craylist(), n = c ? c.model.rowCount(c.rootModelIndex) : 0
         for (let i = 0; i < n; i++) { const at = c.model.index(i, 0, c.rootModelIndex); if (c.model.data(at, 0) === title) return at }
@@ -773,6 +774,7 @@ Item {
         const only = onlyPages ? onlyPages.split(",").map(Number) : backCases.map(function (c, i) { return i })
         for (let i = 0; i < 2 * only.length; i++) {
             const n = only[i % only.length], gap = i < only.length ? 40 : 180
+            if (/^the folder/.test(backCases[n][0]) && i < only.length) continue
             qHome("back" + i)
             add("playlists", 1300, function () { setState("/Client/Librarian/SongEditMode", false); say("PAGE|back|" + backCases[n][0] + "|" + gap + " ms"); selectDemo(); browse(CollectionNameCraylist) })
             for (let k = 0; k < 2; k++) qTapItem(function () { return depth() < 2 ? textItem("UIMK Set") : null }, "folder")
@@ -792,13 +794,18 @@ Item {
     }
 
     // ---- filter: Search with a filter category open, left and opened again: stock closes the category and rebuilds the panel -------
+    function category(name) { const p = named("Browser_TrackList_Filters"); return p ? scan(p, function (x) { return x.text === name && x.paintedWidth > 0 }) : null }
+    function qCategory(name) { // SYSTEM ONE keeps the panel folded behind a button of the status bar
+        qTapItem(function () { return category(name) ? null : named("searchFilterButton") }, "filter panel")
+        qTapItem(function () { return category(name) }, name)
+    }
     function filterSteps() {
         const panel = function () { return named("Browser_TrackList_Filters") }
         for (let i = 0; i < 8; i++) {
             const n = i, name = ["Artist", "Genre", "Album", "Key"][i % 4]
             qHome("filter" + i)
             add("search", 1100, function () { say("PAGE|filter|" + n + "|" + name); if (!n) selectDemo(); browse(CollectionNameSearch) })
-            qTapItem(function () { const p = panel(); return p ? scan(p, function (x) { return x.text === name && x.paintedWidth > 0 }) : null }, name)
+            qCategory(name)
             add("category", 600, function () {}, function () { return depth(panel()) > 1 })
             add("where", 1, function () { say("FILTER|open|depth=" + depth(panel())); if (shots && n < 2) shot("filter-" + n) })
             add("playlists", 900, function () { browse(CollectionNameCraylist) })
@@ -853,8 +860,8 @@ Item {
             add("list", 30, function () { say("PAGE|usb|" + n + "|" + from + ">" + to + "|" + (files ? "files " : "") + w + "|" + deep + " deep|" + how); listName = files ? "Browser_Files" : "Browser_Craylists"; if (drive() !== from) { pickDrive(from); nextGap = 1500 } })
             add("list open", 900, function () { browse(files ? CollectionNameFiles : /^filter/.test(w) ? CollectionNameSearch : CollectionNameCraylist) })
             if (/^filter/.test(w)) {
-                qTapItem(function () { const p = named("Browser_TrackList_Filters"); return p ? scan(p, function (x) { return x.text === "Artist" && x.paintedWidth > 0 }) : null }, "Artist")
-                add("category", 500, function () {})
+                qCategory("Artist")
+                add("category", 500, function () { say("USB|" + n + "|filter open|depth=" + depth(named("Browser_TrackList_Filters"))) })
                 // The category stays open behind the playlists: the drive is changed at leisure, later.
                 if (w === "filter before") add("playlists again", 4000, function () { browse(CollectionNameCraylist) })
             } else for (let k = 1; k < deep; k++) { qDown(k); add("in", 350, function () {}) }
