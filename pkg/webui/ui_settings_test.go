@@ -2,6 +2,7 @@ package webui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"io"
@@ -2950,9 +2951,28 @@ func TestSrcModeSetting(t *testing.T) {
 	}
 }
 
+// newModsSettledServer is New after its startup Mod resume has finished. That runs in the background and
+// rebuilds the overlays from the enabled Mods (none in a test), so a folder a test makes by hand before it
+// ran would be removed under the test. Its removal of the stale folder planted here says it is done.
+func newModsSettledServer(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	overlay := filepath.Join(cfg.UIDir, "mods-keyboard-overlay")
+	if err := os.MkdirAll(overlay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := New(cfg, nil)
+	waitFor(t, "the startup Mod resume", func() bool {
+		_, err := os.Stat(overlay)
+		return errors.Is(err, os.ErrNotExist)
+	})
+	return s
+}
+
 func TestKeyboardLayoutSetting(t *testing.T) {
 	dir := t.TempDir()
-	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	s := newModsSettledServer(t, Config{UIDir: dir, StateDir: t.TempDir()})
+	defer s.Close()
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 	conf := func() string {
 		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
@@ -2982,7 +3002,7 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 		if !strings.Contains(conf(), "keyboard_layout="+layout+"\n") {
 			t.Fatalf("expected keyboard_layout=%s in settings.conf, got %q", layout, conf())
 		}
-		fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+		fresh := newModsSettledServer(t, Config{UIDir: dir, StateDir: t.TempDir()})
 		for _, locale := range []string{"ru_RU", "he_IL"} {
 			if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
 				fresh.Close()

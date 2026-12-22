@@ -49,12 +49,16 @@ func pollUI(t *testing.T, s *Server) (string, time.Duration) {
 	return w.Body.String(), time.Since(start)
 }
 
+// waitFor waits for ok, which another goroutine makes true. It has no limit of its own, because a busy host
+// may take long to run that goroutine: a condition that never comes fails shortly before the run's -timeout.
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	deadline, bounded := t.Deadline()
+	for !ok() {
+		if bounded && time.Until(deadline) < 10*time.Second {
 			t.Fatalf("timed out waiting for %s", what)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
