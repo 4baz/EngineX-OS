@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""What a DJ sees of a rekordbox stick, in the real Engine of any model: the lists, their order, a search, the Stems rows,
+a track on the deck, a stick with thousands of tracks, the stick pulled and put back.
+
+The same steps on every model, written to out/browse.json, so that two models (or two builds) can be compared:
+
+    SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 python3 tools/shadow-twin/check_rb_browse.py
+    ... check_rb_browse.py --compare /var/tmp/b07/out/browse.json          # exit 1 where this model shows something else
+    ... check_rb_browse.py --export DIR [--groups list]                    # a real export: DIR/PIONEER and what is named there
+
+Without --export the stick is made here (rb_stick.py): keys, artists, hot cues, waveforms. No rekordbox file is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rb_stick
+import twin
+from check_link_ondemand import browse_rows, deck_info, list_sources, wait_for
+from check_rb_no_reanalysis import SIDE, Bench, STYLES
+
+# Engine's key numbers are its own; the list shows Camelot names. The export's keys, as rekordbox writes them.
+KEYS = ["Am", "Em", "Bm", "F#m", "C#m", "G#m", "D#m", "Bbm", "Fm", "Cm", "Gm", "Dm", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "Bb", "F"]
+
+
+def text(s: str) -> bytes:
+    u = s.encode("utf-16-le")
+    return b"\x90" + struct.pack("<HB", 4 + len(u), 0) + u
+
+
+def pages(tables: list[tuple[int, list[bytes]]], page: int = 4096) -> bytes:
+    """DeviceSQL pages of the tables, as rb_stick.device_library lays them out."""
+    out = bytearray(page)
+    struct.pack_into("<II", out, 4, page, len(tables))
+    for index, (kind, rows) in enumerate(tables):
+        first, left = len(out) // page, rows
+        while left:
+            p = bytearray(page)
+            struct.pack_into("<II", p, 4, len(out) // page, kind)
+            p[27] = 0x24
+            at = count = 0
+            while count < len(left) and 40 + at + len(left[count]) + (count + 16) // 16 * 36 <= page:
+                p[40 + at:40 + at + len(left[count])] = left[count]
+                base = page - count // 16 * 36
+                struct.pack_into("<H", p, base - 6 - 2 * (count % 16), at)
+                struct.pack_into("<H", p, base - 4, struct.unpack_from("<H", p, base - 4)[0] | 1 << count % 16)
+                at += len(left[count])
+                count += 1
+            struct.pack_into("<H", p, 24, count)
+            struct.pack_into("<H", p, 30, at)
+            left = left[count:]
+            if left:
+                struct.pack_into("<I", p, 12, len(out) // page + 1)
+            out += p
+        struct.pack_into("<IIII", out, 28 + 16 * index, kind, 0, first, len(out) // page - 1)
+    struct.pack_into("<I", out, 12, len(out) // page)
+    return bytes(out)
+
+
+def write_big(root: Path, n: int) -> None:
+    """A stick with n tracks: every BPM and key, 40 artists, eight sets of analysis files shared out among them."""
+    specs = [rb_stick.Spec(f"seed{i}", "mp3", bpm=90 + 10 * i, seconds=20) for i in range(8)]
+    rb_stick.write_stick(root / "seed", specs)
+    seeds = [((root / "seed" / s.rel).read_bytes(), (root / "seed" / s.anlz_path.lstrip("/")).parent) for s in specs]
+    tracks = []
+    for i in range(1, n + 1):
+        seed = i % 8
+        rel, anlz = f"Contents/Artist{i % 40:02d}/Track{i:05d}.mp3", f"PIONEER/USBANLZ/P{i % 256:03X}/{i:08X}"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(seeds[seed][0])
+        shutil.copytree(seeds[seed][1], root / anlz)
+        row = bytearray(136)
+        for at, value in ((8, rb_stick.RATE), (16, len(seeds[seed][0])), (32, i % 24 + 1), (48, 320), (56, 9000 + 1000 * seed), (68, i % 40 + 1), (72, i)):
+            struct.pack_into("<I", row, at, value)
+        struct.pack_into("<H", row, 84, 20)
+        strings = {14: f"/{anlz}/ANLZ0000.DAT", 17: f"Track {i:05d}", 20: "/" + rel}
+        for j in range(21):
+            struct.pack_into("<H", row, 94 + 2 * j, len(row))
+            row += text(strings.get(j, ""))
+        tracks.append(bytes(row))
+    shutil.rmtree(root / "seed")
+    artists = [struct.pack("<HHIBB", 0x60, 0, i + 1, 3, 10) + text(f"Artist {i:02d}") for i in range(40)]
+    keys = [struct.pack("<II", i + 1, i + 1) + text(k) for i, k in enumerate(KEYS)]
+    lists = [struct.pack("<IIIII", 0, 0, 1, 1, 0) + text("All of them"), struct.pack("<IIIII", 0, 0, 2, 2, 0) + text("Warm up")]
+    entries = [struct.pack("<III", i, i, 1) for i in range(1, n + 1)] + [struct.pack("<III", i, i * 7 % n + 1, 2) for i in range(1, 41)]
+    library = root / "PIONEER/rekordbox"
+    library.mkdir(parents=True)
+    (library / "export.pdb").write_bytes(pages([(0, tracks), (2, artists), (5, keys), (7, lists), (8, entries)]))
+
+
+class Browse(Bench):
+    """The list side of the bench: what the drive's list, its sidebar and a deck show."""
+
+    def list_rows(self, first: int = 0, count: int = 40) -> dict:
+        """The rows Engine's own list model gives out: every value the stock delegates draw (roles 257 and up)."""
+        return twin.evj(SIDE, r"""
+(() => {
+  const cc = Planck.librarianController.currentCollectionController, m = cc && cc.collectionModel;
+  if (!m) return JSON.stringify({n: 0, rows: []});
+  const n = m.rowCount(), rows = [];
+  for (let i = %d; i < n && i < %d; i++) {
+    const row = {};
+    for (let r = 256; r < 300; r++) {
+      let v; try { v = m.data(m.index(i, 0), r) } catch (e) { continue }
+      if (v === undefined || v === null) continue;
+      const s = String(v);
+      if (s !== '' && s.length < 90) row[r] = s;
+    }
+    rows.push(row);
+  }
+  return JSON.stringify({who: cc.who(), n: n, rows: rows});
+})()""" % (first, first + count))
+
+    def tree(self) -> list:
+        """The sidebar of the selected drive, folders opened: [title, type, children]."""
+        return twin.evj(SIDE, r"""
+(() => {
+  const d = Planck.librarianController.devicesController, m = d.selectedDeviceCraylistModel;
+  const walk = (p, depth) => {
+    const out = [];
+    for (let i = 0; i < m.rowCount(p) && i < 40; i++) {
+      const x = m.index(i, 0, p);
+      out.push([String(m.data(x, 2)), Number(m.data(x, 11)), depth < 4 ? walk(x, depth + 1) : []]);
+    }
+    return out;
+  };
+  return JSON.stringify(walk(d.selectedDeviceCraylistRootModelIndex, 0));
+})()""")
+
+    def sort(self, role: str, descending: bool = False) -> None:
+        twin.ev(SIDE, f'Planck.librarianController.collectionController.sortColumn("{role}", {"Qt.DescendingOrder" if descending else "Qt.AscendingOrder"}, false); "sorted"')
+        time.sleep(1.0)
+
+    def search(self, words: str) -> None:
+        twin.ev(SIDE, f'Planck.getProperty("/Client/Librarian/Collection/Search").translator.string = {json.dumps(words)}; "search"')
+
+    def shot_list(self, name: str) -> None:
+        """The screen with the browser open."""
+        self.shots.mkdir(parents=True, exist_ok=True)
+        target = twin.WORK / SIDE / f"tmp/{name}.png"
+        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
+        time.sleep(1.0)
+        twin.ev(SIDE, f"(root.parent || root).grabToImage(function(r){{ r.saveToFile('/tmp/{name}.png') }}); 'grab'")
+        for _ in range(100):
+            if target.is_file() and target.read_bytes()[-8:] == b"IEND\xaeB`\x82":
+                shutil.move(target, self.shots / f"{name}.png")
+                return
+            time.sleep(0.05)
+        print("no screenshot", name, flush=True)
+
+    def deck_state(self, deck: int = 1) -> dict:
+        return twin.evj(SIDE, r"""
+(() => {
+  const g = p => root.rtTr('/Engine/Deck%d' + p) || {};
+  const s = {bpm: Math.round((g('/OriginalBPM').unnormalized || 0) * 100) / 100, loaded: !!g('/Track/SongLoaded').state, analysed: !!g('/Track/SongAnalyzed').state,
+             key: g('/Track/CurrentKeyIndex').index, cues: [], loops: []};
+  for (let i = 1; i < 9; i++) {
+    const p = g('/Track/QuickCue' + i + 'Position').value, c = g('/Track/QuickCue' + i + 'Color');
+    s.cues.push([g('/Track/QuickCue' + i + 'Name').string || '', Math.round(p || 0), c.color ? String(c.color) : '']);
+    s.loops.push([g('/Track/Loop/QuickLoop' + i).state ? 1 : 0, g('/Track/Loop/QuickLoop' + i + 'Name').string || '']);
+  }
+  return JSON.stringify(s);
+})()""" % deck)
+
+    def stored(self, volume: str) -> dict:
+        """The rows of the drive's library as they stand, by file name."""
+        copy = twin.WORK / "stored.db"
+        self.in_ns("cp", str(self.library(volume)), str(copy), check=False)
+        if not copy.is_file():
+            return {}
+        with closing(sqlite3.connect(copy)) as db:
+            rows = db.execute("SELECT t.filename, t.bpmAnalyzed, t.key, t.isAnalyzed, hex(p.trackData), hex(p.overviewWaveFormData), hex(p.beatData), hex(p.quickCues), hex(p.loops) "
+                              "FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id").fetchall()
+        copy.unlink()
+        return {r[0]: list(r[1:]) for r in rows}
+
+
+def note(got: dict, name: str, value) -> None:
+    got[name] = value
+    print(name, json.dumps(value, ensure_ascii=False)[:1500], flush=True)
+
+
+def make_image(b: Browse, volume: str, content: Path, mb: int) -> Path:
+    image = twin.WORK / f"{volume}.img"
+    image.unlink(missing_ok=True)
+    subprocess.run(["truncate", "-s", f"{mb}M", str(image)], check=True)
+    subprocess.run(["mkfs.vfat", "-F", "32", "-n", volume, str(image)], check=True, stdout=subprocess.DEVNULL)
+    mnt = twin.WORK / f"fill-{volume}"
+    mnt.mkdir(exist_ok=True)
+    subprocess.run(["mount", "-o", "loop,utf8=1,shortname=mixed", str(image), str(mnt)], check=True)
+    try:
+        shutil.copytree(content, mnt, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    finally:
+        subprocess.run(["umount", str(mnt)], check=True)
+    return image
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--export", type=Path, help="the content of a rekordbox stick to use instead")
+    ap.add_argument("--tracks", type=int, default=3000, help="tracks of the big stick")
+    ap.add_argument("--read-only", action="store_true", help="the stick is write-protected from the start")
+    ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same")
+    ap.add_argument("--shots", action="store_true", help="screenshots into out/shots")
+    ap.add_argument("--style", default="3band", choices=tuple(STYLES))
+    ap.add_argument("--load", type=int, default=6, help="how many tracks to load")
+    ap.add_argument("--keep", action="store_true", help="leave the sandbox up")
+    ap.add_argument("--reuse", action="store_true", help="take the suite, packs and hook an earlier run of this work directory built")
+    ap.add_argument("--engine-env", default="")
+    ap.add_argument("--settle", type=float, default=0.5)
+    args = ap.parse_args()
+    assert os.environ.get("SHADOW_TWIN_WORK"), "set a fresh SHADOW_TWIN_WORK"
+
+    b = Browse(args)
+    b.build = twin.prepare_build_source(local=True)
+    twin.ensure_base_artifacts(*b.build, build_suite=not args.reuse, build_packs=not args.reuse, build_hook=not args.reuse)
+    twin.setup_network()
+    twin.write_instance_configs(SIDE, "auto", *b.build)
+    twin.start_namespace_holder(SIDE, b.build[0])
+    got: dict = {"board": twin.BOARD}
+    out = twin.WORK / "out"
+    out.mkdir(exist_ok=True)
+    volume = "RBLIST"
+    try:
+        content = args.export
+        if not content:
+            content = twin.WORK / "content"
+            shutil.rmtree(content, ignore_errors=True)
+            write_big(content, args.tracks)
+        size = sum(f.stat().st_size + 8192 for f in content.rglob("*") if f.is_file()) >> 20
+        image = make_image(b, volume, content, max(size * 5 // 4, 64) + 64)
+        b.mount(volume, image, "ro" if args.read_only else "")
+        t0 = time.monotonic()
+        said = b.bridge(volume)
+        note(got, "bridge", {"seconds": round(time.monotonic() - t0, 1), "said": said.strip().splitlines()[-1:]})
+        b.start([volume])
+        t0 = time.monotonic()
+        b.select(volume, 1)
+        rows = b.list_rows()
+        note(got, "select_seconds", round(time.monotonic() - t0, 1))
+        note(got, "count", rows["n"])
+        time.sleep(3)
+        note(got, "rows", b.list_rows()["rows"])
+        note(got, "tree", b.tree())
+        if args.shots:
+            b.shot_list("list")
+        for role, down in (("bpm", False), ("bpm", True), ("key", False), ("song", False)):
+            b.sort(role, down)
+            note(got, f"sorted {role}{' down' if down else ''}", b.list_rows(0, 25)["rows"])
+        b.search("Track 00012" if not args.export else "a")
+        time.sleep(2)
+        found = b.list_rows()
+        note(got, "search", {"n": found["n"], "rows": found["rows"][:12]})
+        b.search("")
+        time.sleep(1)
+        # Scroll to the end: rows never seen before.
+        n = b.list_rows()["n"]
+        if n > 60:
+            twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{found["who"]}/CurrentIndex").unnormalized = {n - 5}; "end"')
+            time.sleep(1.5)
+            note(got, "end", b.list_rows(n - 20, 20)["rows"])
+            if args.shots:
+                b.shot_list("end")
+        # Tracks on the deck.
+        loads = []
+        for at in range(min(args.load, n)):
+            row = b.list_rows(at, 1)["rows"][0]
+            log_at = len(b.engine_log())
+            twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
+            twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{found["who"]}/CurrentIndex").unnormalized = {at}; "row"')
+            time.sleep(0.15)
+            before = deck_info(SIDE, 1)["fn"]
+            twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
+            t0 = time.monotonic()
+            try:
+                wait_for(lambda: (s := deck_info(SIDE, 1))["loaded"] and s["analyzed"] and s["fn"] != before, timeout=20, interval=0.1, label="the track on deck 1")
+            except AssertionError as e:
+                loads.append({"row": row, "error": str(e)})
+                continue
+            took = round(time.monotonic() - t0, 1)
+            time.sleep(0.6)
+            log = b.engine_log()[log_at:]
+            loads.append({"file": deck_info(SIDE, 1)["fn"], "seconds": took, "deck": b.deck_state(), "engine_analysed": log.count("Analyzed \""),
+                          "fills": log.count("filled on-demand"), "wave": next((x.split("rekordbox waveform: ", 1)[1][:60] for x in log.splitlines() if "rekordbox waveform: " in x), "")})
+            print("load", json.dumps(loads[-1], ensure_ascii=False)[:700], flush=True)
+            if args.shots and at < 3:
+                b.shot(f"deck-{at}")
+        got["loads"] = loads
+        got["stored"] = b.stored(volume)
+        note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "enabled" in ln + "installed" and "rekordbox" in ln}))
+        note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
+        # Pulled and put back while Engine runs.
+        b.stop()
+        b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume))
+        b.mount(volume, image, "ro" if args.read_only else "")
+        t0 = time.monotonic()
+        b.bridge(volume)
+        note(got, "bridge again", round(time.monotonic() - t0, 1))
+        b.start([volume])
+        b.select(volume, 1)
+        time.sleep(2)
+        note(got, "rows again", b.list_rows()["rows"])
+        b.stop()
+    finally:
+        (out / "browse.json").write_text(json.dumps(got, indent=1, ensure_ascii=False))
+        for name in ("engine.log", "stream-sync.log"):
+            if (twin.WORK / SIDE / "logs" / name).is_file():
+                shutil.copy2(twin.WORK / SIDE / "logs" / name, out / name)
+        if not args.keep:
+            twin.cmd_down(argparse.Namespace(clean=False, purge=False))
+            (twin.WORK / f"{volume}.img").unlink(missing_ok=True)
+            shutil.rmtree(twin.WORK / "content", ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

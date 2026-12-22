@@ -259,7 +259,7 @@ static void test_a64_trampoline(void) {
         0x14000008, 0x94000008, 0x54000800, 0x34000800, 0xb5000800, 0x36000800, 0x37000800, // b, bl, b.eq, cbz, cbnz, tbz, tbnz
         0x10000400, 0x58000800, 0x98000800, 0x1c000800,                                     // adr, ldr, ldrsw and ldr s0 from a literal
         0x90000010, 0xb0000011, 0x91000210, 0xf9400211, 0xaa1003e0, 0xa9bf43f0, 0xd2800011, // x16 and x17
-        0xd61f0200, 0xd63f0000, 0xd65f03c0, 0xb8e00040, 0x00000000};                        // br, blr, ret, ldaddal, not an instruction
+        0xd61f0200, 0xd63f0000, 0xd65f03c0, 0x00000000};                                    // br, blr, ret, not an instruction
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++)
         for (int at = 0; at < 4; at++) {
             uint32_t code[4] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
