@@ -119,6 +119,8 @@ for step in 1 2 3 4 5 6 7 8; do
     [ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail 'genuine completed progress triggered fallback'
 done
 has_file "$ENGINEX_UI_DIR/safe-mode"
+# The restart follows a moment later: without waiting for it, it lands in the log of the next case ("ui-packs off restarted Engine").
+has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
 export ENGINEX_BOOT_TIMEOUT=2
 echo 'PASS completed work extends deadline; stalled progress times out'
 
@@ -138,6 +140,7 @@ printf '# ui-packs           # stock interface\n' > "$ENGINEX_CUSTOM/hook-disabl
 sh "$GUARD" pre; launch
 has_file "$ENGINEX_UI_DIR/boot-token"; watch
 has_file "$ENGINEX_UI_DIR/safe-mode"
+has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
 echo 'PASS ui-packs off never times out; a commented ui-packs line still does'
 
 fixture crashes
