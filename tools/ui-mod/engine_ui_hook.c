@@ -3348,6 +3348,12 @@ static void track_gain_poll(void) {
     if (level != SC_TG_OFF) track_gain_map_feed();
     for (unsigned ch = 0; ch < SC_TG_CHANNELS; ch++) {
         void *fader = tg.player_mode ? NULL : __atomic_load_n(&tg_fader[ch], __ATOMIC_ACQUIRE);
+        /* Nothing says when Engine takes its mixer down (it does so when it quits): a fader whose first word is no longer
+         * the fader's vtable is gone, and is not written into again. */
+        if (fader && *(const uintptr_t *)fader != tg.fader_vtable) {
+            __atomic_store_n(&tg_fader[ch], NULL, __ATOMIC_RELEASE);
+            fader = NULL;
+        }
         if (!tg.player_mode && !fader) continue;
         float want = 1.0f, db;
         struct sc_tg_record r;
@@ -4239,7 +4245,7 @@ struct shadow_drawn { uint64_t mono_ns; double position; uint64_t line_ns; };
 static struct shadow_drawn *shadow_feed_drawn;
 #define SHADOW_FEED_BYTES (4 * sizeof(struct shadow_position_feed_record) + 4 * sizeof(struct shadow_drawn))
 static int (*shadow_position_original)(const void *);
-static uintptr_t shadow_planck_owner;
+static uintptr_t shadow_planck_owner, shadow_planck_vtable; // PlanckGUI, and its first word when it was seen
 
 static uint64_t shadow_now_ns(void) {
     struct timespec ts;
@@ -4249,7 +4255,9 @@ static uint64_t shadow_now_ns(void) {
 
 // PlanckGUI::waveformPositionItem(deck) ran on planck: the object that owns the items.
 __attribute__((used, noinline)) static void shadow_capture_waveform_item(void *planck) {
-    if (planck) __atomic_store_n(&shadow_planck_owner, (uintptr_t)planck, __ATOMIC_RELEASE);
+    if (!planck || __atomic_load_n(&shadow_planck_owner, __ATOMIC_RELAXED) == (uintptr_t)planck) return;
+    __atomic_store_n(&shadow_planck_vtable, *(const uintptr_t *)planck, __ATOMIC_RELAXED);
+    __atomic_store_n(&shadow_planck_owner, (uintptr_t)planck, __ATOMIC_RELEASE);
 }
 
 // The deck (1-4) whose position item self is, by PlanckGUI's own per-deck vector. Read at
@@ -4258,6 +4266,8 @@ __attribute__((used, noinline)) static void shadow_capture_waveform_item(void *p
 static int shadow_item_deck(const void *self) {
     uintptr_t owner = __atomic_load_n(&shadow_planck_owner, __ATOMIC_ACQUIRE);
     if (!owner || !self) return 0;
+    // Engine that quits deletes PlanckGUI, and nobody tells: its first word is another then, and its vector is not read.
+    if (*(const uintptr_t *)owner != __atomic_load_n(&shadow_planck_vtable, __ATOMIC_RELAXED)) return 0;
     const uintptr_t *vector = (const uintptr_t *)(owner + build->shadow_array_offset);
     const uintptr_t *item = (const uintptr_t *)vector[0], *end = (const uintptr_t *)vector[1];
     if (!item || end < item) return 0;

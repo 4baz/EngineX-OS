@@ -35,7 +35,8 @@ static int stock_position(const void *self) {
 
 // PlanckGUI as far as the hook reads it: the vector of the decks' items at +0x248.
 static struct {
-    unsigned char pad[0x248];
+    uintptr_t vtable;
+    unsigned char pad[0x248 - sizeof(uintptr_t)];
     uintptr_t *begin, *end;
 } planck;
 static uintptr_t items[4];
@@ -92,6 +93,28 @@ static void test_follows_its_own_deck_only(void) {
     publish(2, -500.25, 0.0, 0);
     assert(shadow_position_hook(b) == -500); // a cue in the lead-in
     puts("a deck's item follows its own record, every other item keeps Engine's line: PASS");
+}
+
+// Engine quits: PlanckGUI is deleted and its memory is somebody else's, while a lane is still drawn once.
+static void test_a_deleted_planckgui_is_not_read(void) {
+    reset(2);
+    void *b = (void *)0x202;
+    items[1] = (uintptr_t)b;
+    publish(2, 1000.0, 0.0, 0);
+    planck.vtable = 0xaaaa5555; // the object is known as it is now
+    shadow_planck_owner = 0;
+    shadow_capture_waveform_item(&planck);
+    assert(shadow_position_hook(b) == 1000);
+    planck.vtable = 0;
+    planck.begin = (uintptr_t *)0x10;
+    planck.end = (uintptr_t *)0x20;
+    assert(shadow_position_hook(b) == STOCK);
+    planck.vtable = 0xaaaa5555;
+    planck.begin = items;
+    planck.end = items + 2;
+    assert(shadow_position_hook(b) == 1000);
+    planck.vtable = 0;
+    puts("a deleted PlanckGUI is not read: PASS");
 }
 
 static void test_carries_the_line_at_the_rate(void) {
@@ -429,6 +452,7 @@ static void test_install_by_pointer(void) {
 int main(void) {
     hf_reload();
     test_follows_its_own_deck_only();
+    test_a_deleted_planckgui_is_not_read();
     test_carries_the_line_at_the_rate();
     test_age();
     test_loop();
