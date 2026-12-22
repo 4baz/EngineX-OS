@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
@@ -72,13 +73,17 @@ func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	entry, err := s.buildOnDemandEntry(r.Context(), track, false)
+	// A slow stick: the hook stops waiting, Engine analyses the track itself and stores it without its cues all the same. The
+	// answer is still worked out then, for the mark below.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	entry, err := s.buildOnDemandEntry(ctx, track, false)
 	if errors.Is(err, bridge.ErrOnDemandNotFound) || errors.Is(err, bridge.ErrOnDemandUUIDMismatch) {
 		// The row is not the bridge's: Engine made it itself (the DJ opened the file before the export was read), or
 		// the drive has no library of the bridge's at all (it is read-only). Not cached: it is asked for once.
 		track.FromExport = true
 		var res *bridge.OnDemandResult
-		if res, err = s.rbOnDemandBuilder().Build(r.Context(), track); err == nil {
+		if res, err = s.rbOnDemandBuilder().Build(ctx, track); err == nil {
 			entry = &rbOnDemandCacheEntry{res: res}
 		}
 	}

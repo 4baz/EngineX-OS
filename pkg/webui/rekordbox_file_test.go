@@ -254,3 +254,28 @@ func TestRowIsNotFilledWithoutAllCues(t *testing.T) {
 		t.Fatalf("the drive answers again: status %d", code)
 	}
 }
+
+// The hook gave up waiting for a slow stick. Engine stores the track without rekordbox's cues then, so the row is marked.
+func TestRowIsMarkedWhenNobodyWaitsForTheAnalysis(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	media := t.TempDir()
+	stick := filepath.Join(media, "STICK")
+	if err := os.MkdirAll(stick, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testfixture.LargeExport(t, stick, 1)
+	convert(t)(stick)
+	srv := New(Config{StateDir: t.TempDir(), MediaRoot: media}, nil)
+	t.Cleanup(func() { srv.Close() })
+	body, _ := json.Marshal(rbFileRequest{File: filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))})
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	srv.serveRekordboxAnalysis(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)).WithContext(gone))
+	root, err := rbstate.StageRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marks, _ := filepath.Glob(filepath.Join(root, "*", "owed", "*")); len(marks) != 1 {
+		t.Fatalf("%d rows marked, want 1", len(marks))
+	}
+}
