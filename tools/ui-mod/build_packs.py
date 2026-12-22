@@ -24376,6 +24376,7 @@ def legacy_qml_fixes():
                 "                searchConstraints = dialog.searchConstraint\n"
                 "            })\n",
                 "            dialog.searchConstraintChanged.connect(function () {\n"
+                "                if (!search) return // the search page went away under its menu (another drive, the browser closed)\n"
                 "                if (search.scSyncingSearchFields) return\n"
                 "                searchConstraints = dialog.searchConstraint\n"
                 "                if (typeof root !== \"undefined\" && root && root.scSaveSearchFields) {\n"

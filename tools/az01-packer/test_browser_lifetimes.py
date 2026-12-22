@@ -99,6 +99,22 @@ for (const index of [{valid: false, row: -1}, null, undefined, {valid: true, row
 assert.deepEqual(did, [3]);
 """.replace("BODY", body))
 
+    def test_the_search_menu_outlives_its_search_page(self):
+        """The page goes with the drive or the browser, its menu of search fields stays open: a tap there finds no page."""
+        new = "\n".join(new for _old, new in bp.edits(False)[VIEWS + "BrowseView/Components/Search.qml"])
+        body = block(new, "dialog.searchConstraintChanged.connect(function ()")
+        self.node("""
+const assert = require('node:assert/strict');
+const dialog = {searchConstraint: {song: true}};
+let search = {scSyncingSearchFields: false}, searchConstraints = {}, saved = [];
+const root = {scSaveSearchFields: f => saved.push(f)};
+const changed = () => BODY;
+changed();
+assert.deepEqual(saved, [['song']]);
+search = null;  // what the id is once the page is gone
+changed();
+assert.equal(saved.length, 1);
+""".replace("BODY", body))
 
 
 if __name__ == "__main__":
