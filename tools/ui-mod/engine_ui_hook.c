@@ -6794,6 +6794,9 @@ static const struct engine_edit edits_az04[] = {
     // #159 StreamingProviderInterface::connectedSSO() -> true, isDisconnectedFromProfile() -> false
     {0xd6f054u, "\x00\xd8\x64\x39", "\x20\x00\x80\x52", 4, EDIT_ONE, HF_SSO},
     {0xd6f0acu, "\xe0\x03\x01\x2a", "\x00\x00\x80\x52", 4, EDIT_ONE, HF_SSO},
+    // #360 Engine Link clock stream: StartCall() after the first request and the first read (see edits_540).
+    {0x1877630u, "\x60\x06\x40\xf9\x01\x00\x40\xf9\x21\x08\x40\xf9\x20\x00\x3f\xd6\xe0\x03\x15\xaa\xcf\x8c\xff\x97\xa1\x02\x40\xf9\xe0\x03\x15\xaa\x21\x08\x40\xf9\x20\x00\x3f\xd6",
+        "\xe0\x03\x15\xaa\xd3\x8c\xff\x97\xa1\x02\x40\xf9\xe0\x03\x15\xaa\x21\x08\x40\xf9\x20\x00\x3f\xd6\x60\x06\x40\xf9\x01\x00\x40\xf9\x21\x08\x40\xf9\x20\x00\x3f\xd6", 40, EDIT_ONE, HF_LINK_TCP},
     // #336 S17 InstantDoubleControl::doLoad() and doPositionSync()
     {0xe7a9a4u, "\x01\x00\x80\x52", "\x01\x00\x80\x12", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xe77008u, "\x62\x0d\xf8\x37\x1f\xc0\x22\xeb", "\x5f\x00\x00\x71\x04\xc0\x42\xfa", 8, EDIT_ONE, HF_INSTANT_DOUBLE},
@@ -6937,6 +6940,13 @@ static const struct engine_edit edits_540[] = {
     {SC_SRC_OFF_CTOR_TYPE,   "\x03\xc0\xa0\xe3", "\x02\xc0\xa0\xe3", 4, EDIT_SRC_MODE, HF_SRC_MODE},
     {SC_SRC_OFF_INTERL_VMOV, "\x00\x8a\xf6\xee", "\x00\x8a\xf7\xee", 4, EDIT_SRC_MODE, HF_SRC_MODE},
     {SC_SRC_OFF_INTERL_MAX,  "\xff\xff\x7f\x4b", "\xff\xff\xff\x4e", 4, EDIT_SRC_MODE, HF_SRC_MODE},
+    // #360 Engine Link clock stream (enginesync ExchangeTimestamps), opened by one of two linked units and again every
+    // second while the other does not answer. Stock: StartCall(), first timestamp request, first StartRead(). When the
+    // call fails at once (the other unit's network dropped), gRPC's callback thread ends the stream before that read is
+    // started, the read then runs on the freed call and Engine crashes. The same ten instructions with StartCall()
+    // last: gRPC queues what is started before it and nothing touches the stream after it.
+    {0x17e4accu, "\xc4\x00\x95\xe5\x00\x30\x90\xe5\x08\x30\x93\xe5\x33\xff\x2f\xe1\x05\x00\xa0\xe1\xe4\xe9\x00\xeb\x00\x30\x95\xe5\x05\x00\xa0\xe1\x08\x30\x93\xe5\x33\xff\x2f\xe1",
+        "\x05\x00\xa0\xe1\xe8\xe9\x00\xeb\x00\x30\x95\xe5\x05\x00\xa0\xe1\x08\x30\x93\xe5\x33\xff\x2f\xe1\xc4\x00\x95\xe5\x00\x30\x90\xe5\x08\x30\x93\xe5\x33\xff\x2f\xe1", 40, EDIT_ONE, HF_LINK_TCP},
     // #336 S17 InstantDoubleControl
     {0xdd1b78u, "\x00\x10\xa0\xe3", "\x00\x10\xe0\xe3", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xdc5660u, "\x70\x00\x00\xba", "\x70\x00\x00\xda", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
@@ -6983,6 +6993,9 @@ static const struct engine_edit edits_540_sclive[] = {
     {0xcab194u, "\xda\x05\xd0\xe5", "\x01\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0xcab1f0u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0x189d4d4u, "\x67\x7a\x37\xee\x60\x8a\x9f\xed", (const char *)reverb_time_jump, 8, EDIT_REVERB, HF_REVERB_TAIL},
+    // #360 Engine Link clock stream: StartCall() after the first request and the first read (see edits_540).
+    {0x1878360u, "\xc4\x00\x95\xe5\x00\x30\x90\xe5\x08\x30\x93\xe5\x33\xff\x2f\xe1\x05\x00\xa0\xe1\xf6\x6a\xff\xeb\x00\x30\x95\xe5\x05\x00\xa0\xe1\x08\x30\x93\xe5\x33\xff\x2f\xe1",
+        "\x05\x00\xa0\xe1\xfa\x6a\xff\xeb\x00\x30\x95\xe5\x05\x00\xa0\xe1\x08\x30\x93\xe5\x33\xff\x2f\xe1\xc4\x00\x95\xe5\x00\x30\x90\xe5\x08\x30\x93\xe5\x33\xff\x2f\xe1", 40, EDIT_ONE, HF_LINK_TCP},
     {0xdddb60u, "\x00\x10\xa0\xe3", "\x00\x10\xe0\xe3", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xdd1648u, "\x70\x00\x00\xba", "\x70\x00\x00\xda", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0x6fea40u, "\x20\x30\x83\xe3", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
