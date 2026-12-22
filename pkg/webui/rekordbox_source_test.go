@@ -102,6 +102,7 @@ func newRbxEnv(t *testing.T, paths map[uint32]string) *rbxEnv {
 		return &prolink.NFSClient{IP: ip, Portmap: silent.LocalAddr().(*net.UDPAddr).Port, Timeout: 50 * time.Millisecond}
 	}
 	t.Cleanup(rbxAnalysisJobs.Wait) // Analysis requests can still be using the fakes.
+	t.Cleanup(e.s.Close)            // first: its export retry went on into the tests that follow, and read what they set
 	return e
 }
 
