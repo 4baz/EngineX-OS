@@ -49,6 +49,7 @@ px-off-golden-fpoff arm gcc -std=gnu11 -O2 -DGOLDEN_FP_OFF -ffp-contract=off too
 px-off-golden-armhf arm32 $A32 -std=gnu11 -O2 tools/ui-mod/test_px_off_golden.c $LIBS -o $O && $O
 px-off-golden-armhf-fpoff arm32 $A32 -std=gnu11 -O2 -DGOLDEN_FP_OFF -ffp-contract=off tools/ui-mod/test_px_off_golden.c $LIBS -o $O && $O
 px-phase-bands-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_px_phase_bands.c $LIBS -o $O && $O
+px-stock-controls-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_px_stock_controls.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 flanger-scope-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_flanger_scope.c $LIBS -o $O && $O
 jet-flanger any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_jet_flanger.c -lm -o $O && $O
 jet-flanger-asan any gcc -std=c11 $ASAN -pthread tools/ui-mod/test_jet_flanger.c -lm -o $O && $O
@@ -67,6 +68,10 @@ output-eq-mic-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_output_eq_mic_f
 output-eq-mic-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_output_eq_mic_fx.c -lm -o $O && $O
 mic-fx-hook arm gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O
 mic-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O $ENGINE_SCLIVE4
+stem-fx any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 color-fx-guards any gcc -std=gnu11 $ASAN -Wall -Wextra -Werror tools/ui-mod/test_color_fx_guards.c -lm -o $O && $O
 color-fx-guards-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_guards.c -lm -o $O && $O
 color-fx-hook arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c $LIBS -o $O && $O

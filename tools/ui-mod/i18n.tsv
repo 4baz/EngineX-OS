@@ -364,6 +364,9 @@ Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Gu
 Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BPM	Restaurar BPM al apagar Sync
 Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
 Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
+Stems FX Pads	分轨效果打击垫	分軌效果打擊墊	Pads de Stems FX
+In Stems mode, pads 5-8 take out one part and leave its echo	分轨模式下，打击垫 5-8 去掉一个分轨并留下它的回声	分軌模式下，打擊墊 5-8 拿掉一個分軌並留下它的回聲	En el modo Stems, los pads 5-8 quitan una parte y dejan su eco
+In Stems mode, Shift + pad takes out one part and leaves its echo	分轨模式下，Shift + 打击垫去掉一个分轨并留下它的回声	分軌模式下，Shift + 打擊墊拿掉一個分軌並留下它的回聲	En el modo Stems, Shift + pad quita una parte y deja su eco
 Show EQ/Stems Mode Badges	显示 EQ/分轨模式标识	顯示 EQ/分軌模式標識	Mostrar indicadores de modo EQ/Stems
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
 Color FX Engine	Color FX 引擎	Color FX 引擎	Motor Color FX

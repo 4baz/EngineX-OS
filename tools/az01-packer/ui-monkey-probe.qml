@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | soak
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | drag | soak | storm (browse-storm.sh)
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -187,21 +187,25 @@ Item {
         const d = dialogs()
         if (!d.length) return null
         const b = [], first = /^(cancel|no|close|dismiss|later|not now|ok|取消|关闭|關閉|否|cerrar|cancelar|no)$/i
-        scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
+        const at = d[(d.length - 1 + homeTry) % d.length] // two at once: which one lies in front does not show in their order
+        scan(at, function (x) { if (x !== at && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
         b.sort(function (p, q) { return (first.test(caption(q)) ? 1 : 0) - (first.test(caption(p)) ? 1 : 0) })
-        return b.length ? b[homeTry % b.length] : null
+        return b.length ? b[Math.floor(homeTry / d.length) % b.length] : null
     }
     property int homeTry: 0
+    property string homeSeen: ""
     function qHome(label) {
-        add("home " + label, 350, function () { homeTry = 0; closeAll() })
-        for (let i = 0; i < 4; i++) {
+        add("home " + label, 350, function () { homeTry = 0; homeSeen = ""; closeAll() })
+        for (let i = 0; i < (mode === "storm" ? 12 : 4); i++) { // a storm leaves several, one behind the other
             let it = null, x = 0, y = 0
             add("dialog", 1, function () {
                 it = null
-                if (!root.messageBoxOpen && !dialogs().length) return
+                const d = dialogs()
+                if (!root.messageBoxOpen && !d.length) return
+                const what = d.length + (d.length ? describe(d[d.length - 1]) : "")
+                if (what !== homeSeen) { homeSeen = what; homeTry = 0 } // another dialog: its harmless button first again
                 it = dialogButton()
                 homeTry++
-                const d = dialogs()
                 say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (caption(it) || it.objectName || "?") : "none"))
                 if (it) { const p = it.mapToItem(area, it.width / 2, it.height / 2); x = p.x; y = p.y; press(area, x, y); nextGap = 70 }
             })
@@ -216,13 +220,15 @@ Item {
     property int nextGap: 0
     onNextGapChanged: if (nextGap > 0) { const g = nextGap; nextGap = 0; Qt.callLater(function () { probe.nextAt = Date.now() + g }) }
     // The screen answers: a swipe down from the top edge opens the Control Center (stock's own gesture).
-    function qAlive(label) {
+    function qAlive(label, again) {
         let was = 0
         add("alive", 1, function () { was = PlanckGUI.views.controlCenter.isOpen ? 1 : 0 })
         qSwipe(area.width * 0.45, 4, area.width * 0.45, area.height * 0.7, 8)
         add("alive wait", 100, function () {}, function () { return PlanckGUI.views.controlCenter.isOpen })
         add("alive check", 10, function () {
             if (PlanckGUI.views.controlCenter.isOpen && !was) return
+            // A drawer that was still closing can stop half way under the finger; the next swipe has to open it.
+            if (mode === "storm" && !again) { say("HALF|" + label); shot("half"); next(function () { add("half closed", 600, function () { closeAll() }); qAlive(label, true) }); return }
             dead++
             say("DEAD|" + label + "|the swipe from the top edge did not open the Control Center (open before: " + was + ")|" + frontItems())
             shot("dead-" + dead)
@@ -1080,6 +1086,61 @@ Item {
     }
     property int soakDone: 0
 
+    // ---- drag: edit mode, a finger holds a history list or a playlist, its drive goes, the finger lifts ---------------------------
+    function listRows() { // of the breadcrumb list on screen, top to bottom
+        const c = craylist(), rows = []
+        if (c) scan(c, function (x) { if (x.objectName === "Browser_Collection_StackView_ViewDelegate" && x.rowIndex >= 0 && x.height > 0) rows.push(x) })
+        return rows.sort(function (a, b) { return a.rowIndex - b.rowIndex })
+    }
+    function dragSteps() {
+        const name = "USB-A", kinds = (onlyPages || "history,playlists").split(",")
+        add("drives come", 1500, function () {}, function () { return hasDrive(name) && hasDrive("USB-B") })
+        for (let i = 0; i < 10 * kinds.length; i++) {
+            const n = i, history = kinds[Math.floor(i / 10)] === "history", pulled = i % 10 !== 0
+            let x = 0, y = 0, fresh = false, held = null // the list's drag handle, kept from the moment the finger holds a row
+            const handle = function () { const c = craylist(); return c ? Array.prototype.find.call(c.children, function (k) { return k.objectName === "DragHandle" }) : null }
+            const dragged = function () { try { return !!held && held.isDragged } catch (e) { return false } }
+            const report = function (when) {
+                let what = "no handle"
+                try { if (held) what = "dragged=" + held.isDragged + "|payload=" + (held.payload ? "valid " + held.payload.valid : "none") } catch (e) { what = "handle gone" }
+                say("DRAG|" + n + "|" + (history ? "history" : "playlists") + "|" + when + "|" + what + "|drive=" + drive())
+            }
+            add("drive", 1500, function () { listName = history ? "Browser_History" : "Browser_Craylists"; say("PAGE|drag|" + n); pickDrive(name) }, function () { return drive() === name })
+            add("list", 1300, function () { browse(history ? CollectionNameHistory : CollectionNameCraylist) })
+            if (history) for (let k = 0; k < 3; k++) add("into", 900, function () { // History puts its evenings into folders
+                const r = listRows().find(function (r) { return r.childModel && r.childModel.hasChildren })
+                if (r) { craylist().updateCurrentIndex(r.rowIndex); Qt.callLater(function () { craylist().push() }) }
+            })
+            add("edit", 700, function () { setState("/Client/Librarian/SongEditMode", true) })
+            for (let k = 0; k < 4; k++) { // a long press picks the row up, not always the first one
+                add("hold", 1100, function () {
+                    fresh = !dragged()
+                    if (!fresh) { nextGap = 1; return }
+                    const rows = listRows(), t = history ? rows[0] : rows.find(function (r) { return r.title === "UIMK Set" })
+                    if (!k) say("DRAG|" + n + "|rows " + rows.map(function (r) { return r.title }).join(", ").slice(0, 120) + "|depth=" + depth() + "|edit=" + (craylist() ? craylist().editMode : "?"))
+                    if (!t) { say("MISS|a row to drag"); y = 0; return }
+                    held = handle()
+                    const p = t.mapToItem(area, t.width / 2, t.height / 2); x = p.x; y = p.y; press(area, x, y)
+                })
+                for (let m = 0; m < 3; m++) add("move", 40, function () { if (y && fresh) { y += 14; move(area, x, y) } })
+                add("again", 500, function () { if (dragged() || k === 3) nextGap = 1; else if (y) release(area, x, y) })
+            }
+            add("held", 1, function () { report("held"); if (shots && n % 10 < 2) shot("drag-" + n) })
+            if (pulled) {
+                add("pull", 1, function () { plugs("pull", name) }, function () { return !hasDrive(name) })
+                add("left", 1, function () { report("the drive is gone") }, function () { return drive() !== name }) // the list goes a second or two after its drive
+                add("gone", [20, 120, 250, 400, 600, 900][i % 6], function () {})
+            }
+            add("before", 1, function () { report("before the finger lifts") })
+            add("lift", 1500, function () { say("ACT|drag|" + n + "|lift|" + (dragged() ? "HIT" : "no drag")); if (y) release(area, x, y) })
+            add("after", 300, function () { report("after"); held = null; setState("/Client/Librarian/SongEditMode", false) })
+            add("in", 300, function () { if (pulled) plugs("plug", name) }, function () { return hasDrive(name) })
+        }
+        qHome("drag end")
+        qAlive("drag end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -1120,12 +1181,14 @@ Item {
         if (!toured && mode === "lang") { toured = true; langSteps(); return }
         if (!toured && mode === "air") { toured = true; airSteps(); return }
         if (!toured && mode === "repro") { toured = true; reproSteps(); return }
+        if (mode === "storm") { stormMore(); return }
         if (!toured && mode === "source") { toured = true; sourceSteps(); return }
         if (!toured && mode === "back") { toured = true; backSteps(); return }
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
         if (!toured && mode === "wait") { toured = true; waitSteps(); return }
         if (mode === "soak" && soakMore()) return
+        if (!toured && mode === "drag") { toured = true; dragSteps(); return }
         if (!toured && mode !== "soak") { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
@@ -1139,4 +1202,5 @@ Item {
         for (let i = 0; i < burst; i++) qRandom(i)
     }
     property bool finished: false
+    // @STORM@
 }

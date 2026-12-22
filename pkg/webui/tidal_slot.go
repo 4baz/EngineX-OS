@@ -119,7 +119,9 @@ func (g *tidalGateway) settleRow(ctx context.Context, id int64, tidalOpen, start
 		}
 		// A number of an earlier version: a row that says another song is another player's.
 		rows := g.libraryRows(ctx, id)
-		if !slices.ContainsFunc(rows, func(row providers.Track) bool { return !alike(ref.track, row) }) {
+		if !slices.ContainsFunc(rows, func(row providers.Track) bool {
+			return !alike(ref.track, row) && (anotherPlayers(ref.track) || !sameLength(ref.track, row))
+		}) {
 			return id, true, nil
 		}
 		if anotherPlayers(ref.track) {
@@ -211,6 +213,14 @@ func alike(a, b providers.Track) bool {
 	}
 	theirs := artistNames(b)
 	return slices.ContainsFunc(artistNames(a), func(n string) bool { return slices.Contains(theirs, n) })
+}
+
+// sameLength reports whether both lengths are known and the same to within a second. For a song of this player's own that is enough when
+// neither title nor artist is the same: the DJ changed both, or the title alone where the service names no artist (a file's title is its
+// name). r3 played such a row, and two songs hardly ever share an old number and the length.
+func sameLength(a, b providers.Track) bool {
+	off := a.DurationMS - b.DurationMS
+	return a.DurationMS > 0 && b.DurationMS > 0 && max(off, -off) <= 1000
 }
 
 // artistNames are a row's artists, one by one: Engine keeps them in one field ("A & B").

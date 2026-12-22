@@ -278,6 +278,37 @@ FX_CONTROLLER = r'''
         target: scCtrl.scFxTimeParameter
         function onValueChanged() { root.scFxMsKnob(scCtrl.scFxTimeParameter) }
     }
+    // #342: stock gives every effect its own Beats when it is chosen. A PX effect borrows the Flanger, whose 16 beats would
+    // bring an echo in after eight seconds, so each PX effect starts at its own division (Spiral, Pitch Echo, Slip Roll,
+    // Dub Echo, Space, Jet Flanger), and the stock Flanger gets its 16 back when it follows a PX effect.
+    readonly property var scFxBeats: [16, 1, 1, 0.25, 0.25, 1, 4]
+    // The view's own step, which the panel never uses, steps that one effect once for every channel: two or four divisions.
+    // One channel's beat button is one division there.
+    readonly property bool scFxOneUnit: ["JP20", "JP21"].indexOf(Config.device.name) >= 0 // hardware reason: SC LIVE 2 and SC LIVE 4 have one effect for all channels
+    property bool scFxBeatsDue: false
+    onScFxSelectedChanged: scFxBeatsDue = true
+    onScFxBusyChanged: if (!scFxBusy && scFxBeatsDue && scFxQueued < 0) { scFxBeatsDue = false; scFxBeatsStep.left = 40; scFxBeatsStep.wait = 0; scFxBeatsStep.start() }
+    // One division at a time, the next one when Engine shows the last (it can come late, and of several at once one can be
+    // dropped); a step that shows nothing for a quarter of a second is made again.
+    Timer {
+        id: scFxBeatsStep
+        property int left: 0
+        property int wait: 0
+        property real from: 0
+        interval: 30; repeat: true; triggeredOnStart: true
+        onTriggered: {
+            const mode = scCtrl.scFxSelected >= 0 ? scCtrl.scFxSelected - scCtrl.scFxStock.length + 1 : 0, p = scCtrl.scFxTimeParameter
+            const want = scCtrl.scFxBeats[mode]
+            if (scCtrl.scFxBusy || !p || !(p.value > 0) || --left < 0 || scCtrl.scFxTypeName !== "Flanger" ||
+                (root.scFxTimeMode === "ms" && (mode === 1 || mode === 2 || mode === 4))) { stop(); return }
+            if (wait > 0 && p.value === from) { --wait; return }
+            if (p.value === want) { stop(); return }
+            from = p.value; wait = 8
+            const one = scCtrl.scFxOneUnit ? Planck.getProperty(scCtrl.scFxPath + (from < want ? "IncrementBeats" : "DecrementBeats")) : null
+            if (one && one.translator) { one.translator.state = true; one.translator.state = false }
+            else if (from < want) p.incValue(); else p.decValue()
+        }
+    }
     property int scFxIndex: -1
     property int scFxSelected: -1
     property bool scFxNeedsUnmap: false // hook may still have a superseded PX mapping
@@ -1400,6 +1431,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			}
 			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
+			scEnterSeen = false
 			scEnterTimer.start()
 		})
 	}
@@ -1449,6 +1481,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			if (!scRbxShowing()) { scRbxPage = 0; return }
 			Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
+			scEnterSeen = false
 			scEnterTimer.restart()
 		}
 		x.send(JSON.stringify({index: item.index, title: title, page: scRbxPage}))
@@ -6200,6 +6233,41 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scHotCueParameterStemsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncHotCueParameterStems()
 	}
+	// #511: EngineX's own Stems FX. In the Stems pad mode pads 5-8 (Shift + pad on a four-pad deck) take a part out and leave its echo:
+	// install_stem_fx in engine_ui_hook.c. Off unless stems_fx=1, and never beside Engine's own (the 64-bit models have it). The controller
+	// engine reads it from /GUI/Scripted/EngineXStemsFx, as EngineXRestoreBpm.
+	property bool scStemsFx: false
+	readonly property bool scHasStemsFx: scBoard !== "" && !scIsAZ04 && !scOff("stems") && !Planck.stemsFxFeature
+	readonly property bool scHasFxPads: !Config.device || !(Config.device.hardwarePadsCount <= 4) // a second row of pads
+	readonly property bool scStemsFxOn: scStemsFx && scHasStemsFx
+	property bool scStemsFxSynced: false
+	readonly property var scStemsFxPropRef: Planck.createProperty("EngineXStemsFx", false, 1)
+	readonly property var scStemsFxProp: scStemsFxPropRef && Planck.getProperty("/GUI/Scripted/EngineXStemsFx")
+	function scSyncStemsFx() {
+		const p = scStemsFxProp && scStemsFxProp.translator ? scStemsFxProp : Planck.getProperty("/GUI/Scripted/EngineXStemsFx")
+		if (!p || !p.translator) { scStemsFxSynced = false; return }
+		p.translator.state = scStemsFxOn
+		scStemsFxSynced = true
+	}
+	onScStemsFxOnChanged: scSyncStemsFx()
+	Timer {
+		interval: 250; running: !root.scStemsFxSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncStemsFx()
+	}
+	// Out of the Stems pad mode nothing goes on ringing (Stems/InstrumentalEcho ends every echo of the deck, hook_sfx_end).
+	Repeater {
+		model: root.scStemsFxOn ? 4 : 0
+		delegate: Item {
+			visible: false
+			readonly property string scDeckPath: "/Engine/Deck" + (index + 1) + "/"
+			readonly property var scView: Planck.getProperty(scDeckPath + "Pads/View")
+			readonly property bool scStemsPads: !!(scView && scView.translator) && scView.translator.string === "STEMS"
+			onScStemsPadsChanged: {
+				const p = scStemsPads ? null : Planck.getProperty(scDeckPath + "Stems/InstrumentalEcho")
+				if (p && p.translator) p.translator.state = true
+			}
+		}
+	}
 	property bool scStemsEqApplied: false
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
@@ -8098,6 +8166,7 @@ SERVICES_MAIN = """
 			else if (key === "instantStems") scInstantStems = on
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
+			else if (key === "stemsFx") scStemsFx = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
@@ -8778,6 +8847,8 @@ SERVICES_MAIN = """
 			if (v.fxOffOnLoad !== undefined) scFxOffOnLoad = !!v.fxOffOnLoad
 			if (v.hotCueParameterStems !== undefined) scHotCueParameterStems = !!v.hotCueParameterStems
 			else if (v.hot_cue_parameter_stems !== undefined) scHotCueParameterStems = v.hot_cue_parameter_stems === "1" || v.hot_cue_parameter_stems === 1 || v.hot_cue_parameter_stems === true
+			if (v.stemsFx !== undefined) scStemsFx = !!v.stemsFx
+			else if (v.stems_fx !== undefined) scStemsFx = v.stems_fx === "1" || v.stems_fx === 1 || v.stems_fx === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
 			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
@@ -8935,6 +9006,7 @@ SERVICES_MAIN = """
 		root.scDvsDeck3 = "off"
 		root.scDvsDeck4 = "off"
 		root.scHotCueParameterStems = false
+		root.scStemsFx = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
@@ -8992,6 +9064,7 @@ SERVICES_MAIN = """
 			else if (key === "eq_mode_badges") root.scEqModeBadges = val === "1" || val.toLowerCase() === "true" // as Go reads it
 			else if (key === "fx_off_on_load") root.scFxOffOnLoad = val === "1" || val === "true"
 			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
+			else if (key === "stems_fx") root.scStemsFx = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
@@ -9469,6 +9542,12 @@ SERVICES_MAIN = """
 	}
 	// The playlists are one level down; open them so a source never looks empty.
 	property int scEnterTries: 0
+	property bool scEnterSeen: false // the browser has been on streaming since the tap
+	property Item scStreamingLists: null // the browser's list of a service's playlists, as long as there is one (StreamingPlaylists.qml)
+	function scStreamingChosen() {
+		const p = Planck.getProperty("/Client/Librarian/CollectionCategories")
+		return !!p && !!p.translator && p.translator.string === "Streaming"
+	}
 	property bool scSelectPending: false
 	// #434: the latest rekordbox navigation request (see scRbxNavigate) and its sequence number.
 	property int scRbxNavSeq: 0
@@ -9566,14 +9645,18 @@ SERVICES_MAIN = """
 		interval: 300; repeat: true
 		onTriggered: {
 @TIDAL_PAIRING@
+			// The DJ has gone to a drive meanwhile: that drive can have a list of the same name.
+			const streaming = scStreamingChosen()
+			if (scEnterSeen && !streaming) { scSelectPending = false; stop(); return }
+			scEnterSeen = streaming
 			if (scSelectPending) scSelectPending = !scSelectTidal()
 			// #435: the old provider's delegates can remain enabled during selection.
 			const carrier = Planck.librarianController.streamingInterfaceController
-			if (scSelectPending || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
+			if (scSelectPending || !streaming || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
 				if (--scEnterTries <= 0) stop()
 				return
 			}
-			const row = scFindMyPlaylists(uiContainer)
+			const row = scStreamingLists ? scFindMyPlaylists(scStreamingLists) : null
 			if (row && row.enabled !== false) row.push()
 			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
 		}
@@ -12652,6 +12735,15 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Show EQ/Stems Mode Badges", "scEqModeBadges", "eqModeBadges", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
+    + switch_entry("Stems FX Pads", "scStemsFx", "stemsFx", '\t\t\tvisible: root.scHasStemsFx\n') + """
+		PrefsHeadline {
+			visible: root.scHasStemsFx
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: root.scT(root.scHasFxPads ? "In Stems mode, pads 5-8 take out one part and leave its echo" : "In Stems mode, Shift + pad takes out one part and leaves its echo")
+		},"""
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
@@ -17761,25 +17853,39 @@ REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (inde
 # A playlist held under the finger (edit mode) when its drive goes: the drag handle has a copy of the row, not one that follows the tree,
 # and lifting the finger gives it to Engine (deepSelect, getListPath), which dies on it. While Engine says which rows are about to go they
 # can still be followed up to the drive; after that nobody can tell the copy is dead ("valid" stays true). Stock's own mistake.
+LET_GO_OF_DRAGGED = (
+    "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
+    "    function scLetGoOfDragged(parent, first, last) {\n"
+    "        for (const handle of children) {\n"
+    "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
+    "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
+    "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
+    "                    handle.payload = model.index(-1, -1)\n"
+    "                    break\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+)
 DRAGGED_LIST_GUARD = [
     ("        function onRowsAboutToBeRemoved(parent, first, last) {\n",
      "        function onRowsAboutToBeRemoved(parent, first, last) {\n            scLetGoOfDragged(parent, first, last)\n"),
     ("    onDropped: info => {\n",
-     "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
-     "    function scLetGoOfDragged(parent, first, last) {\n"
-     "        for (const handle of children) {\n"
-     "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
-     "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
-     "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
-     "                    handle.payload = model.index(-1, -1)\n"
-     "                    break\n"
-     "                }\n"
-     "            }\n"
-     "        }\n"
-     "    }\n"
+     LET_GO_OF_DRAGGED +
      "    onDropped: info => {\n"
      "        if (info.payload && info.payload.valid === false) return // scLetGoOfDragged\n"),
 ]
+# The history lists have the same handle in edit mode; stock's file does not listen to its rows.
+DRAGGED_HISTORY_GUARD = (
+    "    onSongEditModeChanged: {\n",
+    "    Connections {\n"
+    "        target: model\n"
+    "        function onRowsAboutToBeRemoved(parent, first, last) {\n"
+    "            scLetGoOfDragged(parent, first, last)\n"
+    "        }\n"
+    "    }\n" + LET_GO_OF_DRAGGED +
+    "    onSongEditModeChanged: {\n",
+)
 
 
 def edits(dev: bool):
@@ -18069,7 +18175,12 @@ def edits(dev: bool):
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
-        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
+        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD, DRAGGED_HISTORY_GUARD],
+        # scEnterTimer looks for "My Playlists" in here and nowhere else.
+        v + "Streaming/StreamingPlaylists.qml": [
+            ('    objectName: "StreamingPlaylists"\n',
+             '    id: scLists\n    objectName: "StreamingPlaylists"\n'
+             '    Component.onCompleted: if (typeof root !== "undefined" && root) root.scStreamingLists = scLists\n')],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -19194,18 +19305,33 @@ def edits(dev: bool):
         scs_color = "Style.systemBlue01Color" if side == "left" else "Style.systemRed01Color"
         scs_render = "true" if side == "left" else "false"
         # #224: share the left-action template with Deck 2, including Stems-list exclusion.
+        # A row is filled again each time it comes in while the DJ scrolls. Stock's two menus stay as they are then (the same labels), but
+        # ours went from "without Stems" to "with Stems" each time, and Engine made every button of both menus anew: five a row, half as
+        # much time again for each row, and on a streamed row four library lookups. So our actions join the menu only once the row is
+        # touched (scLive; the press comes before the swipe) and stay until it is filled again. (typeof: tests take single lines out of the file.)
+        # On a streamed row stock does the same to itself: the data comes in two steps and "Download" joins the menu with the second. So a menu
+        # that nobody touches is not asked for again when the row gets other data; the press asks for it, for the track the row has then. When Engine
+        # says that its actions changed it is asked for at once, as in stock: the old ones may be gone.
+        idle = 'typeof scLive !== "undefined" && !scLive'
         swipe_edits = [
             # #513: stock offers its Stems action only on a row that is not streamed (5.4.0 DefaultActionGroup: on-deck rendering, not
             # isStreamingTrack, no Stems yet), but it asks while a streamed row's data is still on its way, when the row does not count as
             # streamed yet: the button showed and went. Decide from the list and the row's own data, so it never shows there.
             (f"    property list<SwipeActionInterface> {a}: actionProvider.{a}(row)\n",
-             f"    property list<SwipeActionInterface> {a}: scRowActions(actionProvider.{a}(row))\n"
+             f"    property list<SwipeActionInterface> {a}: actionProvider.{a}(row)\n"
+             "    readonly property bool scWanted: row.pressed || swipeAction.visible\n"
+             "    property bool scLive: false\n"
+             "    property bool scFilled: false\n"
+             "    onScWantedChanged: if (scWanted && !scLive) swipeAction.refreshActions()\n"
              '    function scRowActions(list) {\n'
              '        const m = row.modelData\n'
              '        const streamed = (typeof trackList !== "undefined" && trackList && trackList.isStreamingCollection) || !!(m && (m.providerName || m.streamingFlags || /^streaming:\\/\\//i.test(String(m.uri || ""))))\n'
              '        return streamed ? Array.prototype.filter.call(list, action => !/stem/i.test(String(action.display && action.display.label || ""))) : list\n'
              '    }\n'),
-            (f"            {a} = actionProvider.{a}(row)\n", f"            {a} = scRowActions(actionProvider.{a}(row))\n"),
+            (f"            {a} = actionProvider.{a}(row)\n", f"            scFilled = true\n            scLive = scWanted\n            {a} = scLive ? scRowActions(actionProvider.{a}(row)) : actionProvider.{a}(row)\n"),
+            ("        function onModelDataChanged() {\n            swipeAction.refreshActions()\n        }\n",
+             "        function onModelDataChanged() {\n"
+             f"            if (!scFilled || scWanted || scLive || !{a}.length) swipeAction.refreshActions()\n        }}\n"),
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
              # #451: a stock streaming row (Engine's own SoundCloud, Apple Music, Amazon Music...: a streamed row that is not a gateway row)
@@ -19256,18 +19382,18 @@ def edits(dev: bool):
              '    }\n'
              # Engine's own TIDAL Offline Library: its rows are real TIDAL tracks whatever EngineX service was open last, and there is no
              # audio file to render from (#332, #513). The EngineX offline list is a view of its own.
-             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? typeof scOfficialRow === "function" && scOfficialRow() || !(typeof CollectionCategoryOfflineLibrary !== "undefined" && typeof trackList !== "undefined" && trackList && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary) && !(typeof root !== "undefined" && root && (root.scUiLoaded === false || root.scScope === "tidal" && root.scTidalLoggedIn)) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             '    readonly property bool scStem: !(' + idle + ') && !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? typeof scOfficialRow === "function" && scOfficialRow() || !(typeof CollectionCategoryOfflineLibrary !== "undefined" && typeof trackList !== "undefined" && trackList && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary) && !(typeof root !== "undefined" && root && (root.scUiLoaded === false || root.scScope === "tidal" && root.scTidalLoggedIn)) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
              # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
-             '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) && leftActions.every(action => !/stem/i.test(String(action.display && action.display.label || "")))\n'
-             '    readonly property string scStemLabel: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && (row.stemState === 3 || row.modelData.stems === 3)) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) ? "Re-analyze" : "Stems"\n'
+             '    readonly property bool scStemsRow: !(' + idle + ') && typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) && leftActions.every(action => !/stem/i.test(String(action.display && action.display.label || "")))\n'
+             '    readonly property string scStemLabel: !(' + idle + ') && !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && (row.stemState === 3 || row.modelData.stems === 3)) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) ? "Re-analyze" : "Stems"\n'
              f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
              "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
-             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemLabel) : scLabel(action.display.label)).concat(scStem ? [root.scT(scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
+             f"    readonly property list<string> actionLabels: {idle} ? {a}.map(action => action.display.label) : {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemLabel) : scLabel(action.display.label)).concat(scStem ? [root.scT(scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<string> actionCommitMessages: {a}.map(action => action.display.commitMessage)\n",
-             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : scStemLabel) : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
+             f"    readonly property list<string> actionCommitMessages: {idle} ? {a}.map(action => action.display.commitMessage) : {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : scStemLabel) : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
-             f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : []).concat(scStemsRow ? [{scs_color}] : [])\n"),
+             f"    readonly property list<color> actionColors: {idle} ? {a}.map(action => action.display.color) : {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : []).concat(scStemsRow ? [{scs_color}] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
              # #451: stock's own Stems action for a stock streaming row (scStockStreamRow); stock's swipedLeft/Right still follows.
              "        if (actionIndex < leftActions.length && /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")) && scStockStreamRow()) leftActions[actionIndex].trigger(row.index)\n"
@@ -19609,7 +19735,9 @@ def edits(dev: bool):
                         implicitHeight: 32
 
                         required property int index
-                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[index]
+                        // #511: with Stems FX on, tiles 5-8 of the Stems mode show the parts of tiles 1-4 as "Vocal FX" ...
+                        scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn
+                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[scFxTile ? index - 4 : index]
                         model: view.model
                         padStyle: view.padStyle
                         scDeckIndex: pads.deckIndex
@@ -19861,6 +19989,8 @@ def edits(dev: bool):
         '        const v = t ? t.value : 0\n'
         '        if (v !== scGlobalConfig.scBeatJumpPadsState) scGlobalConfig.scBeatJumpPadsState = v\n'
         '    }\n'
+        '    property var pStemsFx: Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
+        '    readonly property bool scStemsFx: !!(pStemsFx && pStemsFx.translator && pStemsFx.translator.state)\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -20038,6 +20168,8 @@ def edits(dev: bool):
         '            scGlobalConfig.pReverseJogReady = Planck.getProperty("/GUI/Scripted/EngineXJogInvertReady")\n'
         '        if (!scGlobalConfig.pPerfLibVisible || !scGlobalConfig.pPerfLibVisible.translator)\n'
         '            scGlobalConfig.pPerfLibVisible = Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
+        '        if (!scGlobalConfig.pStemsFx || !scGlobalConfig.pStemsFx.translator)\n'
+        '            scGlobalConfig.pStemsFx = Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
         '        if (!scGlobalConfig.pRestoreBpm || !scGlobalConfig.pRestoreBpm.translator)\n'
         '            scGlobalConfig.pRestoreBpm = Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '        const ready = !!(scGlobalConfig.pReverseJogReady && scGlobalConfig.pReverseJogReady.translator && scGlobalConfig.pReverseJogReady.translator.state)\n'
@@ -20586,6 +20718,22 @@ def edits(dev: bool):
         "        const t = p && p.translator\n"
         "        if (t && t.editable !== false) t.state = true\n"
         "    }\n"
+        "    // #511, EngineX's Stems FX: in the Stems pad mode pads 5-8 take out the part of pads 1-4 and leave its echo; four-pad decks\n"
+        "    // have it on Shift + pad. Engine uses neither there. The pad itself is Engine's: Stems/AcapellaEcho only tells the hook\n"
+        "    // (hook_sfx_arm) that the press that follows is the FX pad's.\n"
+        "    readonly property bool scStemsFxMode: deckConfig.padsModeIsStems && typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scStemsFx\n"
+        "    function scStemsFxPart(padIndex) {\n"
+        "        if (!scStemsFxMode || globalConfig.leftParameter) return 0\n"
+        "        if (padIndex > 4) return globalConfig.shift ? 0 : padIndex - 4\n"
+        "        return module.padsCount <= 4 && globalConfig.shift ? padIndex : 0\n"
+        "    }\n"
+        "    function scStemsFxPress(part) {\n"
+        "        const arm = Planck.getProperty(deckConfig.activeDeckPath + \"Stems/AcapellaEcho\")\n"
+        "        const pad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + part + \"/Action\")\n"
+        "        if (!arm || !arm.translator || !pad || !pad.translator) return\n"
+        "        arm.translator.state = true // as stock's ActionOutput presses an action\n"
+        "        pad.translator.state = true\n"
+        "    }\n"
         "    function scIsHotCueLoop(slot) {\n"
         "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
         "        const base = deckConfig.activeDeckTrackPath\n"
@@ -20617,15 +20765,27 @@ def edits(dev: bool):
         "                    }\n"
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
+        "                    property bool scStemsFxHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
         "                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
         "                        if (value > 0) scLoopHeld = false\n"
+        "                        if (value > 0) scStemsFxHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
         "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
         "                                if (module.scBeatJumpOn) module.scBeatJumpPress(actionPad.padIndex)\n"
         "                                else if (typeof module.scCustomBeatJumpPress === \"function\") module.scCustomBeatJumpPress(actionPad.padIndex)\n"
         "                            }\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (typeof scStemsFxHeld !== \"undefined\" && scStemsFxHeld && !(value > 0)) {\n"
+        "                            scStemsFxHeld = false\n"
+        "                            return\n"
+        "                        }\n"
+        "                        const scFxPart = assignmentEnabled && value > 0 && typeof module.scStemsFxPart === \"function\" ? module.scStemsFxPart(actionPad.padIndex) : 0\n"
+        "                        if (scFxPart) {\n"
+        "                            scStemsFxHeld = true\n"
+        "                            module.scStemsFxPress(scFxPart)\n"
         "                            return\n"
         "                        }\n"
         "                        if (typeof scLoopHeld !== \"undefined\" && scLoopHeld && !(value > 0)) {\n"
@@ -20646,12 +20806,25 @@ def edits(dev: bool):
         "                    }\n"
         "                }\n",
     ), (
+        "                    readonly property QObjProperty pLabel: Planck.getProperty(actionPad.path + \"Label\")\n",
+        "                    readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode // #511\n"
+        "                    readonly property string scPath: scFxPad ? deckConfig.activeDeckPath + \"Pads/Pad\" + (model.index - 3) + \"/\" : actionPad.path\n"
+        "                    readonly property QObjProperty pLabel: Planck.getProperty(scPath + \"Label\")\n",
+    ), (
+        "                    readonly property QObjProperty pFlash: Planck.getProperty(actionPad.path + \"Flash\")\n",
+        "                    readonly property QObjProperty pFlash: Planck.getProperty(scPath + \"Flash\")\n",
+    ), (
+        "                    readonly property QObjProperty pBackgroundActive: Planck.getProperty(\n"
+        "                        actionPad.path + \"BackgroundActive\"\n",
+        "                    readonly property QObjProperty pBackgroundActive: Planck.getProperty(\n"
+        "                        scPath + \"BackgroundActive\"\n",
+    ), (
         "                    readonly property string label: pLabel && pLabel.translator ? pLabel.translator.string : \"\"\n",
         "                    readonly property string label: module.scBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
         "                        : module.scCustomBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"\\u00d71/2\" : model.index === 3 ? \"\\u00d72\" : \"\")\n"
-        "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\")\n",
+        "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\") + (scFxPad && pLabel && pLabel.translator && pLabel.translator.string ? \" FX\" : \"\")\n",
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
@@ -21873,7 +22046,12 @@ def edits(dev: bool):
         ("                text: bpmInfoView && bpmInfoView.bpmFractionalText\n",
          '                text: bpmInfo.scBpmPending || (bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) ? "" : bpmInfo.scBpm2 ? "." + bpmInfo.scBpm2[1] : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
     ]
+    # #511: with Stems FX on, pads 5-8 of the Stems mode are lit like pads 1-4, whose parts they take out.
+    stems_fx_led = ("    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n",
+                    "    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(index > 3 && deckConfig.padsModeIsStems &&\n"
+                    "        typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scStemsFx ? index - 3 : padIndex)\n")
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadRGBLed.qml"] = [
+        stems_fx_led,
         ("    enabled: deckConfig.inDJMode\n", "    enabled: deckConfig.inDJMode\n" + pad_brt),
         # Beat Jump pad mode (players + custom pad mode button): stock palette colours through the same brightness path.
         ("    readonly property int padIndex: index + 1\n",
@@ -21908,6 +22086,7 @@ def edits(dev: bool):
          "            deckConfig.pTempoSyncedFlashState\n"),
     ]
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadSimpleLed.qml"] = [
+        stems_fx_led,
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
@@ -22349,6 +22528,7 @@ def edits(dev: bool):
          "    property int scDeckIndex: 0\n"
          "    property string scPadMode: \"\"\n"
          "    property int scSlotIndex: -1\n"
+         "    property bool scFxTile: false // #511\n"
          "    readonly property var pScPadOffset: scDeckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Pads/IndexOffset\") : null\n"
          "    readonly property int scRealSlot: scSlotIndex >= 0 ? (scSlotIndex + 1 + (pScPadOffset && pScPadOffset.translator ? Math.round(pScPadOffset.translator.unnormalized) : 0)) : 0\n"
          "    readonly property var pScQcExists: pad.visible && scPadMode === \"CUES\" && scDeckIndex > 0 && scRealSlot >= 1 && scRealSlot <= 8\n"
@@ -22398,7 +22578,7 @@ def edits(dev: bool):
          "                visible: pad.padStyle === PadViewInterface.Verbal\n"
          "                elide: Text.ElideMiddle\n"
          "                readonly property string scRawLabel: model.label ? String(model.label) : \"\"\n"
-         "                text: scRawLabel.trim() !== \"\" ? scRawLabel\n"
+         "                text: scRawLabel.trim() !== \"\" ? scRawLabel + (pad.scFxTile ? \" FX\" : \"\")\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"CUES\" ? (\"Cue \" + pad.scRealSlot)\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"LOOPS\" ? (\"Loop \" + pad.scRealSlot) : scRawLabel))\n"
          "                color: model.backgroundActive ? Style.font02Color : Style.font01Color\n"
@@ -22828,200 +23008,47 @@ def edits(dev: bool):
     out.setdefault(row_parts + "BrowseViewRating.qml", []).append((
         "        !row.isRenderingStems &&\n", "        !row.isRenderingStems &&\n        !row.scStem &&\n"))
     # #336 S7: long-session UI longevity.
-    # 1) BreadcrumbView proxy-model lifecycle: StackViewHandler parents each
-    # root proxy model to breadcrumbView without destroying it on replace(),
-    # and BreadcrumbStackView overwrites/splices/clears childModels[] or pushes
-    # deepSelect models without releasing replaced instances. Track ownership
-    # with scOwnsModel, publish childModels mutations via observable
-    # scChildModelsRev (without reading it inside the childModel binding) so
-    # currentItemChildModel refreshes before old proxies are destroyed, and
-    # release unreferenced models via scReleaseChildModel() (O(depth) per
-    # released model; O(k * depth) for k models on bulk splice/clear).
-    svh_rel = v + "BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
-    bsv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
-    bv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"
-    ind = "    "
-    out.setdefault(svh_rel, []).extend([
-        (
-            "            stackView.pop(null, StackView.Immediate)\n",
-            "            if (stackView.scDetachAll) stackView.scDetachAll()\n"
-            "            stackView.pop(null, StackView.Immediate)\n",
-        ),
-        (
-            "                        model: breadcrumbView.createModelComponent(\n"
-            "                            breadcrumbView,\n"
-            "                            breadcrumbView.model,\n"
-            "                            breadcrumbView.rootModelIndex\n"
-            "                        ),\n",
-            "                        model: breadcrumbView.createModelComponent(\n"
-            "                            breadcrumbView,\n"
-            "                            breadcrumbView.model,\n"
-            "                            breadcrumbView.rootModelIndex\n"
-            "                        ),\n"
-            "                        scOwnsModel: true,\n",
-        ),
-    ])
-    # Detaching sets the current item's model to null for the moment before replace(). This stock handler read
-    # sourceParentIndex through it: a TypeError on every library, source and language change (#499). Without a model the
-    # last index stays, as it did when the read threw, until the new item's model is there.
-    out.setdefault(v + "BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml", []).append((
-        "                stackView.currentItem.model.sourceParentIndex\n",
-        "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
-    ))
-
-    # An AIRTouchList keeps a bare pointer to its model. A list the DJ leaves slides out for about 0.4 s after it left the stack,
-    # so who still shows a model is asked of scLists (every list from its creation until it let go of its model), not of the
-    # stack; and a sub-list's model belongs to the stack view, not to the list above it, which may be replaced during the slide.
-    # Otherwise the end of the slide reads a freed model and Engine segfaults: another USB drive chosen right after Back, or
-    # Filters with a category open when stock resets them.
-    # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
-    # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
-    # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
+    # 1) The browser's lists keep their models as in stock: nothing is freed before its list goes (freeing them ourselves restarted
+    # decks, #499).
     # A row Engine asks for while a list slides waits for the end of the slide. Its plain index still says "valid" after its
     # drive has gone, and Engine does not survive it. The breadcrumb's models keep theirs as a persistent index, which turns
     # into "no row" then, so the request waits in one of those (scHold). An index that means "no row" from the start (the
     # header) passes as in stock.
-    def _breadcrumb_lifecycle_edits(i):
-        clear_body = (
-            f"{i*5}const prevModels = contentView.childModels\n"
-            f"{i*5}contentView.childModels = []\n"
-            f"{i*5}stackView.scNotifyChildModels(contentView)\n"
-            f"{i*5}for (let i = 0; i < prevModels.length; i++) stackView.scReleaseChildModel(prevModels[i])\n"
-        )
-        rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
-        return [
-            (f"{i}function deepSelectRememberedLocation(",
-             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
-             f"{i}property var scLists: ({{ all: [] }})\n\n"
-             f"{i}Component {{\n"
-             f"{i*2}id: scWaitingRow\n"
-             f"{i*2}HierarchyFilterModel {{ readonly property bool scHeld: true }}\n"
-             f"{i}}}\n\n"
-             f"{i}function scHold(at) {{\n"
-             f"{i*2}return at && at.valid ? scWaitingRow.createObject(stackView, {{ sourceModel: at.model, sourceParentIndex: at }}) : at\n"
-             f"{i}}}\n\n"
-             f"{i}function scQueueRow(at) {{\n"
-             f"{i*2}const old = queuedSelectionInfo.index\n"
-             f"{i*2}queuedSelectionInfo.index = scHold(at)\n"
-             f"{i*2}if (old && old.scHeld) old.destroy()\n"
-             f"{i}}}\n\n"
-             f"{i}function scNotifyChildModels(cv) {{\n"
-             f"{i*2}if (!cv) return\n"
-             f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
-             f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
-             f"{i}}}\n\n"
-             f"{i}function scReleaseChildModel(m, wait) {{\n"
-             f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
-             f"{i*2}for (const it of scLists.all) {{\n"
-             f"{i*3}if (it.model === m) {{\n"
-             f"{i*4}it.scOwnsModel = true\n"
-             f"{i*4}return\n"
-             f"{i*3}}}\n"
-             f"{i*2}}}\n"
-             f"{i*2}m.destroy(wait || 0)\n"
-             f"{i}}}\n\n"
-             f"{i}function scForgetList(it) {{\n"
-             f"{i*2}const at = scLists.all.indexOf(it)\n"
-             f"{i*2}if (at >= 0) scLists.all.splice(at, 1)\n"
-             f"{i}}}\n\n"
-             f"{i}function scDetachItem(it) {{\n"
-             f"{i*2}if (!it) return\n"
-             f"{i*2}scForgetList(it)\n"
-             f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
-             f"{i*2}it.scOwnsModel = false\n"
-             f"{i*2}if (it.model) it.model = null\n"
-             f"{i*2}const prevModels = it.childModels\n"
-             f"{i*2}if (prevModels && prevModels.length) {{\n"
-             f"{i*3}it.childModels = []\n"
-             f"{i*3}scNotifyChildModels(it)\n"
-             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i], 5000)\n"
-             f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy(5000)\n"
-             f"{i}}}\n\n"
-             f"{i}function scDetachAll() {{\n"
-             f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
-             f"{i}}}\n\n"
-             f"{i}function deepSelectRememberedLocation("),
-            (f"{i*3}queuedSelectionInfo.index = modelIndex\n",
-             f"{i*3}scQueueRow(modelIndex)\n"),
-            (f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
-             f"{i*4}selectIndexInDelegate(\n"
-             f"{i*5}queuedSelectionInfo.index,\n",
-             f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
-             f"{i*4}const scHeld = !!queuedSelectionInfo.index && !!queuedSelectionInfo.index.scHeld\n"
-             f"{i*4}const scRow = scHeld ? queuedSelectionInfo.index.sourceParentIndex : queuedSelectionInfo.index\n"
-             f"{i*4}if (!scHeld || scRow && scRow.valid) selectIndexInDelegate(\n"
-             f"{i*5}scRow,\n"),
-            (f"{i*4}queuedSelectionInfo.index = null\n",
-             f"{i*4}scQueueRow(null)\n"),
-            (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
-             f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
-            (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
-             f"{i*5}var childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
-            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}contentView,\n",
-             f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}stackView,\n"),
-            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}contentView,\n",
-             f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}stackView,\n"),
-            (f"{i*3}Component.onCompleted: updateHasChildren()\n",
-             f"{i*3}Component.onCompleted: {{\n"
-             f"{i*4}stackView.scLists.all.push(contentView)\n"
-             f"{i*4}updateHasChildren()\n"
-             f"{i*3}}}\n"),
-            (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
-             f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
-            (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
-             f"{i*7}model: childModel,\n{i*7}scOwnsModel: true,\n{i*7}name: currentItem.model.data(index),\n"),
-            (f"{i*3}property var childModels: []\n",
-             f"{i*3}property var childModels: []\n"
-             f"{i*3}property bool scOwnsModel: false\n"
-             f"{i*3}property int scChildModelsRev: 0\n"
-             f"{i*3}StackView.onRemoved: stackView.scDetachItem(contentView)\n"),
-            (f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
-             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n",
-             f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
-             f"{i*6}!model || !model.sourceModel ||\n"
-             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n"),
-            (f"{i*4}target: model.sourceModel\n",
-             f"{i*4}target: model ? model.sourceModel : null\n"),
-            (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
-             f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
-             f"{i*4}if (stackView) stackView.scForgetList(contentView)\n"
-             f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
-             f"{i*5}const scOwned = model\n"
-             f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
-             f"{i*6}contentView.scOwnsModel = false\n"
-             f"{i*6}contentView.model = null\n"
-             f"{i*5}}}\n"
-             f"{i*5}scOwned.destroy(5000)\n"
-             f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
-             f"{i*5}contentView.model = null\n"
-             f"{i*4}}}\n"
-             f"{i*3}}}\n"),
-            (f"{i*5}let localIndex = model.mapFromSource(index)\n",
-             f"{i*5}if (!model) return\n"
-             f"{i*5}let localIndex = model.mapFromSource(index)\n"),
-            (f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1) {{\n",
-             f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1 || !contentView.model) {{\n"),
-            (f"{i*5}contentView.childModels.splice(first, last - first + 1)\n",
-             f"{i*5}const removed = contentView.childModels.splice(first, last - first + 1)\n"
-             f"{i*5}stackView.scNotifyChildModels(contentView)\n"
-             f"{i*5}for (let i = 0; i < removed.length; i++) stackView.scReleaseChildModel(removed[i])\n"),
-            rows_inserted,
-            (f"{i*6}contentView.childModels[rowIndex] = newChildModel\n",
-             f"{i*6}const prevChild = contentView.childModels[rowIndex]\n"
-             f"{i*6}contentView.childModels[rowIndex] = newChildModel\n"
-             f"{i*6}stackView.scNotifyChildModels(contentView)\n"
-             f"{i*6}if (prevChild && prevChild !== newChildModel) {{\n"
-             f"{i*7}stackView.scReleaseChildModel(prevChild)\n"
-             f"{i*6}}}\n"),
-        ]
-
-    out.setdefault(bsv_rel, []).extend(_breadcrumb_lifecycle_edits(ind))
-    out.setdefault(bv_rel, []).extend([(
-        f"{ind*3}contentContainer.stackView.currentItem.childModels[currentIndex]\n",
-        f"{ind*3}contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scChildModelsRev !== -1\n"
-        f"{ind*4}? contentContainer.stackView.currentItem.childModels[currentIndex] : null\n",
-    )])
+    bsv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+    ind = "    "
+    out.setdefault(bsv_rel, []).extend([
+        (f"{ind}function deepSelectRememberedLocation(",
+         f"{ind}Component {{\n"
+         f"{ind*2}id: scWaitingRow\n"
+         f"{ind*2}HierarchyFilterModel {{ readonly property bool scHeld: true }}\n"
+         f"{ind}}}\n\n"
+         f"{ind}function scHold(at) {{\n"
+         f"{ind*2}return at && at.valid ? scWaitingRow.createObject(stackView, {{ sourceModel: at.model, sourceParentIndex: at }}) : at\n"
+         f"{ind}}}\n\n"
+         f"{ind}function scQueueRow(at) {{\n"
+         f"{ind*2}const old = queuedSelectionInfo.index\n"
+         f"{ind*2}queuedSelectionInfo.index = scHold(at)\n"
+         f"{ind*2}if (old && old.scHeld) old.destroy()\n"
+         f"{ind}}}\n\n"
+         f"{ind}function deepSelectRememberedLocation("),
+        (f"{ind*3}queuedSelectionInfo.index = modelIndex\n",
+         f"{ind*3}scQueueRow(modelIndex)\n"),
+        (f"{ind*3}if (queuedSelectionInfo.index !== null) {{\n"
+         f"{ind*4}selectIndexInDelegate(\n"
+         f"{ind*5}queuedSelectionInfo.index,\n",
+         f"{ind*3}if (queuedSelectionInfo.index !== null) {{\n"
+         f"{ind*4}const scHeld = !!queuedSelectionInfo.index && !!queuedSelectionInfo.index.scHeld\n"
+         f"{ind*4}const scRow = scHeld ? queuedSelectionInfo.index.sourceParentIndex : queuedSelectionInfo.index\n"
+         f"{ind*4}if (!scHeld || scRow && scRow.valid) selectIndexInDelegate(\n"
+         f"{ind*5}scRow,\n"),
+        (f"{ind*4}queuedSelectionInfo.index = null\n",
+         f"{ind*4}scQueueRow(null)\n"),
+    ])
+    # A current item without a model for a moment: the last index stays (stock's handler throws there, #499).
+    out.setdefault(v + "BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml", []).append((
+        "                stackView.currentItem.model.sourceParentIndex\n",
+        "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
+    ))
     # 2) Bounded async album art on non-BrowseView slots: set explicit
     # sourceSize + asynchronous: true to request smaller decoded textures off
     # the main UI thread instead of unscaled full-resolution textures.

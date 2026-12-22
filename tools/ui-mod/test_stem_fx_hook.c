@@ -1,0 +1,891 @@
+/* EngineX's Stems FX (#511) in the hook: a stand-in for Engine reads a track with four known parts the way the real one does (the plain mix
+ * while every part is on; the parts, one gain ramp and a sum when one is out; ahead of the sound, and part of it again after a jump), and the
+ * hook's functions are called where Engine calls them.
+ *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o t && ./t [5.4.0 Engine ...]
+ * With 32-bit Engine files it also installs the hook on their code and checks the sites. */
+#define ENGINE_UI_HOOK_TEST
+int hook_test_engine;
+#include "engine_ui_hook.c"
+#include <assert.h>
+#include <math.h>
+
+#if defined(__aarch64__)
+int main(void) { puts("32-bit only: the 64-bit models have Engine's own Stems FX"); return 0; }
+#else
+#define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); failed++; } } while (0)
+static int failed;
+
+enum { BEAT = 24000, READ = 558, LONG = 48000 * 16, AHEAD = 5643, BEFORE = 512, /* measured in both 32-bit Engines */ VOCAL = 0, BASS, DRUMS, MELODY, ARM, END };
+
+/* ---- the track and Engine ---- */
+static float loud[4] = {1, 1, 1, 1}; /* a part can be made silent */
+enum { TRACK = 48000 * 24 };
+static float wave[4][TRACK];
+static void make_track(void) { /* a different steady wave each, no period that fits a beat */
+    static const double hz[4] = {1403.0, 97.0, 5011.0, 523.7};
+    for (unsigned k = 0; k < 4; k++) for (int t = 0; t < TRACK; t++) wave[k][t] = (float)sin(2 * M_PI * fmod(hz[k] * t / 48000.0, 1.0));
+}
+static void make_noise(void) { /* the vocal, where it matters which moment of it is heard: it is like itself nowhere else */
+    uint32_t r = 1;
+    float a = 0, b = 0;
+    for (int t = 0; t < TRACK; t++) {
+        r = r * 1664525u + 1013904223u;
+        a += 0.08f * ((float)(int32_t)r / 2147483648.0f - a);
+        b += 0.08f * (a - b);
+        wave[0][t] = 6.0f * b;
+    }
+}
+static float part(unsigned k, unsigned ch, int64_t t) {
+    assert(t < TRACK);
+    return t < 0 ? 0.0f : loud[k] * (ch ? 0.09f : 0.17f) * wave[k][t];
+}
+/* A deck's two readers, for the track and for its Stems. Engine keeps them; a load only gives them another source, deep inside. */
+static struct stems { void **vtable, *between[3]; unsigned char *stream; int refuse, reads, back; int64_t next; unsigned char state[0x98]; const void *cache[2]; } readers[4][2];
+#define track_a readers[1][0]
+#define stems_a readers[1][1]
+static int stems_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) {
+    struct stems *s = self;
+    assert(channels == 8 && n && n <= SC_SFX_PIECE && at >= 0);
+    s->reads++;
+    s->back += at < s->next; /* the real one drops what comes next when it is sent back */
+    s->next = at + n;
+    if (s->refuse) return 0;
+    for (unsigned c = 0; c < 8; c++) for (uint32_t i = 0; i < n; i++) ch[c][i] = part(c / 2, c & 1, at + i);
+    return 1;
+}
+static _Alignas(4096) void *stems_vtable[1024] = {[2] = (void *)stems_read};
+enum { MIX = 1024 }; /* the most frames Engine mixes at once */
+
+static _Alignas(8) unsigned char sas[4][1024], deck[4][0x2000], qobj[4][16], playback[4][64], pads[4][64], cb[16];
+static uint32_t parts_on[4];  /* StemsPadController's four booleans */
+static float gain[4][4];      /* where each part's ramp is */
+static int64_t track_at = 0, stems_at = 0; /* StemAccessSource's two starts */
+static int licensed[2];       /* what reached Engine's own Acapella / Instrumental */
+
+#define PUT(p, off, type, v) (*(type *)((unsigned char *)(p) + (off)) = (v))
+static float target(unsigned d, unsigned k) { return *(float *)(sas[d] + build->ls_sas_gain_off[k]); }
+
+static void engine_mix(void *self, float **in, float **o, int frames) {
+    unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
+    for (int i = 0; i < frames; i++) {
+        float l = 0, r = 0;
+        for (unsigned k = 0; k < 4; k++) {
+            float g = gain[d][k], t = target(d, k);
+            gain[d][k] = g = fabsf(t - g) <= 0.01f ? t : g + (t > g ? 0.01f : -0.01f);
+            l += g * in[2 * k][i];
+            r += g * in[2 * k + 1][i];
+        }
+        o[0][i] = l;
+        o[1][i] = r;
+    }
+}
+static int plain_mix(unsigned d) { /* every part is on: Engine plays the track itself */
+    int all = 1;
+    for (unsigned k = 0; k < 4; k++) all &= target(d, k) == 1.0f && gain[d][k] == 1.0f;
+    all |= !*(void **)(sas[d] + build->ls_sas_active_src_off + 12);
+    PUT(sas[d], build->ls_sas_active_src_off, uint32_t, !all);
+    return all;
+}
+static int engine_read(void *self, float *const *ch, uint32_t channels, int64_t start, uint32_t n) {
+    unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
+    (void)channels;
+    static float in[8][MIX];
+    int64_t pos = start - track_at;
+    if (plain_mix(d)) {
+        for (uint32_t i = 0; i < n; i++) for (unsigned c = 0; c < 2; c++) {
+            ch[c][i] = 0;
+            for (unsigned k = 0; k < 4; k++) ch[c][i] += part(k, c, pos + i);
+        }
+        return 1;
+    }
+    for (uint32_t off = 0; off < n; off += MIX) {
+        uint32_t m = n - off < MIX ? n - off : MIX;
+        float *pin[8], *o[2] = {ch[0] + off, ch[1] + off};
+        for (unsigned c = 0; c < 8; c++) {
+            pin[c] = in[c];
+            for (uint32_t i = 0; i < m; i++) in[c][i] = part(c / 2, c & 1, pos + off + i);
+        }
+        engine_mix(self, pin, o, (int)m);
+    }
+    return 1;
+}
+/* A deck without key lock: one output frame, between two frames of the track. */
+static uint32_t engine_single(double at, void *self, uint32_t channels, float *out) {
+    unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
+    const int64_t pos = (int64_t)floor(at) - track_at;
+    const float t = (float)(at - floor(at));
+    float in[8], *pin[8], *o[2] = {out, out + 1};
+    assert(channels == 2);
+    for (unsigned c = 0; c < 8; c++) { in[c] = part(c / 2, c & 1, pos) * (1 - t) + part(c / 2, c & 1, pos + 1) * t; pin[c] = &in[c]; }
+    if (plain_mix(d)) { out[0] = in[0] + in[2] + in[4] + in[6]; out[1] = in[1] + in[3] + in[5] + in[7]; }
+    else engine_mix(self, pin, o, 1);
+    return 1;
+}
+static void pad(void *self, unsigned k) {
+    unsigned d = (unsigned)(((unsigned char *)self - pads[0]) / sizeof pads[0]);
+    parts_on[d] ^= 1u << (8 * k);
+    PUT(sas[d], build->ls_sas_gain_off[k], float, parts_on[d] >> (8 * k) & 1 ? 1.0f : 0.0f);
+}
+static void pad0(void *s, int fx) { (void)fx; pad(s, 0); }
+static void pad1(void *s, int fx) { (void)fx; pad(s, 1); }
+static void pad2(void *s, int fx) { (void)fx; pad(s, 2); }
+static void pad3(void *s, int fx) { (void)fx; pad(s, 3); }
+static void acapella(void *s, int fx) { (void)s; licensed[0] += 1 + fx; }
+static void instrumental(void *s, int fx) { (void)s; licensed[1] += 1 + fx; }
+static uint32_t pad_state(void *s) { return parts_on[((unsigned char *)s - pads[0]) / sizeof pads[0]]; }
+
+static void *slots_of_pads[6] = {(void *)hook_sfx_vocal, (void *)hook_sfx_bass, (void *)hook_sfx_drums, (void *)hook_sfx_melody, (void *)hook_sfx_arm, (void *)hook_sfx_end};
+static void press(unsigned d, unsigned slot, int with_fx) { ((sfx_pad_fn)slots_of_pads[slot])(pads[d], with_fx); }
+static void fx_pad(unsigned d, unsigned k) { press(d, ARM, 1); press(d, k, 0); } /* as the controller QML does */
+
+static const char sources[3][2]; /* objects to have addresses of */
+static int64_t swapped_at;      /* what deck 2 had heard when its new source was there */
+static struct song *meanwhile; /* set: deck 2 plays on while the next load is under way */
+static void plays_on(void);
+static void *attach(void *self, void *source) { /* Engine's own: slot 11 */
+    if (meanwhile) plays_on();
+    swapped_at = sfx_decks[1].tape.total;
+    ((struct stems *)self)->cache[1] = source;
+    return self;
+}
+static int hooked = 1; /* 0: the same Engine without the hook, for comparison */
+static void give(struct stems *reader, const void *source) {
+    reader->vtable = stems_vtable;
+    reader->stream = reader->state;
+    PUT(reader->state, 0x94, void *, reader->cache);
+    CHECK((hooked ? hook_sfx_attach : attach)(reader, (void *)(uintptr_t)source) == reader && reader->cache[1] == source, "a load does not reach Engine");
+}
+static void load(unsigned d, int track) {
+    PUT(sas[d], build->ls_sas_active_src_off + 8, void *, &readers[d][0]);
+    PUT(sas[d], build->ls_sas_active_src_off + 12, void *, &readers[d][1]);
+    give(&readers[d][0], &sources[track][0]);
+    give(&readers[d][1], &sources[track][1]);
+    PUT(sas[d], build->ls_sas_start_sample_off, int64_t, track_at);
+    PUT(sas[d], build->ls_sas_start_sample_off + 8, int64_t, stems_at);
+    parts_on[d] = 0x01010101;
+    for (unsigned k = 0; k < 4; k++) { PUT(sas[d], build->ls_sas_gain_off[k], float, 1.0f); gain[d][k] = 1.0f; }
+}
+static void engine_starts(void) {
+    memset(ls_hook_decks, 0, sizeof ls_hook_decks);
+    memset(licensed, 0, sizeof licensed);
+    for (unsigned d = 0; d < 4; d++) {
+        PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
+        PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
+        PUT(sas[d], build->sfx_sas_rate_off, double, 48000.0);
+        PUT(deck[d], build->sfx_deck_bpm_off, double, 120.0);
+        PUT(pads[d], build->ls_can_use_stems_cb_off, void *, cb);
+        PUT(pads[d], build->ls_can_use_stems_qobj_off, void *, qobj[d]);
+        ls_hook_decks[d].deck = deck[d];
+        ls_hook_decks[d].sas = sas[d];
+        ls_hook_decks[d].stemmed_qobj = qobj[d];
+        load(d, 0);
+    }
+    ls_stem_read_original = engine_read;
+    sfx_single_original = engine_single;
+    static const sfx_pad_fn own[6] = {pad0, pad1, pad2, pad3, acapella, instrumental};
+    memcpy(sfx_pad_original, own, sizeof own);
+    sfx_state = pad_state;
+}
+
+/* ---- playing ---- */
+struct song { float *x; int64_t *pos; double *at; uint32_t n; }; /* interleaved, and the place in the track */
+static int64_t head[4], line[4]; /* the playhead, and how far the deck has read */
+static int64_t loop_in, loop_out = INT64_MAX;
+static int ahead;  /* 0: the deck reads exactly what it plays; 1: as Engine does with key lock */
+static double single; /* not 0: as Engine does without it, so many frames of the track for one output frame */
+static double at_now[4];
+static uint32_t since_read[4];
+static float buffer[4][2][TRACK + 65536];
+static void deck_reads(unsigned d, uint32_t n) {
+    float *ch[2] = {buffer[d][0] + line[d] + 32768, buffer[d][1] + line[d] + 32768};
+    assert((hooked ? hook_sfx_read : hook_ls_stem_read)(sas[d], ch, 2, line[d], n) == 1);
+    line[d] += n;
+    since_read[d] = 0;
+}
+static void go(unsigned d, int64_t to) { /* a seek, or a loop's seam: what was read ahead is thrown away, and the time stretcher filled anew */
+    head[d] = to;
+    at_now[d] = (double)to;
+    if (single) return;
+    if (!ahead) { line[d] = to; return; }
+    line[d] = to - BEFORE;
+    deck_reads(d, 17);
+    while (line[d] < to + AHEAD) deck_reads(d, READ);
+}
+static void play(unsigned d, struct song *s, uint32_t frames, uint32_t block) { /* appends */
+    for (uint32_t n; frames; frames -= n) {
+        n = frames < block ? frames : block;
+        sfx_ticks += 2;
+        if (!ahead && !single) deck_reads(d, n);
+        for (uint32_t i = 0; i < n; i++) {
+            float out[2];
+            if (single) {
+                if (at_now[d] >= (double)loop_out) at_now[d] -= (double)(loop_out - loop_in);
+                assert((hooked ? hook_sfx_single : engine_single)(at_now[d], sas[d], 2, out) == 1);
+                head[d] = (int64_t)floor(at_now[d]);
+                s->at[s->n] = at_now[d];
+                at_now[d] += single;
+            } else {
+                if (head[d] == loop_out) go(d, loop_in);
+                if (ahead && since_read[d] == READ) deck_reads(d, READ); /* one block for one block, counted from the last refill */
+                since_read[d]++;
+                out[0] = buffer[d][0][head[d] + 32768];
+                out[1] = buffer[d][1][head[d] + 32768];
+            }
+            s->x[2 * s->n] = out[0];
+            s->x[2 * s->n + 1] = out[1];
+            s->pos[s->n++] = head[d];
+            if (!single) at_now[d] = (double)++head[d];
+        }
+    }
+}
+static struct song song(void) { return (struct song){calloc(LONG, 2 * sizeof(float)), calloc(LONG, sizeof(int64_t)), calloc(LONG, sizeof(double)), 0}; }
+
+static void plays_on(void) { struct song *s = meanwhile; meanwhile = NULL; play(1, s, 3 * READ, READ); }
+
+/* One session twice, with the hook and without it; the difference is what the hook adds. */
+typedef void (*session)(unsigned d, struct song *s);
+static struct song heard, stock;
+static void both(session f) {
+    free(heard.x); free(stock.x); free(heard.pos); free(stock.pos); free(heard.at); free(stock.at);
+    heard = song(); stock = song();
+    for (hooked = 0; hooked < 2; hooked++) {
+        engine_starts();
+        stems_a.refuse = stems_a.reads = stems_a.back = 0;
+        stems_a.next = 0;
+        sfx_ticks += 1000;
+        memset(sfx_decks[1].tape.side[0], 0x40, sc_sfx_bytes()); /* what an earlier track left there, 3.0 in every frame, must never be heard */
+        sfx_decks[1].again = 0; /* nothing learned on this deck yet */
+        loop_out = INT64_MAX;
+        go(1, track_at + 3 * BEAT);
+        f(1, hooked ? &heard : &stock);
+    }
+    hooked = 1;
+    assert(heard.n == stock.n);
+}
+static float added(uint32_t i) { return heard.x[2 * i] - stock.x[2 * i]; }
+static float most(uint32_t from, uint32_t to) { float m = 0; for (uint32_t i = 2 * from; i < 2 * to; i++) m = fmaxf(m, fabsf(heard.x[i] - stock.x[i])); return m; }
+static int same(uint32_t from, uint32_t to) { return !memcmp(heard.x + 2 * from, stock.x + 2 * from, (to - from) * 2 * sizeof(float)); }
+static float jump_in(uint32_t from, uint32_t to) { float m = 0; for (uint32_t i = from ? from : 1; i < to; i++) m = fmaxf(m, fabsf(added(i) - added(i - 1))); return m; }
+/* how well the added sound is part k, played `lag` frames late: level, and what is left over */
+static float match(unsigned k, uint32_t from, uint32_t n, int64_t first, float *rest) {
+    double xy = 0, yy = 0, xx = 0;
+    for (uint32_t i = from; i < from + n; i++) { double x = added(i), y = part(k, 0, first + i); xy += x * y; yy += y * y; xx += x * x; }
+    double g = yy > 0 ? xy / yy : 0;
+    *rest = xx > 0 ? (float)sqrt(fmax(0, xx - g * xy) / xx) : 0;
+    return (float)g;
+}
+
+#define AT (3 * BEAT) /* where every session starts in the track */
+enum { P = 50 * READ }; /* and where in it the pad is pressed */
+static unsigned the_part = VOCAL;
+static void s_press(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, the_part); play(d, s, 14 * BEAT, READ); }
+static void s_plain(unsigned d, struct song *s) { play(d, s, P, READ); press(d, the_part, 0); play(d, s, 3 * BEAT, READ); press(d, the_part, 0); play(d, s, BEAT, READ); }
+static void s_back(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); fx_pad(d, 0); play(d, s, BEAT, READ); press(d, BASS, 0); play(d, s, BEAT, READ); }
+static void s_back_plain_pad(unsigned d, struct song *s) { play(d, s, P, READ); press(d, DRUMS, 0); fx_pad(d, 0); play(d, s, 40 * READ, READ); press(d, 0, 0); play(d, s, BEAT, READ); }
+static void s_mode(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); press(d, END, 1); play(d, s, BEAT, READ); }
+static void s_switch_off(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); stem_fx_settings(0); play(d, s, BEAT, READ); stem_fx_settings(1); play(d, s, BEAT, READ); }
+static void s_stop(unsigned d, struct song *s) {
+    play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ);
+    if (single) { /* Engine asks for the same frame over and over */
+        float out[2];
+        for (int i = 0; i < 9000; i++) (hooked ? hook_sfx_single : engine_single)(at_now[d], sas[d], 2, out);
+    } else sfx_ticks += 90;
+    play(d, s, 2 * BEAT, READ);
+}
+static void s_load(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); load(d, 1); press(d, 0, 0); play(d, s, 2 * BEAT, READ); }
+static void s_load_early(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); give(&track_a, &sources[2][0]); play(d, s, 2 * BEAT, READ); } /* the track is there, its Stems are still the last one's */
+static void s_load_same(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); load(d, 0); press(d, 0, 0); play(d, s, 2 * BEAT, READ); } /* Engine freed the last track, and the next one got its addresses */
+static void s_load_elsewhere(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); load(2, 1); play(d, s, 14 * BEAT, READ); }
+static void s_load_without(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); give(&stems_a, NULL); play(d, s, 2 * BEAT, READ); }
+static uint32_t pressed_at;
+static void s_jump(unsigned d, struct song *s) { play(d, s, P, READ); go(d, head[d] + 100000); play(d, s, 8000, READ); pressed_at = s->n; fx_pad(d, 0); play(d, s, 13 * BEAT, READ); }
+static uint32_t loop_len = 2 * BEAT, loop_before = 5 * BEAT;
+static void s_loop(unsigned d, struct song *s) { /* a loop, some rounds of it before the press and after */
+    play(d, s, P, READ);
+    loop_in = head[d] + 100;
+    loop_out = loop_in + loop_len;
+    play(d, s, loop_before, READ);
+    pressed_at = s->n;
+    fx_pad(d, 0);
+    play(d, s, 13 * BEAT, READ);
+}
+static void s_later_loop(unsigned d, struct song *s) { /* the echo is there first, then the DJ sets the loop, and leaves it again */
+    play(d, s, P, READ);
+    pressed_at = s->n;
+    fx_pad(d, 0);
+    play(d, s, BEAT, READ);
+    loop_in = head[d] - BEAT;
+    loop_out = head[d] + BEAT;
+    play(d, s, 6 * BEAT, READ);
+    loop_out = INT64_MAX;
+    play(d, s, 7 * BEAT, READ);
+}
+static void s_beat_jump(unsigned d, struct song *s) { /* back four beats and on eight while it rings */
+    play(d, s, P, READ);
+    pressed_at = s->n;
+    fx_pad(d, 0);
+    play(d, s, BEAT + 5000, READ);
+    go(d, head[d] - 4 * BEAT);
+    play(d, s, BEAT, READ);
+    go(d, head[d] + 8 * BEAT);
+    play(d, s, 11 * BEAT, READ);
+}
+static void s_start(unsigned d, struct song *s) { play(d, s, 6000, READ); fx_pad(d, 0); play(d, s, 3 * BEAT, READ); } /* pressed a quarter beat after the deck started */
+static void s_backwards(unsigned d, struct song *s) { play(d, s, 2 * BEAT, READ); PUT(playback[d], build->ls_sas_direction_off, uint32_t, 1); play(d, s, 6000, READ); PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0); fx_pad(d, 0); play(d, s, BEAT, READ); }
+static void s_refused(unsigned d, struct song *s) { stems_a.refuse = 1; play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); stems_a.refuse = 0; play(d, s, BEAT, READ); }
+static void s_lost(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 3 * READ, READ); stems_a.refuse = 1; play(d, s, 11 * BEAT, READ); stems_a.refuse = 0; play(d, s, 3 * BEAT, READ); }
+static void s_hole(unsigned d, struct song *s) { play(d, s, P - 20 * READ, READ); stems_a.refuse = 1; play(d, s, 2 * READ, READ); stems_a.refuse = 0; play(d, s, 18 * READ, READ); fx_pad(d, 0); play(d, s, 13 * BEAT, READ); }
+static void s_late(unsigned d, struct song *s) { play(d, s, P, READ); press(d, ARM, 1); if (sfx_decks[d].armed_ms) sfx_decks[d].armed_ms -= 400; press(d, 0, 0); play(d, s, BEAT, READ); }
+static void s_no_tempo(unsigned d, struct song *s) { PUT(deck[d], build->sfx_deck_bpm_off, double, 0.0); play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
+static void s_two(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 30 * READ, READ); fx_pad(d, BASS); play(d, s, 14 * BEAT, READ); }
+
+static void only(int k) { for (int i = 0; i < 4; i++) loud[i] = k < 0 || i == k ? 1.0f : 0.0f; }
+
+static void test_press(void) {
+    float rest;
+    for (the_part = 0; the_part < 4; the_part++) {
+        both(s_press);
+        CHECK(same(0, P), "part %u: something changed before the pad", the_part);
+        float g = match(the_part, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+        CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "part %u: first repeat %.4f of the part one beat ago, %.4f left over", the_part, g, rest);
+        double before = 0;
+        for (int b = 0; b < 12; b++) {
+            double e = 0;
+            for (uint32_t i = P + b * BEAT + 1000; i < (uint32_t)P + (b + 1) * BEAT - 1000; i++) e += added(i) * added(i);
+            e = sqrt(e / (BEAT - 2000));
+            CHECK(e > 0 && (!b || e < 0.62 * before), "part %u: repeat %d is not quieter (%.6f after %.6f)", the_part, b, e, before);
+            before = e;
+        }
+        CHECK(same(P + 12 * BEAT, heard.n), "part %u: something rings after 12 beats", the_part);
+        /* The three others: with the part itself silent there is nothing to repeat, and not one bit may differ. */
+        only(-1); loud[the_part] = 0;
+        both(s_press);
+        CHECK(same(0, heard.n), "part %u: the other three changed", the_part);
+        only(-1);
+        /* And alone, once Engine's own ramp is over, what is left of the part is its echo. */
+        only((int)the_part);
+        both(s_press);
+        float dry = 0;
+        for (uint32_t i = P + 200; i < stock.n; i++) dry = fmaxf(dry, fabsf(stock.x[2 * i]));
+        CHECK(dry == 0, "the stand-in Engine did not silence part %u", the_part);
+        float own = jump_in(P + 2000, P + BEAT - 2000), fade = 2 * 0.17f / SC_SFX_FADE; /* what the part itself does, and a 5 ms fade */
+        CHECK(jump_in(P - 10, P + 2000) <= own + fade && jump_in(P + BEAT - 2000, heard.n) <= own + fade, "part %u: a step of %.5f / %.5f where the part itself has %.5f",
+              the_part, jump_in(P - 10, P + 2000), jump_in(P + BEAT - 2000, heard.n), own);
+        only(-1);
+    }
+    the_part = VOCAL;
+    puts("press: 12 repeats one beat apart, the others bit for bit the same, no step at the edges");
+}
+
+static void test_ends(void) {
+    const uint32_t Q = P + 40 * READ, F = SC_SFX_FADE + (single ? 2 * SFX_SINGLE : 0); /* without key lock it is rendered a little ahead */
+    both(s_back);
+    CHECK(most(P, Q) > 0.05f, "no echo before the second press");
+    CHECK(same(Q + F, heard.n), "second press: the echo goes on");
+    both(s_back_plain_pad);
+    CHECK(most(P, Q) > 0.05f && same(Q + F, heard.n), "the part's normal pad does not end the echo");
+    both(s_mode);
+    CHECK(most(Q - READ, Q) > 0.05f && most(Q, Q + F) > 0 && same(Q + F, heard.n), "leaving the pad mode does not end the echo");
+    CHECK(jump_in(Q - 10, Q + F + 10) <= jump_in(P + 2000, Q) * 1.05f, "ending the echo clicks");
+    CHECK(!licensed[0] && !licensed[1], "Engine's own effect was asked for");
+    both(s_switch_off);
+    CHECK(most(Q - READ, Q) > 0.05f && same(Q + F, heard.n), "switching the setting off does not end the echo");
+    both(s_stop);
+    CHECK(most(P, Q) > 0.05f && same(Q, heard.n), "a stopped deck starts again with an old echo");
+    both(s_load);
+    /* without key lock 64 frames, 1.4 ms, are rendered ahead */
+    CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track starts with an old echo");
+    both(s_load_early);
+    CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track, its Stems not there yet, starts with an old echo");
+    both(s_load_same);
+    CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track at the address of the last one starts with an old echo");
+    both(s_load_elsewhere);
+    CHECK(most(Q, Q + 1000) > 0.05f && most(P + 10 * BEAT, P + 11 * BEAT) > 0, "a load on another deck ends the echo");
+    both(s_load_without);
+    CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track without Stems starts with an old echo");
+    /* the deck still played the old track when the load began: none of that is on the tape of the new one */
+    engine_starts();
+    sfx_ticks += 1000;
+    go(1, AT);
+    struct song s = song();
+    play(1, &s, P, READ);
+    meanwhile = &s;
+    give(&stems_a, &sources[0][1]);
+    play(1, &s, 2 * READ, READ);
+    CHECK(sfx_decks[1].tape.since[0] >= swapped_at && sfx_decks[1].tape.total > swapped_at, "the tape goes back %d frames into the track before", (int)(swapped_at - sfx_decks[1].tape.since[0]));
+    free(s.x); free(s.pos); free(s.at);
+    puts("second press, normal pad, pad mode, setting off, stop, load: nothing goes on ringing");
+}
+
+/* What the hook adds from heard frame `from` on, against the vocal as it was heard `beats` before each moment. Between two jumps, there or
+ * `beats` ago, it must be one and the same piece: gives the lowest and the highest level, and the most frames beside the beat. */
+struct beat_check { float low, high; int beside, pieces; };
+static struct beat_check on_the_beat(uint32_t from, uint32_t n, int beats) {
+    struct beat_check c = {9, 0, 0, 0};
+    const uint32_t back = (uint32_t)beats * BEAT;
+    enum { REACH = 1500 };
+    for (uint32_t a = from, b; a < from + n; a = b) {
+        for (b = a + 1; b < from + n && heard.pos[b] == heard.pos[b - 1] + 1 && heard.pos[b - back] == heard.pos[b - back - 1] + 1;) b++;
+        if (b - a < 2 * SC_SFX_FADE + 2 * REACH + 1500) continue; /* too short to tell */
+        float best = -1, level = 0;
+        int lag = 0;
+        for (int off = -REACH; off <= REACH; off += 2) {
+            double xy = 0, xx = 0, yy = 0;
+            for (uint32_t i = a + REACH + SC_SFX_FADE; i < b - REACH - SC_SFX_FADE; i += 5) {
+                double x = added(i), y = part(0, 0, heard.pos[i - back + (uint32_t)off]);
+                xy += x * y; xx += x * x; yy += y * y;
+            }
+            const float r = xx > 0 && yy > 0 ? (float)(xy / sqrt(xx * yy)) : 0;
+            if (r > best) { best = r; lag = off; level = (float)(xy / yy); }
+        }
+        if (best < 0.9f) level = 0; /* that is something else */
+        c.pieces++;
+        if (level < c.low) c.low = level;
+        if (level > c.high) c.high = level;
+        if (abs(lag) > abs(c.beside)) c.beside = lag;
+    }
+    return c;
+}
+
+static void test_place(void) {
+    float rest, g;
+    both(s_start);
+    CHECK(most(0, 6000 + BEAT - 6000 - 100) < 1e-3f, "pressed right after the start: something is repeated that nobody heard");
+    g = match(VOCAL, BEAT + 600, 5000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "pressed right after the start: %.4f, %.4f left over", g, rest);
+    both(s_backwards);
+    CHECK(isfinite(most(0, heard.n)) && most(0, heard.n) < 1.0f, "a deck that ran backwards");
+    both(s_two);
+    CHECK(same(P + 30 * READ + 12 * BEAT, heard.n) && most(P + 12 * BEAT, P + 30 * READ + 12 * BEAT) > 0, "two parts out: each has its own 12 beats");
+    /* a track that does not start at the deck's zero, and Stems that start somewhere else in their file */
+    track_at = 5000;
+    stems_at = 0;
+    both(s_press);
+    g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "with an offset: %.4f, %.4f left over", g, rest);
+    track_at = 0;
+    puts("right after the start, backwards, two parts, offsets: what was heard one beat ago is repeated");
+    /* As Engine reads: ahead of the sound, and part of it again after every jump. The echo has to be on the beat of what is heard. */
+    ahead = 1;
+    make_noise();
+    enum { Q = AHEAD + 2 * READ }; /* the press is heard this much later */
+    const struct { const char *name; session f; uint32_t len, before; int passes, jumps; } c[] = {
+        {"no jump", s_press, 0, 0, 3, 0}, {"a four beat loop", s_loop, 4 * BEAT, 9 * BEAT, 3, 0}, {"a two beat loop", s_loop, 2 * BEAT, 5 * BEAT, 3, 0},
+        {"a loop of 1.37 beats", s_loop, 32880, 100000, 3, 3}, {"a loop of one beat", s_loop, BEAT, 3 * BEAT, 3, 0},
+        {"a loop of half a beat", s_loop, BEAT / 2, 3 * BEAT, 3, 0},
+        {"a jump before the press", s_jump, 0, 0, 3, 1}, {"a loop set later", s_later_loop, 0, 0, 3, 0},
+        {"a beat jump", s_beat_jump, 0, 0, 4, 0}};
+    for (unsigned i = 0; i < sizeof c / sizeof *c; i++) {
+        loop_len = c[i].len;
+        loop_before = c[i].before;
+        pressed_at = P;
+        both(c[i].f);
+        CHECK(same(0, pressed_at), "%s: something changed before the pad", c[i].name);
+        for (int b = 1; b <= c[i].passes; b++) {
+            const struct beat_check k = on_the_beat(pressed_at + (uint32_t)(b - 1) * BEAT + Q, BEAT - Q, b);
+            const float want = SC_SFX_FIRST * powf(SC_SFX_FEEDBACK, (float)(b - 1));
+            /* loops and jumps by the beat are counted exactly, others to within half a read: 279 frames, under 6 ms */
+            CHECK(k.pieces && k.low > 0.8f * want && k.high < 1.1f * want && abs(k.beside) <= 4 + 280 * c[i].jumps, "%s: repeat %d has level %.3f to %.3f (not %.3f), %d frames beside the beat",
+                  c[i].name, b, k.low, k.high, want, k.beside);
+            printf("  %s, repeat %d: level %.3f to %.3f, %+.1f ms\n", c[i].name, b, k.low, k.high, k.beside / 48.0);
+        }
+        CHECK(same(pressed_at + 12 * BEAT + Q + 280 * 13, heard.n), "%s: it rings on after 12 beats of what is heard", c[i].name);
+        CHECK(most(pressed_at + 11 * BEAT, pressed_at + 12 * BEAT - 4000) > 0, "%s: it is over too soon", c[i].name);
+    }
+    ahead = 0;
+    make_track();
+    puts("loops and jumps, read ahead and again as Engine does: the echo is on the beat of what is heard");
+}
+
+static void s_key_lock(unsigned d, struct song *s) { /* off, on and off again while it rings */
+    single = 1.0;
+    play(d, s, P, READ);
+    pressed_at = s->n;
+    fx_pad(d, 0);
+    play(d, s, BEAT, READ);
+    single = 0;
+    go(d, head[d] + 1);
+    play(d, s, BEAT + 333, READ);
+    single = 1.0;
+    play(d, s, 11 * BEAT, READ);
+    single = 0;
+}
+static void test_without_key_lock(void) {
+    const double speeds[] = {1.0, 48000.0 / 44100.0, 0.92, 1.5};
+    for (unsigned i = 0; i < sizeof speeds / sizeof *speeds; i++) {
+        single = speeds[i];
+        both(s_press);
+        CHECK(same(0, P), "speed %.3f: something changed before the pad", single);
+        /* against the vocal one beat of the track before every output frame */
+        for (int b = 0; b < 3; b++) {
+            const uint32_t from = P + (uint32_t)((b * BEAT + 1500) / single), n = (uint32_t)((BEAT - 3000) / single);
+            double xy = 0, yy = 0, xx = 0;
+            for (uint32_t k = from; k < from + n; k++) {
+                const double at = heard.at[k] - (b + 1) * BEAT, f = floor(at);
+                const float t = (float)(at - f), y = part(0, 0, (int64_t)f) * (1 - t) + part(0, 0, (int64_t)f + 1) * t, x = added(k);
+                xy += x * y; yy += y * y; xx += x * x;
+            }
+            const double g = xy / yy, rest = sqrt(fmax(0, xx - g * xy) / xx), want = SC_SFX_FIRST * pow(SC_SFX_FEEDBACK, b);
+            CHECK(g > 0.93 * want && g < 1.01 * want && rest < (b ? 0.2 : 0.01), "speed %.3f, repeat %d: level %.3f (not %.3f), %.3f left over", single, b + 1, g, want, rest);
+        }
+        const uint32_t end = P + (uint32_t)(12 * BEAT / single) + 200;
+        CHECK(most(end - (uint32_t)(5000 / single), end - 600) > 0 && same(end, heard.n), "speed %.3f: not over after 12 beats of the track", single);
+        const float own = jump_in(P + 2000, P + 9000);
+        CHECK(jump_in(P - 10, P + 2000) <= own * 1.05f && jump_in(P + 9000, heard.n) <= own * 1.05f, "speed %.3f: a step", single);
+    }
+    single = 1.0;
+    test_ends();
+    for (the_part = 0; the_part < 4; the_part++) {
+        both(s_plain);
+        CHECK(same(0, heard.n), "without key lock the normal pad of part %u changed the sound", the_part);
+        loud[the_part] = 0;
+        both(s_press);
+        CHECK(same(0, heard.n), "without key lock part %u: the other three changed", the_part);
+        only(-1);
+    }
+    the_part = VOCAL;
+    make_noise();
+    const struct { const char *name; session f; uint32_t len; } c[] = {{"a loop of one beat", s_loop, BEAT}, {"a loop of 1.37 beats", s_loop, 32880}, {"a beat jump", s_beat_jump, 0}, {"a loop set later", s_later_loop, 0}};
+    for (unsigned i = 0; i < sizeof c / sizeof *c; i++) {
+        loop_len = c[i].len;
+        loop_before = 3 * BEAT;
+        both(c[i].f);
+        for (int b = 1; b <= 3; b++) {
+            const struct beat_check k = on_the_beat(pressed_at + (uint32_t)(b - 1) * BEAT + 400, BEAT - 400, b);
+            const float want = SC_SFX_FIRST * powf(SC_SFX_FEEDBACK, (float)(b - 1));
+            CHECK(k.pieces && k.low > 0.8f * want && k.high < 1.1f * want && abs(k.beside) <= 4, "without key lock, %s: repeat %d has level %.3f to %.3f (not %.3f), %d frames beside the beat",
+                  c[i].name, b, k.low, k.high, want, k.beside);
+        }
+    }
+    /* what is on the tape is what was heard, frame by frame, with the dip on either side of a jump */
+    single = 1.0;
+    engine_starts();
+    sfx_ticks += 1000;
+    go(1, AT);
+    struct song s = song();
+    play(1, &s, P + 11, READ);
+    go(1, head[1] + 100000);
+    play(1, &s, 4 * READ, READ);
+    const struct sfx_deck *d = &sfx_decks[1];
+    for (uint32_t i = P - 4 * READ; i < s.n - d->pending; i++) {
+        const int64_t beside = (int64_t)i - (P + 11);
+        const float dip = beside >= 0 ? (float)beside / SC_SFX_JOIN : (float)(-1 - beside) / SC_SFX_JOIN;
+        const float want = part(0, 0, s.pos[i]) * (dip < 1 ? dip : 1), got = d->tape.side[0][(uint32_t)(d->tape.total + d->pending - s.n + i) % SC_SFX_RING];
+        if (fabsf(got - want) > 1e-5f) { CHECK(0, "without key lock the tape has %.5f %d frames from the jump, and the deck played %.5f", got, (int)beside, want); break; }
+    }
+    free(s.x); free(s.pos); free(s.at);
+    single = 0;
+    ahead = 1;
+    both(s_key_lock);
+    for (int b = 1; b <= 4; b++) {
+        const struct beat_check k = on_the_beat(pressed_at + (uint32_t)(b - 1) * BEAT + 1200, BEAT - 1200, b);
+        const float want = SC_SFX_FIRST * powf(SC_SFX_FEEDBACK, (float)(b - 1));
+        CHECK(k.pieces && k.low > 0.8f * want && k.high < 1.1f * want && abs(k.beside) <= 10, "key lock switched while it rings: repeat %d has level %.3f to %.3f (not %.3f), %d frames beside the beat",
+              b, k.low, k.high, want, k.beside);
+    }
+    ahead = 0;
+    single = 0;
+    make_track();
+    puts("without key lock, at any speed, and key lock switched while it rings: the same echo");
+}
+
+static void test_never(void) {
+    for (the_part = 0; the_part < 4; the_part++) { both(s_plain); CHECK(same(0, heard.n), "the normal pad of part %u changed the sound", the_part); }
+    the_part = VOCAL;
+    both(s_late);
+    CHECK(same(0, heard.n), "a normal press long after the FX pad has an echo");
+    both(s_refused);
+    CHECK(same(0, heard.n), "no Stems in memory: the pad is a plain mute");
+    both(s_no_tempo);
+    CHECK(same(0, heard.n), "no tempo: the pad is a plain mute");
+    float rest;
+    both(s_lost);
+    for (int b = 0; b < 2; b++) {
+        const float g = match(VOCAL, P + b * BEAT + 1000, BEAT - 1000, AT - (b + 1) * BEAT, &rest), want = b ? SC_SFX_FIRST * SC_SFX_FEEDBACK : SC_SFX_FIRST;
+        CHECK(g < want * 1.01f && g > want * 0.95f && rest < (b ? 0.2f : 0.002f), "Stems that go away while it rings: repeat %d %.4f, %.4f left over", b + 1, g, rest);
+    }
+    CHECK(same(P + 12 * BEAT, heard.n), "Stems that go away while it rings: not over after 12 beats");
+    both(s_hole); /* two blocks that were not in memory: a gap in the echo, not a click */
+    const uint32_t gap = P + BEAT - 20 * READ;
+    CHECK(most(gap + 10, gap + 2 * READ - 10) == 0 && most(gap - READ, gap - 100) > 0.05f && most(gap + 2 * READ + 100, gap + 4 * READ) > 0.05f, "a hole in the Stems: something else is repeated");
+    CHECK(jump_in(P - 10, heard.n) <= jump_in(gap + 4 * READ, P + BEAT) + 0.17f / SC_SFX_JOIN, "a hole in the Stems clicks");
+    /* off: every press goes to Engine, also the two inputs we use */
+    stem_fx_settings(0);
+    both(s_press);
+    CHECK(same(0, heard.n) && licensed[0] == 2 && !licensed[1], "off: something is different");
+    press(1, END, 1);
+    CHECK(licensed[1] == 2, "off: Engine's own input is taken");
+    stem_fx_settings(1);
+    engine_starts();
+    press(1, ARM, 0); press(1, END, 0);
+    CHECK(licensed[0] == 1 && licensed[1] == 1, "on: a plain Acapella / Instrumental does not reach Engine");
+    PUT(pads[1], build->ls_can_use_stems_qobj_off, void *, NULL);
+    press(1, ARM, 1);
+    CHECK(licensed[0] == 3, "pads of no deck");
+    puts("normal pads, late, refused, no tempo, off: the same as Engine alone");
+}
+
+/* Engine's Stems reader has what lies around the last read, and gets the rest ready behind that. Sent a beat back, it dropped what came next:
+ * the real deck had a hole twice a second. So it is only ever asked for what the deck plays, every part on, a part out or an echo ringing,
+ * and not at all while the setting is off. */
+static void test_reader(void) {
+    for (int way = 0; way < 2; way++) {
+        single = way ? 48000.0 / 44100.0 : 0;
+        for (int on = 1; on >= 0; on--) {
+            stem_fx_settings(on);
+            engine_starts();
+            stems_a.refuse = stems_a.reads = stems_a.back = 0;
+            stems_a.next = 0;
+            sfx_ticks += 1000;
+            go(1, AT);
+            struct song s = song();
+            for (int step = 0; step < 5; step++) {
+                const int before = stems_a.reads, most = 2 * BEAT / (way ? SFX_SINGLE - 8 : READ) * 2;
+                play(1, &s, 2 * BEAT, READ);
+                const int reads = stems_a.reads - before;
+                const int64_t behind = head[1] - stems_a.next;
+                if (on) CHECK(reads >= 2 * BEAT / (int)SC_SFX_PIECE && reads <= most && behind >= -1 && behind <= 2 * SFX_SINGLE,
+                              "%s key lock, step %d: %d reads, the last one %d frames behind the deck", way ? "without" : "with", step, reads, (int)behind);
+                else CHECK(!stems_a.reads, "off: the Stems are read %d times", stems_a.reads);
+                if (step == 0) fx_pad(1, VOCAL);
+                if (step == 1) fx_pad(1, BASS);
+                if (step == 2) press(1, VOCAL, 0);
+                if (step == 3) press(1, DRUMS, 0);
+            }
+            CHECK(!stems_a.back, "%s key lock: the Stems reader was sent back %d times", way ? "without" : "with", stems_a.back);
+            free(s.x); free(s.pos); free(s.at);
+        }
+    }
+    single = 0;
+    stem_fx_settings(1);
+    puts("the Stems are read where the deck plays and nowhere else, and only while the setting is on");
+}
+
+/* Live Stems: the same, with the parts in shared memory. */
+static struct ls_shm_region *live;
+static size_t live_bytes;
+static void live_make(unsigned planes) {
+    enum { SLOT = 65536, SLOTS = 6 };
+    size_t stride = (40 + (size_t)SLOT * 2 * planes * 2 + 7) & ~(size_t)7;
+    live_bytes = 64 + stride * SLOTS;
+    free(live);
+    assert(!posix_memalign((void **)&live, 64, live_bytes));
+    memset(live, 0, live_bytes);
+    live->header = (struct ls_shm_header){.magic = LS_MAGIC, .version = 1, .num_slots = SLOTS, .max_slot_frames = SLOT, .sample_rate = 48000, .channels = 2, .packed_stems = (uint16_t)planes, .generation = 9, .active = 1, .total_frames = 48000 * 600};
+    for (unsigned s = 0; s < SLOTS; s++) {
+        struct ls_shm_slot *t = (struct ls_shm_slot *)(live->slots + s * stride);
+        *t = (struct ls_shm_slot){.seq = 2, .generation = 9, .start_frame = (int64_t)s * SLOT, .frame_count = SLOT, .packed_stems = planes, .sample_rate = 48000, .channels = 2, .flags = 1};
+        int16_t *pcm = (int16_t *)t->pcm;
+        for (unsigned k = 0; k < planes; k++) for (unsigned i = 0; i < SLOT; i++) for (unsigned c = 0; c < 2; c++)
+            pcm[(k * SLOT + i) * 2 + c] = (int16_t)lrintf(32768.0f * part(k, c, (int64_t)s * SLOT + i));
+    }
+}
+static void live_deck(unsigned d) {
+    PUT(sas[d], build->ls_sas_active_src_off + 12, void *, NULL);
+    ls_hook_decks[d].slots[0] = (struct ls_map_slot){.shm = live, .bytes = live_bytes};
+    ls_hook_decks[d].live_active = ls_hook_decks[d].published_slot = 1;
+}
+static void s_live(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); if (hooked) fx_pad(d, VOCAL); else press(d, VOCAL, 0); play(d, s, 5 * BEAT, READ); press(d, VOCAL, 0); play(d, s, BEAT, READ); }
+static void s_live_melody(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); if (hooked) fx_pad(d, MELODY); else press(d, MELODY, 0); play(d, s, BEAT, READ); }
+static void s_live_and_file(unsigned d, struct song *s) { live_deck(d); PUT(sas[d], build->ls_sas_active_src_off + 12, void *, &stems_a); s_press(d, s); }
+static void test_live(void) {
+    float rest;
+    live_make(4);
+    both(s_live);
+    CHECK(same(0, P), "Live Stems: something changed before the pad");
+    float g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.005f, "Live Stems: first repeat %.4f, %.4f left over", g, rest);
+    CHECK(most(P + 4 * BEAT, P + 5 * BEAT) > 0.005f && same(P + 5 * BEAT + SC_SFX_FADE, heard.n), "Live Stems: the part back, and the echo goes on");
+    both(s_live_and_file); /* Engine got the track's Stems meanwhile: they are the ones, and there is one echo */
+    g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(same(0, P) && fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "Live Stems beside Engine's: first repeat %.4f, %.4f left over", g, rest);
+    live_make(3); /* melody is what the other three leave of the mix: there is nothing to read back */
+    both(s_live_melody);
+    CHECK(same(0, heard.n), "Live Stems of three parts: the melody pad is a plain mute");
+    both(s_live); /* the other three are there */
+    g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.005f, "Live Stems of three parts: first repeat of the vocal %.4f, %.4f left over", g, rest);
+    puts("Live Stems: the same echo, from shared memory");
+}
+
+static void test_four_decks_and_blocks(void) {
+    /* four decks at once, each its own part; and the echo does not depend on how the frames are cut */
+    engine_starts();
+    sfx_ticks += 1000;
+    struct song one[4], sizes[2];
+    for (unsigned d = 0; d < 4; d++) { one[d] = song(); go(d, AT); }
+    only(-1);
+    for (unsigned b = 0; b < 60; b++) {
+        sfx_ticks++;
+        for (unsigned d = 0; d < 4; d++) { if (b == 20) fx_pad(d, d); play(d, &one[d], READ, READ); }
+    }
+    for (unsigned d = 0; d < 4; d++) {
+        double e = 0;
+        for (uint32_t i = 40 * READ; i < 60 * READ; i++) e += one[d].x[2 * i] * one[d].x[2 * i];
+        CHECK(e > 0 && sfx_decks[d].part[d].beat == BEAT, "deck %u has no echo of its own", d + 1);
+        for (unsigned k = 0; k < 4; k++) CHECK(k == d || !sfx_decks[d].part[k].beat, "deck %u rings part %u", d + 1, k);
+        free(one[d].x); free(one[d].pos); free(one[d].at);
+    }
+    for (int i = 0; i < 2; i++) {
+        sizes[i] = song();
+        engine_starts();
+        sfx_ticks += 1000;
+        go(0, AT);
+        play(0, &sizes[i], P, READ);
+        fx_pad(0, 0);
+        play(0, &sizes[i], 13 * BEAT, i ? 2047 : READ); /* more than the mixer takes at once: two pieces of one read */
+    }
+    float worst = 0;
+    for (uint32_t i = 0; i < 2 * sizes[0].n; i++) worst = fmaxf(worst, fabsf(sizes[0].x[i] - sizes[1].x[i]));
+    CHECK(sizes[0].n == sizes[1].n && worst == 0, "blocks of 2047 frames sound different (%.6f)", worst);
+    /* two pads at once: neither waits for the other */
+    engine_starts();
+    sfx_ticks += 1000;
+    go(0, AT);
+    struct song two = song();
+    play(0, &two, P, READ);
+    fx_pad(0, VOCAL);
+    fx_pad(0, MELODY);
+    play(0, &two, 3 * READ, READ);
+    CHECK(sfx_decks[0].part[VOCAL].there && sfx_decks[0].part[MELODY].there, "of two pads at once only one rings");
+    free(two.x); free(two.pos); free(two.at);
+    for (int i = 0; i < 2; i++) { free(sizes[i].x); free(sizes[i].pos); free(sizes[i].at); }
+    puts("four decks, any block size");
+}
+
+static void test_settings(void) {
+    static char path[] = "/tmp/enginex-test-stemfx-conf", code[] = "/tmp/enginex-test-stemfx-board";
+    FILE *b = fopen(code, "w");
+    assert(b && fputs("JC11\n", b) >= 0 && !fclose(b));
+    product_code_path = code;
+    const struct { const char *text; int on; } want[] = {{"stems_fx=0\n", 0}, {"stems_eq_mode=1\n", 0}, {"stems_fx=1\n", 1}, {"master_limiter=1\n", 0}, {"stems_fx=1\nauto_gain=1\n", 1}};
+    for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
+        FILE *f = fopen(path, "w");
+        assert(f && fputs(want[i].text, f) >= 0 && !fclose(f));
+        struct timespec t[2] = {{1700000000 + 5 * i, 0}, {1700000000 + 5 * i, 0}};
+        assert(!utimensat(AT_FDCWD, path, t, 0));
+        four_deck_settings = path;
+        lim_poll_once();
+        CHECK(sfx_enabled == want[i].on, "\"%s\" gives %d", want[i].text, sfx_enabled);
+    }
+    unlink(path); unlink(code);
+    puts("stems_fx= in settings.conf");
+}
+
+/* The real Engine's code and tables: mapped, relocated, installed on. */
+#include <elf.h>
+static char *map_engine(const char *file) {
+    FILE *f = fopen(file, "rb");
+    assert(f);
+    Elf32_Ehdr h;
+    assert(fread(&h, sizeof h, 1, f) == 1 && h.e_machine == EM_ARM);
+    Elf32_Phdr ph[16];
+    assert(h.e_phnum <= 16 && !fseek(f, (long)h.e_phoff, SEEK_SET) && fread(ph, sizeof *ph, h.e_phnum, f) == h.e_phnum);
+    size_t room = 0;
+    for (int i = 0; i < h.e_phnum; i++) if (ph[i].p_type == PT_LOAD && ph[i].p_vaddr + ph[i].p_memsz > room) room = ph[i].p_vaddr + ph[i].p_memsz;
+    char *m = mmap(NULL, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(m != MAP_FAILED);
+    Elf32_Dyn *dyn = NULL;
+    for (int i = 0; i < h.e_phnum; i++) {
+        if (ph[i].p_type == PT_LOAD) assert(!fseek(f, (long)ph[i].p_offset, SEEK_SET) && fread(m + ph[i].p_vaddr, 1, ph[i].p_filesz, f) == ph[i].p_filesz);
+        if (ph[i].p_type == PT_DYNAMIC) dyn = (Elf32_Dyn *)(m + ph[i].p_vaddr);
+    }
+    fclose(f);
+    uint32_t rel = 0, size = 0;
+    for (; dyn && dyn->d_tag; dyn++) { if (dyn->d_tag == DT_REL) rel = dyn->d_un.d_ptr; if (dyn->d_tag == DT_RELSZ) size = dyn->d_un.d_val; }
+    assert(rel && size);
+    for (Elf32_Rel *r = (Elf32_Rel *)(m + rel); (char *)r < m + rel + size; r++) if (ELF32_R_TYPE(r->r_info) == R_ARM_RELATIVE) *(uint32_t *)(m + r->r_offset) += (uint32_t)(uintptr_t)m;
+    return m;
+}
+static void test_site(const char *file) {
+    char *m = map_engine(file);
+    int found = 0;
+    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        const struct engine_build *b = &engine_builds[i];
+        uintptr_t *slots = (uintptr_t *)(m + b->ls_stem_read_slot) - 2;
+        if (!b->sfx_single_fn || slots[2] != (uintptr_t)m + b->ls_stem_read_fn) continue;
+        found++;
+        build = b;
+        /* The one-frame read asks its source for a frame through slot 4 too, and applies the four gains, as the block read does. */
+        const char *of = *(const char **)((uintptr_t *)slots[-1] + 1);
+        CHECK(strstr(of, "StemAccessSource"), "%s: that vtable belongs to %s", b->name, of);
+        CHECK(slots[4] == (uintptr_t)m + b->sfx_single_fn, "%s: slot 4 is another function", b->name);
+        uintptr_t *pad_slots = (uintptr_t *)(m + b->sfx_pad_vtable) + 12, before[7];
+        memcpy(before, pad_slots, sizeof before);
+        uintptr_t *reader = (uintptr_t *)(m + b->sfx_reader_vtable);
+        CHECK(!strcmp(*(const char **)((uintptr_t *)reader[-1] + 1), "18DirectAccessSource"), "%s: that reader is %s", b->name, *(const char **)((uintptr_t *)reader[-1] + 1));
+        const char *name = *(const char **)((uintptr_t *)pad_slots[-13] + 1);
+        CHECK(strstr(name, "StemsPadController"), "%s: that vtable belongs to %s", b->name, name);
+        ls_stem_read_original = engine_read;
+        slots[2] = (uintptr_t)hook_ls_stem_read; /* Live Stems are installed first */
+        uint32_t words[6][2];
+        for (int k = 0; k < 6; k++) memcpy(words[k], (void *)before[k], sizeof words[k]);
+        for (int bad = 0; bad < 7; bad++) { /* another Engine: hands off */
+            uintptr_t *w = bad == 0 ? &pad_slots[3] : bad == 1 ? &slots[4] : bad < 4 ? (uintptr_t *)before[5] + (bad - 2) : bad == 4 ? &pad_slots[2] : &reader[bad == 5 ? 2 : 11];
+            const uintptr_t change = bad == 4 ? before[2] ^ before[1] : 0x100000; /* 4: a pad function, but not this pad's */
+            sfx_sas_slots = NULL;
+            *w ^= change;
+            install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
+            CHECK(!sfx_sas_slots && !memcmp(words[0], (void *)before[0], sizeof words[0]), "%s: installed on code that is not the known one (%d)", b->name, bad);
+            *w ^= change;
+        }
+        sfx_single_original = NULL;
+        install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
+        CHECK(sfx_sas_slots == slots && sfx_single_original == (sfx_single_fn)slots[4], "%s: not found", b->name);
+        CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->sfx_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn, "%s: Engine's reads are changed before the setting is on", b->name);
+        for (int k = 0; k < 6; k++) { /* each function goes to its hook, and the hook on to the same function, with the two values it would have loaded */
+            const uint32_t *now = (const uint32_t *)before[k], *stub = (const uint32_t *)(uintptr_t)sfx_pad_original[k];
+            CHECK(now[0] == 0xe51ff004u && now[1] == (uint32_t)(uintptr_t)slots_of_pads[k], "%s: pad function %d does not go to its hook", b->name, k);
+            CHECK(stub[3] == (uint32_t)before[k] + 8 && stub[4] == *(uint32_t *)(before[k] + 8 + (words[k][0] & 0xfff)) && stub[5] == *(uint32_t *)(before[k] + 12 + (words[k][1] & 0xfff)), "%s: pad function %d is not itself any more", b->name, k);
+        }
+        sfx_ready = 0;
+        stem_fx_settings(1);
+        CHECK(slots[2] == (uintptr_t)hook_sfx_read && slots[4] == (uintptr_t)hook_sfx_single && reader[11] == (uintptr_t)hook_sfx_attach && sfx_attach_original == (void *)(m + b->sfx_attach_fn), "%s: not switched on", b->name);
+        printf("site of %s: PASS\n", b->name);
+    }
+    CHECK(found == 1, "%s: %d builds match", file, found);
+}
+
+int main(int argc, char **argv) {
+    hook_test_engine = 1;
+    make_track();
+    static _Alignas(4096) uintptr_t table[4096 / sizeof(uintptr_t)]; /* where StemAccessSource's vtable would be */
+    build = NULL;
+    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
+    assert(build && build->sfx_deck_bpm_off + 8 < sizeof deck[0]);
+    sfx_reader_vtable = (uintptr_t)stems_vtable;
+    stems_vtable[11] = (void *)attach;
+    sfx_attach_original = attach;
+    engine_starts();
+    /* never switched on: not one byte of memory, and nothing runs */
+    go(1, AT);
+    heard = song(); stock = song();
+    fx_pad(1, 0);
+    play(1, &heard, 4 * READ, READ);
+    CHECK(!sfx_ready && !sfx_decks[1].tape.total && licensed[0] == 2, "off from the start: the hook did something");
+    stem_fx_settings(1);
+    CHECK(!sfx_ready && !sfx_enabled, "an Engine that was not recognized is touched");
+    sfx_sas_slots = table;
+    sfx_page = 4096;
+    stem_fx_settings(0);
+    CHECK(!sfx_ready && !table[2] && !table[4], "off: Engine's reads are touched");
+    stem_fx_settings(1);
+    assert(sfx_ready && sfx_enabled);
+    CHECK(stems_vtable[11] == (void *)hook_sfx_attach, "the loads are not counted");
+    CHECK(table[2] == (uintptr_t)hook_sfx_read && table[4] == (uintptr_t)hook_sfx_single && !table[3] && !table[5], "not both ways of reading are taken");
+    test_press();
+    test_ends();
+    test_place();
+    test_without_key_lock();
+    test_never();
+    test_reader();
+    test_live();
+    test_four_decks_and_blocks();
+    test_settings();
+    for (int i = 1; i < argc; i++) test_site(argv[i]);
+    if (argc < 2) puts("no Engine given: site test skipped");
+    if (failed) printf("%d check(s) FAILED\n", failed);
+    else puts("PASS");
+    return failed != 0;
+}
+#endif

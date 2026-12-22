@@ -49,6 +49,16 @@ def engine_drive(demo: Path, music: Path, drive: Path, lists: int, tracks: int) 
     db.commit()
     db.execute("VACUUM")
     db.close()
+    history = demo.with_name("demo-hm.db")
+    if history.is_file():   # three evenings, for the History view
+        shutil.copyfile(history, target.with_name("hm.db"))
+        db = sqlite3.connect(target.with_name("hm.db"))
+        db.execute("UPDATE Information SET uuid=?", (mine,))
+        for n in range(3):
+            db.execute("INSERT INTO Historylist(sessionId,title,startTime,timezone,originDriveName,originDatabaseUuid,originListId,isDeleted,editTime) VALUES(?,?,?,'UTC',?,?,?,0,?)",
+                       (f"uimk-{n}", f"UIMK evening {n + 1}", 1766000000 + 86400 * n, drive.name, mine, n + 1, 1766000000 + 86400 * n))
+        db.commit()
+        db.close()
 
 
 def main(demo: str, music: str, out: str) -> None:
