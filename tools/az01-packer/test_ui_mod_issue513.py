@@ -225,5 +225,92 @@ assert.deepEqual(loads, []);
 """)
 
 
+class OfficialStemsNeverSilentTest(unittest.TestCase):
+    """Review of the UI pack after r3: a tap or a drop that came to nothing showed nothing."""
+
+    def test_a_row_shows_its_download_and_its_failure_while_nothing_renders(self):
+        # A download, and its failure, happen with Engine's render queue empty.
+        rows = [new for fixes in [bp.edits(False)[bp.ROOT + "Views/BrowseView/Components/TrackList.qml"]] for _, new in fixes]
+        expr = re.search(r"readonly property string scStem: (.*)\n", "".join(rows)).group(1)
+        marked = re.search(r"\treadonly property bool scStemMarked: (.*)\n", bp.SERVICES_MAIN)
+        script = r"""
+const {expr, marked} = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), out = [];
+for (const [total, rows] of [[0, {}], [0, {700: 'wait'}], [0, {700: 'fail'}], [2, {700: 1}]]) {
+    let asked = 0;
+    const scStemRows = rows, modelData = {trackId: 1};
+    const root = {scStemTotal: total, scStemMarked: marked ? eval(marked) : undefined, scStemState: () => { asked++; return rows[700] || '' }};
+    out.push([eval(expr), asked]);
+}
+console.log(JSON.stringify(out));
+"""
+        got = node(script, {"expr": expr, "marked": marked and marked.group(1)})
+        # Idle with no mark, no row asks the library for anything.
+        self.assertEqual(got, [["", 0], ["wait", 1], ["fail", 1], [1, 1]])
+
+    def run_js(self, body):
+        fns = []
+        for name in ("scStemSay", "scStemDropped", "scStemOfficial", "scStemStream", "scOfficialUri"):
+            m = re.search(r"\tfunction " + name + r"\([a-zA-Z, ]*\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)
+            if m:
+                fns.append(m.group(0) + f"\nroot.{name} = {name};")
+        many = re.search(r"\treadonly property string scStemTooMany: (.*)\n", bp.SERVICES_MAIN)
+        setup = f"\nlet scStemSaidAt = {{}}; const scReNotice = s => notices.push(s); root.scStemTooMany = {many.group(1) if many else 'undefined'};\n"
+        r = subprocess.run(["node", "-e", OfficialStemsFlowTest.PRELUDE + setup + "\n".join(fns) + body], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-1800:])
+
+    def test_rows_over_the_limit_are_not_dropped_in_silence(self):
+        # Four official rows at once, room for three: each passes the check before the first answer is back.
+        self.run_js(r"""
+root.scStemAsk = g => { pending[g] = true; return 1 };
+for (let i = 1; i <= 5; i++) assert.equal(scStemOfficial('streaming://AppleMusic/Track/' + i, 'T', 'A', ''), true);
+xhrs.slice(0, 5).forEach((x, i) => x.answer(200, {id: 700 + i}));
+assert.equal(Object.keys(pending).length, 3);
+assert.deepEqual(notices, ['Too many tracks at once. Add the rest again when these are done.'], 'said once');
+// A row dropped on the Stems list when the limit is reached.
+library.a = 'uri=streaming://AppleMusic/Track/9'; scStemSaidAt = {};
+assert.equal(scStemDropped({uniqueID: 'a', trackName: 'T'}), true);
+assert.equal(notices.length, 2);
+""")
+        drop = next(new for fixes in bp.edits(False).values() if not isinstance(fixes, str) for old, new in fixes if "scStemDropped(trackInfo)" in new)
+        script = r"""
+const {body} = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), said = [], rendered = [];
+const root = {scStemTooMany: 'many', scStemSay: s => said.push(s), scStemDropped: () => false, scStemStream: id => id === 1 ? 'busy' : id === 2};
+const Planck = {librarianController: {stemsQueueManager: {startRenderTracks: t => rendered.push(t)}}};
+const info = {payload: {1: {uniqueID: 1}, 2: {uniqueID: 2}, 3: {uniqueID: 3}}};
+eval('var tracks = []; for (var key in info.payload) {' + body.slice(body.indexOf('var trackInfo'), body.indexOf('if (tracks.length)')) + '');
+console.log(JSON.stringify([said, tracks]));
+"""
+        self.assertEqual(node(script, {"body": drop}), [["many"], [3]])
+
+    def test_an_official_row_no_service_has_says_what_to_check(self):
+        text = "No signed-in service could get this track. Check the network and Settings > Services."
+        self.run_js(r"""
+globalThis.scStemFailed = {running: true};
+assert.equal(scStemStream('gid:700'), true); xhrs[0].answer(502);
+assert.equal(scStemRows['700'], 'fail');
+assert.deepEqual(notices, [""" + json.dumps(text) + r"""]);
+// An EngineX row keeps its own message on the row only.
+library.g = 'uri=streaming://TIDAL/Track/5'; root.scScope = 'deezer';
+assert.equal(scStemStream('g'), true); xhrs[1].answer(502); assert.equal(notices.length, 1);
+""")
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        for key in (text, "Too many tracks at once. Add the rest again when these are done."):
+            self.assertEqual(len([v for v in rows.get(key, []) if v]), 3, key)
+
+    def test_the_metadata_keyboard_title_names_the_field_in_the_dj_language(self):
+        code = "".join(new for fixes in bp.edits(False).values() if not isinstance(fixes, str) for _, new in fixes if "function scOpenMetadata" in new)
+        fn = re.search(r"    function scOpenMetadata\(field, value\) \{[\s\S]*?\n    \}\n", code).group(0)
+        script = r"""
+const {fn} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+String.prototype.arg = function(v) { return this.replace('%1', v) };
+let scEditField, scMetadataDialogTitle, scMetadataDialogLabel, scMetadataDialogText, scEditMetadataTrack, scMetadataDialogOpen;
+const scMetadataEditable = true, scMetadataDialog = {}, scMetadataTrack = () => 'x';
+const root = {scT: s => ({'Edit %1': 'Editar %1', Genre: 'Género'})[s] || s, openDialogComponent: () => {}};
+eval(fn + "scOpenMetadata('Genre', 'House')");
+console.log(JSON.stringify([scMetadataDialogTitle, scMetadataDialogLabel]));
+"""
+        self.assertEqual(node(script, {"fn": fn}), ["Editar Género", "Género"])
+
+
 if __name__ == "__main__":
     unittest.main()
