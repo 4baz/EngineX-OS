@@ -1,11 +1,17 @@
 package bridge
 
 import (
+	"bytes"
+	"database/sql"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
@@ -66,4 +72,70 @@ func TestReadLayoutFromSettings(t *testing.T) {
 			t.Errorf("%q: %q, want %q", conf, got, want)
 		}
 	}
+}
+
+// Checklist row 297 (#301): the first insert already gives every track the export's own hot
+// cues and loops, before the background job has read any audio or analysis file, and so does a
+// re-export for a track it adds.
+func TestMountPublishesTheExportsOwnCues(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
+	mount := filepath.Join(t.TempDir(), "stick")
+	testfixture.LargeExport(t, mount, 2)
+	fix3WritePlainOneLibrary(t, mount)
+	cue := func(content int, name string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", filepath.Join(mount, "PIONEER", "rekordbox", "exportLibrary.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err = db.Exec(`INSERT INTO cue(content_id,kind,colorTableIndex,cueComment,isActiveLoop,beatLoopNumerator,beatLoopDenominator,inUsec,outUsec)
+			VALUES(?,1,0,?,0,0,0,5000000,-1)`, content, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(track int, name string) {
+		t.Helper()
+		rows := query(t, mount, `SELECT hex(p.quickCues),p.thirdPartySourceId,p.beatData IS NULL FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.path=?`,
+			"../"+testfixture.LargeTrackPath(track))
+		if len(rows) != 1 {
+			t.Fatalf("track %d: %d rows", track, len(rows))
+		}
+		blob, err := hex.DecodeString(rows[0][0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := enginedb.QUncompress(blob, 1<<20)
+		if err != nil || !bytes.Contains(raw, []byte(name)) {
+			t.Fatalf("track %d published without the export's cue %q: %v", track, name, err)
+		}
+		if rows[0][1] != "1" || rows[0][2] != "1" {
+			t.Fatalf("track %d: not marked as the export's import, or already staged: %v", track, rows[0][1:])
+		}
+	}
+
+	cue(1, "first insert cue")
+	mountNow(t, mount, MountOptions{})
+	check(1, "first insert cue")
+
+	// A re-export with one more track, which has a cue of its own.
+	testfixture.LargeExport(t, mount, 3)
+	db, err := sql.Open("sqlite", filepath.Join(mount, "PIONEER", "rekordbox", "exportLibrary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO content(content_id,title,bpmx100,length,path,samplingRate) VALUES(3,'Track 3',12400,4,?,44100)`, "/"+testfixture.LargeTrackPath(3))
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cue(3, "added track cue")
+	later := time.Now().Add(time.Hour)
+	for _, name := range []string{"export.pdb", "exportLibrary.db"} {
+		if err := os.Chtimes(filepath.Join(mount, "PIONEER", "rekordbox", name), later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mountNow(t, mount, MountOptions{})
+	check(3, "added track cue")
 }
