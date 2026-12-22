@@ -6366,7 +6366,8 @@ run(400);
 run(3000); assert.equal(scShadowTickTimer.interval,200,'resting decks sample at 5 Hz');
 // Each of the four decks wakes the sender on a play press, a CUE press and a hand on the platter (two touch
 // signals since the fast-spin fix: a resting deck learnt of a scratch 200 ms late), once each; own deck 1 first.
-assert.deepEqual(heard,{PlayState:4,CueLEDState:4,ExternalScratchWheelTouch:4,PlatterUserAction:4});
+// So does a track: loading, loaded, analysed (the other unit learnt of each up to 700 ms late).
+assert.deepEqual(heard,{PlayState:4,CueLEDState:4,ExternalScratchWheelTouch:4,PlatterUserAction:4,SongLoaded:4,SongLoading:4,SongAnalyzed:4});
 playing=true; wakes[0](); assert.equal(scShadowTickTimer.interval,40,'a play press wakes the sender at once');
 const n=bodies.length; run(40); assert.equal(bodies.length,n+1); assert.equal(bodies[n][0].playing,true);
 run(2500); assert.equal(scShadowTickTimer.interval,80,'steady playback samples at 12.5 Hz');
@@ -6378,7 +6379,7 @@ run(2500); assert.equal(scShadowTickTimer.interval,200);
 cue=true; wakes[1](); run(1000); assert.equal(scShadowTickTimer.interval,40); // CUE preview: moving with PlayState false
 run(3000); assert.equal(scShadowTickTimer.interval,40,'a held CUE preview keeps 25 Hz');
 cue=false; run(2500); assert.equal(scShadowTickTimer.interval,200);
-assert.equal(wakes.length,16,'a signal was connected again');
+assert.equal(wakes.length,28,'a signal was connected again');
 """)
 
     def test_safe_gc_waits_for_a_moving_or_touched_deck(self):
@@ -10254,6 +10255,78 @@ assert.deepEqual([b.title, b.artist, b.durationMs], ['B', 'Two', 171000]);
 // The same title again on another file (a duplicate): told once the second has passed.
 bodies.length = 0; deck.uri = 'file:///b2.mp3'; scShadowPrev[1].netAt = 0; run(2600);
 assert.equal(bodies[0].title, ''); assert.equal(bodies[bodies.length - 1].title, 'B');
+""")
+
+
+@unittest.skipUnless(shutil.which("node"), "node needed for the shadow-deck behavioral checks")
+class ShadowLoadTimeTest(unittest.TestCase):
+    """Our own waits on the way from a load on one unit to the shadow track on the other (maintainer, 2026-12-22)."""
+
+    def test_the_other_unit_hears_of_a_new_track_at_once(self):
+        # A resting deck is looked at every 200 ms and its track's name was read again every 500 ms.
+        ShadowDisplayTest.js(self, r"""
+const bodies = [];
+globalThis.XMLHttpRequest = class {
+    open(method, url) { this.url = url; this.readyState = 1 }
+    send(body) { if (body) bodies.push([now, JSON.parse(body)[0]]); this.readyState = 4; this.status = 200; if (this.onreadystatechange) this.onreadystatechange() }
+};
+globalThis.scShadowPoll = () => {};
+const deck = {uri: 'file:///a.mp3', analysed: true}, heard = {};
+const signal = (path, name) => ({connect(f) { (heard[path + name] = heard[path + name] || []).push(f) }});
+const emit = key => (heard[key] || []).forEach(f => f());
+globalThis.scTr = path => ({value: path.endsWith('/SampleRate') ? 44100 : 0, color: '#ffffff', index: 0,
+    stateChanged: signal(path, ':state'), stringChanged: signal(path, ':string'),
+    get state() { return path.endsWith('/SongAnalyzed') ? deck.analysed : path.endsWith('/SongLoaded') },
+    get unnormalized() { return path.endsWith('/Deck1/Track/TrackLength') ? 200 * 44100 : 0 },
+    get string() { return path === '/Engine/Deck1/Track/TrackUri' ? deck.uri : '' }});
+// The QML timer: its interval restarts it when it changes, as Qt's does.
+let due = now + 40, was = 40;
+const run = ms => { for (const end = now + ms; now < end;) {
+    if (scShadowTickTimer.interval !== was) { was = scShadowTickTimer.interval; due = now + was }
+    if (now >= due) { scShadowTick(); was = scShadowTickTimer.interval; due = now + was }
+    now += 5 } };
+run(6000);
+assert.equal(scShadowTickTimer.interval, 200, 'the deck rests');
+bodies.length = 0;
+let at = now; deck.uri = 'file:///b.mp3'; deck.analysed = false; emit('/Engine/Deck1/Track/TrackUri:string'); run(400);
+const first = bodies.find(b => b[1].net === 'file:///b.mp3');
+assert.ok(first && first[0] - at <= 60, 'the new track was posted after ' + (first ? first[0] - at : 'more than 400') + ' ms');
+assert.equal(first[1].analysed, false, 'the post says that the Engine is at the analysis');
+run(3000); bodies.length = 0;
+at = now; deck.analysed = true; emit('/Engine/Deck1/Track/SongAnalyzed:state'); run(400);
+assert.ok(bodies.length && bodies[0][1].analysed === true && bodies[0][0] - at <= 60, 'the end of the analysis was posted late');
+""")
+
+    def test_the_copy_is_taken_when_engine_names_it_not_after_a_fixed_time(self):
+        ShadowIdentityTest.js(self, ShadowIdentityTest.ENGINE + r"""
+const step = e => { now += 60; scShadowApply(Object.assign({}, e, {at: now})) };
+const heard = [], stock = scTr;
+globalThis.scTr = root.scTr = path => { const t = stock(path); if (path === '/Engine/Deck2/Track/SongLoading' && t) t.stateChanged = {connect(f) { heard.push(f) }}; return t };
+scShadowApply(src(A)); step(src(A));
+assert.equal(!!scShadowAt[2].ready, false, 'still loading');
+settle(); step(src(A));
+assert.equal(scShadowAt[2].ready, true, 'Engine holds the track after 120 ms: the lane follows');
+// The next track: the last one is still on the deck, that is no answer yet, and no reason to ask again.
+scShadowApply(src(B)); eng.loading = false; step(src(B));
+assert.equal(!!scShadowAt[2].ready, false); assert.equal(eng.held, A);
+eng.loading = true; step(src(B)); settle(); step(src(B));
+assert.equal(scShadowAt[2].ready, true); assert.equal(eng.held, B); assert.deepEqual(eng.asked, [A, B]);
+// The same file again under a new load, which Engine begins and ends between two looks: its signal tells.
+const again = Object.assign(src(B), {id: 'again'});
+scShadowApply(again); eng.loading = false; step(again); step(again);
+assert.equal(!!scShadowAt[2].ready, false, 'nothing says yet that the deck holds this load');
+eng.loading = true; heard.forEach(f => f()); settle(); step(again);
+assert.equal(scShadowAt[2].ready, true); assert.deepEqual(eng.asked, [A, B, B]);
+// A load whose signal never came is taken after its time, as before.
+const third = Object.assign(src(B), {id: 'third'});
+scShadowApply(third); settle(); step(third); assert.equal(!!scShadowAt[2].ready, false);
+now += 1200; step(third); assert.equal(scShadowAt[2].ready, true);
+""")
+
+    def test_a_copy_that_waits_for_the_source_says_so(self):
+        ShadowIdentityTest.js(self, ShadowIdentityTest.ENGINE + ShadowIdentityTest.COPY + r"""
+all(copying('a', {error: 'analysing'})); assert.equal(busy(), 3); // "Waiting for source analysis", with the ring
+all(copying('a')); assert.equal(busy(), 1);
 """)
 
 

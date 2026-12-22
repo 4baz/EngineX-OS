@@ -1,0 +1,288 @@
+package webui
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
+)
+
+// The way from a load on one unit to the shadow track on the other (maintainer, 2026-12-22: "shadow tracks sync
+// slowly"): every wait of our own on it, one by one. Engine's decode and the network are not in these tests.
+
+// timedPeer is a source that says how far its analysis is, as this build's players do.
+type timedPeer struct {
+	*httptest.Server
+	mu             sync.Mutex
+	analysed       bool
+	body           []byte
+	cutAt          int // break the first audio answer off after this many bytes
+	audio, ranges  atomic.Int32
+	perf           atomic.Int32
+	audioAt        time.Time
+	expf, native   []byte
+	audioDelay     time.Duration
+	rangeRequested string
+}
+
+func newTimedPeer(t *testing.T, body []byte) *timedPeer {
+	t.Helper()
+	p := &timedPeer{body: body, expf: validTestEXPF(128), native: validTestNativeAnalysis(t)}
+	modified := time.Now().Add(-time.Hour)
+	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(shadowPerfFormatsHeader, "expf,native,rgb")
+		switch r.URL.Path {
+		case "/peer/decks/1/audio":
+			n := p.audio.Add(1)
+			p.mu.Lock()
+			p.audioAt = time.Now()
+			cut, delay := p.cutAt, p.audioDelay
+			if h := r.Header.Get("Range"); h != "" {
+				p.ranges.Add(1)
+				p.rangeRequested = h
+			}
+			p.mu.Unlock()
+			time.Sleep(delay)
+			if n == 1 && cut > 0 {
+				w.Header().Set("Last-Modified", modified.UTC().Format(http.TimeFormat))
+				w.Header().Set("Content-Length", strconv.Itoa(len(p.body)))
+				_, _ = w.Write(p.body[:cut])
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}
+			http.ServeContent(w, r, "", modified, bytes.NewReader(p.body))
+		case "/peer/decks/1/perf":
+			p.mu.Lock()
+			ready := p.analysed
+			p.mu.Unlock()
+			switch {
+			case r.URL.Query().Get("format") == "rgb":
+				http.NotFound(w, r)
+			case !ready:
+				p.perf.Add(1)
+				http.Error(w, "analysing", http.StatusServiceUnavailable)
+			case r.URL.Query().Get("format") == "native":
+				_, _ = w.Write(p.native)
+			default:
+				_, _ = w.Write(p.expf)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *timedPeer) setAnalysed(v bool) {
+	p.mu.Lock()
+	p.analysed = v
+	p.mu.Unlock()
+}
+
+// timedReceiver is this player, with the source's deck 1 as peerDeck fields say.
+func timedReceiver(t *testing.T, p *timedPeer) (*Server, func(analysed bool, gen string)) {
+	t.Helper()
+	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
+	s.shadow.dataRoot, s.shadow.mediaRoot = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { s.Close() })
+	t.Cleanup(p.CloseClientConnections)
+	u, _ := url.Parse(p.URL)
+	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
+	return s, func(analysed bool, gen string) {
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		s.shadow.peerDecks[1] = peerDeck{deckState: deckState{Deck: 1, Key: "timed", Ext: ".flac", Name: "timed.flac", Title: "Timed", Analysed: &analysed, PerfGen: gen}, ip: "127.0.0.1", at: time.Now()}
+		s.shadow.bump()
+	}
+}
+
+func timedDeck(t *testing.T, s *Server) deckState {
+	t.Helper()
+	s.shadow.mu.Lock()
+	if p, ok := s.shadow.peerDecks[1]; ok {
+		p.at = time.Now()
+		s.shadow.peerDecks[1] = p
+	}
+	s.shadow.mu.Unlock()
+	out := s.shadowComposeLegacy("24", time.Now())
+	if len(out) != 1 {
+		t.Fatalf("compose: %+v", out)
+	}
+	return out[0]
+}
+
+// The audio comes over while the source's Engine still analyses, nothing is published before the analysis is there,
+// the lane says what it waits for, and the copy is ready at once when the source says the analysis is.
+func TestShadowCopyBringsTheAudioWhileTheSourceAnalyses(t *testing.T) {
+	src := newTimedPeer(t, bytes.Repeat([]byte("AUDIO"), 4000))
+	s, source := timedReceiver(t, src)
+	source(false, "")
+	for deadline := time.Now().Add(3 * time.Second); src.audio.Load() == 0; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the audio waits for the analysis")
+		}
+		if d := timedDeck(t, s); d.Path != "" {
+			t.Fatalf("published without an analysis: %+v", d)
+		}
+	}
+	// A few refused attempts, as in the seconds of a real analysis: they back off, and they cost one request each.
+	d := until(t, func() deckState { return timedDeck(t, s) }, "the wait", func(d deckState) bool { return d.Error == shadowAnalysing })
+	if d.Path != "" || !d.Loading || d.Progress != 0 {
+		t.Fatalf("while the source analyses: %+v", d)
+	}
+	time.Sleep(1200 * time.Millisecond) // into the backoff (1 s, 2 s, ...)
+	for range 5 {
+		if d := timedDeck(t, s); d.Path != "" || d.Error != shadowAnalysing {
+			t.Fatalf("while the source analyses: %+v", d)
+		}
+	}
+	if n := src.perf.Load(); n > 6 {
+		t.Fatalf("asked %d times for an analysis the source announces itself", n)
+	}
+	src.setAnalysed(true)
+	source(true, "0123456789abcdef")
+	start := time.Now()
+	d = until(t, func() deckState { return timedDeck(t, s) }, "the copy", func(d deckState) bool { return d.Path != "" })
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Fatalf("the copy came %v after the source's analysis: it waited out a backoff", took)
+	}
+	if b, _ := os.ReadFile(d.Path); !bytes.Equal(b, src.body) || src.audio.Load() != 1 {
+		t.Fatalf("copy of %d bytes after %d audio requests, want %d and 1", len(b), src.audio.Load(), len(src.body))
+	}
+	if _, err := os.Stat(d.Path + ".perf"); err != nil {
+		t.Fatalf("the copy came without its analysis: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.shadowDir(), "*", ".fetch-*")); len(left) != 0 {
+		t.Fatalf("waiting audio left behind: %v", left)
+	}
+}
+
+// The receiving QML's held poll answers when the copy is ready, not at its next look.
+func TestShadowCopyReadyWakesThePoll(t *testing.T) {
+	src := newTimedPeer(t, []byte("AUDIO"))
+	src.audioDelay = 120 * time.Millisecond
+	src.setAnalysed(true)
+	s, source := timedReceiver(t, src)
+	source(true, "0123456789abcdef")
+	if d := timedDeck(t, s); d.Path != "" {
+		t.Fatalf("ready before it ran: %+v", d)
+	}
+	s.shadow.mu.Lock()
+	ver := s.shadow.ver
+	s.shadow.mu.Unlock()
+	start := time.Now()
+	s.shadow.wait(context.Background(), ver, 5*time.Second)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("the poll was held %v although the copy was ready", took)
+	}
+	if d := timedDeck(t, s); d.Path == "" {
+		t.Fatalf("woken without a copy: %+v", d)
+	}
+}
+
+// A copy that broke off goes on where it stopped; of another version of the file nothing is kept.
+func TestShadowCopyGoesOnWhereItBrokeOff(t *testing.T) {
+	body := []byte{}
+	for i := range 20000 {
+		body = append(body, fmt.Sprintf("%05d,", i)...)
+	}
+	src := newTimedPeer(t, body)
+	src.cutAt = 70000
+	src.setAnalysed(true)
+	s, source := timedReceiver(t, src)
+	s.shadow.copyRetry = 20 * time.Millisecond
+	source(true, "0123456789abcdef")
+	d := until(t, func() deckState { return timedDeck(t, s) }, "the copy", func(d deckState) bool { return d.Path != "" })
+	b, _ := os.ReadFile(d.Path)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if !bytes.Equal(b, body) || src.audio.Load() != 2 || src.ranges.Load() != 1 {
+		t.Fatalf("copy of %d bytes (want %d) after %d requests, %d for a rest (%q)", len(b), len(body), src.audio.Load(), src.ranges.Load(), src.rangeRequested)
+	}
+}
+
+// The source announces an analysis that its Engine wrote after the deck's post: on the next ping or loop tick, not with
+// the QML's next full post up to 5 s later.
+func TestShadowSourceAnnouncesALateAnalysis(t *testing.T) {
+	dataRoot := t.TempDir()
+	lib := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
+	audio := filepath.Join(dataRoot, "music", "late.wav")
+	for _, d := range []string{filepath.Join(lib, "Database2"), filepath.Dir(audio)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(audio, []byte("RIFF audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbFile, _, db := testlibrary.Create(t)
+	rel, _ := filepath.Rel(lib, audio)
+	if _, err := db.Exec(`INSERT INTO Track(path,filename,title,isAnalyzed) VALUES(?,?,'Late',0)`, filepath.ToSlash(rel), "late.wav"); err != nil {
+		t.Fatal(err)
+	}
+	mdb := filepath.Join(lib, "Database2", "m.db")
+	publish := func() {
+		b, err := os.ReadFile(dbFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mdb, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish()
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.beacon = false
+	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, t.TempDir()
+	st, _ := os.Stat(audio)
+	busy := false
+	s.shadow.mu.Lock()
+	s.shadow.own = []deckState{{Deck: 1, Key: "late-1", Path: audio, libraryPath: audio, libraryIdentity: shadowIdentity(st), loadedAt: time.Now().Add(-10 * time.Second), Analysed: &busy}}
+	s.shadow.ownAt = time.Now()
+	own := s.shadow.own[0]
+	s.shadow.mu.Unlock()
+	if _, _, err := s.ownPerf(context.Background(), own, false); err == nil || !s.perfAnalysisPending(own, err, false) {
+		t.Fatalf("a track its Engine still analyses counts as one without analysis (%v)", err)
+	}
+	if s.refreshOwnPerfGens(context.Background()) {
+		t.Fatal("announced an analysis before there is one")
+	}
+	p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: 44100, SampleCount: 4 * 44100, BPM: 128}, &rekordbox.Analysis{
+		Beats:     []rekordbox.Beat{{TimeMS: 250, BPM: 128, Number: 1}, {TimeMS: 719, BPM: 128, Number: 2}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: bytes.Repeat([]byte{180, 120, 60}, 40)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?, beatData=?, overviewWaveFormData=?, quickCues=?, loops=?`, p.TrackData, p.Beats, p.Overview, p.QuickCues, p.Loops); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE Track SET isAnalyzed=1, bpmAnalyzed=128`); err != nil {
+		t.Fatal(err)
+	}
+	publish()
+	if !s.refreshOwnPerfGens(context.Background()) {
+		t.Fatal("the late analysis is not announced")
+	}
+	s.shadow.mu.Lock()
+	out := s.shadow.ownForPeer(time.Now())
+	s.shadow.mu.Unlock()
+	if len(out) != 1 || out[0].PerfGen == "" {
+		t.Fatalf("the peers do not hear of it: %+v", out)
+	}
+}
