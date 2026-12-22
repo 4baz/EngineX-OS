@@ -72,12 +72,29 @@ def pages(tables: list[tuple[int, list[bytes]]], page: int = 4096) -> bytes:
     return bytes(out)
 
 
+def more_cues(dat: Path) -> None:
+    """The bench's file has hot cue A. A DJ's has more: here also a loop on B, a memory cue and a memory loop."""
+    old = dat.read_bytes()
+    at = old.index(b"PCOB")
+
+    def cue(slot: int, ms: int, end: int = 0) -> bytes:
+        return b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, slot, 1, 0x10000, 0xFFFF, 0xFFFF, 2 if end else 1, 0, 1000, ms, end or 0xFFFFFFFF) + b"\0" * 16
+
+    def cues(kind: int, entries: list[bytes]) -> bytes:
+        return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + 56 * len(entries), kind, 0, len(entries), 0xFFFFFFFF) + b"".join(entries)
+
+    new = old[:at] + cues(1, [old[at + 24:at + 80], cue(2, 4000, 6000)]) + cues(0, [cue(0, 3000), cue(0, 8000, 9000)])
+    dat.write_bytes(new[:8] + struct.pack(">I", len(new)) + new[12:])
+
+
 def write_big(root: Path, n: int) -> None:
-    """A stick with n tracks: every BPM and key, 40 artists, eight sets of analysis files shared out among them."""
+    """A stick with n tracks: every BPM and key, 40 artists, hot and memory cues and loops, eight sets of analysis files shared out among them."""
     rb_stick.CODECS["mp3-small"] = ("mp3", ["-c:a", "libmp3lame", "-b:a", "64k"])
     rb_stick.DELAY["mp3-small"] = rb_stick.DELAY["mp3"]
     specs = [rb_stick.Spec(f"seed{i}", "mp3-small", bpm=90 + 10 * i, seconds=SECONDS) for i in range(8)]
     rb_stick.write_stick(root / "seed", specs)
+    for spec in specs:
+        more_cues(root / "seed" / spec.anlz_path.lstrip("/"))
     seeds = [((root / "seed" / s.rel).read_bytes(), (root / "seed" / s.anlz_path.lstrip("/")).parent) for s in specs]
     tracks = []
     for i in range(1, n + 1):

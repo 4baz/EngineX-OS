@@ -37,7 +37,7 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
         import re
         import struct
         source = (Path(__file__).resolve().parents[1] / "ui-mod/engine_ui_hook.c").read_text()
-        table = source[source.index("install_rekordbox_analysis(uintptr_t base, size_t page) {"):]
+        table = source[source.rindex("install_rekordbox_analysis(uintptr_t base, size_t page) {"):]  # the 32-bit one: the 64-bit one stands before it
         sites = re.findall(r'\{"([^"]+)", ' + ", ".join(["(0x[0-9a-f]+)"] * 9) + r'\}', table[:2500])
         apis = {m[0]: int(m[1], 16) for m in re.findall(r'\{"(5\.4\.0(?:-sclive4)?)", "[^"]*",\n(?:.*\n){5}\s+(0x[0-9a-f]+), 0x', source)}
         self.assertEqual({s[0] for s in sites}, set(self.BINARIES))
@@ -79,7 +79,7 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
         import re
         import struct
         source = (Path(__file__).resolve().parents[1] / "ui-mod/engine_ui_hook.c").read_text()
-        table = source[source.index("install_rekordbox_analysis(uintptr_t base, size_t page) {"):]
+        table = source[source.rindex("install_rekordbox_analysis(uintptr_t base, size_t page) {"):]  # the 32-bit one: the 64-bit one stands before it
         ov_sites = re.findall(r'\{"([^"]+)", ' + ", ".join(["(0x[0-9a-f]+)"] * 4) + r'\}', table[:2500])
         apis = {m[0]: int(m[1], 16) for m in re.findall(r'\{"(5\.4\.0(?:-sclive4)?)", "[^"]*",\n(?:.*\n){5}\s+(0x[0-9a-f]+), 0x', source)}
         self.assertEqual({s[0] for s in ov_sites}, set(self.BINARIES))

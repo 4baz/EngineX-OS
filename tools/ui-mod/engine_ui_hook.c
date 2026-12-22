@@ -7766,7 +7766,6 @@ static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
-static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
 #if !defined(__aarch64__)
