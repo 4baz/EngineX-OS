@@ -111,6 +111,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
 
     def media(self, name):
+        time.sleep(float(os.environ.get("TIDAL_MEDIA_DELAY") or 0))  # a slow line: every answer of the media host comes this late
         data = flac if name == "plain.flac" else b"\0" * 4096
         start, end = 0, len(data) - 1
         m = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range", ""))
