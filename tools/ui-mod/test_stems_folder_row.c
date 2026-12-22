@@ -394,6 +394,9 @@ int main(int argc, char **argv) {
     }
 #else
     (void)argc, (void)argv; // the 64-bit sites are checked in test_az04_hook.c
+#if !defined(__aarch64__)
+    (void)sfr_pc_literal_stub; // 32-bit ARM's: on x86 the header has it and nothing calls it
+#endif
 #endif
     printf("test_stems_folder_row: all passed\n");
     return 0;

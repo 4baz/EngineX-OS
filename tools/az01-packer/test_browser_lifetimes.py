@@ -20,7 +20,7 @@ spec.loader.exec_module(bp)
 
 QRC = Path(LAB) / "5.4.0/qrc"
 VIEWS = bp.ROOT + "Views/"
-# The lines of stock's files the patches go into, for a host without the firmware lab.
+# The lines of stock's files the patches go into, and what stock does there, for a host without the firmware lab.
 STOCK = {
     bp.ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": """Item {
     Connections {
@@ -30,7 +30,7 @@ STOCK = {
     }
 }
 """,
-    **{VIEWS + "BrowseView/Components/" + name + ".qml": """BreadcrumbView {
+    VIEWS + "BrowseView/Components/Craylist.qml": """BreadcrumbView {
     onSwipedLeft: index => {
         controller.removeList(index)
     }
@@ -39,12 +39,24 @@ STOCK = {
         }
     }
     onDropped: info => {
-        controller.getListPath(info.payload)
+        if (info.matchingKeys.includes(TouchDragReorderLists)) {
+            controller.moveList(controller.getListPath(info.payload), controller.getListPath(info.targetIndex))
+        }
+        else {
+            controller.addTracksToList(info.targetIndex, Object.values(info.payload).map(track => track.uniqueID))
+        }
+    }
+}
+""",
+    # This one does not listen to its rows.
+    VIEWS + "BrowseView/Components/Historylist.qml": """BreadcrumbView {
+    onSwipedLeft: index => {
+        controller.removeList(index)
     }
     onSongEditModeChanged: {
     }
 }
-""" for name in ("Craylist", "Historylist")},
+""",
 }
 
 

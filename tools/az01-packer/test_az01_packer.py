@@ -198,7 +198,8 @@ class FilesystemTests(unittest.TestCase):
         self.disk = self.root/'test.ext2'
         with self.disk.open('wb') as f:
             f.truncate(16*1024**2)
-        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-F', str(self.disk)], check=True,
+        # 1 KiB blocks, as in the real rootfs: what mke2fs takes by itself for a small image depends on its version.
+        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-b', '1024', '-F', str(self.disk)], check=True,
                        capture_output=True)
         self.fs = az.ExtFS(self.disk)
         self.fs.write('/etc/shadow', b'root:!:1:0:99999:7:::\n')

@@ -1,6 +1,7 @@
 """browse-storm.sh's reader, probe and dead-object finder. Run: python3 -m unittest test_browse_storm (the crash test needs gcc)."""
 import importlib.util
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -148,7 +149,7 @@ class Probe(unittest.TestCase):
             self.assertRegex(guest, r"\b%s=" % name)
 
 
-@unittest.skipUnless(shutil.which("gcc"), "needs gcc")
+@unittest.skipUnless(shutil.which("gcc") and platform.machine() in ("aarch64", "armv7l"), "needs gcc on an ARM host: qobject-poison.c reads ARM's registers")
 class Poison(unittest.TestCase):
     """qobject-poison.c on a stand-in Qt: a use after the end faults, and the report names the object's class."""
 

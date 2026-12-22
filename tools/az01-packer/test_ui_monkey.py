@@ -1,6 +1,7 @@
 """ui-monkey.sh's report, and the static side of what it found (#499). Run: python3 -m unittest test_ui_monkey"""
 import importlib.util
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -345,7 +346,9 @@ class Runner(unittest.TestCase):
             r = subprocess.run([str(t / "a")], env={"UIMONKEY_LOG": str(t / "log"), "PATH": "/usr/bin:/bin"}, capture_output=True)
             log = (t / "log").read_text()
         self.assertEqual(r.returncode, -11, r.stderr)
-        self.assertRegex(log, r"UIMK CRASH\|11\|pc=[^|]+\+0x[0-9a-f]+\|lr=")
+        # Where it was is read from ARM's registers.
+        where = r"pc=[^|]+\+0x[0-9a-f]+\|lr=" if platform.machine() in ("aarch64", "armv7l") else r"a\n"
+        self.assertRegex(log, r"UIMK CRASH\|11\|" + where)
 
 
 if __name__ == "__main__":

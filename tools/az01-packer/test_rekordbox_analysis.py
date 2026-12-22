@@ -18,7 +18,8 @@ class RekordboxStreamedAnalysisTest(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "ui-mod/test_rekordbox_analysis.c"
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "test_rekordbox_analysis"
-            subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-pthread", str(source), "-o", str(binary), "-lsqlite3"], check=True)
+            # Without _FORTIFY_SOURCE, as build.sh builds the hook; some compilers turn it on by themselves.
+            subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fsanitize=address,undefined", "-pthread", str(source), "-o", str(binary), "-lsqlite3"], check=True)
             subprocess.run([str(binary)], check=True)
 
 
