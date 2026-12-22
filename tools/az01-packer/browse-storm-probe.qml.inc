@@ -63,7 +63,12 @@
     function currentDevice() { const t = tr("/Client/Librarian/DevicesController/CurrentDevice"); return t ? String(t.string || "") : "" }
     function collection() { const t = tr("/Client/Librarian/Collections"); return t ? String(t.string || "") : "" }
     function browsing() { const t = tr("/GUI/ShowBrowseView"); return !!(t && t.state) }
-    function stormState() { return { in: inDrives, device: currentDevice().split("/").pop().slice(0, 24), collection: collection(), browsing: browsing() } }
+    function depthNow() { // of the list the DJ has open, 0 when there is none
+        const t = kept("Browser_Playlist_Tree"), v = t ? scan(t, function (o) { return o.objectName === "Browser_Collection_StackView" && o.depth > 0 }, 3000) : null
+        return v ? v.depth : 0
+    }
+    function rowsNow() { const l = kept("Browser_TrackList"); return l && l.rowCount !== undefined ? l.rowCount : -1 }
+    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().split("/").pop().slice(0, 24), collection: collection(), browsing: browsing() } }
     // Touches at a place worked out when their turn comes.
     function tapAt(where, hold) {
         let p = null
@@ -161,6 +166,7 @@
         const out = stormDrives.filter(function (n) { return mountedDrives.indexOf(n) < 0 })
         let name = ""
         if (out.length && rand() < 0.07 * out.length) return ["plug", pick(out), pause()]
+        if (!browsing() && rand() < 0.3) return ["browser", pause()] // closed: open again before long
         let sum = 0
         for (const k in stormKinds) sum += stormKinds[k][0]
         let r = rand() * sum

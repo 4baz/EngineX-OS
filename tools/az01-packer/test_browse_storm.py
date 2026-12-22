@@ -86,6 +86,13 @@ class Reader(unittest.TestCase):
         for want in ("stood still", "cannot be closed: Dialog", "does not open", "1 x hang"):
             self.assertIn(want, text)
 
+    def test_script_errors_are_listed_but_are_no_finding(self):
+        late = "qrc:/a.qml:5: TypeError: Cannot read property 'x' of null"
+        self.run_of(1, [self.BEGIN, act(1, ["back", 0]), late, late])
+        rc, text = self.report()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("2 x enginex " + late, text)
+
     def test_memory_is_judged_on_long_runs_only(self):
         for rate, want in ((20000, 1), (500, 0)):
             shutil.rmtree(self.arm)
