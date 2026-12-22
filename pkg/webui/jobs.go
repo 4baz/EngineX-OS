@@ -1812,6 +1812,11 @@ func (j *Jobs) worker() {
 			cancel()
 			if err != nil {
 				j.update(id, func(v *Job) { v.State = "error"; v.Error = err.Error() })
+				// Nothing was filed: the next load of the track tries again (a busy
+				// library, a full disk, a file trimmed before its turn).
+				j.mu.Lock()
+				delete(j.queued, v.Playlist+"\x00"+trackKey(v.Track))
+				j.mu.Unlock()
 			}
 		}
 	}
