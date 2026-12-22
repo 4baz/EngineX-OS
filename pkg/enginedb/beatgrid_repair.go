@@ -226,8 +226,7 @@ func ReadBeatgridRow(ctx context.Context, root string, trackID int64) (BeatgridR
 func beatgridBackup(ctx context.Context, db *sql.DB, dbPath string) (string, error) {
 	backup := dbPath + BeatgridRepairBackupSuffix
 	if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
-		if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, backup); err != nil {
-			os.Remove(backup)
+		if err := vacuumInto(ctx, db, backup); err != nil {
 			return "", fmt.Errorf("beatgrid repair: backup: %w", err)
 		}
 	}

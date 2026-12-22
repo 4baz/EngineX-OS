@@ -473,7 +473,9 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Chmod(tmp.Name(), 0o644)
-	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, color, req.PositionMS)
+	// The library gets the request's own colour: none keeps the pad's colour there. The one above
+	// is what the console saw before, and the deck may have changed it since (#485).
+	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, strings.ToUpper(req.Color), req.PositionMS)
 	if err != nil {
 		fail(w, http.StatusConflict, err)
 		return

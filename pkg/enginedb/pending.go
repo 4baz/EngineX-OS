@@ -205,7 +205,9 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
+			// unique). That move is dropped; an error would hold back the whole queue for good.
+			r, err := tx.ExecContext(ctx, `UPDATE OR IGNORE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 			if err != nil {
 				return 0, err
 			}

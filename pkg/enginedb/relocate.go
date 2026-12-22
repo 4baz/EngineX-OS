@@ -162,23 +162,34 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 	return res, nil
 }
 
+// vacuumInto writes a copy of db to dst. SQLite leaves an incomplete file behind a VACUUM INTO
+// cut by a full drive or a pull, so the copy is made under another name and renamed when whole:
+// a backup name never names a partial copy.
+func vacuumInto(ctx context.Context, db *sql.DB, dst string) error {
+	tmp := fmt.Sprintf("%s.tmp-%d", dst, time.Now().UnixNano())
+	_, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp)
+	if err == nil {
+		err = syncFilePath(tmp)
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
 // relocateBackup keeps the first backup (m.db.bak.relocate) and the one made
 // before the latest relocation (m.db.bak.relocate.last); every run used to add
 // another full copy of m.db in Database2.
 func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, error) {
 	first := dbPath + ".bak.relocate"
 	if _, err := os.Lstat(first); errors.Is(err, os.ErrNotExist) {
-		_, err = db.ExecContext(ctx, `VACUUM INTO ?`, first)
-		return first, err
+		return first, vacuumInto(ctx, db, first)
 	}
 	last := first + ".last"
-	tmp := fmt.Sprintf("%s.tmp-%d", last, time.Now().UnixNano())
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, last); err != nil {
-		os.Remove(tmp)
+	if err := vacuumInto(ctx, db, last); err != nil {
 		return "", err
 	}
 	// Timestamped copies older builds left beside it.
