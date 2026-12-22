@@ -185,12 +185,18 @@ class Fixes(unittest.TestCase):
         self.assertEqual(bad, [], "names no stock file uses from the same Style module: check that they exist")
 
     def test_our_button_icons_take_the_colour_stock_writes(self):
-        # Fails before: stock's BasicButtonBase sets item.color on every iconItem; the SoundSwitch button's plain Image has none, so
-        # Engine logged "Cannot assign to non-existent property "color"" each time a status bar was built.
-        icons = re.findall(r"\n( *)iconItem: (?:Image|Item) \{\n([\s\S]*?)\n\1\}", self.bp.SOUNDSWITCH_BUTTON)
-        self.assertEqual(len(icons), 1)
-        for _, body in icons:
-            self.assertRegex(body, r"(?m)^ *property color color$")
+        # Fails before: stock's BasicButtonBase sets color, implicitWidth and implicitHeight on every iconItem. The SoundSwitch
+        # button's plain Image has no color ("Cannot assign to non-existent property "color"" each time a status bar was built),
+        # and with one added the read-only implicitWidth threw next (real Engine, JP07). ColoredImage, stock's icon type, has all.
+        icon = re.search(r"\n( *)iconItem: ([\w.]+) \{\n([\s\S]*?)\n\1\}", self.bp.SOUNDSWITCH_BUTTON)
+        self.assertEqual(icon.group(2), "Icons.ColoredImage")
+        self.assertIn("useOriginal: true", icon.group(3), "the logo keeps its green")
+        if self.qrc.is_dir():
+            bar = (self.packs() / "en/Skins/Embedded/Views/StatusBar/LegacyStatusBar.qml").read_text()
+            self.assertIn("import UIKit.Icons as Icons\n", bar)
+            self.assertNotRegex(bar, r"iconItem: (?:Image|Item|Rectangle) \{")
+            written = set(re.findall(r"\bitem\.(\w+) = ", (self.qrc / "Skins/UIKit/Elements/private/BasicButtonBase.qml").read_text()))
+            self.assertEqual(written, {"color", "implicitWidth", "implicitHeight"}, "stock's button writes other icon properties now")
 
     def test_every_view_controller_exists(self):
         # Fails before: PlanckGUI.views.controlCenterView is in no Engine 5.4.0 build, so "poll faster while the Control Center is

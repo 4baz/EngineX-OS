@@ -389,14 +389,17 @@ Item {
         // The Track Info page's own fields (#520, PR #523): open each, type on the on-screen keyboard, Done; change the song meanwhile.
         const p = pages.find(function (x) { return x.name === "deck.trackinfo" })
         if (!p) return
+        qHome("trackinfo.song"); qPage(p, "tour")
+        add("next song", 1200, function () { load(1, 3) })
+        add("still open?", 10, function () { say("TRACKINFO|song changed|open=" + !!named("Browser_TrackList_TrackInfo")) })
         for (const f of ["Comment", "Genre", "Label"]) {
             qHome("trackinfo." + f)
             qPage(p, "tour")
             if (!hasPack) continue
             qTapItem(function () { return named("TrackInfo_Edit" + f) }, "TrackInfo_Edit" + f)
-            let typed = "", track = 0
+            let typed = "", track = ""
             const info = function () { return named("Browser_TrackList_TrackInfo") }
-            const songId = function () { const t = tr("/Engine/Deck1/Track/TrackId"); return t ? Number(t.value || t.unnormalized || 0) : 0 }
+            const songId = function () { const t = tr("/Engine/Deck1/Track/SongName"); return t ? String(t.string) : "" }
             add("keyboard", 700, function () {
                 track = songId()
                 const d = named("TrackInfo_MetadataDialog")
@@ -427,7 +430,7 @@ Item {
     // compares them, so an action stock offers and the pack loses is a finding (#513: the pack hands Engine a filtered list there).
     function swipeRows() {
         const out = []
-        scan(null || named("Browser_TrackList") || probe.Window.window.contentItem, function (x) { if (x.swipeLeftAction && x.swipeRightAction && x.modelData) out.push(x) })
+        scan(probe.Window.window.contentItem, function (x) { if (x.modelData && x.swipeLeftAction && x.swipeLeftAction.leftActions !== undefined && x.swipeRightAction) out.push(x) })
         return out
     }
     function raw(list) { const out = []; for (let i = 0; i < (list ? list.length : 0); i++) out.push(String(list[i].display.label)); return out.join(",") }

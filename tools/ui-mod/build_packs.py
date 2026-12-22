@@ -17321,13 +17321,12 @@ SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
                     && root.scBoard !== "JP20" && root.scBoard !== "JP21"
                     && lightingOn
                 dividerVisible: statusBar.dividersVisible
-                iconSize: 48
-                iconItem: Image {
-                    // Stock's button writes its text colour to the icon item (#499); the green logo keeps its own.
-                    property color color
+                iconSize: 32
+                // Stock's button writes color, implicitWidth and implicitHeight to its icon: an Image has no colour and its implicit
+                // size is read-only (#499). Stock's own icon type takes all three, and useOriginal keeps the logo green.
+                iconItem: Icons.ColoredImage {
                     source: Qt.resolvedUrl("Indicators/img/icon_soundswitch.png")
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
+                    useOriginal: true
                 }
                 onClicked: {
                     const controlCenter = PlanckGUI.views.controlCenter
