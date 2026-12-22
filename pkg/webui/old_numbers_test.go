@@ -270,3 +270,37 @@ func TestTheNewNumberOfATwinLasts_513(t *testing.T) {
 		t.Errorf("after a restart its list has it under %d, not %d", id, number)
 	}
 }
+
+// A refused load stays refused for as long as Engine asks for it again, with or without its first request, also when the song under the
+// number is one that this deck has listed. Once Engine has let go of it, the number is this player's again.
+func TestARefusedTwinStaysRefusedWhileEngineAsks_513(t *testing.T) {
+	was, wasLate := toldWait, toldLate
+	toldWait, toldLate = 100*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { toldWait, toldLate = was, wasLate })
+	for _, from := range []string{"the first request", "the audio only"} {
+		t.Run(from, func(t *testing.T) {
+			s := twinPlayer(t, "", "deezer")
+			uiReady(t, s)
+			s.tidal.trackItems("", false, []providers.Track{twinOwn})
+			tellRow(t, s, 57, twinTheirs)
+			if _, got := engineLoads(t, s, 57); got != "403" {
+				t.Fatal(got)
+			}
+			for begin := time.Now(); time.Since(begin) < 3*toldLate; time.Sleep(toldLate / 4) {
+				id, got := int64(57), ""
+				if from == "the audio only" {
+					got = strconv.Itoa(asEngine(s, loadPath(57), "").Code)
+				} else {
+					id, got = engineLoads(t, s, 57)
+				}
+				if id != 57 || got != "403" {
+					t.Fatalf("%v after the press the other player's row is %q under number %d", time.Since(begin), got, id)
+				}
+			}
+			time.Sleep(toldLate + 100*time.Millisecond)
+			if _, own, err := s.tidal.settleRow(t.Context(), 57, false, false); !own || err != nil {
+				t.Errorf("this player's own row is refused long after the other one: %v", err)
+			}
+		})
+	}
+}

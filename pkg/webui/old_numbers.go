@@ -24,18 +24,18 @@ import (
 // Engine keeps the file of a stream under its number too, and plays it for every row with that number without asking again. So a row of
 // this player's in such a clash gets a number of its own: Engine takes the number from the track info and writes it to the row it loads.
 
-const (
-	toldSoon = 300 * time.Millisecond // a row told this long before a load began is that load's
-	toldLate = 5 * time.Second        // a row told earlier than this is no load's any more
-)
+const toldSoon = 300 * time.Millisecond // a row told this long before a load began is that load's
 
-// toldWait is the longest a load waits for the UI to say its row. A test shortens it.
-var toldWait = time.Second
+// Tests shorten these.
+var (
+	toldWait = time.Second     // the longest a load waits for the UI to say its row
+	toldLate = 5 * time.Second // a row told earlier than this is no load's any more; a refused one, when Engine has not asked for that long
+)
 
 type toldRow struct {
 	row     providers.Track
 	at      time.Time
-	refused bool // a load of it was refused: Engine asks for it again
+	refused bool // a load of it was refused: Engine asks for it again, without a press, and `at` is when it did last
 }
 
 // loadRows are the rows the UI said a load is of, by their number.
@@ -128,14 +128,20 @@ func (g *tidalGateway) twinLoad(ctx context.Context, id int64, ref trackRef, lis
 	if !start {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		return id, time.Since(l.kept[id]) <= toldLate || listed && !l.told[id].refused
+		last := l.told[id]
+		refused := last.refused && time.Since(last.at) <= toldLate
+		if refused {
+			last.at = time.Now()
+			l.told[id] = last
+		}
+		return id, time.Since(l.kept[id]) <= toldLate || listed && !refused
 	}
 	v, told := l.take(ctx, id)
 	if told && !sameRow(ref.track, v.row) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if _, newer := l.told[id]; !newer {
-			v.refused = true
+			v.refused, v.at = true, time.Now()
 			l.note(id, v)
 		}
 		return id, false
