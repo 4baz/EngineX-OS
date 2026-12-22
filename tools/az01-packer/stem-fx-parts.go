@@ -5,6 +5,7 @@
 //
 //	stem-fx-parts wav <file> <seconds>    writes the track (48 kHz, stereo, 16 bit)
 //	stem-fx-parts other <file> <seconds>  writes another one, a 300 Hz tone
+//	stem-fx-parts renderer <address>      a LAN renderer for Live Stems (internal/stems/live_backend.go): vocal, bass and drums of the track
 //	stem-fx-parts stems-processor ...     answers Engine's Stems child protocol (internal/stems/local.go) with the parts
 //
 // One beat is 22704 frames (126.85 BPM). Vocal: 1400 Hz, the first 60 % of each beat, the right side at half level. Bass: 100 Hz.
@@ -17,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -164,6 +166,45 @@ func processor(in io.Reader, out io.Writer) error {
 	}
 }
 
+// segment answers one Live Stems request (LiveSegmentRequest) with the first three parts, as a neural renderer does; the melody is what is left.
+func segment(w http.ResponseWriter, r *http.Request) {
+	const parts = 3
+	b, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+	le := binary.LittleEndian
+	if err != nil || len(b) < 56 || string(b[:4]) != "EXLS" || le.Uint32(b[32:]) != rate || le.Uint16(b[36:]) != 2 {
+		http.Error(w, "only the test track", http.StatusBadRequest)
+		return
+	}
+	start, core := int(le.Uint64(b[16:])), int(le.Uint32(b[48:]))
+	out := make([]byte, 40+core*2*parts*2)
+	copy(out, "EXLR")
+	le.PutUint16(out[4:], 1)
+	copy(out[8:24], b[8:24]) // generation and first frame
+	le.PutUint32(out[24:], uint32(core))
+	le.PutUint32(out[28:], rate)
+	le.PutUint16(out[32:], 2)
+	out[34] = parts
+	le.PutUint32(out[36:], uint32(len(out)-40))
+	for p := 0; p < parts; p++ {
+		for i := 0; i < core; i++ {
+			l, r := part(p, start+i)
+			at := 40 + (p*core+i)*4
+			le.PutUint16(out[at:], uint16(int16(math.Round(l*32767))))
+			le.PutUint16(out[at+2:], uint16(int16(math.Round(r*32767))))
+		}
+	}
+	w.Write(out)
+	fmt.Printf("segment %d + %d\n", start, core)
+}
+
+func renderer(address string) error {
+	http.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"protocol":"engine-5.0.4","backend":"htdemucs","realtime":true,"realtime_protocol":1}`)
+	})
+	http.HandleFunc("POST /v1/stems/segment", segment)
+	return http.ListenAndServe(address, nil)
+}
+
 func main() {
 	var err error
 	switch {
@@ -176,10 +217,12 @@ func main() {
 		if s, err = strconv.Atoi(os.Args[3]); err == nil {
 			err = wav(os.Args[2], s, sound)
 		}
+	case len(os.Args) == 3 && os.Args[1] == "renderer":
+		err = renderer(os.Args[2])
 	case len(os.Args) > 1 && os.Args[1] == "stems-processor":
 		err = processor(os.Stdin, os.Stdout)
 	default:
-		err = fmt.Errorf("usage: stem-fx-parts wav|other <file> <seconds> | stems-processor")
+		err = fmt.Errorf("usage: stem-fx-parts wav|other <file> <seconds> | renderer <address> | stems-processor")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stem-fx-parts:", err)
