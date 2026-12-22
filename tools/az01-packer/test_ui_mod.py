@@ -22177,6 +22177,74 @@ assert.deepStrictEqual(scStemTurns, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_journal_tells_an_import_that_landed_from_one_that_did_not_451(self):
+        """#451: a Beatport track on SYSTEM ONE went into the Stems list and was never rendered, and the row only stopped waiting. The
+        journal now names the step: the import started, landed (with Engine's id) or did not (with the look-up's last HTTP status)."""
+        self.run_node("""
+const lines = [];
+scStemImport.render = importRender;    // the look-up's own answer calls it
+console.warn = s => lines.push(s);
+assert.strictEqual(tap('u11'), true);
+assert.strictEqual(tap('u22'), true);
+answer(0, 200, {path: '/data/Secret Artist - Secret Title.mp4', row: 100});
+answer(1, 200, {path: '/data/b.mp3', row: 200});
+assert.deepStrictEqual(lines, ['EngineX stems step=import id=11 type=mp4']);
+importTick();                           // Engine has not imported it: the look-up answers 0
+answer(2, 200, {trackId: 0});
+scStemImport.tries = 0;
+importTick();
+assert.deepStrictEqual(lines.slice(1), ['EngineX stems step=import-failed id=11 lookup=200']);
+flush();
+assert.deepStrictEqual(lines.slice(2), ['EngineX stems step=import id=22 type=mp3']);
+assert.strictEqual(scStemImport.answer, 0, 'a new import starts with no look-up answer');
+importTick();
+answer(3, 200, {trackId: 6});
+assert.deepStrictEqual(lines.slice(3), ['EngineX stems step=imported id=22 track=6']);
+assert.deepStrictEqual(handed, ['6']);
+assert.ok(!lines.join().includes('Secret'), 'no title or path');
+""", decks="[1]")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_journal_tells_how_engine_answered_the_hand_over_451(self):
+        """#451: handed over, refused, another track named and no answer at all end the same on screen; each writes its own line."""
+        main = bp.SERVICES_MAIN
+        fn = lambda name: re.search(r"function " + name + r"\([^)]*\)\s*\{[\s\S]*?\n\t\}", main).group(0)
+        no_answer = re.search(r"id: scStemRefused\n\t\tinterval: 30000\n\t\tonTriggered: \{([\s\S]*?)\n\t\t\}", main).group(1)
+        script = """
+const assert = require('assert');
+const lines = [], later = [];
+console.warn = s => lines.push(s);
+const Qt = {callLater: f => { if (!later.includes(f)) later.push(f); }};
+const flush = () => { while (later.length) later.shift()(); };
+let scStemRows = {}, scStemFailAt = {}, scStemAsked = {}, scStemClaim = null, scStemNext = [], scStemHeard = 0, scStemDone = 0, scStemSize = 0;
+let scStemTotal = 0, scStemCount = 0, scStemQueue = null;
+const queue = {get totalRenderStemsQueueCount() { return scStemTotal; }, get renderStemsQueueCount() { return scStemCount; }, startRenderTracks() {}};
+const scStemRefused = {restart() {}}, scStemSteady = {restart() {}};
+""" + "\n".join(fn(n) for n in ("scStemMark", "scStemHand", "scStemSend", "scStemQueued", "scStemSettle", "scStemFinished")) + """
+const root = {scStemMark, scStemSend, get scStemAsked() { return scStemAsked; }, get scStemClaim() { return scStemClaim; }, set scStemClaim(v) { scStemClaim = v; },
+    get scStemCount() { return scStemCount; }, get scStemTotal() { return scStemTotal; }};
+const take = () => lines.splice(0).map(l => l.replace('EngineX stems step=', ''));
+scStemHand(5, ['11']); flush();
+assert.deepStrictEqual(take(), ['no-queue track=5']);
+scStemQueue = queue;
+scStemSend(); flush();
+assert.deepStrictEqual(take(), ['hand track=5 queue=0/0']);
+scStemHeard++; scStemSettle(); flush();        // Engine answered and queued nothing
+assert.deepStrictEqual(take(), ['refused track=5 queue=0/0']);
+assert.strictEqual(scStemClaim, null);
+scStemHand(6, ['22']); flush(); take();
+scStemQueued('/data/Other Library/6 abc'); flush();   // a name the pack does not take as its own
+assert.deepStrictEqual(take(), ['queued-other want=6 name="/data/Other Library/6 abc"']);
+""" + "(() => {" + no_answer + "})();" + """
+assert.deepStrictEqual(take(), ['no-answer track=6 queue=0/0']);
+assert.strictEqual(scStemClaim, null);
+scStemQueued('/data/Other Library/7 abc');     // nothing of ours is waiting: a local track's render writes nothing
+assert.deepStrictEqual(take(), []);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_the_same_row_tapped_twice_is_imported_once(self):
         """#316 review: every tap on a row used to ask again and queue one more import of the same track. The key is the service's
         track id (the row's own id is per list): a second row of the same track, in another list, is the same entry."""
