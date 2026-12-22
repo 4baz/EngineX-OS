@@ -1339,6 +1339,9 @@ func (p *cuePlanner) engineGrid(ctx context.Context, row dbCandidate) (bool, err
 		return false, nil
 	}
 	res, err := NewOnDemandBuilder().Build(ctx, OnDemandRequest{Mount: p.r.FullPath(""), EnginePath: "../" + row.track.Rel, EngineID: row.engineID, EngineKey: -1})
+	if errors.Is(err, ErrOnDemandDegraded) {
+		return true, nil // rekordbox has no grid for the track, now and at the next pass
+	}
 	if err != nil {
 		return false, err
 	}

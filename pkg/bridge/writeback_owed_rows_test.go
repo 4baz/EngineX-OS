@@ -334,6 +334,43 @@ func TestCuesOfTheInsertStayAtRekordboxsPlace(t *testing.T) {
 	}
 }
 
+// A track rekordbox has no beat grid for (speech, an a cappella): Engine works out its own. The DJ deletes a hot cue and sets
+// another: both reach rekordbox's files, and the row is settled.
+func TestEditsOfATrackRekordboxHasNoGridFor(t *testing.T) {
+	d := rules8A
+	d.HotCue, d.TimeMS, d.Name = 4, 900, "OrigD"
+	mount, onePath, note := owedOneStick(t, "lame", []rekordbox.Cue{rules8A, d})
+	engineSavesStub(t, mount, note, 2292, true)
+	for _, ext := range []string{"DAT", "EXT"} {
+		file := filepath.Join(mount, filepath.FromSlash(issue381ANLZRel(1, ext)))
+		raw := mustReadFile(t, file)
+		head := int(binary.BigEndian.Uint32(raw[4:]))
+		out := bytes.Clone(raw[:head])
+		for off := head; off < len(raw); {
+			n := int(binary.BigEndian.Uint32(raw[off+8:]))
+			if tag := string(raw[off : off+4]); tag != "PQTZ" && tag != "PQT2" {
+				out = append(out, raw[off:off+n]...)
+			}
+			off += n
+		}
+		binary.BigEndian.PutUint32(out[8:], uint32(len(out)))
+		if err := os.WriteFile(file, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passNow(t, mount)
+	deletePad(t, mount, note.EngineID, 0)
+	passNow(t, mount)
+	rules8Edit(t, mount, note.EngineID, 1, 1000, 1700001001)
+	passNow(t, mount)
+	for file, got := range rekordboxCues(t, mount, onePath) {
+		want := map[string]string{"DAT": "[2:1051-0]", "EXT": "[2:1051-0 4:900-0]", "OneLibrary": "[2:1051-0 4:900-0]"}[file]
+		if fmt.Sprint(got) != want {
+			t.Errorf("%s has %v, want %s", file, got, want)
+		}
+	}
+}
+
 // A hot cue only the .DAT and .EXT have, on a track with a memory loop: the loop takes the first loop slot, which is not pad A.
 // Engine stored the row without the cue, so it stays in rekordbox's files.
 func TestALoopSlotIsNotThePadOfThatNumber(t *testing.T) {
