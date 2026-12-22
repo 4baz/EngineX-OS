@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -886,6 +886,43 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- wait: Engine asks for a row while a list slides, and the row's drive goes before the slide has ended ---------------------
+    property double pulledAt: 0
+    property double goneAfter: 0 // ms from the pull until Engine has dropped the drive, measured first
+    function waitSteps() {
+        const name = "USB-A"
+        add("drives come", 1500, function () {}, function () { return hasDrive(name) && hasDrive("USB-B") })
+        for (let i = 0; i < 12; i++) {
+            const n = i, early = 380 - 32 * i
+            let row = null
+            add("drive", 1500, function () { listName = "Browser_Craylists"; say("PAGE|wait|" + n); pickDrive(name) }, function () { return drive() === name })
+            add("list", 1200, function () { browse(CollectionNameCraylist) })
+            qDown(1)
+            add("inside", 600, function () {}, function () { return depth() > 1 })
+            if (!n) { // nothing is pulled yet: the row asked for during the slide must be the one chosen after it
+                add("ask", 1200, function () { craylist().pop(); named("Browser_Collection_StackView", craylist()).selectIndexInDelegate(listIndex("Demo Tracks"), false) })
+                add("chosen", 200, function () { const c = craylist(), at = listIndex("Demo Tracks"); say("WAIT|asked for row " + at.row + "|chosen " + c.currentIndex); expect(c.currentIndex === at.row, "the row Engine asked for during a slide was not chosen after it") })
+                qDown(1)
+                add("inside", 600, function () {}, function () { return depth() > 1 })
+            }
+            add("row", 1, function () { row = listIndex("UIMK Set") }) // a plain index, as the one in Engine's signal
+            add("pull", 1, function () { pulledAt = Date.now(); plugs("pull", name); if (n) nextGap = Math.max(1, goneAfter - early) })
+            if (n) add("slide", 1, function () {
+                const v = named("Browser_Collection_StackView", craylist())
+                craylist().pop()
+                v.selectIndexInDelegate(row, false)
+                say("ACT|wait|" + n + "|busy=" + v.busy + "|the drive should go " + early + " ms from now")
+            })
+            add("until gone", 1, function () {}, function () { return !hasDrive(name) })
+            add("gone", 1, function () { if (!n) goneAfter = Date.now() - pulledAt; say("WAIT|" + n + "|gone after " + (Date.now() - pulledAt) + " ms|depth=" + depth()) })
+            add("settle", 1500, function () { row = null })
+            add("in", 300, function () { plugs("plug", name) }, function () { return hasDrive(name) })
+        }
+        qHome("wait end")
+        qAlive("wait end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -930,6 +967,7 @@ Item {
         if (!toured && mode === "back") { toured = true; backSteps(); return }
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
+        if (!toured && mode === "wait") { toured = true; waitSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
