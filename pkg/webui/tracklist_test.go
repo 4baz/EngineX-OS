@@ -168,7 +168,7 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 	}
 
 	// 5. Stock Engine recorder auto-tracklist trigger writes sidecars to <MediaRoot>/USB1/Sessions/,
-	// next to the WAV the stock recorder wrote during the set, and nowhere else.
+	// next to the WAV the stock recorder reported for the set, and nowhere else.
 	authed("POST", "/api/ui?autoTracklist=1", nil)
 	authed("POST", "/api/tracklist?recorderActive=1", map[string]any{"title": "Recorder Set"})
 	authed("POST", "/api/broadcast/metadata", map[string]any{
@@ -180,7 +180,7 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 	if err := os.WriteFile(stockWAV, append([]byte("RIFF"), make([]byte, 96)...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	authed("POST", "/api/tracklist?recorderActive=0", nil)
+	authed("POST", "/api/tracklist?recorderActive=0", map[string]any{"audioFile": stockWAV})
 	matches, _ := filepath.Glob(filepath.Join(usbSessions, "*.cue"))
 	if len(matches) == 0 {
 		t.Fatalf("expected stock recorder sidecars written under %s", usbSessions)

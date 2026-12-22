@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/csv"
@@ -405,6 +406,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 		recorderActive *bool
 		title          string
 		minPlaySec     *int
+		recordingPath  string // exact stock recorder WAV, when the recorder reports it
 	)
 	if v := q.Get("active"); v != "" {
 		if b, ok := parseBoolParam(v); ok {
@@ -416,6 +418,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 			recorderActive = &b
 		}
 	}
+	recordingPath = strings.TrimSpace(q.Get("audioFile"))
 	if v := q.Get("minPlaySec"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			minPlaySec = &n
@@ -433,6 +436,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 				RecorderActive *bool  `json:"recorderActive"`
 				Title          string `json:"title"`
 				MinPlaySec     *int   `json:"minPlaySec"`
+				AudioFile      string `json:"audioFile"`
 			}
 			d := json.NewDecoder(bytes.NewReader(raw))
 			d.DisallowUnknownFields()
@@ -452,6 +456,9 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 			if in.MinPlaySec != nil {
 				minPlaySec = in.MinPlaySec
 			}
+			if v := strings.TrimSpace(in.AudioFile); v != "" {
+				recordingPath = v
+			}
 		}
 	}
 	if minPlaySec != nil {
@@ -469,11 +476,11 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 		s.uiMu.Unlock()
 		if autoOn {
 			if *recorderActive {
-				sess := rt.mgr.Start(time.Now(), title, "recorder", "")
+				sess := rt.mgr.Start(time.Now(), title, "recorder", recordingPath)
 				go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "sync", Session: sess})
 			} else if !s.broadcaster().Status().Enabled {
 				if done, ok := rt.mgr.Stop(time.Now()); ok {
-					s.writeMediaSessionSidecars(done)
+					s.writeMediaSessionSidecars(done, cmp.Or(recordingPath, done.AudioFile))
 					go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
 				}
 			}
@@ -495,7 +502,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.stopStandaloneObserver(rt)
 			if done, ok := rt.mgr.Stop(time.Now()); ok {
-				s.writeMediaSessionSidecars(done)
+				s.writeMediaSessionSidecars(done, "")
 				go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
 			}
 		}
@@ -503,11 +510,12 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.tracklistStatusPayload())
 }
 
-// writeMediaSessionSidecars writes a finished stock-recorder set's sidecars next to
-// the WAV that the stock Engine recorder wrote during that set, and nowhere else (#199).
-// Only "recorder" sets are aligned to a stock recording; Live Stream sets already write
-// next to their own recording. Other drives' Sessions/ folders are left untouched.
-func (s *Server) writeMediaSessionSidecars(done tracklist.Session) {
+// writeMediaSessionSidecars writes a finished stock-recorder set's sidecars next to the
+// WAV the stock recorder reported for that set, and nowhere else (#199). Without an exact
+// recorder path nothing is written to any drive: guessing by file times can pick another
+// drive's unrelated WAV. The set stays in the console export either way. Live Stream sets
+// write next to their own recording instead.
+func (s *Server) writeMediaSessionSidecars(done tracklist.Session, recordingPath string) {
 	if done.Mode != "recorder" {
 		return
 	}
@@ -515,7 +523,7 @@ func (s *Server) writeMediaSessionSidecars(done tracklist.Session) {
 	if root == "" {
 		root = stockRecordingRoot // normal deck boot passes no --media-root
 	}
-	wav, ok := findStockRecording(root, done.StartedAt, done.EndedAt)
+	wav, ok := stockRecordingPath(root, recordingPath)
 	if !ok {
 		return
 	}
@@ -532,48 +540,25 @@ func (s *Server) writeMediaSessionSidecars(done tracklist.Session) {
 // stockRecordingRoot is where the deck mounts drives; a variable so tests can move it.
 var stockRecordingRoot = defaultMediaRoot
 
-// stockRecordingSlack allows for clock rounding and the stock recorder finishing its
-// WAV header a little after Record was switched off.
-const stockRecordingSlack = 2 * time.Minute
-
-// findStockRecording returns the WAV under <mediaRoot>/<drive>/Sessions/ that the stock
-// recorder wrote during [start, end]: the newest one modified in that window.
-func findStockRecording(mediaRoot string, start, end time.Time) (string, bool) {
-	if mediaRoot == "" || start.IsZero() {
+// stockRecordingPath accepts only an existing regular .wav file directly in
+// <mediaRoot>/<drive>/Sessions/.
+func stockRecordingPath(mediaRoot, p string) (string, bool) {
+	if mediaRoot == "" || p == "" || !filepath.IsAbs(p) || filepath.Clean(p) != p {
 		return "", false
 	}
-	if end.IsZero() || end.Before(start) {
-		end = time.Now()
-	}
-	dirs, err := filepath.Glob(filepath.Join(mediaRoot, "*", "Sessions"))
+	rel, err := filepath.Rel(filepath.Clean(mediaRoot), p)
 	if err != nil {
 		return "", false
 	}
-	var best string
-	var bestMod time.Time
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.Type().IsRegular() || !strings.EqualFold(filepath.Ext(e.Name()), ".wav") {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil || info.Size() <= 44 {
-				continue
-			}
-			mod := info.ModTime()
-			if mod.Before(start.Add(-5*time.Second)) || mod.After(end.Add(stockRecordingSlack)) {
-				continue
-			}
-			if best == "" || mod.After(bestMod) {
-				best, bestMod = filepath.Join(dir, e.Name()), mod
-			}
-		}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) != 3 || parts[0] == ".." || parts[0] == "." || parts[1] != "Sessions" || !strings.EqualFold(filepath.Ext(parts[2]), ".wav") {
+		return "", false
 	}
-	return best, best != ""
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 44 {
+		return "", false
+	}
+	return p, true
 }
 
 func (s *Server) handleTracklistExport(w http.ResponseWriter, r *http.Request) {

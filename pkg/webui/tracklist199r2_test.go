@@ -3,6 +3,7 @@ package webui
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,15 +68,17 @@ func TestStockRecorderSidecarsOnlyBesideItsOwnWAV(t *testing.T) {
 		}
 	}
 	writeWAV(t, filepath.Join(sessB, "Old Set.wav"), time.Now().Add(-48*time.Hour))
-	beforeB := listDir(t, sessB)
 
 	s := recorderTestServer(t, media)
 	recorderPost(t, s, "/api/ui?autoTracklist=1")
 	recorderPost(t, s, "/api/tracklist?recorderActive=1")
 	recorderPost(t, s, "/api/broadcast/metadata?artist=Overmono&title=So+U+Kno&deck=1")
 	wav := filepath.Join(sessA, "Recording 1.wav")
-	writeWAV(t, wav, time.Time{})
-	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	writeWAV(t, wav, time.Now().Add(-2*time.Second))
+	// B also gets a newer, unrelated WAV inside the set's window.
+	writeWAV(t, filepath.Join(sessB, "Unrelated.wav"), time.Now())
+	beforeB := listDir(t, sessB)
+	recorderPost(t, s, "/api/tracklist?recorderActive=0&audioFile="+url.QueryEscape(wav))
 
 	if got := listDir(t, sessB); !slices.Equal(got, beforeB) {
 		t.Fatalf("other drive's Sessions changed: before %v after %v", beforeB, got)
@@ -108,7 +111,7 @@ func TestStockRecorderSidecarsOnlyBesideItsOwnWAV(t *testing.T) {
 	}
 }
 
-// #199 r2: with no WAV recorded during the set, nothing is written to any drive.
+// #199 r2: with no recorder path, nothing is written to any drive.
 func TestStockRecorderNoNewWAVWritesNothingOnDrives(t *testing.T) {
 	media := t.TempDir()
 	sess := filepath.Join(media, "USB1", "Sessions")
@@ -146,9 +149,116 @@ func TestStockRecorderSidecarsWithoutConfiguredMediaRoot(t *testing.T) {
 	recorderPost(t, s, "/api/ui?autoTracklist=1")
 	recorderPost(t, s, "/api/tracklist?recorderActive=1")
 	recorderPost(t, s, "/api/broadcast/metadata?artist=A&title=B&deck=1")
-	writeWAV(t, filepath.Join(sess, "Set.wav"), time.Time{})
-	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	wav := filepath.Join(sess, "Set.wav")
+	writeWAV(t, wav, time.Time{})
+	recorderPost(t, s, "/api/tracklist?recorderActive=0&audioFile="+url.QueryEscape(wav))
 	if _, err := os.Stat(filepath.Join(sess, "Set.cue")); err != nil {
 		t.Fatalf("no sidecars on default media root: %v (have %v)", err, listDir(t, sess))
+	}
+}
+
+// #199 review on #524: B gets an unrelated WAV inside the set's time window, newer than
+// A's real recording. Nothing may be written next to B's WAV.
+func TestStockRecorderIgnoresNewerUnrelatedWAVOnOtherDrive(t *testing.T) {
+	media := t.TempDir()
+	sessA := filepath.Join(media, "USB A", "Sessions")
+	sessB := filepath.Join(media, "USB B", "Sessions")
+	for _, d := range []string{sessA, sessB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := recorderTestServer(t, media)
+	recorderPost(t, s, "/api/ui?autoTracklist=1")
+	recorderPost(t, s, "/api/tracklist?recorderActive=1")
+	recorderPost(t, s, "/api/broadcast/metadata?artist=A&title=B&deck=1")
+	wavA := filepath.Join(sessA, "Recording 1.wav")
+	writeWAV(t, wavA, time.Now().Add(-2*time.Second))
+	writeWAV(t, filepath.Join(sessB, "Unrelated.wav"), time.Now())
+	beforeB := listDir(t, sessB)
+	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	if got := listDir(t, sessB); !slices.Equal(got, beforeB) {
+		t.Fatalf("sidecars written beside an unrelated WAV on drive B: %v -> %v", beforeB, got)
+	}
+}
+
+// #199 review on #524: no real recording, only B's WAV changed inside the window.
+// The set stays in the console export; no drive gets sidecars.
+func TestStockRecorderOnlyUnrelatedWAVUpdatedWritesNothing(t *testing.T) {
+	media := t.TempDir()
+	sessB := filepath.Join(media, "USB B", "Sessions")
+	if err := os.MkdirAll(sessB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := recorderTestServer(t, media)
+	recorderPost(t, s, "/api/ui?autoTracklist=1")
+	recorderPost(t, s, "/api/tracklist?recorderActive=1")
+	recorderPost(t, s, "/api/broadcast/metadata?artist=A&title=B&deck=1")
+	writeWAV(t, filepath.Join(sessB, "Copied in.wav"), time.Now())
+	before := listDir(t, sessB)
+	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	if got := listDir(t, sessB); !slices.Equal(got, before) {
+		t.Fatalf("sidecars written without a recorder path: %v -> %v", before, got)
+	}
+	if _, ok := s.TracklistManager().Latest(); !ok {
+		t.Fatal("internal set must still be saved")
+	}
+}
+
+// #199: the recorder path may also come when the set starts, and is checked: it must be
+// an existing .wav directly in <media>/<drive>/Sessions/.
+func TestStockRecorderPathChecks(t *testing.T) {
+	media := t.TempDir()
+	sess := filepath.Join(media, "USB1", "Sessions")
+	if err := os.MkdirAll(filepath.Join(sess, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "Sessions")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(sess, "Good.wav")
+	writeWAV(t, good, time.Time{})
+	writeWAV(t, filepath.Join(sess, "sub", "Deep.wav"), time.Time{})
+	writeWAV(t, filepath.Join(outside, "Out.wav"), time.Time{})
+	if err := os.WriteFile(filepath.Join(sess, "Notes.mp3"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(good, filepath.Join(sess, "Link.wav")); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		filepath.Join(sess, "sub", "Deep.wav"),
+		filepath.Join(outside, "Out.wav"),
+		filepath.Join(sess, "Notes.mp3"),
+		filepath.Join(sess, "Link.wav"),
+		filepath.Join(sess, "Missing.wav"),
+		sess + "/../Sessions/Good.wav",
+		"USB1/Sessions/Good.wav",
+	} {
+		if p, ok := stockRecordingPath(media, bad); ok {
+			t.Errorf("accepted %q as %q", bad, p)
+		}
+	}
+	if p, ok := stockRecordingPath(media, good); !ok || p != good {
+		t.Fatalf("rejected %q", good)
+	}
+
+	before := listDir(t, outside)
+	s := recorderTestServer(t, media)
+	recorderPost(t, s, "/api/ui?autoTracklist=1")
+	recorderPost(t, s, "/api/tracklist?recorderActive=1&audioFile="+url.QueryEscape(filepath.Join(outside, "Out.wav")))
+	recorderPost(t, s, "/api/broadcast/metadata?artist=A&title=B&deck=1")
+	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	if got := listDir(t, outside); !slices.Equal(got, before) {
+		t.Fatalf("wrote outside the media root: %v", got)
+	}
+
+	recorderPost(t, s, "/api/tracklist?recorderActive=1&audioFile="+url.QueryEscape(good))
+	recorderPost(t, s, "/api/broadcast/metadata?artist=C&title=D&deck=2")
+	recorderPost(t, s, "/api/tracklist?recorderActive=0")
+	cue, err := os.ReadFile(filepath.Join(sess, "Good.cue"))
+	if err != nil || !strings.Contains(string(cue), `FILE "Good.wav" WAVE`) {
+		t.Fatalf("path given at start not used: %v\n%s", err, cue)
 	}
 }
