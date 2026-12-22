@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -19,10 +20,10 @@ import (
 
 // How well a deck's name fits a library row. The best fit must be the only one.
 const (
-	deckNoMatch      = iota
-	deckByIdentifier // the volume is named by an identifier: the path alone
-	deckBySuffix     // the drive's name with a " (n)" suffix
-	deckExact        // the row's uri, or the drive's own name
+	deckNoMatch  = iota
+	deckByPath   // the volume's name is no mounted drive's: the path alone
+	deckBySuffix // the drive's name with a " (n)" suffix
+	deckExact    // the row's uri, or the drive's own name
 )
 
 type deckRow struct {
@@ -75,27 +76,35 @@ func libraryRel(stored string) string {
 	return norm.NFC.String(rel)
 }
 
-// volumeIdentifier reports a volume Engine names by number instead of by the mount's name.
-func volumeIdentifier(v string) bool {
-	return len(v) >= 8 && strings.Trim(v, "0123456789abcdefABCDEF-") == ""
+// namesDrive is how well the volume a deck states fits a mounted drive's name.
+func namesDrive(volume, drive string) int {
+	drive = norm.NFC.String(drive)
+	switch i := strings.LastIndex(volume, " ("); {
+	case volume == drive:
+		return deckExact
+	case i > 0 && strings.HasSuffix(volume, ")") && volume[:i] == drive:
+		return deckBySuffix
+	}
+	return deckNoMatch
 }
 
-func deckFit(drive, rel string, names []string) int {
+// deckFit is how well the deck's names fit the file rel of drive. Engine does not always name a
+// volume by its mount's name: it can give an identifier, or "<product> (Internal)" for the
+// deck's own library. Such a name fits by the path alone; the name of another mounted drive, or
+// "(Unknown)" (/data), or a unit other than own (when known), fits nothing here.
+func deckFit(drive, rel string, names, mounted []string, own string) int {
 	best := deckNoMatch
-	drive = norm.NFC.String(drive)
 	for _, name := range names {
 		volume, p, net, ok := volumePath(name)
 		if !ok || p != rel {
 			continue
 		}
-		switch i := strings.LastIndex(volume, " ("); {
-		case volume == drive:
-			return deckExact
-		case i > 0 && strings.HasSuffix(volume, ")") && volume[:i] == drive:
-			best = max(best, deckBySuffix)
-		case net && volumeIdentifier(volume):
-			best = max(best, deckByIdentifier)
+		fit := namesDrive(volume, drive)
+		if fit == deckNoMatch && net && volume != "(Unknown)" && (own == "" || netTrackHost(name) == own) &&
+			!slices.ContainsFunc(mounted, func(other string) bool { return namesDrive(volume, other) != deckNoMatch }) {
+			fit = deckByPath
 		}
+		best = max(best, fit)
 	}
 	return best
 }
@@ -173,14 +182,19 @@ func (s *Server) statedDrive(names ...string) string {
 	return ""
 }
 
-// onInternalDrive reports a file of that path on the deck's own storage.
-func (s *Server) onInternalDrive(rel string) bool {
+// alsoOnData reports another file of that path on /data, which has no mount under /media to
+// compare with. The internal library's own mount of the same file is not another one.
+func (s *Server) alsoOnData(drive, rel string) bool {
 	root := shadowDataRoot
 	if s.shadow != nil && s.shadow.dataRoot != "" {
 		root = s.shadow.dataRoot
 	}
-	st, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
-	return err == nil && st.Mode().IsRegular()
+	data, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil || !data.Mode().IsRegular() {
+		return false
+	}
+	here, err := os.Stat(filepath.Join(s.mediaRoot(), drive, filepath.FromSlash(rel)))
+	return err != nil || !os.SameFile(data, here)
 }
 
 // driveOfDeckTrack finds the one drive and row that are the track a deck names.
@@ -191,7 +205,8 @@ func (s *Server) driveOfDeckTrack(ctx context.Context, trackID int64, trackURI, 
 		row   deckRow
 	}
 	var rows []found
-	for _, entry := range s.mediaEntries() {
+	mounted, own := s.mediaEntries(), s.ownLinkUUID()
+	for _, entry := range mounted {
 		dir, err := validateDrive(s.mediaRoot(), entry)
 		if err != nil {
 			continue
@@ -211,8 +226,8 @@ func (s *Server) driveOfDeckTrack(ctx context.Context, trackID int64, trackURI, 
 			if f.row.uri != "" && f.row.uri == trackURI {
 				fit = deckExact
 			} else if rel := libraryRel(f.row.path); rel != "" {
-				fit = deckFit(f.drive, rel, names)
-				if fit == deckByIdentifier && s.onInternalDrive(rel) {
+				fit = deckFit(f.drive, rel, names, mounted, own)
+				if fit == deckByPath && s.alsoOnData(f.drive, rel) {
 					fit = deckNoMatch
 				}
 			}

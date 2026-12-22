@@ -59,6 +59,47 @@ func deckSticks(t *testing.T, sticks map[string]string) (post func(id int, net, 
 
 const deckUnit = "net://849032fe-0000-4000-8000-000000000001/"
 
+// The internal library is mounted as az01-internal and named "<product> (Internal)" by Engine.
+func TestDeckEditOfTheInternalLibrary(t *testing.T) {
+	post, genres, data := deckSticks(t, map[string]string{
+		"az01-internal": `(7,'Music/song.mp3','song.mp3'), (8,'Music/both.mp3','both.mp3')`,
+		"STICK":         `(7,'../Music/other.mp3','other.mp3'), (8,'../Engine Library/Music/both.mp3','both.mp3')`,
+	})
+	const vol = deckUnit + "PRIME 4 (Internal)/Engine Library/"
+	if code := post(7, vol+"Music/song.mp3", "House"); code != http.StatusOK || genres("az01-internal") != "7:House" || genres("STICK") != "" {
+		t.Fatalf("HTTP %d, internal %q stick %q", code, genres("az01-internal"), genres("STICK"))
+	}
+	if code := post(8, vol+"Music/both.mp3", "Disco"); code == http.StatusOK {
+		t.Errorf("a path two drives hold was written: internal %q stick %q", genres("az01-internal"), genres("STICK"))
+	}
+	// A file of that path on /data is another file.
+	writeFile(t, filepath.Join(data, "Engine Library", "Music", "song.mp3"))
+	if code := post(7, vol+"Music/song.mp3", "Funk"); code == http.StatusOK || genres("az01-internal") != "7:House" {
+		t.Errorf("another file of that path on /data: HTTP %d, internal %q", code, genres("az01-internal"))
+	}
+}
+
+// A volume that is a mounted drive's name never reaches another drive's row.
+func TestDeckEditStaysOnTheNamedDrive(t *testing.T) {
+	post, genres, _ := deckSticks(t, map[string]string{
+		"A_STICK": `(7,'../Music/song.mp3','song.mp3')`,
+		"B_STICK": `(3,'../Music/other.mp3','other.mp3')`,
+	})
+	if code := post(7, deckUnit+"B_STICK (USB 2)/Music/song.mp3", "House"); code == http.StatusOK || genres("A_STICK") != "" {
+		t.Errorf("HTTP %d, A %q: the deck named B_STICK", code, genres("A_STICK"))
+	}
+}
+
+func writeFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Engine can name a volume by an identifier instead of the mount's name; the path then has to
 // point at one file only.
 func TestDeckEditUnderAVolumeIdentifier(t *testing.T) {
@@ -73,14 +114,43 @@ func TestDeckEditUnderAVolumeIdentifier(t *testing.T) {
 	if code := post(8, vol+"Music/twice.mp3", "Disco"); code == http.StatusOK {
 		t.Errorf("a path two sticks hold was written: A %q B %q", genres("A_STICK"), genres("B_STICK"))
 	}
-	if err := os.MkdirAll(filepath.Join(data, "Music"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(data, "Music", "song.mp3"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(data, "Music", "song.mp3"))
 	if code := post(7, vol+"Music/song.mp3", "Funk"); code == http.StatusOK || genres("B_STICK") != "7:House" {
 		t.Errorf("the deck's own storage holds the path too: HTTP %d, B %q", code, genres("B_STICK"))
+	}
+}
+
+// Another unit's volume is not this deck's, though a copy of the drive holds the same path.
+func TestDeckEditOfALinkedUnitsTrack(t *testing.T) {
+	media := t.TempDir()
+	dir := filepath.Join(media, "COPY", "Engine Library", "Database2")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT, genre TEXT DEFAULT '', comment TEXT, label TEXT);
+		INSERT INTO Track (id,path,filename) VALUES (7,'../Music/song.mp3','song.mp3')`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{MediaRoot: media, StateDir: t.TempDir(), UIDir: t.TempDir(), LinkUUID: "849032fe-0000-4000-8000-000000000001"}, nil)
+	defer s.Close()
+	post := func(unit string) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/track-metadata",
+			strings.NewReader(`{"trackId":7,"trackNetworkPath":"net://`+unit+`/KDATA (USB 1)/Music/song.mp3","genre":"House"}`))
+		req.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := post("11111111-0000-4000-8000-000000000002"); code == http.StatusOK {
+		t.Errorf("another unit's track written to the copy here")
+	}
+	if code := post("849032fe-0000-4000-8000-000000000001"); code != http.StatusOK {
+		t.Errorf("own track under another volume name: HTTP %d", code)
 	}
 }
 
