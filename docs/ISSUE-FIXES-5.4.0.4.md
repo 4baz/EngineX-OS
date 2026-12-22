@@ -492,7 +492,7 @@ Commented after publication (2026-12-21): #502, #512, #500, #509, #504, #505 and
 
 ## 9. Re-release `v5.4.0.4-r4`
 
-- **Published**: @@PUBLISHED@@
+- **Published**: 2026-12-22 20:20:13 UTC on the maintainer's approval, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.4-r4>, titled "EngineX OS 5.4.0.4 r4", Latest; tag `v5.4.0.4-r4` = build commit `21240f542e039fc5c746bf68b84ff807300a0049`. Checked after the upload: 23 assets, every asset digest equal to `SHA256SUMS.txt` (and to the two signature files' own SHA-256); the downloaded `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` byte-identical to the build; `enginex-sign --verify --tag v5.4.0.4-r4` exit 0, and the same list under the tag `v5.4.0.5` refused (exit 1). `v5.4.0.4` (tag unchanged, `b0f3aa74d`) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.4-r2` and `v5.4.0.4-r3` are unchanged.
 - **Why**: the maintainer approved r4 on 2026-12-22 (19:27 UTC) to ship everything reported since r3: Engine restarted when the DJ switched USB drives (`#336`, `#499`; ours, since `v5.4.0.3-r5`), rekordbox tracks were analysed again, linked players lagged, Stems on official streaming rows, settings on - / + controls, and the open issues of the tracker.
 - **Release tag**: `v5.4.0.4-r4` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.4`; a deck on `v5.4.0.4`, r2 or r3 sees `v5.4.0.4-r4` as newer, is not offered it again once installed, and still sees the next version).
 - **Build commit**: `21240f542e039fc5c746bf68b84ff807300a0049`, a fresh worktree of the commit, `RELEASE_TAG=v5.4.0.4-r4` right before `build-release.sh 5.4.0.4 ... none ...`, then `build-installer.sh`; signed after the gates with `sign-release.sh`. The commits after it on `main` change only documents, screenshots and test tools.
@@ -506,7 +506,7 @@ Every r4 change has its own line in section 1 (rows marked "r4:"), with the file
 ### 9.2 Verification
 
 All on ARM build hosts.
-- Go, JavaScript, shell and Python suites: @@SUITES@@
+- Go, JavaScript, shell and Python suites: 195 parts on the final code, Go with race detection: 4,667 Go / JavaScript / shell tests and 1,906 Python tests passed. One timing test failed on a host that ran three other suites at the same time: `TestAnalyzerExpiredDeadlineIs408EveryTime` got 500 instead of 408 for one of 240 requests with a deadline of a millisecond; alone it passes 25 of 25. The cause (a deadline that ends between two steps of one library query, in `v5.4.0.4-r3` as well) has no effect on a deck, where any answer but 200 hands the track to Engine; it is left for the next version.
 - C tests: the whole list, 247 parts, no failure, on `93b86bbd2`; the one hook change after it (Live Stems without key lock on the 64-bit models, three preprocessor lines, no byte of the 32-bit hook) with its own test plain, with ASan/UBSan and with TSan, and against the old code, which fails it.
 - Two linked players in the real Engine, alone on the host: every load within its limits and no analysis on the receiving player; the shadow lane within 0.5 ms of the deck at normal speed and at +4 %, within 1 ms at +50 %; play, pause, seeks, hot cue, beat jump, loops, roll, reverse, Censor, nudge, pitch and scratch: PASS.
 - Browse storm (a DJ in a hurry, three USB drives plugged, ejected and pulled at any moment, freed memory poisoned): SC5000 280 actions, SC LIVE 4 250, PRIME 4 G2 223, no crash and no hang.
@@ -555,13 +555,13 @@ Old images: the public `v5.4.0.4-r3` assets; `GATE_RELEASE_TAG=v5.4.0.4-r4`, `GA
 
 ### 9.5 Real-deck impact and regression checklist walk
 
-No deck has run r4: the project has no physical units any more, and the release notes say so. Everything above is the real Engine software in sandboxes. Owed, each row's own deck step: rows 795-1005, first of all switching, ejecting and pulling USB drives after a Search filter (`#336`), a rekordbox stick on two linked players, shadow lanes on two real players, Stems on real TIDAL, SoundCloud, Apple Music and Amazon Music accounts, listening checks of Output EQ, Mic FX, Stems FX Pads and the PX effects, DVS with a real turntable, the Phono levels of Layer A / B Output, and an update from r3 on a 64-bit unit.
+No deck has run r4 before its release, and the release notes say so. Everything above is the real Engine software in sandboxes. Owed, each row's own deck step: rows 795-1005, first of all switching, ejecting and pulling USB drives after a Search filter (`#336`), a rekordbox stick on two linked players, shadow lanes on two real players, Stems on real TIDAL, SoundCloud, Apple Music and Amazon Music accounts, listening checks of Output EQ, Mic FX, Stems FX Pads and the PX effects, DVS with a real turntable, the Phono levels of Layer A / B Output, and an update from r3 on a 64-bit unit.
 
 Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above. The 211 rows added since r3 (795-1005) cite 111 test and sandbox files; all exist, and `tools/dev/test_suites.py` fails on a test file that no suite runs. 11 of them have a step that only a deck can do (`[NO AUTOMATED TEST]`: 798, 799, 802-804, 814, 855, 856, 858, 926, 930). Rows 928 and 929 are checks of the gate and the bench themselves. No existing row or test was removed or weakened, except the four tests of the browser's own model clean-up, which went with that code (row 990 replaces it).
 
 ### 9.6 Issues
 
-@@ISSUES@@
+Commented after publication (2026-12-22). Closed as done: `#360`, `#361`, `#451`, `#493`, `#499`, `#511`, `#513`, `#514`, `#518`, `#531`; closed with a reason: `#295` (not possible in software on the PRIME GO), `#482` (a second player system next to EngineX is not taken on). Left open: `#517` and `#530`, two community Mods that wait for their authors. Pull request `#357` is closed by hand: it went in as one commit with its author, because its branch carries about 70 MB of package builds.
 
 ## Appendix A. Regression checklist walk, per row
 
