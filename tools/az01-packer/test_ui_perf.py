@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -246,6 +247,91 @@ if (path.watchers.length !== 1) throw Error(path.watchers.length + " watchers af
 """
         ran = subprocess.run(["node", "-e", check], capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    # A stand-in with Qt 6.7's rule, measured on the real Engine (ui-monkey.sh, UIMONKEY_PAGES=xhr): send() keeps the object alive, a good end
+    # lets go of it, an error (status 400 and more, refused, cut off) does not.
+    QT_REQUESTS = """'use strict';
+const alive = new Set();
+class XMLHttpRequest {
+    constructor() { this.readyState = 0; this.status = 0; this.log = []; this.onreadystatechange = null }
+    turn(s) { this.readyState = s; if (this.onreadystatechange) this.onreadystatechange() }
+    open(method, url) { this.url = url; this.status = 0; this.turn(1) }
+    setRequestHeader() {}
+    send() { alive.add(this); if (this.url === "data:,") pending.push([this, 200]) }
+    answer(status) { this.status = status; if (status >= 200 && status < 400) alive.delete(this); this.turn(4) }
+    abort() { if (this.readyState > 0 && this.readyState < 4) this.turn(4); this.readyState = 0 }
+}
+const pending = [], settle = () => { while (pending.length) { const [x, s] = pending.shift(); x.answer(s) } };
+let now = 1000000; Date.now = () => now;
+const root = {};
+"""
+
+    def helper(self):
+        text = packs.REQUESTS.replace("property var scRequests: []", "let scRequests = []")
+        return self.QT_REQUESTS + text + "\nroot.scRequest = scRequest;\n"
+
+    def run_js(self, code):
+        ran = subprocess.run(["node", "-e", code], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return ran.stdout
+
+    def test_requests_that_come_to_nothing_do_not_pile_up(self):
+        for ending in ("x.answer(409)", "x.answer(0)", "x.answer(503)", "x.abort()", "x.answer(200)", "x.answer(204)"):
+            with self.subTest(ending=ending):
+                self.run_js(self.helper() + """
+let seen = 0, most = 0;
+for (let i = 0; i < 200; i++) {
+    const x = root.scRequest(); let mine = 0;
+    x.onreadystatechange = () => { if (x.readyState === 4) { mine++; seen++ } };
+    x.open("GET", "http://127.0.0.1:8080/v1/enginex/thing"); x.send();
+    now += 50; """ + ending + """;
+    if (mine !== 1) throw Error("the caller heard the end " + mine + " times");
+    settle(); most = Math.max(most, alive.size);
+    now += 450;
+}
+if (seen !== 200) throw Error("callers were called " + seen + " times for 200 requests");
+if (most > 9) throw Error(most + " finished requests alive at once"); // 3 s of two a second, and the ones in turn
+now += 3000; root.scRequest(); now += 3000; root.scRequest(); settle();
+if (alive.size) throw Error(alive.size + " finished requests alive for good");
+if (scRequests.length > 3) throw Error("the helper keeps " + scRequests.length);
+""")
+
+    def test_a_request_under_way_is_left_alone(self):
+        self.run_js(self.helper() + """
+const x = root.scRequest(); let heard = 0;
+x.onreadystatechange = () => { heard += x.readyState === 4 };
+x.open("GET", "http://127.0.0.1:8080/v1/enginex/media/prompt/wait"); x.send();
+for (let i = 0; i < 100; i++) { now += 1000; root.scRequest() }   // a long poll of a minute and a half
+if (x.url !== "http://127.0.0.1:8080/v1/enginex/media/prompt/wait" || heard) throw Error("touched");
+x.answer(200); settle();
+if (heard !== 1 || alive.size) throw Error("the long poll's end: " + heard + ", alive " + alive.size);
+""")
+
+    def test_no_request_stands_outside_the_helper(self):
+        self.assertEqual(packs.share_requests("a = new XMLHttpRequest()\nb = new XMLHttpRequest() // kept: one object for good"),
+                         "a = root.scRequest()\nb = new XMLHttpRequest() // kept: one object for good")
+        qrc = Path(legacy.LAB) / "5.4.0/qrc"
+        if not (qrc / "Skins/Embedded/EmbeddedMain.qml").is_file():
+            self.skipTest("no Engine 5.4.0 qrc")
+        kept = {"x = new XMLHttpRequest()": 5, "post = scShadowPostRequest = new XMLHttpRequest()": 1, "scUiPoll = new XMLHttpRequest()": 1,
+                "if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest()": 1, "if (!scPriorityXhr) scPriorityXhr = new XMLHttpRequest()": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            subprocess.run(["python3", str(Path(packs.__file__)), "--release", "--qrc", str(qrc), "--out", str(out)], check=True, capture_output=True)
+            for lang in ("en", "en-ultra"):
+                found, calls = {}, 0
+                for f in (out / lang).rglob("*.qml"):
+                    text = f.read_text()
+                    calls += text.count("root.scRequest()")
+                    for line in text.splitlines():
+                        if "new XMLHttpRequest" in line and "// the helper itself" not in line:
+                            self.assertIn("// kept: one object for good", line, f"{f.name}: a request outside scRequest()")
+                            line = line.split(" //")[0].replace("const ", "").strip()
+                            found[line] = found.get(line, 0) + 1
+                self.assertEqual(found, kept if lang == "en" else {})
+                self.assertGreater(calls, 50 if lang == "en" else 3)
+                main = (out / lang / "Skins/Embedded/EmbeddedMain.qml").read_text()
+                self.assertEqual(main.count("function scRequest() {"), 1)
 
     def test_ui_poll_refreshes_active_provider_on_login_change(self):
         start = re.search(r"(?m)^\tfunction scUiPollReply\([^\n]*\) \{", packs.SERVICES_MAIN)
