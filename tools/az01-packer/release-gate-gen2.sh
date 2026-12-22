@@ -125,18 +125,18 @@ prolink_udp_50000_50002() { local p; p=$(prolink_udp_ports "$1"); grep -qw C350 
 prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]; }
 
 # --- the model: what differs between the armhf family and AZ04 ---
-# BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 32 edits,
-# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 27-edit table.
+# BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 33 edits,
+# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table.
 model_setup() {
     case $PREFIX in
-        SCLIVE4)          BOARD=jp21;  applied=35 ;;
-        SCLIVE2)          BOARD=jp20;  applied=32 ;;
-        PRIME4PLUS)       BOARD=jc11s; applied=32 ;;
-        PRIMEGOPLUS)      BOARD=jp11s; applied=32 ;;
-        MIXSTREAMPROPLUS) BOARD=nh08s; applied=34 ;;
-        MIXSTREAMPROGO)   BOARD=nh10;  applied=34 ;;
-        PRIME4G2)         BOARD=jp24;  applied=27 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=27 ;;
+        SCLIVE4)          BOARD=jp21;  applied=36 ;;
+        SCLIVE2)          BOARD=jp20;  applied=33 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=33 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=33 ;;
+        MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
+        MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
+        PRIME4G2)         BOARD=jp24;  applied=28 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in

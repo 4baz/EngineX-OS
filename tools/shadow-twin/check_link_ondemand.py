@@ -358,7 +358,7 @@ def read_filled_ids(stage_file: Path) -> set[int]:
     return ids
 
 
-def start_side_custom(side: str, src_dir: Path, extra_args: str = ""):
+def start_side_custom(side: str, src_dir: Path, extra_args: str = "", extra_env: str = ""):
     sdir = twin.WORK / side
     for f in ("shadow-twin-sync", "stream-sync", "alsa-null-fixture.so", "alsa-clock.txt"):
         (sdir / "tmp" / f).unlink(missing_ok=True)
@@ -424,7 +424,7 @@ def start_side_custom(side: str, src_dir: Path, extra_args: str = ""):
         "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
         "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "
         "QML_DISABLE_DISK_CACHE=1 QML_XHR_ALLOW_FILE_READ=1 MALLOC_ARENA_MAX=1 "
-        f"/usr/Engine/Engine -d0 {extra_args}"
+        f"{extra_env} /usr/Engine/Engine -d0 {extra_args}"
     )
     proc_eng = subprocess.Popen(twin.ns_chroot_cmd(side, eng_cmd), stdout=eng_log, stderr=subprocess.STDOUT)
     (sdir / "engine.pid").write_text(str(proc_eng.pid))

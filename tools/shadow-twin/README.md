@@ -1,6 +1,6 @@
 # `tools/shadow-twin` — Dual-Deck SC5000 (JP07) Shadow-Track Sandbox
 
-`shadow-twin` runs two complete SC5000 (`JP07`) instances (`A` and `B`) side by side on the build host without touching physical decks. Both instances execute the stock ARM32 (`armhf`) Engine 5.3.0 binary, `libengine-ui-hook.so`, `OfflineAnalyzer`, and `stream-sync` inside isolated Linux namespaces, render full 1280×800 OpenGL scenes via `eglfs_kms` + Mesa `llvmpipe` (LLVM 19 NEON JIT), and communicate over a virtual Ethernet (`veth`) link shaped by `tc netem` to match real hardware latency.
+`shadow-twin` runs two complete SC5000 (`JP07`) instances (`A` and `B`) side by side on the build host without touching physical decks. Both instances execute the stock ARM32 (`armhf`) Engine 5.4.0 binary, `libengine-ui-hook.so`, `OfflineAnalyzer`, and `stream-sync` inside isolated Linux namespaces, render full 1280×800 OpenGL scenes via `eglfs_kms` + Mesa `llvmpipe` (LLVM 19 NEON JIT), and communicate over a virtual Ethernet (`veth`) link shaped by `tc netem` to match real hardware latency.
 
 ---
 
@@ -12,7 +12,7 @@
 | Link IP (`eth0` veth) | `192.168.100.1/24` | `192.168.100.2/24` |
 | `four_deck_role` | `13` (owns Deck 1 & 3; shadows Deck 2 & 4) | `24` (owns Deck 2 & 4; shadows Deck 1 & 3) |
 | Default test track | `/data/music/track-a.wav` (128.00 BPM, 90s) | `/data/music/track-b.wav` (132.00 BPM, 90s) |
-| Rootfs stack | Unpacked 5.3.0 `rootfs.ext2` (ro) + `rootfs-overlay` + instance `upper` | Same |
+| Rootfs stack | Unpacked 5.4.0 `rootfs.ext2` (ro) + `rootfs-overlay` + instance `upper` | Same |
 | OpenGL QPA | `eglfs` (`eglfs_kms`, `"headless": "1280x800"`, `/dev/dri/card0`, `llvmpipe`) | Same |
 
 ### Network Link (`veth` + `tc netem`)
