@@ -449,9 +449,15 @@ for branch in "${branches[@]}"; do
     fi
 done
 
+if [[ -n ${ENGINEX_TEST_HOSTS:-} ]]; then
+    # Every suite, spread over these hosts; stops here when a test fails that does not fail on the target.
+    full_host=$ENGINEX_TEST_HOSTS
+    (cd "$worktree" && SSHCTL="$SSHCTL" python3 tools/dev/suites.py HEAD --base "origin/$TARGET")
+else
 full_host=$(pick_host 1)
 full_inner='set -eu; test -z "$(gofmt -l .)"; go vet ./...; go test -race -timeout 30m ./...; idx=$(mktemp); rm -f "$idx"; git init -q; GIT_INDEX_FILE="$idx" git add -A; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/az01-packer; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/splash; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/stems; rm -f "$idx"; rm -rf .git; bash tests/test_rootfs_overlay.sh'
 remote_run "$full_host" "$full_inner"
+fi
 if [[ "$shadow_instant_passed_head" != "$(git -C "$worktree" rev-parse HEAD)" ]]; then
     if sbox_host=$(pick_sandbox_host); then
         shadow_instant_check "$sbox_host"

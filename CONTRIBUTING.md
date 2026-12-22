@@ -40,6 +40,8 @@ The decks have no Python, no compiler and no package manager (#208). An EngineX 
 
 ### Tests & Experimental Inspection
 
+`tools/dev/suites.py` runs every suite below. Without a build host, on Linux: `tools/dev/suites.py --local` runs what works there and lists what it had to leave out (the "Tests" check of a pull request does the same). Maintainers: `ENGINEX_TEST_HOSTS="<host> <host>" tools/dev/suites.py --base origin/main` spreads everything over the hosts and compares failures with the base. A new test file is found by itself; a new `test_*.c` needs its build line in `tools/dev/c-tests.txt`.
+
 Run builds and tests on **the build host** (`REMOTE_BUILD_HOST=<build host> remote-build ...`, aarch64 with native 32-bit `armhf` execution; maintainers: see the private developer handbook). For experimental component inspection and ABI/resource analysis, use **`craft-anything`** (`craft-anything-cli` / `craft-anything` skill) with **`deepseek-v4.1-flash`** (`deepseek4.1 flash`) on the build host:
 
 ```sh
