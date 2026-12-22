@@ -15,6 +15,7 @@
 # ejects and pulls USB drives 24 times (UIMONKEY_PAGES=<drive>,<drive>[,<case>] of USB-A USB-B RB-C RB-D; "filter@before": a filter
 # was left open in Search), -wait pulls a drive while a row Engine asked for waits for the end of a slide. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
+# <ui>-storm: drives pulled and ejected while a hurried DJ browses; run it through browse-storm.sh.
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
 # UIMONKEY_SETTINGS=<extra settings.conf text>, UIMONKEY_POISON=1 (every use of a destroyed object crashes; crash.txt says which
@@ -60,7 +61,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-monkey | enginex-monkey | ultra-monkey | stock-storm | enginex-storm | ultra-storm) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -108,6 +109,7 @@ PY
     $cc $flags -o "$W/qtlog.so" "$REPO/tools/az01-packer/ui-monkey-log.c" -ldl -lpthread
     $cc $flags -fno-omit-frame-pointer -o "$W/gone.so" "$REPO/tools/az01-packer/ui-monkey-gone.c" -ldl -lpthread
     $cc -O2 -shared -fPIC -Wall -Wextra -o "$W/alsa-null.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
+    case " ${arms[*]} " in *-storm*) . "$REPO/tools/az01-packer/browse-storm-guest.sh"; storm_build ;; esac
     # Four short tracks (a tone and a click each, 44.1 kHz stereo).
     python3 - "$W/music" <<'PY'
 import array, math, sys, wave
@@ -162,6 +164,7 @@ PY
     if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
         rm -rf "$W/rootfs.ext2" "$W/music" "$W/drives" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
     fi
+    case " ${arms[*]} " in *-storm*) exec python3 -I "$REPO/tools/az01-packer/browse_storm.py" report "$W" ;; esac
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
 fi
 
@@ -281,10 +284,12 @@ fi
 [ -n "${CTLSEQ_IDENTITY:-}" ] || preload=${preload%:*}
 # No clock, reboot, module or raw I/O rights inside: a random tap on Settings must not set the build host's clock.
 drop="setpriv --bounding-set=-sys_time,-sys_boot,-sys_module,-sys_rawio,-syslog,-wake_alarm"
+suite_args=(--state-dir /tmp/home/state)
+if [ "$mode" = storm ]; then . "$REPO/tools/az01-packer/browse-storm-guest.sh"; storm_services; fi
 if [ "$ui" != stock ]; then
     cp "$W/enginex-suite" "$R/tmp/enginex-suite"
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home /tmp/enginex-suite stream-sync \
-        --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false --state-dir /tmp/home/state > "$O/stream-sync.log" 2>&1 &
+        --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false "${suite_args[@]}" > "$O/stream-sync.log" 2>&1 &
     suite=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
 fi
@@ -318,6 +323,7 @@ printf '{"screens":[{"name":"panel","x":0,"y":0,%s,"logicalDpi":96,"logicalBaseD
 # PRIME GO+'s Engine looks for PRIME GO's card, Mixstream Pro+'s for Mixstream Pro's, the SC6000 players' for SC5000's.
 case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; JP11S) card=JP11 ins=2 ;; NH08S) card=NH08 ins=2 ;; JP13 | JP14) card=JP07 ins=2 ;; *) card=$BOARD ins=2 ;; esac
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
+if [ "$mode" = storm ]; then storm_run; exit 0; fi
 limit=$((420 + ${UIMONKEY_SECONDS:-240}))
 [ "$mode" != text ] || limit=1500
 start=$SECONDS runs=0

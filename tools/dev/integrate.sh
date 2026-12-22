@@ -129,6 +129,15 @@ rb_linked_check() {
     remote_run "$host" "$inner"
 }
 
+# Three minutes of a hurried DJ on a player and on a console: drives pulled and ejected, lists opened and left, freed memory poisoned.
+browse_storm_check() {
+    local host=$1 head work inner
+    head=$(git -C "$worktree" rev-parse --short HEAD)
+    work="/var/tmp/bs-integrate-${head}-${run_id}"
+    inner="set -eu; trap 'rm -rf \"${work}\"' EXIT; bash tools/dev/browse-storm-short.sh '${work}'"
+    remote_run "$host" "$inner"
+}
+
 remote_run() {
     local host=$1 inner=$2
     shift 2
@@ -225,7 +234,7 @@ PY
 
 targeted_tests() {
     local host=$1; shift
-    local go_pkgs=() py_tests=() file dir test shadow_instant=0 rb_reanalysis=0 rb_linked=0
+    local go_pkgs=() py_tests=() file dir test shadow_instant=0 rb_reanalysis=0 rb_linked=0 browse_storm=0
     for file in "$@"; do
         case $file in
             go.mod|go.sum) go_pkgs+=(./...) ;;
@@ -248,6 +257,11 @@ targeted_tests() {
             pkg/webui/rekordbox_*.go|pkg/webui/shadow*.go|tools/ui-mod/rekordbox_*.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_load_times.py|tools/shadow-twin/check_link_ondemand.py|tools/shadow-twin/twin.py)
                 [[ $file == *_test.go ]] || rb_linked=1 ;;
         esac
+        case $file in
+            tools/ui-mod/test_*) ;;
+            tools/ui-mod/*.py|tools/ui-mod/*.qml|tools/ui-mod/*.h|tools/ui-mod/*.c|tools/az01-packer/browse*storm*|tools/dev/browse-storm-short.sh|tools/az01-packer/ui-monkey*|tools/az01-packer/fake-edisksd.py|tools/az01-packer/qobject-poison.c)
+                browse_storm=1 ;;
+        esac
     done
     mapfile -t go_pkgs < <(printf '%s\n' "${go_pkgs[@]}" | sort -u | sed '/^$/d')
     mapfile -t py_tests < <(printf '%s\n' "${py_tests[@]}" | sort -u | sed '/^$/d')
@@ -257,12 +271,13 @@ targeted_tests() {
         for test in "${py_tests[@]}"; do inner+="; python3 '$test'"; done
         remote_run "$host" "$inner"
     fi
-    if ((shadow_instant || rb_reanalysis || rb_linked)); then
+    if ((shadow_instant || rb_reanalysis || rb_linked || browse_storm)); then
         local sbox_host
         sbox_host=$(pick_sandbox_host) || { echo "no ARM shadow-twin sandbox host available for the checks in the real Engine" >&2; return 1; }
         if ((shadow_instant)); then shadow_instant_check "$sbox_host"; fi
         if ((rb_reanalysis)); then rb_reanalysis_check "$sbox_host"; fi
         if ((rb_linked)); then rb_linked_check "$sbox_host"; fi
+        if ((browse_storm)); then browse_storm_check "$sbox_host"; fi
     fi
 }
 
