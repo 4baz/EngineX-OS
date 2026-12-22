@@ -22317,6 +22317,7 @@ def edits(dev: bool):
     property string scMetadataDialogLabel: ""
     property string scMetadataDialogText: ""
     property bool scMetadataDialogOpen: false
+    property string scEditMetadataTrack: ""
     property string scMetadataStatus: ""
     property var scHotCueNames: ["", "", "", "", "", "", "", ""]
     property var scHotCueExists: [false, false, false, false, false, false, false, false]
@@ -22354,6 +22355,7 @@ def edits(dev: bool):
         scMetadataDialogTitle = root.scT("Edit %1").arg(field)
         scMetadataDialogLabel = root.scT(field)
         scMetadataDialogText = String(value || "")
+        scEditMetadataTrack = scMetadataTrack()
         scMetadataDialogOpen = true
         root.openDialogComponent(scMetadataDialog)
     }
@@ -22377,7 +22379,23 @@ def edits(dev: bool):
         return match ? match[1] : ""
     }
 
+    // Which song the deck holds; "" when the song has no identity of its own.
+    function scMetadataTrack() {
+        const id = scTranslatorNumber(scDeckTrackId)
+        const uri = scTranslatorString(scDeckTrackUri)
+        const net = scTranslatorString(scDeckTrackNetworkPath)
+        if (!scMetadataEditable || !(id > 0 || uri !== "" || net !== "")) return ""
+        return JSON.stringify([trackData.deckIndex, scMetadataDrive(), id, uri, net])
+    }
+
     function scCommitMetadata(field, value) {
+        // The deck can load the next song while the keyboard is open, or before the reply arrives.
+        const track = scEditMetadataTrack
+        const sameTrack = () => track !== "" && scMetadataTrack() === track
+        if (!sameTrack()) {
+            scMetadataStatus = root.scT("Metadata edit was not saved")
+            return
+        }
         const next = {genre: scGenre, comment: scComment, label: scLabel}
         next[field.toLowerCase()] = String(value)
         const previous = {genre: scGenre, comment: scComment, label: scLabel}
@@ -22387,7 +22405,7 @@ def edits(dev: bool):
         scLabel = next.label
         const req = new XMLHttpRequest()
         req.onreadystatechange = function() {
-            if (req.readyState !== 4) return
+            if (req.readyState !== 4 || !sameTrack()) return
             if (req.status !== 200) {
                 if (!stockWrite) {
                     scGenre = previous.genre
