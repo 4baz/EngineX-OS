@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | soak
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -81,7 +81,7 @@ Item {
     property double condUntil: 0
     property var cond: null
     property string condName: ""
-    function add(label, wait, fn, until) { queue.push([label, wait, fn, until || null]) }
+    function add(label, wait, fn, until, patience) { queue.push([label, wait, fn, until || null, patience || 8000]) }
     Timer {
         interval: 15; repeat: true; running: true
         onTriggered: {
@@ -98,7 +98,7 @@ Item {
             const s = probe.queue.shift()
             try { s[2]() } catch (e) { probe.errors++; probe.say("PROBE-ERROR|" + s[0] + "|" + e) }
             probe.nextAt = Date.now() + s[1]
-            if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + 8000 }
+            if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + s[4] }
         }
     }
 
@@ -881,6 +881,99 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- soak: an evening in fast motion, two decks playing all the time -------------------------------------------------------------
+    readonly property int soakLoads: "@LOADS@" === "0" ? 0 : Number("@LOADS@") || 150
+    property int soakN: 0
+    property double soakEnd: 0
+    property double soakT: 0
+    property string soakOld: ""
+    property var soakRow: ({})
+    // How late a 10 ms timer on the GUI thread comes: the lag a DJ feels. lag() reports what came since the last call.
+    Timer {
+        id: lagTimer
+        interval: 10; repeat: true; running: probe.mode === "soak"
+        property double last: 0
+        property var gaps: []
+        onTriggered: { const now = Date.now(); if (last) gaps.push(now - last); last = now }
+    }
+    function lag(what) {
+        const g = lagTimer.gaps.sort(function (a, b) { return a - b })
+        lagTimer.gaps = []
+        let all = 0, late = 0
+        for (const x of g) { all += x; if (x > 40) late += x - 40 }
+        if (g.length) say("LAG|" + soakN + "|" + what + "|ms=" + Math.round(all) + "|ticks=" + g.length + "|p50=" + g[g.length >> 1] + "|p95=" + g[Math.floor(g.length * 0.95)] + "|max=" + g[g.length - 1] + "|late=" + Math.round(late))
+    }
+    function timed(what, fn) { // how long the GUI thread is busy with one action, up to its next turn
+        const t = Date.now()
+        fn()
+        const t1 = Date.now()
+        Qt.callLater(function () { say("ACT|" + soakN + "|" + what + "|call=" + (t1 - t) + "|turn=" + (Date.now() - t)) })
+    }
+    function file(d) { const t = tr("/Engine/Deck" + d + "/Track/FileName"); return t ? String(t.string) : "" }
+    function on(path) { const t = tr(path); return !!(t && t.state) }
+    function rows() { const c = Planck.librarianController.currentCollectionController, m = c ? c.collectionModel : null; return m ? m.rowCount() : 0 }
+    function part(name) { return !onlyPages || ("," + onlyPages + ",").indexOf("," + name + ",") >= 0 }
+    function snap(label) {
+        add("tidy", 1500, function () { closeAll() })
+        add("collect", 700, function () { if (typeof gc === "function") gc() })
+        add("snap", 100, function () { say("SNAP|" + label) })
+    }
+    function soakLoad(n) {
+        const deck = 1 + n % 2, from = ["USB-A", "RB-C"][Math.floor(n / 5) % 2], T = "/Engine/Deck" + deck
+        add("rest", 1000, function () { soakN = n; lagTimer.gaps = [] })
+        add("rested", 1, function () { lag("rest") })
+        if (n % 5 === 0) {
+            add("drive", 300, function () { timed("drive " + from, function () { pickDrive(from) }) }, function () { return drive() === from })
+            add("list", 200, function () { timed("list", function () { setState("/GUI/ShowBrowseView", true) }) }, function () { return rows() >= 5 }, 20000)
+        } else add("list", 200, function () { timed("list", function () { setState("/GUI/ShowBrowseView", true) }) })
+        add("row", 200, function () { const r = soakRow[from] || 0; soakRow[from] = r + 1; select(r % rows()) })
+        add("stop", 120, function () { lag("browse"); setState(T + "/Play", false) })
+        add("press", 20, function () {
+            soakOld = file(deck); soakT = Date.now()
+            timed("load", function () { fire("/Client/Librarian/LoadToDeck" + deck) })
+        }, function () { return file(deck) !== soakOld && loaded(deck) && !on(T + "/Track/SongLoading") }, 30000)
+        add("loaded", 1, function () { say("SOAK|" + n + "|deck" + deck + "|" + from + "|" + file(deck) + "|loaded=" + (Date.now() - soakT)); setState("/GUI/ShowBrowseView", false) },
+            function () { return on(T + "/Track/SongAnalyzed") }, 60000)
+        add("analysed", 800, function () { say("SOAK|" + n + "|analysed=" + (Date.now() - soakT)) })
+        add("lag", 1, function () { lag("load") })
+        if (part("play")) {
+            add("play", 500, function () { setState(T + "/Play", true) })
+            for (let k = 1; k <= 3; k++) {
+                const pad = k
+                add("cue", 200, function () { fire(T + "/Pads/Pad" + pad + "Action") })
+                add("jump", 200, function () { fire(T + "/Track/BeatJump/JumpForward") })
+            }
+            add("loop", 600, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("loop off", 200, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("played", 1, function () { lag("play"); say("PLAY|" + n + "|deck" + deck + "|play=" + on(T + "/Play") + "|cue1=" + on(T + "/Track/QuickCue1Exists")) })
+        }
+        if (n % 10 !== 9) return
+        if (part("cc")) for (const p of pages.filter(function (p) { return /^(cc|layout|settings)/.test(p.name) }))
+            add(p.name, 350, function () { timed(p.name, p.open) })
+        if (part("cc")) add("cc close", 400, function () { timed("cc.close", closeAll) })
+        if (part("layer") && layerControls) for (const l of ["B", "A"]) add("layer", 350, function () { timed("layer " + l, function () { tr("/GUI/Decks/Deck/Layer").string = l }) })
+        add("lag", 1, function () { lag("control center and layers") })
+        snap(String(n + 1))
+    }
+    function soakMore() { // false: the evening is over
+        if (!soakEnd) {
+            soakEnd = Date.now() + seconds * 1000
+            add("drives come", 1500, function () {}, function () { return hasDrive("USB-A") && hasDrive("RB-C") }, 30000)
+            snap("start")
+            return true
+        }
+        if (soakN < 0) return false
+        if (soakLoads > 0 && soakDone < soakLoads) { soakLoad(soakDone++); return true }
+        if (soakLoads === 0 && Date.now() < soakEnd) { soakDone++; const k = soakDone; add("rest", 28000, function () { lagTimer.gaps = [] }); add("rested", 1, function () { lag("rest") }); snap("rest" + k); return true }
+        soakN = -1
+        for (const d of [1, 2]) add("stop", 300, function () { setState("/Engine/Deck" + d + "/Play", false) })
+        add("still", 20000, function () { closeAll() })
+        snap("end")
+        add("trim", 300, function () { say("TRIM|trim") })
+        return true
+    }
+    property int soakDone: 0
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -925,7 +1018,8 @@ Item {
         if (!toured && mode === "back") { toured = true; backSteps(); return }
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
-        if (!toured) { tour(); return }
+        if (mode === "soak" && soakMore()) return
+        if (!toured && mode !== "soak") { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
             say("DONE|episodes=" + episode + "|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors)
