@@ -407,6 +407,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 		title          string
 		minPlaySec     *int
 		recordingPath  string // exact stock recorder WAV, when the recorder reports it
+		recording      = strings.TrimSpace(q.Get("recording"))
 	)
 	if v := q.Get("active"); v != "" {
 		if b, ok := parseBoolParam(v); ok {
@@ -474,16 +475,22 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 		s.uiMu.Lock()
 		autoOn := s.loadUI().AutoTracklist
 		s.uiMu.Unlock()
-		if autoOn {
-			if *recorderActive {
-				sess := rt.mgr.Start(time.Now(), title, "recorder", recordingPath)
-				go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "sync", Session: sess})
-			} else if !s.broadcaster().Status().Enabled {
-				if done, ok := rt.mgr.Stop(time.Now()); ok {
-					s.writeMediaSessionSidecars(done, cmp.Or(recordingPath, done.AudioFile))
-					go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
-				}
+		// The set belongs to this unit's own WAV, so it never goes to linked players: their tracks are not in it.
+		if *recorderActive {
+			if autoOn {
+				rt.mgr.StartRecording(recordingStart(recording, time.Now()), recording, title, cmp.Or(recordingPath, engineRecordingWAV(s.recordingRoot())))
 			}
+		} else if done, ok := rt.mgr.StopRecording(time.Now(), recording); ok {
+			wavs := []string{recordingPath}
+			if saved, _ := parseBoolParam(q.Get("saved")); recordingPath == "" && (saved || recording == "") {
+				// The DJ's name for it, then the name Engine wrote it under. An Engine that went away (no recording named)
+				// leaves the latter.
+				if name := q.Get("name"); name != "" && filepath.Base(name) == name && done.AudioFile != "" {
+					wavs = append(wavs, filepath.Join(filepath.Dir(done.AudioFile), name+".wav"))
+				}
+				wavs = append(wavs, done.AudioFile)
+			}
+			s.writeMediaSessionSidecars(done, wavs...)
 		}
 	}
 
@@ -510,31 +517,60 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.tracklistStatusPayload())
 }
 
-// writeMediaSessionSidecars writes a finished stock-recorder set's sidecars next to the
-// WAV the stock recorder reported for that set, and nowhere else (#199). Without an exact
-// recorder path nothing is written to any drive: guessing by file times can pick another
-// drive's unrelated WAV. The set stays in the console export either way. Live Stream sets
-// write next to their own recording instead.
-func (s *Server) writeMediaSessionSidecars(done tracklist.Session, recordingPath string) {
-	if done.Mode != "recorder" {
+// recordingStart is 00:00 of the WAV: the pack names a recording by that time, in milliseconds.
+func recordingStart(recording string, now time.Time) time.Time {
+	ms, err := strconv.ParseInt(recording, 10, 64)
+	if at := time.UnixMilli(ms); err == nil && at.Before(now) && now.Sub(at) < 48*time.Hour {
+		return at
+	}
+	return now
+}
+
+// recordRecordingTrack puts a track of the running stock recording into its set. It opens the set again when
+// stream-sync restarted in the middle of the recording.
+func (s *Server) recordRecordingTrack(recording string, offsetSec float64, e tracklist.Entry) {
+	s.uiMu.Lock()
+	autoOn := s.loadUI().AutoTracklist
+	s.uiMu.Unlock()
+	if !autoOn {
 		return
 	}
-	root := s.cfg.MediaRoot
-	if root == "" {
-		root = stockRecordingRoot // normal deck boot passes no --media-root
-	}
-	wav, ok := stockRecordingPath(root, recordingPath)
-	if !ok {
+	mgr := s.tracklistState().mgr
+	mgr.StartRecording(recordingStart(recording, time.Now()), recording, "", engineRecordingWAV(s.recordingRoot()))
+	mgr.RecordRecordingTrack(offsetSec, e)
+}
+
+// recordingRoot is where the stock recorder's drives are.
+func (s *Server) recordingRoot() string {
+	return cmp.Or(s.cfg.MediaRoot, stockRecordingRoot) // a normal deck boot passes no --media-root
+}
+
+// writeMediaSessionSidecars writes a finished stock-recorder set's sidecars next to the WAV of that set, the first of wavs
+// that is one, and nowhere else (#199). wavs are the names the recorder itself gave: guessing by file times can pick
+// another drive's unrelated WAV. The set stays in the console export either way. Live Stream sets write next to their own
+// recording instead.
+func (s *Server) writeMediaSessionSidecars(done tracklist.Session, wavs ...string) {
+	if done.Mode != "recorder" || len(done.Entries) == 0 {
 		return
 	}
-	name := filepath.Base(wav)
-	if saved, ok := s.tracklistState().mgr.SetAudioFile(done.ID, name); ok {
-		done = saved
-	} else {
-		done.AudioFile = name
+	for _, p := range wavs {
+		wav, ok := stockRecordingPath(s.recordingRoot(), p)
+		if !ok {
+			continue
+		}
+		// A WAV of the same name last written before this recording began is another one (FAT times are 2 s apart).
+		if info, err := os.Stat(wav); err != nil || info.ModTime().Before(done.StartedAt.Add(-5*time.Second)) {
+			continue
+		}
+		name := filepath.Base(wav)
+		if saved, ok := s.tracklistState().mgr.SetAudioFile(done.ID, name); ok {
+			done = saved
+		} else {
+			done.AudioFile = name
+		}
+		_ = tracklist.WriteSidecars(done, filepath.Dir(wav), strings.TrimSuffix(name, filepath.Ext(name)), name)
+		return
 	}
-	base := strings.TrimSuffix(name, filepath.Ext(name))
-	_ = tracklist.WriteSidecars(done, filepath.Dir(wav), base, name)
 }
 
 // stockRecordingRoot is where the deck mounts drives; a variable so tests can move it.
@@ -543,15 +579,7 @@ var stockRecordingRoot = defaultMediaRoot
 // stockRecordingPath accepts only an existing regular .wav file directly in
 // <mediaRoot>/<drive>/Sessions/.
 func stockRecordingPath(mediaRoot, p string) (string, bool) {
-	if mediaRoot == "" || p == "" || !filepath.IsAbs(p) || filepath.Clean(p) != p {
-		return "", false
-	}
-	rel, err := filepath.Rel(filepath.Clean(mediaRoot), p)
-	if err != nil {
-		return "", false
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	if len(parts) != 3 || parts[0] == ".." || parts[0] == "." || parts[1] != "Sessions" || !strings.EqualFold(filepath.Ext(parts[2]), ".wav") {
+	if !inSessions(mediaRoot, p) {
 		return "", false
 	}
 	info, err := os.Lstat(p)
