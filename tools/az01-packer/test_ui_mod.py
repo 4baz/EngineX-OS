@@ -10329,6 +10329,71 @@ all(copying('a', {error: 'analysing'})); assert.equal(busy(), 3); // "Waiting fo
 all(copying('a')); assert.equal(busy(), 1);
 """)
 
+    def test_the_lane_runs_with_the_sources_waveform_until_engine_holds_the_copy(self):
+        # Seconds of a black lane with a ring, while the source's waveform was already here.
+        ShadowIdentityTest.js(self, ShadowIdentityTest.ENGINE + ShadowIdentityTest.COPY + r"""
+const seen = detailed => { const s = scShadowData(2); return scShadowBusy(s, s && s.meta, detailed) };
+const e = extra => copying('a', Object.assign({displayTrack: 'load-1', playing: true, positionMs: 64000, error: 'analysing'}, extra || {}));
+all(e());
+let s = scShadowData(2);
+assert.equal(s.playing, true); assert.equal(s.positionMs, 64000); assert.equal(s.placed, true);
+requests[0].finish(200, {key: 'key-a', detail: false, detailPending: true, tilesReady: 0, beats: []});
+assert.equal(seen(false), 3); // nothing to show yet: the ring
+now += 500; all(e({positionMs: 64500, displayTiles: 1}));
+assert.equal(requests.length, 2, 'the first picture is asked for at once');
+requests[1].finish(200, {key: 'key-a', detail: true, detailPending: true, tilesReady: 1, beats: []});
+assert.equal(seen(true), 0, 'the lane shows the waveform, not the ring');
+// The source has its analysis: another key, the same track. The picture stays until the one with the grid is here.
+const early = scShadowData(2).meta;
+now += 180; all(e({key: 'key-a2', error: '', displayTiles: 0, positionMs: 64680}));
+s = scShadowData(2);
+assert.equal(s.key, 'key-a2'); assert.strictEqual(s.meta, early); assert.equal(seen(true), 0);
+assert.equal(requests.length, 3); assert(requests[2].url.endsWith('key=key-a2'));
+requests[2].finish(200, {key: 'key-a2', detail: true, detailPending: false, beats: [[0, 1]]});
+assert.equal(scShadowData(2).meta.key, 'key-a2');
+now += 2000; all(e({key: 'key-a2', error: '', positionMs: 66680})); assert.equal(requests.length, 3, 'complete: not read again');
+// A copy that failed still says so over the picture; another track starts with none.
+all(e({key: 'key-a2', error: 'unavailable'})); assert.equal(seen(true), 4);
+all(copying('b', {displayTrack: 'load-2', error: 'analysing'}));
+assert.equal(scShadowData(2).meta, null); assert.equal(seen(false), 3);
+""")
+
+    def test_the_cover_comes_when_it_is_there_not_half_a_second_later(self):
+        ShadowIdentityTest.js(self, ShadowIdentityTest.ENGINE + ShadowIdentityTest.COPY + r"""
+all(copying('a')); assert.equal(requests.length, 1);
+requests[0].finish(404, {}); // asked for before it was here
+now += 60; all(copying('a')); assert.equal(requests.length, 1, 'nothing new: not asked again');
+now += 60; all(copying('a', {displayDetail: true})); assert.equal(requests.length, 2, 'it is here: asked at once');
+requests[1].finish(200, {key: 'key-a', overviewUrl: '/o.png', artworkUrl: '/art'});
+assert.equal(scShadowData(2).meta.overviewUrl, '/o.png');
+now += 60; all(copying('a', {displayDetail: true})); assert.equal(requests.length, 2);
+// An answer that is refused again and again falls back to the slow repeat.
+all(copying('b', {displayDetail: true}));
+for (let i = 0; i < 20; i++) { const r = requests[requests.length - 1]; if (r.finish && !r.done) { r.done = true; r.finish(404, {}) } now += 60; all(copying('b', {displayDetail: true})) }
+assert.ok(requests.length <= 8, requests.length + ' requests');
+""")
+
+    def test_a_complete_picture_of_the_last_grid_is_replaced(self):
+        # Display mode, a grid edit on the source: the lane went black until the new picture was here.
+        ShadowDisplayTest.js(self, r"""
+scShadowApplyAll([{deck: 2, key: 'A1', displayTrack: 'A', displayOnly: true}]);
+requests[0].finish(200, {key: 'A1', detail: true, detailPending: false, beats: []});
+const first = scShadowData(2).meta;
+scShadowApplyAll([{deck: 2, key: 'A2', displayTrack: 'A', displayOnly: true}]);
+assert.strictEqual(scShadowData(2).meta, first);
+assert.equal(requests.length, 2); assert(requests[1].url.endsWith('key=A2'));
+requests[1].finish(200, {key: 'A2', detail: true, detailPending: false, beats: []});
+assert.equal(scShadowData(2).meta.key, 'A2');
+scShadowApplyAll([{deck: 2, key: 'A2', displayTrack: 'A', displayOnly: true, playing: true}]); assert.equal(requests.length, 2);
+scShadowApplyAll([{deck: 2, key: 'B1', displayTrack: 'B', displayOnly: true}]);
+assert.equal(scShadowData(2).meta, null);
+""")
+
+    def test_a_covered_slot_draws_a_detailed_waveform_and_its_line(self):
+        layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: w\n}\n", "waveform")
+        self.assertIn("!scDisplay.tiled && !(scDisplay.sample && scDisplay.sample.engine && !scDisplay.detailed) ? scDisplay.waveAsset", layer)
+        self.assertIn("visible: scDisplay.graphical && scDisplay.placed && (scDisplay.overview || scDisplay.busyState === 0 || !scDisplay.sample.engine)", layer)
+
 
 @unittest.skipUnless(shutil.which("node"), "node needed for the shadow-deck behavioral checks")
 class ShadowSenderLateTickTest(unittest.TestCase):

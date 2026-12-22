@@ -56,6 +56,8 @@ type shadowDisplayAsset struct {
 	DetailProgress float64 `json:"detailProgress,omitempty"`
 	// Part, while DetailPending: the detail waveform's finished beginning, for a receiver that asked for it (&part=1).
 	Part *enginedb.DisplayWave `json:"part,omitempty"`
+
+	provisional bool // source only: provisionalDisplay
 }
 
 type shadowDisplayEntry struct {
@@ -177,6 +179,32 @@ func displayTrackKey(p peerDeck) string {
 	return fmt.Sprintf("%x", fnvSum(displayPeerID(p)))
 }
 
+// displayTrack is displayTrackKey without the grid: one load of one track on the source.
+func displayTrack(p peerDeck) string {
+	if p.Key == "" {
+		return ""
+	}
+	p.GridGen = ""
+	return displayTrackKey(p)
+}
+
+// displayHead: a peer that Engine draws needs only the head (cover, key) for the deck's cover while it loads; the
+// source computes no detail waveform for it. One whose Engine still analyses the track keeps this deck waiting for as
+// long as that takes: its waveform is shown meanwhile, picture by picture.
+func displayHead(p peerDeck) bool {
+	return p.netHostIP == "" && !(p.Analysed != nil && !*p.Analysed && p.PerfGen == "")
+}
+
+// told writes what is here of a lane's detail waveform into its deck state: the QML asks again when that grows.
+func (d *deckState) told(e *shadowDisplayEntry) {
+	d.DisplayDetail, d.DisplayTiles = false, 0
+	if e != nil && e.asset != nil {
+		if d.DisplayDetail = !e.asset.DetailPending; !d.DisplayDetail {
+			d.DisplayTiles = e.tilesReady
+		}
+	}
+}
+
 // Preserve #160's role-overlap mapping, while retaining the source deck for
 // asset requests. The map key is the receiver slot, p.Deck is the source slot.
 func placeDisplayPeers(peers map[int]peerDeck, role string, now time.Time) map[int]peerDeck {
@@ -221,7 +249,7 @@ func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState
 	p = s.remoteNetPeerTrack(p, now)
 	p = s.localPeerTrack(p, now)
 	d := p.deckState
-	d.Deck, d.Key = deck, displayTrackKey(p)
+	d.Deck, d.Key, d.DisplayTrack = deck, displayTrackKey(p), displayTrack(p)
 	d.Src = 0
 	if p.Deck != deck {
 		d.Src = p.Deck
@@ -241,11 +269,7 @@ func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState
 	if p.Key != "" {
 		e = s.ensureShadowDisplay(p, now)
 		d.Loading = e == nil
-		d.DisplayDetail = e != nil && e.asset != nil && !e.asset.DetailPending
-		d.DisplayTiles = 0
-		if e != nil && e.asset != nil && e.asset.DetailPending {
-			d.DisplayTiles = e.tilesReady
-		}
+		d.told(e)
 		if e != nil && e.asset != nil && e.asset.DetailPending {
 			d.Progress = e.asset.DetailProgress // as of the last re-read, every 2 s
 		}
@@ -539,7 +563,7 @@ func (s *Server) ensureShadowDisplay(p peerDeck, now time.Time) *shadowDisplayEn
 		c.mu.Unlock()
 		return e // immutable after publication
 	}
-	if e.busy || now.Before(e.retry) {
+	if e.busy || now.Before(e.retry) || p.few && e.fails >= shadowCoverTries {
 		c.mu.Unlock()
 		return nil
 	}
@@ -580,9 +604,7 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 		if p.GridGen != "" {
 			u += "&gridGen=" + url.QueryEscape(p.GridGen)
 		}
-		if !p.head {
-			u += "&part=1"
-		}
+		u += "&part=1"
 		if p.head {
 			u += "&detail=0"
 		}
@@ -695,6 +717,7 @@ func displayReadinessChanged(old, e *shadowDisplayEntry) bool {
 
 const (
 	shadowWaveBins    = 65536                  // the most bins a lane's detail waveform keeps: 32 pictures of 2048
+	shadowCoverTries  = 4                      // a source without display data for a track is not asked for it as long as the track plays
 	shadowDetailRetry = 700 * time.Millisecond // how often a receiver looks for the next picture of a pending detail waveform
 )
 
@@ -1425,9 +1448,7 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 	}
 	d := p.deckState
 	d.Deck, d.Key = deck, key
-	// A peer that Engine draws: only the head (cover, key) for the deck's cover
-	// while it loads; the source computes no detail waveform for it.
-	p.head = v.ShadowMode != "cdj" && p.netHostIP == ""
+	p.head = v.ShadowMode != "cdj" && displayHead(p)
 	return s.ensureShadowDisplay(p, time.Now()), d
 }
 

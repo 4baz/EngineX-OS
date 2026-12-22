@@ -61,7 +61,7 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 	if c.entries == nil {
 		c.entries = map[string]*shadowSourceEntry{}
 	}
-	if e := c.entries[stableKey]; e != nil && e.req == reqKey {
+	if e := c.entries[stableKey]; e != nil && e.req == reqKey && !e.asset.provisional {
 		e.at = time.Now()
 		a := e.asset
 		if size := e.size.Load(); a.DetailPending && (size > 0 || e.part != nil) {
@@ -84,6 +84,11 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 	if err != nil && d.streamURI != "" {
 		a, err = s.streamDisplay(ctx, d)
 	}
+	if err != nil && detail {
+		if a = provisionalDisplay(d); a != nil {
+			err = nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +99,22 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 		if e.asset.Waveform != nil && (a.Waveform == nil || e.asset.DetailSource == "source-envelope") {
 			a.Waveform, a.DetailSource = e.asset.Waveform, e.asset.DetailSource
 			a.Detail = true
+		} else if e.asset.provisional && !a.provisional && a.Waveform == nil && !e.working {
+			e.queued = true // read before the file was whole (a stream still coming in): now it is
 		}
-		a.DetailPending = a.Waveform == nil && (e.queued || e.working)
+		a.DetailPending = a.Waveform == nil && (e.queued || e.working || a.provisional)
 		e.asset, e.path, e.req, e.at = a, path, reqKey, time.Now()
+		if a.DetailPending && e.part != nil {
+			copyAsset := *a
+			copyAsset.Part = &enginedb.DisplayWave{Bands: e.part.Bands, SamplesPerBin: e.part.SamplesPerBin * a.SampleRate}
+			a = &copyAsset
+		}
 		if !c.trim(stableKey) {
 			delete(c.entries, stableKey)
+		}
+		if e.queued && !c.running {
+			c.running = true
+			go s.shadowSourceWorker()
 		}
 		return a, nil
 	}
@@ -120,6 +136,19 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 		go s.shadowSourceWorker()
 	}
 	return a, nil
+}
+
+// provisionalDisplay is a track this deck's Engine still analyses, as far as the deck itself knows it: no overview, no
+// grid and no key yet, but its audio is here, so its detail waveform can be. Asked again, the library is read again.
+func provisionalDisplay(d deckState) *shadowDisplayAsset {
+	if d.Analysed == nil || *d.Analysed || d.SampleRate < 8000 || d.SampleRate > 384000 || d.TotalFrames <= int64(d.SampleRate) {
+		return nil
+	}
+	const bins = 1024
+	return &shadowDisplayAsset{provisional: true, Title: d.Title, Artist: d.Artist, DisplayPerformance: enginedb.DisplayPerformance{
+		SampleRate: float64(d.SampleRate), DurationMS: float64(d.TotalFrames) / float64(d.SampleRate) * 1000,
+		Overview: enginedb.DisplayWave{Bands: make([]byte, 3*bins), SamplesPerBin: float64(d.TotalFrames) / bins},
+		Beats:    []enginedb.DisplayBeat{}, Cues: []enginedb.DisplayCue{}, Loops: []enginedb.DisplayLoop{}}}
 }
 
 func (s *Server) shadowSourceLoaded(key string) bool {
@@ -263,7 +292,7 @@ func (s *Server) shadowSourceWorker() {
 		}
 		job.queued = false
 		job.working = true
-		path := job.path
+		path, early := job.path, job.asset.provisional
 		c.mu.Unlock()
 		ticker := &shadowSourceTicker{s: s, job: job, key: job.key, window: time.Now(), deadline: time.Now().Add(10 * time.Minute)}
 		if st, err := os.Stat(path); err == nil {
@@ -279,7 +308,7 @@ func (s *Server) shadowSourceWorker() {
 		}
 		c.mu.Lock()
 		copyAsset := *job.asset
-		copyAsset.DetailPending = false
+		copyAsset.DetailPending = copyAsset.provisional // without a waveform now, there is one with the analysis
 		if err == nil && envelope != nil && envelope.SampleRate > 0 && len(envelope.Bands) > 0 {
 			// Use source sample coordinates for both grid and waveform. MP3 gapless
 			// padding/unsupported file changes must not produce a displaced image.
@@ -287,7 +316,7 @@ func (s *Server) shadowSourceWorker() {
 			if duration-copyAsset.DurationMS < 100 && copyAsset.DurationMS-duration < 100 {
 				w := enginedb.DisplayWave{Bands: envelope.Bands, SamplesPerBin: envelope.SamplesPerBin * copyAsset.SampleRate / float64(envelope.SampleRate)}
 				copyAsset.Waveform = &w
-				copyAsset.Detail = true
+				copyAsset.Detail, copyAsset.DetailPending = true, false
 				copyAsset.DetailSource = "source-envelope"
 			}
 		}
@@ -296,6 +325,9 @@ func (s *Server) shadowSourceWorker() {
 			if errors.Is(err, context.Canceled) {
 				delete(c.entries, job.key)
 			} else {
+				if early && !copyAsset.provisional && !copyAsset.Detail { // the analysis came while the file was read before it was whole
+					copyAsset.DetailPending, job.queued = true, true
+				}
 				job.asset = &copyAsset
 				if !c.trim(job.key) {
 					delete(c.entries, job.key)

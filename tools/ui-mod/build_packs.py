@@ -2617,7 +2617,7 @@ SERVICES_MAIN = """
 		if (!scShadowVisible(d) || !s || !key || s.key !== key || s.metadataOnly) return
 		const old = scShadowDisplayRequests[d]
 		if (old && old.key === key && ((old.busy && Date.now() - old.started < 10000) || Date.now() < old.next)) return
-		if (s.meta && !s.meta.detailPending) return // completed overview-only is a valid fallback
+		if (s.meta && !s.meta.detailPending && (s.meta.key || key) === key) return // completed overview-only is a valid fallback
 		const req = {key: key, busy: true, started: Date.now(), next: 0, tries: old && old.key === key ? old.tries + 1 : 1}
 		scShadowDisplayRequests[d] = req
 		const x = new XMLHttpRequest()
@@ -2761,7 +2761,7 @@ SERVICES_MAIN = """
 			s.lead !== (e.lead !== undefined && e.lead !== null ? !!e.lead : !!e.master) || s.sync !== !!e.sync || s.keylock !== !!e.keylock ||
 			s.bpm !== (Number(e.bpm) || 0) || s.currentBpm !== (Number(e.currentBpm) || 0) || s.range !== (Number(e.range) || 0) ||
 			s.loading !== !!e.loading || s.displayDetail !== !!e.displayDetail || s.displayTiles !== (Number(e.displayTiles) || 0) || s.progress !== (Number(e.progress) || 0) || s.error !== (e.error || "") ||
-			s.engine !== !!e.engine || s.copying !== !!e.copying || s.durationMs !== (Number(e.durationMs) || 0) || s.fallback !== (e.fallback || "") ||
+			s.engine !== !!e.engine || s.placed !== !!e.placed || s.copying !== !!e.copying || s.durationMs !== (Number(e.durationMs) || 0) || s.fallback !== (e.fallback || "") ||
 			s.player !== (Number(e.player) || 0) || s.model !== (e.model || "") || s.console !== (Number(e.console) || 0)) return false
 		if (Array.isArray(e.cues)) {
 			const a = s.liveCues, b = e.cues
@@ -2807,9 +2807,10 @@ SERVICES_MAIN = """
 				lead: e.lead !== undefined && e.lead !== null ? !!e.lead : !!e.master, sync: !!e.sync, keylock: !!e.keylock,
 				beat: Number(e.beat) || 0, bpm: Number(e.bpm) || 0, currentBpm: Number(e.currentBpm) || 0, range: Number(e.range) || 0, loading: !!e.loading, displayDetail: !!e.displayDetail, displayTiles: Number(e.displayTiles) || 0,
 				jumps: Number(e.jumps) || 0,
-				progress: Number(e.progress) || 0, error: e.error || "", engine: !!e.engine, copying: !!e.copying, durationMs: Number(e.durationMs) || 0,
+				progress: Number(e.progress) || 0, error: e.error || "", engine: !!e.engine, placed: !!e.placed, copying: !!e.copying, durationMs: Number(e.durationMs) || 0,
 				fallback: e.fallback || "",
-				meta: old && old.key === key && !fromCover ? old.meta : null,
+				track: e.displayTrack || "", // the source finished its analysis or its DJ edited the grid: the picture stays until the new one is here
+				meta: old && !fromCover && (old.key === key || (!!e.displayTrack && old.track === e.displayTrack)) ? old.meta : null,
 				liveCues: Array.isArray(e.cues) ? (same ? old.liveCues : e.cues) : old && old.key === key ? old.liveCues : null}
 			if (!next) next = Object.assign({}, scShadowDisplay)
 			next[d] = sample
@@ -2818,9 +2819,10 @@ SERVICES_MAIN = """
 		if (next) scShadowDisplay = next
 		for (let d = 1; d <= 4; d++) {
 			const s = scShadowDisplay[d]
-			if (!s || !s.key || (s.meta && !s.meta.detailPending)) continue
+			if (!s || !s.key || (s.meta && !s.meta.detailPending && (s.meta.key || s.key) === s.key)) continue
 			const r = scShadowDisplayRequests[d]
-			if (s.meta && (s.displayDetail || s.displayTiles > (s.meta.tilesReady || 0)) && r && r.key === s.key && !r.busy) r.next = 0 // ready here now, or its next picture is
+			// Ready here now, or its next picture is. Without any yet, not more than a few times: an answer may be refused.
+			if (r && r.key === s.key && !r.busy && (s.meta ? s.displayDetail || s.displayTiles > (s.meta.tilesReady || 0) : (s.displayDetail || s.displayTiles) && r.tries < 4)) r.next = 0
 			scShadowDisplayFetch(d, s.key)
 		}
 	}
@@ -4640,15 +4642,17 @@ SERVICES_MAIN = """
 	// The Engine slots whose track is still on its way: stream-sync copies it, or
 	// Engine loads it. Until Engine holds it (at.ready) the display renderer covers
 	// the slot with the source's title, cover and the progress, as a stock deck
-	// shows a track before its waveform; never "No Track Loaded" in between.
+	// shows a track before its waveform; never "No Track Loaded" in between. It
+	// is the source's deck as it is now (position, play state, cues): where the
+	// source has a detail waveform to give, the lane runs with it meanwhile.
 	function scShadowCovers(decks) {
 		const out = []
 		for (const e of decks) {
 			const d = Number(e.deck), at = scShadowAt[d]
 			if (e.displayOnly === true || e.lineIn || scFourDeckRole.indexOf(String(d)) >= 0 || !(e.path || e.loading)) continue
 			if (e.path && at && at.ready && at.path === e.path) continue
-			out.push({deck: d, key: e.key || "", title: e.title, artist: e.artist, bpm: e.bpm, currentBpm: e.currentBpm, pitch: e.pitch, durationMs: e.durationMs,
-				loading: true, engine: true, copying: !e.path, progress: e.progress, error: e.error})
+			out.push(Object.assign({}, e, {deck: d, key: e.key || "", loading: true, engine: true, placed: typeof e.positionMs === "number", copying: !e.path,
+				playing: !!e.playing && !e.stale, stale: false, metadataOnly: false}))
 		}
 		return out
 	}
@@ -4658,6 +4662,7 @@ SERVICES_MAIN = """
 	// 7 the copy stopped waiting for source analysis (no further polling until the source updates).
 	function scShadowBusy(s, meta, detailed) {
 		if (!s || s.stale || s.metadataOnly) return 0
+		if (s.engine && detailed && (s.error === "" || s.error === "analysing")) return 0 // the source's own waveform runs meanwhile
 		if (s.engine) return !s.copying ? 2 : s.error === "" ? 1 : s.error === "analysing" ? 3 : s.error === "unavailable" ? 4 : s.error === "timeout" ? 5 : (s.error === "no analysis yet" || s.error === "no analysis") ? 7 : 6
 		return s.loading || !meta || (meta.detailPending && !detailed) ? 3 : 0
 	}
@@ -14470,6 +14475,7 @@ SHADOW_LAYER = r"""
         readonly property int tilePixels: metaTilePixels(meta)
         readonly property bool tiled: wave && totalPixels > 0 && tiles.length > 0 && tiles.length <= 32
         readonly property bool detailed: !!meta && !!meta.detail && (!!meta.waveformUrl || tiled)
+        readonly property bool placed: !!sample && (!sample.engine || !!sample.placed)
         readonly property int busyState: live && wave ? root.scShadowBusy(sample, meta, detailed) : 0
         // While the detail is still coming, the scrolling lane shows only grid + playhead; a stretched overview there looks like the whole song (user report 11-10).
         readonly property string imageUrl: !meta ? "" : (overview ? meta.overviewUrl || meta.waveformUrl : detailed ? meta.waveformUrl || meta.overviewUrl : meta.detailPending ? "" : meta.overviewUrl || meta.waveformUrl) || ""
@@ -14580,7 +14586,7 @@ SHADOW_LAYER = r"""
                 sourceComponent: Component { Item {
         Image {
             visible: scDisplay.wave && source !== ""
-            source: scDisplay.wave && !scDisplay.tiled && !(scDisplay.sample && scDisplay.sample.engine) ? scDisplay.waveAsset(scDisplay.imageUrl) : "" // a covered Engine slot has the overview only: not stretched over the scrolling lane
+            source: scDisplay.wave && !scDisplay.tiled && !(scDisplay.sample && scDisplay.sample.engine && !scDisplay.detailed) ? scDisplay.waveAsset(scDisplay.imageUrl) : "" // a covered Engine slot may have the overview only: not stretched over the scrolling lane
             sourceSize.width: scDisplay.overview || !scDisplay.detailed ? 1024 : 2048
             sourceSize.height: scDisplay.overview || !scDisplay.detailed ? 64 : 128
             asynchronous: true
@@ -14780,7 +14786,7 @@ SHADOW_LAYER = r"""
         }
         Rectangle {
             objectName: "Deck_WaveformOverview_TimeBar"
-            visible: scDisplay.overview && !!scDisplay.sample && !scDisplay.sample.engine
+            visible: scDisplay.overview && scDisplay.placed
             readonly property var tv: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.timeInfoViewController && scDisplay.deck > 0 ? PlanckGUI.views.timeInfoViewController.timeInfoViews[scDisplay.deck - 1] : null
             readonly property bool showElapsed: !!(tv && tv.flipped)
             readonly property real nowX: Math.max(0, Math.min(scDisplay.playhead * scDisplay.width - 2, scDisplay.width - 4))
@@ -14805,7 +14811,7 @@ SHADOW_LAYER = r"""
             Behavior on opacity { OpacityAnimator { duration: 280 } }
         }
         Rectangle {
-            visible: scDisplay.graphical && !!scDisplay.sample && !scDisplay.sample.engine // a track on its way has no position yet
+            visible: scDisplay.graphical && scDisplay.placed && (scDisplay.overview || scDisplay.busyState === 0 || !scDisplay.sample.engine) // a track on its way without a waveform has no line
             x: Math.max(0, Math.min(scDisplay.width - width, Math.round(scDisplay.playhead * scDisplay.width - width / 2)))
             width: scDisplay.wave ? 6 : 4; height: scDisplay.height; color: scDisplay.wave ? Style.surface01Color : Style.icon02Color
             Rectangle {

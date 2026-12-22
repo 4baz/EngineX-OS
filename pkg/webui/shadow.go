@@ -67,10 +67,11 @@ type deckState struct {
 	emptyPeer    bool
 	baseKey      string  // source-only file identity; Key also identifies the loaded session
 	Deck         int     `json:"deck"`
-	Src          int     `json:"src,omitempty"`  // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
-	Path         string  `json:"path,omitempty"` // a file on this deck
-	Net          string  `json:"net,omitempty"`  // Engine's TrackNetworkPath, posted by the QML
-	Key          string  `json:"key,omitempty"`  // changes with the track
+	Src          int     `json:"src,omitempty"`          // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
+	Path         string  `json:"path,omitempty"`         // a file on this deck
+	Net          string  `json:"net,omitempty"`          // Engine's TrackNetworkPath, posted by the QML
+	Key          string  `json:"key,omitempty"`          // changes with the track
+	DisplayTrack string  `json:"displayTrack,omitempty"` // to the QML, beside a Key that changes with the source's grid too: the same track keeps its picture meanwhile
 	Ext          string  `json:"ext,omitempty"`
 	Name         string  `json:"name,omitempty"`  // the file's name, which the copy keeps
 	Title        string  `json:"title,omitempty"` // a streaming track's real title (QML or stm.db): the copy is named after it
@@ -257,6 +258,7 @@ type peerDeck struct {
 	local     string // this deck's own copy of the track, see localPeerTrack
 	netHostIP string // receiver address for a third-host net:// display source
 	head      bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
+	few       bool   // asked for by the compose, which never stops asking: shadowCoverTries answers without data are enough
 }
 
 // speed is how fast the deck's position runs on this machine's clock.
@@ -4119,7 +4121,11 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		// The key of the source's display data: the QML covers the deck with the
 		// source's cover and key until Engine holds the track.
-		d.Key, d.Ext, d.Net = displayTrackKey(p), "", ""
+		d.Key, d.Ext, d.Net, d.DisplayTrack = displayTrackKey(p), "", "", displayTrack(p)
+		if p.Key != "" { // the lane's cover: asked for with the track, not when the screen first misses it
+			p.head, p.few = displayHead(p), true
+			d.told(s.ensureShadowDisplay(p, now))
+		}
 		d.At = atMS
 		out = append(out, d)
 	}

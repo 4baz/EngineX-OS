@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -284,5 +285,67 @@ func TestShadowSourceAnnouncesALateAnalysis(t *testing.T) {
 	s.shadow.mu.Unlock()
 	if len(out) != 1 || out[0].PerfGen == "" {
 		t.Fatalf("the peers do not hear of it: %+v", out)
+	}
+}
+
+// The cover of a track that is on its way is fetched when the track is heard of, and the screen is told when it is here:
+// it asked too early, was refused, and asked again half a second later (bench, 2026-12-22).
+func TestShadowCoverIsHereBeforeTheScreenAsks(t *testing.T) {
+	src := newTimedPeer(t, []byte("AUDIO"))
+	var asked atomic.Int32
+	inner := src.Config.Handler
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/peer/decks/1/display" {
+			inner.ServeHTTP(w, r)
+			return
+		}
+		asked.Add(1)
+		a := testDisplayAsset()
+		a.Key = r.URL.Query().Get("key")
+		_ = json.NewEncoder(w).Encode(a)
+	}))
+	t.Cleanup(front.Close)
+	s, source := timedReceiver(t, src)
+	u, _ := url.Parse(front.URL)
+	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
+	source(true, "0123456789abcdef")
+	d := timedDeck(t, s)
+	start := time.Now()
+	d = until(t, func() deckState { return timedDeck(t, s) }, "the cover", func(d deckState) bool { return d.DisplayDetail })
+	if took := time.Since(start); took > 400*time.Millisecond || d.Key == "" {
+		t.Fatalf("after %v: %+v", took, d)
+	}
+	for range 20 {
+		timedDeck(t, s)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("asked the source %d times", n)
+	}
+}
+
+// A source that has no display data for a track (no row in its library) is asked a few times, not every 2 s for as long
+// as the track is on the deck.
+func TestShadowCoverIsNotAskedForEver(t *testing.T) {
+	src := newTimedPeer(t, []byte("AUDIO"))
+	var asked atomic.Int32
+	inner := src.Config.Handler
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/peer/decks/1/display" {
+			asked.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	s, source := timedReceiver(t, src)
+	u, _ := url.Parse(front.URL)
+	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
+	source(true, "0123456789abcdef")
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		timedDeck(t, s)
+	}
+	if n := asked.Load(); n != shadowCoverTries {
+		t.Fatalf("asked %d times in 6 s, want %d", n, shadowCoverTries)
 	}
 }
