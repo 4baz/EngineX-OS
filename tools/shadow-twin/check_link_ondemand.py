@@ -12,6 +12,7 @@ Verifies Layer 4a + Step 3 stock-OA repair on the real SC5000 5.3.0 twin (A hold
   8. Step 3 one-time insert repair of stock-OA-overwritten rekordbox rows (1st mount repairs 2/2, 2nd mount bypasses with 0 writes; 8a local on A + 8b Link on B get PQTZ+cues with 0 LAN)
   9. Step 3 DJ-edit protection (stock-OA row with DJ Hot Cue 1 untouched at insert + Link/local reload, 0 LAN)
 
+On the loads that rekordbox analysed (1-4, 8b) unit B also calculates no waveform, large or small.
 Also checks browse-time LAN cost == 0, and supports --base-only to prove Case 1 fails on 83627d2c.
 """
 
@@ -22,6 +23,7 @@ import http.server
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -290,6 +292,46 @@ def oa_log_analyse_count(side: str) -> int:
         text=True,
     ).stdout
     return sum(1 for ln in out.splitlines() if " analyse " in ln)
+
+
+def side_logs(side: str) -> tuple[bytes, bytes]:
+    """side's Engine log, and its OfflineAnalyzer log, which only the sandbox sees."""
+    engine = twin.WORK / side / "logs/engine.log"
+    analyzer = subprocess.run(twin.ns_chroot_cmd(side, "cat /var/log/enginex-uimod-oa.log 2>/dev/null || true"), capture_output=True)
+    return engine.read_bytes() if engine.is_file() else b"", analyzer.stdout
+
+
+def logs_now(side: str) -> tuple[int, ...]:
+    """How much there is of side's logs: what waves_since counts from."""
+    return tuple(len(log) for log in side_logs(side))
+
+
+WAVE_LINE = re.compile(r"rekordbox waveform( over Engine Link| of a shadow copy|): (\d+) of (\d+) blocks")
+
+
+def waves_since(side: str, mark: tuple[int, ...], filename: str, want: str, timeout: float = 6.0) -> dict:
+    """The waveforms Engine drew itself on side since mark, though the track is rekordbox's.
+
+    want is where the large waveform has to come from ("over Engine Link", "of a shadow copy", "" for the deck's own drive).
+    "own" counts the large ones that were not filled whole from rekordbox's, "rgb" the analyzer's second reading of the file.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        engine, analyzer = (log[at:].decode("utf-8", "replace") for log, at in zip(side_logs(side), mark))
+        jobs = [(m[1].strip(), int(m[2]), int(m[3])) for m in WAVE_LINE.finditer(engine)]
+        whole = [j for j in jobs if j[0] == want and j[1] == j[2] > 0]
+        if whole or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    return {
+        "whole": len(whole),
+        "own": sum(1 for j in jobs if j[1] < j[2]),
+        "rgb": sum(1 for ln in analyzer.splitlines() if "rgb-stock" in ln and filename in ln),
+    }
+
+
+def rekordbox_drew(w: dict) -> bool:
+    return w["whole"] >= 1 and w["own"] == 0 and w["rgb"] == 0
 
 
 def engine_oa_done(side: str, filename: str) -> bool:
@@ -846,6 +888,7 @@ def main():
 
         # CASE 1: Cold Link load, 4-deck shadow ON
         oa_a0 = oa_log_analyse_count("A")
+        mark = logs_now("B")
         lan0 = count_peer_reqs(lan_log)
         t_ld, t_an, st = load_b_row("RB Case1", "case1-cold4d.wav")
         time.sleep(1.5)
@@ -871,6 +914,7 @@ def main():
             "qc": row1["qc"] if row1 else 0,
             "cue_kept": st["cue1"] == "Case1Cue" and cue_at(st["cue1pos"], 250.0) and row1["qc"] > 26,
             "filled_jsonl": 1 in filled_ids,
+            "b_waves": waves_since("B", mark, "case1-cold4d.wav", "over Engine Link"),
         }
         results.append(rec1)
         print("CASE 1:", json.dumps(rec1), flush=True)
@@ -880,11 +924,13 @@ def main():
         assert rec1["cue_kept"], f"Case 1 lost rekordbox cue: state={st} row={row1}"
         assert rec1["filled_jsonl"], f"Case 1 missing Track 1 in A filled.jsonl ({a_filled_path})"
         assert lan_d == 1, f"Case 1 LAN reqs={lan_d}, want 1"
+        assert rekordbox_drew(rec1["b_waves"]), f"Case 1: B calculated a waveform of a rekordbox track itself: {rec1}"
         if args.base_only:
             return
 
         # CASE 2: Pre-filled on A before B opened source -> 0 LAN reqs, 0 B OA
         lan0 = count_peer_reqs(lan_log)
+        mark = logs_now("B")
         t_ld, t_an, st = load_b_row("RB Case2", "case2-prefill.wav")
         time.sleep(0.8)
         st = deck_info("B", 2)
@@ -906,10 +952,12 @@ def main():
             "qc": row2["qc"] if row2 else 0,
             "cue_kept": st["cue1"] == "Case2Cue" and cue_at(st["cue1pos"], 260.0) and row2["qc"] > 26,
             "filled_jsonl": 2 in read_filled_ids(a_filled_path),
+            "b_waves": waves_since("B", mark, "case2-prefill.wav", "over Engine Link"),
         }
         results.append(rec2)
         print("CASE 2:", json.dumps(rec2), flush=True)
         assert lan_d == 0 and b_oa_2 == 0 and row2["analyzed"] == 1 and err2 <= 0.15 and rec2["cue_kept"], f"Case 2 failed: {rec2}"
+        assert rekordbox_drew(rec2["b_waves"]), f"Case 2: B calculated a waveform of a rekordbox track itself: {rec2}"
 
         # CASE 3: Filled on A AFTER B browsed -> 0 LAN reqs, 0 B OA
         twin.ev("A", 'root.rtTr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url="file:///media/RB_ONDEMAND/Contents/RBOD/case3-latefill.wav"; "ok"')
@@ -918,6 +966,7 @@ def main():
         twin.ev("A", 'var t=root.rtTr("/Engine/Deck1/Track/EjectTrack"); if(t) t.state=true; "eject"')
         time.sleep(0.8)
         lan0 = count_peer_reqs(lan_log)
+        mark = logs_now("B")
         t_ld, t_an, st = load_b_row("RB Case3", "case3-latefill.wav")
         time.sleep(0.8)
         st = deck_info("B", 2)
@@ -939,10 +988,12 @@ def main():
             "qc": row3["qc"] if row3 else 0,
             "cue_kept": st["cue1"] == "Case3Cue" and cue_at(st["cue1pos"], 270.0) and row3["qc"] > 26,
             "filled_jsonl": 3 in read_filled_ids(a_filled_path),
+            "b_waves": waves_since("B", mark, "case3-latefill.wav", "over Engine Link"),
         }
         results.append(rec3)
         print("CASE 3:", json.dumps(rec3), flush=True)
         assert lan_d == 0 and b_oa_3 == 0 and row3["analyzed"] == 1 and err3 <= 0.15 and rec3["cue_kept"], f"Case 3 failed: {rec3}"
+        assert rekordbox_drew(rec3["b_waves"]), f"Case 3: B calculated a waveform of a rekordbox track itself: {rec3}"
 
         # CASE 4: Cold Link load with shadow OFF / 2-deck mode (block UDP 50199 + restart B stream-sync so shadow.peers is empty)
         twin.ev("B", 'scShadowTickTimer.stop(); var t=root.rtTr("/Engine/Deck2/Track/EjectTrack"); if(t) t.state=true; "stopped"')
@@ -951,6 +1002,7 @@ def main():
         try:
             restart_stream_sync("B")
             lan0 = count_peer_reqs(lan_log)
+            mark = logs_now("B")
             t_ld, t_an, st = load_b_row("RB Case4", "case4-cold2d.wav")
             time.sleep(1.2)
             st = deck_info("B", 2)
@@ -973,10 +1025,12 @@ def main():
                 "qc": row4["qc"] if row4 else 0,
                 "cue_kept": st["cue1"] == "Case4Cue" and cue_at(st["cue1pos"], 280.0) and row4["qc"] > 26,
                 "filled_jsonl": 4 in filled_ids,
+                "b_waves": waves_since("B", mark, "case4-cold2d.wav", "over Engine Link"),
             }
             results.append(rec4)
             print("CASE 4:", json.dumps(rec4), flush=True)
             assert b_oa_4 == 0 and lan_d == 1 and row4["analyzed"] == 1 and err4 <= 0.15 and rec4["n_def"] >= 20 and rec4["cue_kept"] and rec4["filled_jsonl"], f"Case 4 failed: {rec4}"
+            assert rekordbox_drew(rec4["b_waves"]), f"Case 4: B calculated a waveform of a rekordbox track itself: {rec4}"
         finally:
             subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], "iptables", "-D", "INPUT", "-p", "udp", "--dport", "50199", "-j", "DROP"], check=False)
             subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], "iptables", "-D", "OUTPUT", "-p", "udp", "--dport", "50199", "-j", "DROP"], check=False)
@@ -1052,6 +1106,19 @@ def main():
         load_b_row("RB Case9", "case9-djkeep.wav")
         row9_pre = wait_for(lambda: stock_oa_committed(rb_mdb, "B", "case9-djkeep.wav"), timeout=25, interval=0.35, label="Case 9 stock OA seed")
         assert row8_pre["beat"]["n_def"] <= 4 and row9_pre["beat"]["n_def"] <= 4
+        # Case 9 is about a row that Engine holds for analysed. Over Link its isAnalyzed, a transaction of its own, sometimes stays
+        # away (see stock_oa_committed); Engine then orders a new analysis itself at every load, until the flag is there.
+        for attempt in range(4):
+            dl = time.monotonic() + 5
+            while not row9_pre["analyzed"] and time.monotonic() < dl:
+                time.sleep(0.25)
+                row9_pre = read_mdb_row(rb_mdb, "case9-djkeep.wav")
+            if row9_pre["analyzed"]:
+                break
+            twin.ev("B", 'var t=root.rtTr("/Engine/Deck2/Track/EjectTrack"); if(t) t.state=true; "eject"')
+            time.sleep(1.0)
+            load_b_row("RB Case9", "case9-djkeep.wav")
+        assert row9_pre["analyzed"] == 1, f"Case 9: Engine never marked its analysis as done: {row9_pre}"
 
         # Set a real DJ Hot Cue 1 on Case 9 while it is loaded on B Deck 2, then eject so Engine flushes quickCues.
         qc9_before = row9_pre["qc"]
@@ -1150,6 +1217,7 @@ def main():
 
         # 8b: Link load on Unit B of Case 8's repaired row (0 LAN on-demand calls, 0 B OA).
         lan0 = count_peer_reqs(lan_log)
+        mark = logs_now("B")
         t_ld8b, t_an8b, st8b = load_b_row("RB Case8", "case8-linkrep.wav")
         time.sleep(1.0)
         st8b = deck_info("B", 2)
@@ -1180,12 +1248,14 @@ def main():
             "link_cue_kept": st8b["cue1"] == "Case8Cue" and cue_at(st8b["cue1pos"], 320.0),
             "link_lan_reqs_1": lan8b_1,
             "link_lan_reqs_2": lan8b_2,
+            "b_waves": waves_since("B", mark, "case8-linkrep.wav", "over Engine Link"),
         }
         results.append(rec8)
         print("CASE 8:", json.dumps(rec8), flush=True)
         assert err8a <= 0.15 and rec8["local_n_def"] >= 20 and rec8["local_cue_kept"], f"Case 8a failed: {rec8}"
         assert err8b <= 0.15 and rec8["link_n_def"] >= 20 and rec8["link_cue_kept"], f"Case 8b failed: {rec8}"
         assert lan8b_1 == 0 and lan8b_2 == 0, f"Case 8b unexpectedly used LAN on already-repaired row: {rec8}"
+        assert rekordbox_drew(rec8["b_waves"]), f"Case 8b: B calculated a waveform of a rekordbox track itself: {rec8}"
 
         # CASE 9: DJ-edited stock-OA row (Hot Cue 1 "DJKeep" at 220500) is NEVER overwritten at insert or Link/local reload!
         twin.ev("B", 'var t=root.rtTr("/Engine/Deck2/Track/EjectTrack"); if(t) t.state=true; "eject"')

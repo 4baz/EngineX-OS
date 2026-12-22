@@ -52,6 +52,14 @@ static void rbw_new_builder_of(int frames, int blocks, int known, const char *re
 
 static void rbw_new_builder(int blocks, int known, const char *rel) { rbw_new_builder_of(RBW_FRAMES, blocks, known, rel); }
 
+static void rbw_job_file(const char *path) {
+    static uint16_t wide[PATH_MAX];
+    const int n = (int)strlen(path);
+    for (int i = 0; i < n; i++) wide[i] = (uchar)path[i];
+    struct oa_string s = {NULL, wide, n};
+    rbw_put(rbw_job, WF_JOB_PATH_OFF, &s, sizeof s);
+}
+
 // An answer as pkg/bridge/ondemand_wave.go encodes it: silence, but for one full low entry a second and a steady middle.
 static size_t rbw_wave_reply(unsigned char *out, uint32_t count, double start) {
     const double head[6] = {150, 44100, start, 0.7, 0.3, 0.2};
@@ -175,9 +183,33 @@ static void test_rekordbox_wave_job(void) {
     assert(rbw_stock_runs == 2 && !rbw_asked);
 }
 
+// A track of another deck's drive is asked for by Engine's address of it.
+static void test_rekordbox_wave_elsewhere(void) {
+    static unsigned char reply[64 + 3 * 9000];
+    const int blocks = 6300;
+    const size_t n = rbw_wave_reply(reply, 9000, 0);
+    static const struct { const char *file; int asks; } net[] = {
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3", 1},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/(Unknown)/Music/a.mp3", 0},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK", 0},
+        {"net:///STICK/a.mp3", 0},
+        {"streaming://TIDAL/Track/1", 0},
+    };
+    for (size_t k = 0; k < sizeof net / sizeof *net; k++) {
+        rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
+        rbw_job_file(net[k].file);
+        rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_asked == net[k].asks && rbw_marked == (net[k].asks ? blocks : 0) && rbw_stock_runs == 1);
+        assert(sc_rbw_on_stick(net[k].file) == net[k].asks);
+        if (!k) assert(strstr(rbw_request, "\"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3\""));
+    }
+}
+
 static void test_rekordbox_wave(void) {
     test_rekordbox_wave_blocks();
     test_rekordbox_wave_job();
+    test_rekordbox_wave_elsewhere();
     puts("Engine's large waveform is whole at once from rekordbox's, or Engine's own as before: PASS");
 }
 

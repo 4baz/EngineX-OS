@@ -11515,7 +11515,8 @@ static void waveform_job_run(void *job) {
         const long long read = sc_rbs_mono_ns();
         struct sc_rbw_wave wave;
         if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
-        fprintf(stderr, "engine-ui-hook: rekordbox waveform: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", filled,
+        const char *from = !strncmp(path, "net://", 6) ? " over Engine Link" : "";
+        fprintf(stderr, "engine-ui-hook: rekordbox waveform%s: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", from, filled,
                 wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
         free(reply);
     }
