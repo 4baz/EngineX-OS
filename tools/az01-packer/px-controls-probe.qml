@@ -139,14 +139,7 @@ Item {
         }
         add("beats:" + want, 200, step, step)
     }
-    // Feedback and Frequency: through the knobs' own properties where the board has them (PRIME 4), else the value the bar shows.
-    function slider(label, v, wait) {
-        add(label + ":" + v, wait || 200, () => {
-            const own = tr(fx + (label === "Feedback" ? "Parameter" : "FilterCutoff"))
-            log("SET " + label + " " + v + (own ? " by its knob" : ""))
-            if (own) own.value = v; else param(label).value = v
-        })
-    }
+    function slider(label, v, wait) { add(label + ":" + v, wait || 200, () => { param(label).value = v }) }
     // The unit on one channel, as the assign switch of the SC LIVE and the buttons of the PRIME GO leave it.
     function assign(channel) {
         for (const c of ["Channel1", "Channel2", "Channel3", "Channel4", "Main"]) {
