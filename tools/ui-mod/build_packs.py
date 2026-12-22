@@ -11116,10 +11116,10 @@ SERVICES_MAIN = """
 		onTriggered: {
 			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
-			const x = new XMLHttpRequest()
+			const x = new XMLHttpRequest(), asked = path // several look-ups can be on their way: one about the last file must not count for the next
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
-				if (x.readyState !== 4) return
+				if (x.readyState !== 4 || path !== asked) return
 				answer = x.status
 				if (x.status === 200) {
 					const r = JSON.parse(x.responseText)
@@ -17580,7 +17580,9 @@ MAESTRO_CONTROL_CENTER = r'''    // The MaestroDMX tab (#361) belongs to an opt-
             index = -1
         }
         if (modId && index < 0) {
-            const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+            // `views` is a model, not an item (stock's `views.contentItem` is undefined): with it the page had no parent and was left to
+            // JavaScript's collector.
+            const page = scMaestroPage.createObject(controlCenter, { modId: modId })
             if (!page) return
             controlCenter.tabs.append({ display: "MaestroDMX" })
             controlCenter.views.append(page)
