@@ -122,6 +122,7 @@ class Bench:
         self.shots = twin.WORK / "out/shots"
         self.instant: set[str] = set()  # the files no analysis may run for, and how many of those the cells have seen
         self.counted: dict[str, int] = {}
+        self.hooked = False  # the mount hook and rb-bridge are in this run's namespace
 
     # --- the stick ------------------------------------------------------------------------------------------------
 
@@ -177,6 +178,44 @@ class Bench:
         if r.returncode:
             raise AssertionError(f"rb-bridge failed on {volume}: {r.stdout[-600:]}")
         return r.stdout
+
+    def insert(self, volume: str, image: Path, how: str = "locked") -> str:
+        """The drive goes in as edisksd puts it in: the model's own libmount with the mount hook of this tree, which runs rb-bridge
+        itself. how: "locked" (an SD card with its lock on), "setting" ("Always read-only" in EngineX) or "writable"."""
+        tmp, hook = twin.WORK / SIDE / "tmp", twin.WORK / "bin/edisksd-hook.so"
+        if not hook.is_file():
+            twin.sh(f'cd "{self.build[0]}" && {"CROSS= " if twin.ARM64 else ""}OUT="{hook}" sh tools/edisksd-hook/build.sh')
+        if not self.hooked:
+            self.hooked = True
+            self.in_ns("rm", "-rf", str(twin.WORK / SIDE / "root/run/enginex-hfs-views"))  # an earlier run's views: a deck's /run is empty at boot
+            shutil.copy2(hook, tmp / hook.name)
+            shutil.copy2(twin.WORK / "bin/enginex-suite", tmp / "rb-bridge-hook")
+            self.in_ns("mount", "--bind", str(tmp / "rb-bridge-hook"), str(twin.WORK / SIDE / "root/usr/local/bin/rb-bridge"))
+        loop = subprocess.run(["losetup", *(["-r"] if how == "locked" else []), "-f", "--show", str(image)], check=True, capture_output=True, text=True).stdout.strip()
+        node = Path(loop).name if how != "setting" else "sdz1"  # the setting is for drives by their name
+        root = twin.WORK / SIDE / "root"
+        conf = twin.WORK / SIDE / "data/enginex/ui/settings.conf"
+        kept = [ln for ln in conf.read_text().splitlines() if not ln.startswith("read_only_media=")]
+        conf.write_text("\n".join([*kept, "read_only_media=always" if how == "setting" else "read_only_media=normal"]) + "\n")
+        self.in_ns("rm", "-f", str(root / "dev" / node))
+        self.in_ns("mknod", str(root / "dev" / node), "b", "7", loop.removeprefix("/dev/loop"))
+        self.in_ns("mkdir", "-p", str(root / "media" / volume))
+        fs = self.fs_of(image)
+        options = "nosuid,nodev,noexec," + {"vfat": "utf8=1,shortname=mixed", "exfat": "iocharset=utf8"}[fs]
+        r = subprocess.run(twin.ns_chroot_cmd(SIDE, f"LD_PRELOAD=/tmp/{hook.name} mount -t {fs} -o {options} /dev/{node} /media/{volume} 2>&1"), capture_output=True, text=True)
+        subprocess.run(["losetup", "-d", loop], check=True)  # let go with the mount
+        (twin.WORK / f"insert-{volume}.log").write_text(r.stdout)
+        assert not r.returncode, f"{volume} did not mount: {r.stdout[-600:]}"
+        return r.stdout
+
+    def eject_drive(self, volume: str) -> None:
+        """As Eject does it, through the same hook."""
+        def out() -> bool:
+            r = subprocess.run(twin.ns_chroot_cmd(SIDE, f"LD_PRELOAD=/tmp/edisksd-hook.so umount /media/{volume} 2>&1"), capture_output=True, text=True)
+            with (twin.WORK / f"insert-{volume}.log").open("a") as f:
+                f.write(f"eject {r.returncode}: {r.stdout}")
+            return not r.returncode
+        wait_for(out, timeout=10, interval=0.5, label=f"{volume} let go")
 
     def on_library(self, volume: str, script: str) -> str:
         """Runs a script of the bench on the drive's Database2 directory, in the player's namespace, as "d"."""
@@ -373,11 +412,13 @@ class Cells:
         """A stick; converted (inserted once, writable) and/or read-only when Engine sees it."""
         b, self.specs[name] = self.b, specs
         image = b.make_stick(name, specs, fs, alter=alter)
-        if convert and read_only:
-            b.mount(name, image)
-            b.bridge(name)
-            b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / name))
-        b.mount(name, image, "ro" if read_only else "")
+        if read_only:
+            if convert:
+                b.insert(name, image, "writable")
+                b.eject_drive(name)
+            print(f"insert {name}:", b.insert(name, image).strip().splitlines()[-3:], flush=True)
+            return
+        b.mount(name, image)
         print(f"bridge {name}:", b.bridge(name).strip().splitlines()[-1:], flush=True)
 
     # name: (prepare, run, run after a restart of Engine)
@@ -425,23 +466,17 @@ class Cells:
                 self.b.load("first", s)
 
     def readonly_volumes(self):
+        # Write-protected: never in the deck unlocked (the first two), and in it unlocked once.
         self.volume("RBRONEW", few("ronew", self.seconds), convert=False, read_only=True)
+        self.volume("RBROXFAT", few("roxfat", self.seconds), fs="exfat", convert=False, read_only=True)
         self.volume("RBROOLD", few("roold", self.seconds), read_only=True)
 
     def readonly(self):
-        for name in ("RBROOLD", "RBRONEW"):
-            try:
-                self.b.select(name, 3)
-            except AssertionError:
-                if name != "RBRONEW":
-                    raise
-                # Open: without a library of ours on it the bridge has no place for the rows, so there is nothing to load.
-                print(f"NOTE {name}: a write-protected stick that never had our library shows no rekordbox tracks", flush=True)
-                continue
+        for name in ("RBROOLD", "RBRONEW", "RBROXFAT"):
+            self.b.select(name, 3)
             for cell in ("read-only", "read-only-again"):
                 for s in self.specs[name]:
-                    self.b.load(cell, s)
-
+                    self.b.load(cell, s, cues=True)
 
     def why_volumes(self):
         """One track for each reason the row fill has to leave a row alone, or to do without one of rekordbox's files."""
