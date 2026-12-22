@@ -3762,9 +3762,9 @@ static void *live_tap_drain(void *arg) {
     return NULL;
 }
 
-/* The stack of every thread the hook starts. Without a size it is glibc's 8 MB, and Engine locks all of it: seven threads took
- * 56 MB from the deck. */
-enum { HOOK_THREAD_STACK = 256 * 1024 };
+/* The stack of every thread the hook starts. Without a size it is glibc's 8 MB, and Engine locks all of it. The deepest thread
+ * used 73 KB in the real Engine, its TLS included; this is four times that. check_thread_stacks.py proves the worst case. */
+enum { HOOK_THREAD_STACK = 320 * 1024 };
 static void start_thread(void *(*fn)(void *)) {
     pthread_attr_t attr;
     struct sched_param param = {.sched_priority = 0};

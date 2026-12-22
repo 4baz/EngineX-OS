@@ -22,7 +22,7 @@ separate NetEase/Spotify/Deezer sources and removal of the improper-eject prompt
 > is a pointer: a normal thread fills it with `sc_mem_take()` (`hook_mem.h`) when the feature is
 > first used and publishes it to the audio thread afterwards. `build.sh` refuses a hook with
 > more than 1 MiB of static memory and names the largest tables; threads of the hook start with
-> `start_thread()`, which gives them a 256 KiB stack.
+> `start_thread()`, which gives them a 320 KiB stack.
 
     python3 build_packs.py --qrc <extracted qrc> --out out/ui-packs
     # unpack out/ui-packs.tar.gz into /data/enginex/ui on the deck
