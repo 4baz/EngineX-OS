@@ -31,7 +31,10 @@ import (
 
 // defaultOnDemand: a deck reads a track's analysis from rekordbox's files when it is listed or loaded, as a CDJ does.
 // The hook answers those reads on every Engine, 32-bit and 64-bit (rekordbox_browse.h, rekordbox_stage.h).
-var defaultOnDemand = runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"
+var defaultOnDemand = readsOnDemand(runtime.GOARCH)
+
+// readsOnDemand: every deck does, a 32-bit or a 64-bit one; any other computer builds the whole library.
+func readsOnDemand(goarch string) bool { return goarch == "arm" || goarch == "arm64" }
 
 func rbOnDemandEnabled() bool {
 	switch os.Getenv("ENGINEX_RB_ONDEMAND") {
