@@ -156,7 +156,7 @@ def report(roots, out=print):
                 what = sign(arm, r)
                 if r["kind"] == "replay" and not alone:
                     if storm is not None:
-                        replays[storm] = "again in the replay" if what == storm else "replay ended with: " + (what or "nothing")
+                        replays[storm] = "again in the replay" if what.split(",")[0] == storm.split(",")[0] else "replay ended with: " + (what or "nothing")
                         findings[storm][-1]["replay"] = replays[storm]
                     continue
                 records = lines(log)

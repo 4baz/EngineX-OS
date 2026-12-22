@@ -304,8 +304,10 @@ void uimk_crash_more(FILE *to, int sig, siginfo_t *info, void *context) {
         }
 #endif
     } else {
-        /* Any other fault (an abort is no use of an object): every register, then the top of the stack, that points at a destroyed object or into the block it was in. */
-        int found = sig == SIGABRT ? 4 : 0;
+        /* Any other fault. It is about a dead object when it hit the page the poison points to: then every register, and the top of the
+         * stack, that points at such an object or into the block it was in. Any other address (null, an abort) says nothing about one. */
+        uintptr_t at = (uintptr_t)info->si_addr;
+        int found = poison && sig != SIGABRT && at >= poison - (1 << 19) && at < poison + (1 << 19) ? 0 : 4;
         for (int i = 0; i < regs && found < 4; i++) found += names_gone(to, "r", i, reg[i]);
         for (size_t i = 0; i < n && i < 256 && found < 4; i++) found += names_gone(to, "stack ", (int)i, words[i]);
         fflush(to);
