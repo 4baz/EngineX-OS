@@ -12,7 +12,8 @@
 #                               DOC_SHOT_PAGES="analysis" renders the Analysis Engine row of Profile -> Library, written as
 #                               30-profile-library-analysis-engine.png (use it with DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}');
 #                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with the Color FX rows,
-#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11)
+#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11;
+#                               playback (16), layout (11), mixer (38), mic (39) and stemsfx (40): see the page list below)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -866,6 +867,24 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # centre the Global Color FX Style row, which lists the new styles after the classic ones.
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'
+            elif [ "$page" = playback ]; then
+                # Profile -> Playback around the Track Gain on Load row (16)
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Track Gain on Load", "载入曲目增益", "載入曲目增益"]'
+            elif [ "$page" = stemsfx ]; then
+                # Profile -> Playback, the Stems FX Pads row and its note (DOC_SHOT_BOARD=JC11, DOC_SHOT_SET_PROPS='{"scStemsFx":true}')
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Stems FX Pads", "分轨效果打击垫", "分軌效果打擊墊"]'
+            elif [ "$page" = mixer ]; then
+                # Settings -> Mixer with the own Output EQ (DOC_SHOT_BOARD=JC11, DOC_SHOT_SET_PROPS='{"scOutputEq":true}')
+                tabs='["Mixer", "混音台", "混音器"]'; rows='["Output EQ High", "输出 EQ 高频", "輸出 EQ 高頻"]'
+            elif [ "$page" = mic ]; then
+                # Settings -> Mic with the own Mic FX (an SC LIVE image, DOC_SHOT_BOARD=JP21, DOC_SHOT_SET_PROPS='{"scMicFx":"echo"}')
+                tabs='["Mic", "麦克风", "麥克風"]'; rows='["Mic Echo Beats", "麦克风回声拍数", "麥克風回聲拍數"]'
+            elif [ "$page" = layout ]; then
+                # Layout -> ENGINEX VIEW PRESET (11); that page has no sub-tabs
+                cctab=ControlCenterTabNameLayout
+                tabs='[]'; rows='["Share Decks", "共享碟轨", "共享碟軌"]'
             elif [ "$page" = layer ]; then
                 # Profile -> Playback on a player: the Layer A / B Output stepper rows
                 cctab=ControlCenterTabNameUserProfile
@@ -893,11 +912,13 @@ from pathlib import Path
 from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:])
-languages = sorted(p.name[:-len('-device.png')] for p in raw.glob('*-device.png'))
+languages = [n for n in ('en', 'zh-CN', 'zh-TW') if any(raw.glob(n + '-*.png'))]
 for language in languages:
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
                        ('library', '26-profile-library.png'), ('analysis', '30-profile-library-analysis-engine.png'),
-                       ('colorfx', '33-profile-playback-color-fx.png')):
+                       ('colorfx', '33-profile-playback-color-fx.png'), ('playback', '16-profile-playback.png'),
+                       ('layout', '11-layout-manager.png'), ('mixer', '38-settings-mixer-output-eq.png'),
+                       ('mic', '39-settings-mic-fx.png'), ('stemsfx', '40-profile-playback-stems-fx.png')):
         if not (raw/f'{language}-{page}.png').exists():
             continue    # DOC_SHOT_PAGES asked for fewer pages
         out = repo/'docs/assets/screenshots'/language/name

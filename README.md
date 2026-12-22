@@ -98,6 +98,19 @@
 
 ## What's New in 5.4.0.4
 
+### 5.4.0.4 r4
+
+Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept. Update linked players together.
+
+- **No more restart when you switch USB drives**: Engine could restart after a filter in Search, or when a drive was ejected or pulled while its folder was open (since 5.4.0.3 r5). Fixed with every similar fault we found; the library lists work exactly as in the official version again.
+- **rekordbox sticks are never analysed again**: waveforms, grid, cues and loops come from the stick with the first load, also on linked players and from write-protected cards; faults that could remove cues from a stick are fixed.
+- **Linked players follow without delay**, also in loops, scratches and reverse; tracks appear there sooner.
+- **Stems on official streaming rows**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, with any `Stems Processing` choice; protected streams are left alone.
+- **Settings are tap buttons again**; where `- / +` is left, `+` always means more.
+- **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
+- **Effects and DVS**: Beats, Feedback and Frequency change every PX effect again, Space (PX) is audible; DVS decks follow the record directly and find their input by themselves.
+- **More**: faster lists, about 100 MB more free memory, `Profile → Library → Analyze Playlist` is off by default and uses Engine's own analysis, Track Info opens the keyboard again, a touch skips the opening film, and theme Mods no longer hang the deck.
+
 ### 5.4.0.4 r3
 
 Decks already on 5.4.0.4 or 5.4.0.4 r2 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
@@ -121,7 +134,7 @@ Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the
 - **EQ/Stems badges are optional**: off by default; turn them on in `Profile → Playback → Show EQ/Stems Mode Badges`.
 - **A LINE switch keeps the deck's track** on PRIME 4 / PRIME 4+ (and `Line In` on SC LIVE 4 / PRIME 4 G2); **DVS on the all-in-ones** works on several decks at once and the Web Console shows the input and its level.
 - **PX effects on SC LIVE 4** play the selected effect, and a held Beat FX `Reverb` no longer crackles.
-- **More**: the opening film plays in full (hold the screen to skip), the deck language changes at once, the Web Console says when a setting applies in safe mode or on full storage, crash logs are kept, and Factory Reset on second-gen decks matches the stock reset.
+- **More**: the opening film plays in full (touch the screen to skip, works since r4), the deck language changes at once, the Web Console says when a setting applies in safe mode or on full storage, crash logs are kept, and Factory Reset on second-gen decks matches the stock reset.
 
 ### 5.4.0.4
 
