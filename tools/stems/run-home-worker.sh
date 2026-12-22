@@ -144,12 +144,15 @@ prepare_torch() {
   "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
-# #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB) come from the Demucs project's own download, as
+# #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB, 670 MB for demucs-mlx) come from the Demucs project's own download, as
 # htdemucs' do, and carry the same terms: the Demucs authors provide the pretrained weights for scientific use, not
 # under the code's MIT licence. EngineX never bundles them. They are fetched only when asked for, here, never by a
 # deck or during a render; enginex-stemsd offers High once they load offline.
 prepare_high() {
   if [ "$1" = mlx ]; then
+    # demucs-mlx fetches its ready-made weights (checked against digests in the package) and converts the original
+    # checkpoints only when it cannot. A version without that download could only convert, which failed on an M1.
+    "$py" -c 'import demucs_mlx.hub' 2>/dev/null || "$py" -m pip install -q --upgrade demucs-mlx || return 1
     "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs_ft")'
   else
     "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs_ft")'
@@ -253,6 +256,7 @@ if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
     echo "EngineX OS: High Stems quality (htdemucs_ft) is ready" >&2
   else
     echo "EngineX OS: High Stems quality (htdemucs_ft) could not be prepared on $prepared; decks get Standard" >&2
+    [ "$prepared" != mlx ] || echo "EngineX OS: to fetch the ready-made model on its own (about 670 MB), run: \"$py\" -m demucs_mlx.hub download htdemucs_ft --output-dir \"${DEMUCS_MLX_CACHE_DIR:-$HOME/.cache/demucs-mlx}\" and start this script again" >&2
   fi
 fi
 # One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac

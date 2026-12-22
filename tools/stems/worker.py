@@ -547,8 +547,10 @@ def offline_model_available(name):
     (Hugging Face offline, torch.hub's downloader replaced). enginex-stemsd offers High only then, so a render
     never starts by fetching four checkpoints. Runs in a probe process of its own."""
     os.environ['HF_HUB_OFFLINE'] = '1'
+    refused = []
 
     def refuse(*_args, **_kwargs):
+        refused.append(name)
         raise OSError('download refused: %s is not installed' % name)
     try:
         try:  # demucs and a demucs-mlx conversion both fetch through torch.hub
@@ -564,7 +566,14 @@ def offline_model_available(name):
         cached_htdemucs(get_model, name)
         return True
     except Exception as exc:
-        print('%s is not available offline: %s' % (name, (str(exc).splitlines() or [''])[0]), file=sys.stderr)
+        # demucs-mlx words our own refusal as "Restricted Demucs checkpoint load failed", which reads like a conversion that
+        # broke (#507): say what is missing and how to get it.
+        if refused or 'downloading is disabled' in str(exc):
+            print('%s is not installed on this computer (download refused by this check), so decks get Standard Stems quality. To add High, start the worker '
+                  'once with --high-quality (-HighQuality on Windows): it downloads the model.' % name, file=sys.stderr)
+        else:
+            cause = exc.__cause__ or exc
+            print('%s is not available offline: %s' % (name, (str(cause).splitlines() or [''])[0]), file=sys.stderr)
         return False
 
 
