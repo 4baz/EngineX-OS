@@ -152,8 +152,7 @@ static void test_link_clock_switch(void) {
         assert(site && site->group == EDIT_ONE && site->size == 40);
         struct engine_edit one = *site;
         one.offset = 0x40;
-        struct engine_build only = engine_builds[b];
-        only.edits = &one; only.edit_count = 1;
+        const struct engine_build only = {.name = "test", .edits = &one, .edit_count = 1};
         build = &only;
         for (int off = 0; off < 2; off++) {
             use_conf(off ? "link-tcp" : NULL);
