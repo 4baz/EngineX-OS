@@ -162,7 +162,8 @@ Item {
         const f = root.foreground
         const take = function (c, popupOnly) {
             if (!c.visible || !(c.width > 0) || !(c.height > 0) || (popupOnly && !/^QQuickPopupItem/.test(String(c)))) return
-            if (popupOnly && (c.width >= area.width * 0.98 || named("ControlCenterTabView", c))) return
+            // A popup as wide as the screen is a dialog only while the screen says so (our sign-in page); the drawer never is.
+            if (popupOnly && (c.width >= area.width * 0.98 && !root.messageBoxOpen || named("ControlCenterTabView", c))) return
             if (popupOnly && !scan(c, function (x) { return typeof x.clicked === "function" }, 3000)) return
             out.push(c)
         }
@@ -176,12 +177,17 @@ Item {
         scan(o, function (x) { if (typeof x.text === "string" && x.text && t.length < 6) t.push(x.text.replace(/\s+/g, " ").slice(0, 40)) }, 2000)
         return String(o).replace(/_QML.*/, "") + "/" + (o.objectName || "-") + " \"" + t.join(" / ") + "\""
     }
+    function label(x) { // of a button, or of the text next to a MouseArea
+        if (x.text) return String(x.text)
+        const t = x.parent ? kids(x.parent).find(function (k) { return typeof k.text === "string" && k.text }) : null
+        return t ? t.text : ""
+    }
     function dialogButton() { // Cancel / No / Close first, then every other button in turn
         const d = dialogs()
         if (!d.length) return null
         const b = [], first = /^(cancel|no|close|dismiss|later|not now|ok|取消|关闭|關閉|否|cerrar|cancelar|no)$/i
         scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
-        b.sort(function (p, q) { return (first.test(String(q.text || "")) ? 1 : 0) - (first.test(String(p.text || "")) ? 1 : 0) })
+        b.sort(function (p, q) { return (first.test(label(q)) ? 1 : 0) - (first.test(label(p)) ? 1 : 0) })
         return b.length ? b[homeTry % b.length] : null
     }
     property int homeTry: 0
@@ -195,7 +201,7 @@ Item {
                 it = dialogButton()
                 homeTry++
                 const d = dialogs()
-                say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (it.text || it.objectName || "?") : "none"))
+                say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (label(it) || it.objectName || "?") : "none"))
                 if (it) { const p = it.mapToItem(area, it.width / 2, it.height / 2); x = p.x; y = p.y; press(area, x, y); nextGap = 70 }
             })
             add("dialog up", 1, function () { if (it) { release(area, x, y); nextGap = 450 } })
@@ -213,7 +219,7 @@ Item {
         let was = 0
         add("alive", 1, function () { was = PlanckGUI.views.controlCenter.isOpen ? 1 : 0 })
         qSwipe(area.width * 0.45, 4, area.width * 0.45, area.height * 0.7, 8)
-        add("alive wait", 500, function () {})
+        add("alive wait", 100, function () {}, function () { return PlanckGUI.views.controlCenter.isOpen })
         add("alive check", 10, function () {
             if (PlanckGUI.views.controlCenter.isOpen && !was) return
             dead++
@@ -430,8 +436,15 @@ Item {
     // compares them, so an action stock offers and the pack loses is a finding (#513: the pack hands Engine a filtered list there).
     function swipeRows() {
         const out = []
-        scan(probe.Window.window.contentItem, function (x) { if (x.modelData && x.swipeLeftAction && x.swipeLeftAction.leftActions !== undefined && x.swipeRightAction) out.push(x) })
+        scan(probe.Window.window.contentItem, function (x) { if (x.objectName === "EmbeddedTracklistRowDelegate") out.push(x) })
         return out
+    }
+    // Engine makes a row's swipe action when a finger starts it; until then the property holds a Component.
+    function swipeAction(row, side) {
+        const a = row[side]
+        if (a && a.actionLabels !== undefined) return a
+        if (a && typeof a.createObject === "function") return a.createObject(row, { trackLoadPossible: true, rowIndex: row.index })
+        return null
     }
     function raw(list) { const out = []; for (let i = 0; i < (list ? list.length : 0); i++) out.push(String(list[i].display.label)); return out.join(",") }
     // Every effect of both Beat FX units, the EngineX (PX) ones after stock's own (#518), with the unit's view open.
@@ -462,8 +475,10 @@ Item {
             const rows = swipeRows()
             expect(rows.length > 1, "the Demo list has no rows to swipe")
             for (const r of rows) {
-                const m = r.modelData, l = r.swipeLeftAction, q = r.swipeRightAction
-                const what = "SWIPE|" + String(m.title || m.song || "?") + "|" + (r.isStreamingTrack || r.streamingProviderName ? "streamed" : "local")
+                const m = r.modelData || {}, l = swipeAction(r, "swipeLeftAction"), q = swipeAction(r, "swipeRightAction")
+                expect(l && q, "a row's swipe actions could not be read: " + r.swipeLeftAction)
+                if (!l || !q) continue
+                const what = "SWIPE|" + String(m.song || m.title || r.index) + "|" + (r.isStreamingTrack || r.streamingProviderName ? "streamed" : "local")
                 say(what + "|left|" + raw(l.leftActions) + "|shown=" + l.actionLabels.join(","))
                 say(what + "|right|" + raw(q.rightActions) + "|shown=" + q.actionLabels.join(","))
             }
