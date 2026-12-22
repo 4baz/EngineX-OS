@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sandbox only, ARM build host as root (#342): does every control of the Beat FX unit reach the PX effects? It runs a board's real
 # 5.4.0 Engine with the EngineX pack, the hook and enginex-suite, plays a known track through the real mixer and FX unit, moves the
-# controls as the panel and the touch bar do, and records what Engine hands to the sound card (px-controls-fixture.c).
+# controls as the panel does, and records what Engine hands to the sound card (px-controls-fixture.c).
 #   bash tools/az01-packer/px-controls-sandbox.sh <new-private-dir> <board> [plan]
 # Boards: JP11 JC11 JC16 (first generation), JP20 JP21 JP11S JC11S (second generation). Plans are in px-controls-probe.qml
 # (look echo tone second restart steps; default: tone). PXC_HOOK=<hook.so> (default: the tracked one), PXC_ROOTFS=<rootfs.ext2>, PXC_PACKS=<build_packs output> and

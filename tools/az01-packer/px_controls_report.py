@@ -130,9 +130,9 @@ def report(d):
     rate = int(card.group(1))
     audio = np.fromfile(d / "out.s32", dtype="<i4").reshape(-1, 2)[:, 0] / 2147483648.0
     marks = [line.rstrip("\n").split("\t") for line in open(d / "marks.tsv")]
-    bpm = {}
+    bpm, earlier, last = {}, {}, 0.0
     for label, value in re.findall(r"PXC STEP (\S+) .*?bpm=([0-9.]+)", messages):
-        bpm[label] = float(value)
+        bpm[label], earlier[label], last = float(value), last or float(value), float(value)
     bad = 0
     seen = {}
     for i, m in enumerate(marks[:-1]):
@@ -174,6 +174,10 @@ def report(d):
             want = 0
         elif name == "Slip_Roll":
             got, q = loop_ms(np, x[-int(max(3.2 * want / 1000 * rate, rate)):], rate)
+            before = float(beats) * 60000.0 / earlier.get(m[1], tempo)
+            if abs(got - before) < abs(got - want): # Engine refines a new track's BPM while it plays: 120.00, then 120.50
+                print("     (the deck went from %.2f to %.2f BPM while this was recorded)" % (earlier[m[1]], tempo))
+                want = before
             ok = abs(got - want) <= max(1.0, 0.004 * want)
             text = "loop %.1f ms (%.2f)" % (got, q)
         elif name == "Jet_Flanger":

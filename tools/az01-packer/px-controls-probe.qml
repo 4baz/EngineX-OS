@@ -1,5 +1,5 @@
 // Sandbox only (px-controls-sandbox.sh), never shipped: swapped in for the pack's QmlWarnings.qml. Moves the Beat FX controls of the
-// real Engine the way the panel and the touch bar do and marks every step in the recording.
+// real Engine the way the panel does and marks every step in the recording.
 import QtQuick 2.12
 import Planck 1.0
 
