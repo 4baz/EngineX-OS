@@ -23572,7 +23572,7 @@ assert.strictEqual(runFocus(true, "file:///media/USB/Contents/A%201.mp3"), true)
 assert.strictEqual(arbitrations.length, 1);
 assert.strictEqual(sent.length, 1);
 assert.deepStrictEqual(sent[0].body, {{ path: "/media/USB/Contents/A 1.mp3", net: "", source: "focus", deck: 0 }});
-assert.strictEqual(sent[0].url, "http://127.0.0.1:8080/v1/enginex/rekordbox/priority");
+assert.ok(/^http:..127[.]0[.]1[.][0-9]+:8080.v1.enginex.rekordbox.priority$/.test(sent[0].url), sent[0].url); // an address of its own (WAITING)
 runFocus(true, "file:///media/USB/Contents/A%201.mp3");
 assert.strictEqual(sent.length, 1);
 assert.strictEqual(aborts, 0);
