@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_names as legacy
+import packs_once
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_PACKS = REPO / "tools" / "ui-mod" / "build_packs.py"
@@ -75,7 +76,7 @@ class SettingsSingleClickE4Test(unittest.TestCase):
                 self.skipTest(f"{qrc} not found (run on build host)")
             with tempfile.TemporaryDirectory(prefix=f"e4-sw-{version}-") as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True, text=True,
                 )

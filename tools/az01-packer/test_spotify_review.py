@@ -26,6 +26,8 @@ def function(source, name):
 
 
 class SpotifyReviewTest(unittest.TestCase):
+    @unittest.skipUnless("SPOTIFY_REVIEW_QRC_ROOTS" in os.environ or Path(legacy.LAB, "5.4.0/qrc").is_dir(),
+                         "needs the stock 5.4.0 QML of the firmware lab")
     def test_same_named_storage_rows_remain_visible_and_enter_normally(self):
         fixtures = json.loads(os.environ.get("SPOTIFY_REVIEW_QRC_ROOTS", json.dumps([legacy.LAB + "/5.4.0/qrc"])))
         for fixture in fixtures:
