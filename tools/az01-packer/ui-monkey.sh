@@ -116,8 +116,9 @@ PY
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 uuid, = db.execute('SELECT uuid FROM Information').fetchone()
-lists = db.execute('SELECT id FROM Playlist ORDER BY id').fetchall()   # one or several, depending on the board
-top, = db.execute("SELECT max(id) FROM Track").fetchone()
+lists = db.execute('SELECT id FROM Playlist ORDER BY id').fetchall()
+# Above the playlists' ids too: the second-generation Demo lists name three tracks their library does not have.
+top, = db.execute('SELECT max(id) FROM (SELECT id FROM Track UNION SELECT trackId FROM PlaylistEntity)').fetchone()
 streamed = []
 for n, service in enumerate(('Beatport', 'TIDAL')):
     uri = 'streaming://%s/Track/%d' % (service, 1000 + n)
