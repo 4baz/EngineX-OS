@@ -18962,7 +18962,8 @@ def edits(dev: bool):
              '    }\n'
              # #513 (maintainer, 2026-12-22): Stems on official streaming rows too, with every Stems target. A row of one of Engine's own services,
              # or a real TIDAL row (the settled TIDAL scope, or TIDAL's own Offline Library whatever service is open). A TIDAL-slot row outside
-             # the streaming browser (a playlist, History, Prepare, a search on the deck) can be TIDAL's or any EngineX service's: with the DJ's
+             # the streaming browser (a playlist, History, Prepare, a search on the deck) can be TIDAL's or any EngineX service's. Opened beside a
+             # streaming source, Prepare and History count as "Streaming" to Engine too, so the collection's own name tells them. With the DJ's
              # TIDAL login on the deck it goes this way too, and the gateway answers whose it is (rowOfTidalSlot).
              '    function scOfficialRow() {\n'
              '        const m = row.modelData\n'
@@ -18970,7 +18971,7 @@ def edits(dev: bool):
              '        const provider = String(row.streamingProviderName || m.providerName || ""), uri = String(m.uri || "")\n'
              '        if (/^(dropbox|eaas)/i.test(provider) || /^streaming:\\/\\/(dropbox|eaas)\\//i.test(uri)) return false\n' # the DJ's own files, no catalogue
              '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri))\n'
-             '            return typeof trackList !== "undefined" && !!trackList && (typeof CollectionCategoryOfflineLibrary !== "undefined" && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary || trackList.isStreamingCollection === false && !!root.scTidalLoggedIn) || scRealTidalRow()\n'
+             '            return typeof trackList !== "undefined" && !!trackList && (typeof CollectionCategoryOfflineLibrary !== "undefined" && trackList.currentCollectionCategory === CollectionCategoryOfflineLibrary || (trackList.isStreamingCollection === false || !!trackList.currentCollection && !/^Streaming/.test(trackList.currentCollection)) && !!root.scTidalLoggedIn) || scRealTidalRow()\n'
              '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
              '    }\n'
              # Engine's own TIDAL Offline Library: its rows are real TIDAL tracks whatever EngineX service was open last, and there is no

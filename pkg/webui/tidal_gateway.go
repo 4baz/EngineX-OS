@@ -3222,7 +3222,7 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
 // the deck, which can take a while (a copy over the network), then it is a drive row.
 func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw string) (int64, trackRef, bool) {
-	id, ref, ok := g.lookup(w, raw)
+	id, ref, ok := g.lookupLoad(w, raw)
 	if ok && isCloud(ref.track.Provider) {
 		p := g.s.cloudFor(ref.session, ref.track.Provider, ref.guest)
 		if p == nil || !p.Owns(ref.track.ID) {
@@ -3288,7 +3288,7 @@ func (g *tidalGateway) ensureWebDAVDuration(ctx context.Context, id int64, ref t
 }
 
 func (g *tidalGateway) trackInfo(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.lookup(w, r.PathValue("id")); ok {
+	if id, ref, ok := g.lookupLoad(w, r.PathValue("id")); ok {
 		ref = g.ensureWebDAVDuration(r.Context(), id, ref)
 		// Lists preview a catalog tempo. A track on a deck is Engine's to analyse.
 		t := ref.track

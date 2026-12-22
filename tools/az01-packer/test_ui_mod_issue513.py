@@ -363,8 +363,10 @@ class TidalSlotRowOnAnyListTest(unittest.TestCase):
     def test_such_a_row_asks_the_gateway_whatever_is_open(self):
         row = {"isStreamingTrack": True, "streamingProviderName": "TIDAL", "stemState": 0,
                "modelData": {"trackId": 77, "uri": "streaming://TIDAL/Track/99", "providerName": "TIDAL", "streamingFlags": 1, "stems": 0, "song": "Song"}}
-        def lists(streaming):
-            return {"isStemsList": False, "isStreamingCollection": streaming, "currentCollectionCategory": "x"}
+        def lists(kind):  # as the real Engine names them; Prepare and History beside a streaming source are "Streaming" to it as well
+            if isinstance(kind, str):
+                return {"isStemsList": False, "isStreamingCollection": True, "currentCollectionCategory": "Streaming", "currentCollection": kind}
+            return {"isStemsList": False, "isStreamingCollection": kind, "currentCollectionCategory": "x"}
         def root(scope, signed_in, pending=0):
             return {"scScope": scope, "scTidalLoggedIn": signed_in, "scUiLoaded": True, "scScopePending": pending}
         # name -> (streaming browser, root, goes to the gateway's question)
@@ -375,6 +377,12 @@ class TidalSlotRowOnAnyListTest(unittest.TestCase):
             "a playlist, no TIDAL login": (False, root("deezer", False), False),
             "Deezer's own browser": (True, root("deezer", True), False),
             "TIDAL's own browser": (True, root("tidal", True), True),
+            "Prepare beside Deezer": ("Preparelist", root("deezer", True), True),
+            "History beside Deezer": ("History", root("deezer", True), True),
+            "Prepare beside TIDAL": ("Preparelist", root("tidal", True), True),
+            "Prepare beside Deezer, no TIDAL login": ("Preparelist", root("deezer", False), False),
+            "Deezer's playlist by name": ("StreamingPlaylists", root("deezer", True), False),
+            "a search on Deezer": ("StreamingSearch", root("deezer", True), False),
         }
         for side in ("Left", "Right"):
             text = swipe_text(side)

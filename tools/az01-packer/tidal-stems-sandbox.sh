@@ -171,7 +171,7 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 
 # EngineX as on a deck: the programs, the pack, the settings with TIDAL as the open source, and the DJ's TIDAL login (the stand-in's).
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
-    "$R/data/enginex/stream-save"
+    "$R/data/enginex/stream-save" "$R/data/STICK"
 cp "$B/alsa.so" "$B/identity.so" "$B/libengine-ui-hook.so" "$B/enginex-suite" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it
     printf '#!/bin/sh\nexec /mnt/ex/enginex-suite stems-processor "$@"\n' > "$R$d/stems-processor"; chmod 755 "$R$d/stems-processor"
@@ -210,33 +210,37 @@ chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mn
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" \
     --tidal-api-url "http://127.0.0.1:$PORT" --tidal-auth-url "http://127.0.0.1:$PORT" --deezer-url "http://127.0.0.1:$PORT/deezer" --deezer-gateway-url "http://127.0.0.1:$PORT/deezer/gw" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
+# STICK is the DJ's drive (a playlist and the Prepare list live on it); stream-save is EngineX's own, as the deck's start script passes it.
 start_engine() {
     chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 \
         QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${TIDAL_LOG:-}" \
-        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
+        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/data/STICK -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
     engine=$!
 }
 start_engine
-rc=0
-if [ "${TIDAL_HOLD:-0}" != 1 ]; then
-    python3 -I "$HERE/tidal-stems-driver.py" --port $PORT --board "$b" --root "$R" --out "$O" ${TIDAL_CASES:-} || rc=1
-    kill -0 "$engine" 2>/dev/null || { echo "FAIL $b Engine is gone" >> "$O/results.txt"; rc=1; }
-fi
-if [ "${TIDAL_HOLD:-0}" = 1 ] || { [ "${TIDAL_HOLD:-0}" = fail ] && [ $rc = 1 ]; }; then
-    while [ ! -e "$O/stop" ] && kill -0 "$engine" 2>/dev/null; do
+# While the scenario runs, or the sandbox is held: <board>/restart starts Engine again, with the probe as it is now and the stick read anew.
+attend() { # until the given command says stop
+    while "$@"; do
         cp -u "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
-        if [ -e "$O/restart" ]; then # Engine again, with the probe as it is now
-            rm -f "$O/restart"
+        if [ -e "$O/restart" ]; then
             kill -KILL "$engine" 2>/dev/null || true
             wait "$engine" 2>/dev/null || true
             rm -f "$R/data/enginex/ui/packs/en/.pack.bin" # the hook's packed copy holds the old probe
             sed "s/@PORT@/$PORT/" "$HERE/tidal-stems-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
             start_engine
+            rm -f "$O/restart"
         fi
         sleep 1
     done
-    kill -0 "$engine" 2>/dev/null || echo "FAIL Engine is gone" >> "$O/results.txt"
+}
+held() { [ ! -e "$O/stop" ] && kill -0 "$engine" 2>/dev/null; }
+rc=0
+if [ "${TIDAL_HOLD:-0}" != 1 ]; then
+    python3 -I "$HERE/tidal-stems-driver.py" --port $PORT --board "$b" --root "$R" --out "$O" ${TIDAL_CASES:-} &
+    driver=$!
+    attend kill -0 "$driver" 2>/dev/null
+    wait "$driver" || rc=1
 fi
 if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then # Engine asks again after a refusal and may stay signed in all the same, so the refusal itself counts
     if grep -q '/v1/oauth2/token.*"status": 200' "$O/tidal.log" && ! grep -q '/v1/oauth2/token.*"status": 400' "$O/tidal.log"; then
@@ -245,6 +249,8 @@ if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then # Engine asks again after a refusal a
         echo "FAIL $b the gateway sent its used-up grant in place of Engine's" >> "$O/results.txt"; rc=1
     fi
 fi
+kill -0 "$engine" 2>/dev/null || { echo "FAIL $b Engine is gone" >> "$O/results.txt"; rc=1; }
+if [ "${TIDAL_HOLD:-0}" = 1 ] || { [ "${TIDAL_HOLD:-0}" = fail ] && [ $rc = 1 ]; }; then attend held; fi
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db" "$O/m.db" 2>/dev/null || true
 (cd "$R/data" && find enginex/Stream enginex/state "AppDataUser/AIR Music Technology/Engine/Engine Library/Stems" -type f -printf '%s %p\n' 2>/dev/null) > "$O/files.txt" || true

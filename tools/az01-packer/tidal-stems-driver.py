@@ -7,11 +7,13 @@ Cases (all by default, in this order; each can run alone):
   plain      load a TIDAL track, tap Stems on its row, watch the row until the render ends, load the track again: the deck has Stems
   version    the same for a track with a version and two artists, not loaded before
   encrypted  Stems on a track TIDAL sends encrypted: the notice, and its file is never asked for
-  elsewhere  with another EngineX service open: Stems on a TIDAL track in the Prepare list, and on a row of that service there
+  elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
 --js runs one expression in the probe and prints its value.
 """
 import argparse
 import json
+import os
+import sqlite3
 import sys
 import time
 import urllib.request
@@ -106,6 +108,8 @@ def clear():
 
 def open_service(name):
     js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryStreaming, 1)")
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNameStreamingPlaylists, 1)")
     js("root.scOpen(%s)" % quote(name))
     v = until(lambda: js("pack()"), lambda v: v["scope"] == name and not v["pending"] and v["provider"].upper() == "TIDAL", 20)
     clear()
@@ -239,38 +243,89 @@ def case_encrypted():
     clear()
 
 
-def case_elsewhere():
-    check(tap_action("Second Plain Track", "Prepare"), "a TIDAL track goes to the Prepare list")
+def seed_lists(deezer_uri):
+    """The deck's own library gets a playlist with a TIDAL track and a Deezer row, as Engine keeps them: both read
+    streaming://TIDAL/Track/<number>. (Engine reads a drive once, so it starts again afterwards.)"""
+    db = sqlite3.connect(a.root + "/data/STICK/Engine Library/Database2/m.db", timeout=10)
+    if db.execute("SELECT 1 FROM Playlist WHERE title = 'Local Set'").fetchone():
+        db.close()
+        return
+    uuid = db.execute("SELECT uuid FROM Information").fetchone()[0]
+    ids = []
+    for n, (title, artist, uri) in enumerate((("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620"), ("Deezer Song", "Deezer Artist", deezer_uri)), 1):
+        row = {"playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
+               "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1, "isMetadataOfPackedTrackChanged": 0, "isPerfomanceDataOfPackedTrackChanged": 0,
+               "isMetadataImported": 1, "pdbImportKey": 0, "streamingSource": "Tidal", "uri": uri, "isBeatGridLocked": 0, "streamingFlags": 1, "explicitLyrics": 0,
+               "originDatabaseUuid": uuid, "originTrackId": n}  # as Engine writes a streamed track
+        ids.append(db.execute("INSERT INTO Track(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), list(row.values())).lastrowid)
+    playlist = db.execute("INSERT INTO Playlist(title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported) "
+                          "VALUES('Local Set', 0, 1, 0, datetime('now'), 1)").lastrowid
+    following = 0
+    for i in reversed(ids):
+        following = db.execute("INSERT INTO PlaylistEntity(listId, trackId, databaseUuid, nextEntityId, membershipReference) VALUES(?, ?, ?, ?, 0)",
+                               (playlist, i, uuid, following)).lastrowid
+    db.commit()
+    db.close()
+    open(a.out + "/restart", "w").close()
+    until(lambda: os.path.exists(a.out + "/restart"), lambda v: not v, 30)
+    time.sleep(6)  # the old Engine's last question to the stand-in is over
+    until(lambda: http("/agent/state")["up"], bool, 120, 1)
+    clear()
+
+
+def open_local(collection, title=""):
+    js("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
+       " if (/STICK/.test(String(m.data(m.index(i, 0), 257)))) { s.forceSelect(m.index(i, 0)); return 1 } return 0 })()")
     time.sleep(1)
+    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = %s, 1)" % collection)
+    js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
+    if title:
+        tap(title)
+    return until(lambda: js("rows()"), lambda v: any(r["song"] == "Second Plain Track" for r in v["rows"]), 15)
+
+
+def deezer_row_stays(where):
+    """No Deezer account is real here, so its Stems end in a failure: what counts is that TIDAL is never asked for a song by its number."""
+    n = len(asked())
+    if not check(tap_action("Deezer Song", "Stems"), "%s: a Deezer row offers Stems" % where):
+        return
+    until(on_screen, lambda t: "Download failed" in t or any(s.startswith("No signed-in service") for s in t), 60)
+    got = asked(n)
+    check(not any("playbackinfo" in r["path"] or r["path"].startswith("/media/") for r in got), "%s: the Deezer row is not fetched from TIDAL" % where,
+          [r["path"].split("?")[0] for r in got])
+    clear()
+
+
+def case_elsewhere():
     v = open_service("deezer")
     check(v["scope"] == "deezer" and v["loggedIn"], "Deezer is open, the TIDAL login is still on the deck", v)
-    if check(open_list("Mock Chart", "Deezer Song"), "Deezer's list opens"):
-        check(tap_action("Deezer Song", "Prepare"), "a Deezer row goes to the Prepare list")
-        time.sleep(1)
-    # The sidebar offers no Prepare while a streaming source is on show; Engine's own collection switch does.
-    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
-    time.sleep(1)
-    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNamePreparelist, 1)")
-    js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
-    ready = until(lambda: js("rows()"), lambda v: any(r["song"] == "Second Plain Track" for r in v["rows"]), 15)
-    check(any(r["song"] == "Second Plain Track" for r in ready["rows"]), "the Prepare list has it", [(r["song"], r["uri"]) for r in ready["rows"]] + [ready["collection"], "streaming browser: %s" % ready["streaming"]])
-    shot("%s-prepare" % a.board)
-    n = len(asked())
-    seen = stems("Second Plain Track")
-    rendered("Second Plain Track (Prepare list, Deezer open)", seen)
-    got = asked(n)
-    check(len(media(got, 77640620)) >= 1, "Second Plain Track: from TIDAL, by its number", [r["path"].split("?")[0] for r in got])
-    stemmed_after_load("Second Plain Track", 77640620, "Second Plain Track")
-    back_to_list()
-    if any(r["song"] == "Deezer Song" for r in ready["rows"]):
-        # No Deezer login here, so its Stems end in a failure: what counts is that TIDAL is never asked for a song by that number.
+    if not check(open_list("Mock Chart", "Deezer Song"), "Deezer's list opens"):
+        return
+    seed_lists(next(r["uri"] for r in js("rows()")["rows"] if r["song"] == "Deezer Song"))
+    v = until(lambda: js("pack()"), lambda v: v["loaded"], 30)
+    check(v["scope"] == "deezer" and v["loggedIn"], "after a restart Deezer is still the open service", v["scope"])
+    v = open_local("CollectionNameCraylist", "Local Set")
+    shot("%s-local-set" % a.board)
+    if check(any(r["song"] == "Second Plain Track" for r in v["rows"]), "a playlist on the deck has both, Deezer open",
+             [(r["song"], r["uri"], r["provider"]) for r in v["rows"]] + [v["collection"], v["category"]]):
         n = len(asked())
-        tap_action("Deezer Song", "Stems")
-        until(on_screen, lambda t: "Download failed" in t or any(s.startswith("No signed-in service") for s in t), 60)
+        rendered("Second Plain Track (a playlist, Deezer open)", stems("Second Plain Track"))
         got = asked(n)
-        check(not any("playbackinfo" in r["path"] or r["path"].startswith("/media/") for r in got), "a Deezer row there is not fetched from TIDAL",
-              [r["path"].split("?")[0] for r in got])
-        clear()
+        check(len(media(got, 77640620)) >= 1, "Second Plain Track: from TIDAL, by its number", [r["path"].split("?")[0] for r in got])
+        stemmed_after_load("Second Plain Track", 77640620, "Second Plain Track")
+        back_to_list()
+        deezer_row_stays("a playlist, Deezer open")
+    open_local("CollectionNameCraylist", "Local Set")
+    check(tap_action("Deezer Song", "Prepare"), "a Deezer row of the playlist goes to the Prepare list")
+    time.sleep(2)
+    open_service("tidal")
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNamePreparelist, 1)")  # what its sidebar button does
+    v = until(lambda: js("rows()"), lambda v: any(r["song"] == "Deezer Song" for r in v["rows"]), 15)
+    shot("%s-prepare" % a.board)
+    if check(any(r["song"] == "Deezer Song" for r in v["rows"]), "the Prepare list beside TIDAL has it",
+             [(r["song"], r["uri"]) for r in v["rows"]] + [v["collection"], v["category"], v["streaming"]]):
+        deezer_row_stays("Prepare beside TIDAL")
 
 
 CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "elsewhere": case_elsewhere}
