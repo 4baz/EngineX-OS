@@ -5023,7 +5023,7 @@ static const uint32_t px_layout_sites[][3] = {
     {0x00fd4d90, 0x00fe81f0, 0xed837a81}, /* BPM: vstr s14, [r3, #0x204] */
     {0x00fd4e94, 0x00fe82f4, 0xed837a82}, /* beats: vstr s14, [r3, #0x208] */
     {0x00fed2c4, 0x00fff1f8, 0xed830a79}, /* prepare: vstr s0, [r3, #0x1e4] */
-    {0x017d5ac0, 0x018239c0, 0xed800a03}, /* the smoother's target: vstr s0, [r0, #12] */
+    {0x017d5ac0, 0x01860460, 0xed800a03}, /* the smoother's target: vstr s0, [r0, #12] */
     {0x017d5ba8, 0x01823aa8, 0xe5c43008}, /* DualFilter low-pass: strb r3, [r4, #8] (off = 0) */
     {0x017d5bc4, 0x01823ac4, 0xe5c430a8}, /* strb r3, [r4, #0xa8] (low-pass = 1) */
     {0x017d5bf4, 0x01823af4, 0xed848a2d}, /* vstr s16, [r4, #0xb4] (2 v) */

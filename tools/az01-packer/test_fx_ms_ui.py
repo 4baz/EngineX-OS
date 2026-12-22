@@ -598,5 +598,73 @@ assert.equal(persisted, 540, 'preserved newer knob step persisted after expiry')
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(shutil.which("node"), "node required")
+class PxBeats342(unittest.TestCase):
+    """#342: a PX effect borrows the Flanger; it starts at its own beats, not at the Flanger's 16 (an echo after eight seconds)."""
+
+    def test_each_px_effect_starts_at_its_own_beats(self):
+        qml = bp.FX_CONTROLLER
+        table = re.search(r"readonly property var scFxBeats: (\[[^\]]*\])", qml)
+        busy = re.search(r"onScFxBusyChanged: (.*)", qml)
+        self.assertTrue(table and busy, "no beats for the PX effects")
+        self.assertIn("onScFxSelectedChanged: scFxBeatsDue = true", qml)
+        tick = qml[qml.index("onTriggered: {", qml.index("id: scFxBeatsStep")) + len("onTriggered: {"):]
+        tick = tick[:tick.index("\n        }\n    }")]
+        script = r"""
+const assert = require('assert');
+const divisions = [1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 4, 8, 16, 32];
+let at = 9, calls = 0, drop = 0, late = 0, clock = 0, shown = [];
+// `late`: Engine shows a step only that many ticks after it was made (a JP20 in the sandbox did).
+function step(d) { ++calls; if (drop && calls % drop === 0) return; at = Math.max(0, Math.min(10, at + d)); shown.push([clock + late, at]); }
+const beats = { get value() { let v = shown.length ? shown[0][2] : at; for (const s of shown) if (s[0] <= clock) v = s[1]; return divisions[v]; },
+    incValue() { step(1); }, decValue() { step(-1); } };
+const root = { scFxTimeMode: 'beats' };
+const scCtrl = { scFxStock: Array.from({ length: 26 }, (_, i) => i === 4 ? 'Flanger' : 'FX' + i), scFxSelected: -1, scFxBusy: false,
+    scFxTypeName: 'Flanger', scFxTimeParameter: beats, scFxBeats: TABLE };
+let running = false;
+const scFxBeatsStep = { left: 0, wait: 0, from: 0, start() { running = true; } };
+const stop = () => { running = false; };
+let scFxBeatsDue = false, scFxBusy = false, scFxQueued = -1;
+const busyChanged = () => { BUSY };
+const tick = () => { ++clock; let { left, wait, from } = scFxBeatsStep; try { TICK } finally { Object.assign(scFxBeatsStep, { left, wait, from }); } };
+// as scFxCommit does it: busy, the selection, not busy; then Engine's timer
+function choose(index, type) {
+    scFxBusy = scCtrl.scFxBusy = true; busyChanged();
+    if (scCtrl.scFxSelected !== index) { scCtrl.scFxSelected = index; scFxBeatsDue = true; }
+    if (type) scCtrl.scFxTypeName = type;
+    scFxBusy = scCtrl.scFxBusy = false; busyChanged();
+    shown = [[-1, at, at]]; clock = 0;
+    let ticks = 0;
+    while (running && ticks < 60) { tick(); ++ticks; }
+    assert(!running, 'the steps end');
+    return divisions[at]; // what Engine has, not only what it shows
+}
+at = 9; assert.equal(choose(26), 1, 'Spiral');
+at = 9; assert.equal(choose(27), 1, 'Pitch Echo');
+at = 9; assert.equal(choose(28), 1/4, 'Slip Roll');
+at = 9; assert.equal(choose(29), 1/4, 'Dub Echo');
+at = 0; assert.equal(choose(30), 1, 'Space');
+at = 0; assert.equal(choose(31), 4, 'Jet Flanger');
+at = 7; assert.equal(choose(-1), 16, 'the stock Flanger after a PX effect: its own 16');
+late = 3; at = 9; assert.equal(choose(28), 1/4, 'steps that show late are not made twice');
+at = 9; assert.equal(choose(26), 1); late = 0;
+choose(-1);
+drop = 3; at = 9; assert.equal(choose(28), 1/4, 'a step Engine drops is made again'); drop = 0;
+at = 2; calls = 0; choose(28); assert.equal(calls, 0, 'the same effect again keeps what the DJ set');
+at = 4; calls = 0; choose(-1, 'Echo'); assert.equal(calls, 0, 'another stock effect has its own beats from stock');
+scCtrl.scFxTypeName = 'Flanger';
+root.scFxTimeMode = 'ms';
+at = 9; calls = 0; choose(26); assert.equal(calls, 0, 'Time in ms: the beat parameter carries the milliseconds');
+at = 9; assert.equal(choose(28), 1/4, 'Slip Roll has no millisecond mode');
+root.scFxTimeMode = 'beats';
+at = 9; scFxQueued = 27; calls = 0; choose(29); assert.equal(calls, 0, 'a newer choice waits: nothing is stepped for this one');
+scFxQueued = -1; assert.equal(choose(27), 1);
+console.log('ok');
+"""
+        script = script.replace("TABLE", table.group(1)).replace("BUSY", busy.group(1)).replace("TICK", tick)
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "ok"), result.stderr[-1500:])
+
+
 if __name__ == "__main__":
     unittest.main()

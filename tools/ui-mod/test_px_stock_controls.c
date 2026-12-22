@@ -8,6 +8,7 @@
  *
  *   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 \
  *       tools/ui-mod/test_px_stock_controls.c -ldl -lpthread -lm -o test_px_stock_controls
+ *   ./test_px_stock_controls [<stock 5.4.0 Engine> <stock 5.4.0-sclive4 Engine>]
  */
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
@@ -147,6 +148,19 @@ static void test_echo(unsigned mode, const char *name) {
     }
     CHECK(tail[1] < tail[0] - 6, "%s: the fourth repeat against the first: %.0f dB at Feedback 80 %%, %.0f dB at 0 %%", name, tail[0], tail[1]);
 }
+/* Time in milliseconds (Settings): the echo comes after that many, at the unit's own rate and whatever Beats says. */
+static void test_fixed_ms(void) {
+    choose(SC_PFX_DUB_ECHO, 1.0f);
+    __atomic_store_n(&pfx_time_ms, 300, __ATOMIC_RELEASE);
+    static const float moved[2] = { 1, 0.25f };
+    for (int k = 0; k < 2; ++k) {
+        beats(moved[k]);
+        hear_burst(1.0f);
+        double got = repeat_ms(300);
+        CHECK(fabs(got - 300) < 5, "Dub Echo at a fixed 300 ms, Beats %.4g: first repeat at %.0f ms", moved[k], got);
+    }
+    __atomic_store_n(&pfx_time_ms, 0, __ATOMIC_RELEASE);
+}
 static double loop_ms(void) { /* the first strong return of the noise to itself in the last 3 s */
     const unsigned from = RATE, n = RATE;
     double e = 0; for (unsigned i = 0; i < n; ++i) e += (double)out[from + i] * out[from + i];
@@ -245,11 +259,40 @@ static void test_own_motion(void) {
 }
 #endif
 
-int main(void) {
+#ifndef PX_BASE
+/* The offsets are Engine's own: every store px_layout_sites names is there, in the build whose column it is. */
+static void test_layout(const char *path, unsigned column) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { CHECK(0, "%s: cannot be read", path); return; }
+    fseek(f, 0, SEEK_END); long size = ftell(f); rewind(f);
+    unsigned char *b = malloc((size_t)size);
+    unsigned good = 0, rows = sizeof px_layout_sites / sizeof *px_layout_sites;
+    if (b && fread(b, 1, (size_t)size, f) == (size_t)size) {
+        const ElfW(Ehdr) *e = (const void *)b;
+        for (unsigned i = 0; i < rows; ++i)
+            for (unsigned k = 0; k < e->e_phnum; ++k) {
+                const ElfW(Phdr) *p = (const void *)(b + e->e_phoff + k * e->e_phentsize);
+                uint32_t at = px_layout_sites[i][column];
+                if (p->p_type == PT_LOAD && at >= p->p_vaddr && at + 4 <= p->p_vaddr + p->p_filesz)
+                    good += !memcmp(b + p->p_offset + (at - p->p_vaddr), &px_layout_sites[i][2], 4);
+            }
+    }
+    CHECK(good == rows, "%s: %u of %u layout stores", path, good, rows);
+    free(b); fclose(f);
+}
+#endif
+
+/* Arguments: the stock 5.4.0 Engine of the first generation and the 5.4.0-sclive4 one (optional together). */
+int main(int argc, char **argv) {
+    (void)argc; (void)argv;
+#ifndef PX_BASE
+    if (argc > 2) { test_layout(argv[1], 0); test_layout(argv[2], 1); }
+#endif
     setup();
     test_echo(SC_PFX_SPIRAL, "Spiral");
     test_echo(SC_PFX_PITCH_ECHO, "Pitch Echo");
     test_echo(SC_PFX_DUB_ECHO, "Dub Echo");
+    test_fixed_ms();
     test_roll();
     test_sweep();
     test_bands(SC_PFX_SPIRAL, "Spiral");

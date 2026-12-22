@@ -18,7 +18,7 @@ TRACK_RATE = 44100
 def tracks(out):
     """pxc-clicks: 120 BPM, a loud burst every 4 beats and a quiet tick on the others. pxc-noise: steady noise with ticks."""
     rng = random.Random(342)
-    for name in ("pxc-clicks", "pxc-noise"):
+    for name in ("pxc-clicks", "pxc-noise", "pxc-noise2"):
         a = array.array("h")
         for beat in range(240):
             for i in range(TRACK_RATE // 2):
@@ -123,7 +123,11 @@ def report(d):
     import numpy as np
     messages = (d / "qt.tsv").read_text(errors="replace")
     engine = (d / "engine.log").read_text(errors="replace")
-    rate = int(re.search(r"SBXA HW\|.*stream=0\|hw_rate=(\d+)", engine).group(1))
+    card = re.search(r"SBXA HW\|.*stream=0\|hw_rate=(\d+)", engine)
+    if not card:
+        print("FAIL Engine opened no sound card (SBX_CARD)")
+        return 1
+    rate = int(card.group(1))
     audio = np.fromfile(d / "out.s32", dtype="<i4").reshape(-1, 2)[:, 0] / 2147483648.0
     marks = [line.rstrip("\n").split("\t") for line in open(d / "marks.tsv")]
     bpm = {}
@@ -137,6 +141,12 @@ def report(d):
         name, beats, *note = m[1][2:].split(":")
         note = note[0] if note else ""
         tempo = bpm.get(m[1], 120.0)
+        shown = re.search(r"PXC STEP " + re.escape(m[1]) + r" .*? Beats=[^(]*\(([0-9.]+)\)", messages)
+        if shown:                           # the number on the screen is the one that has to be heard
+            on_screen = float(shown.group(1))
+            if name not in ("any", "Flanger") and on_screen != float(beats):
+                print("     (the probe asked for %s beats, the deck shows %g)" % (beats, on_screen))
+                beats = on_screen if note != "start" else beats
         want = float(beats) * 60000.0 / tempo
         x = audio[int(m[0]) + rate // 8:int(marks[i + 1][0])]
         text, ok = "", True
@@ -149,14 +159,18 @@ def report(d):
                 ok = ok and second - level < before - 1.0
                 text += " (%.0f dB under the first, %.0f before)" % (level - second, -before)
             seen[name] = second - level
-        elif name == "Space_tail":          # the wash 0.9 s after a burst against the wash right after it
-            (_, near), _ = repeats(np, x, rate, 150.0)
-            (_, late), _ = repeats(np, x, rate, 900.0)
-            text = "the wash falls %.0f dB in 0.75 s" % (near - late)
+        elif name == "Space_tail":          # what comes back after the taps (0.45 s) against the taps themselves
+            e = envelope(np, x, rate // 1000)
+            near = late = 0.0
+            for at in range(int(np.argmax(e[:2000])), len(e) - 1000, 2000):
+                near += np.sum(e[at + 40:at + 450] ** 2)
+                late += np.sum(e[at + 540:at + 980] ** 2)
+            fall = 10 * math.log10(near / max(late, 1e-12))
+            text = "the wash falls %.1f dB in half a second" % fall
             if note == "low":
-                ok = near - late > seen[name] + 3
-                text += " (%.0f before)" % seen[name]
-            seen[name] = near - late
+                ok = fall > seen[name] + 3
+                text += " (%.1f before)" % seen[name]
+            seen[name] = fall
             want = 0
         elif name == "Slip_Roll":
             got, q = loop_ms(np, x[-int(max(3.2 * want / 1000 * rate, rate)):], rate)
@@ -181,8 +195,10 @@ def report(d):
                 else:
                     ok = max(abs(v) for v in diff) > 3
             want = 0
+        elif name == "any":
+            state = re.search(r"PXC STEP " + re.escape(m[1]) + r" (type=.*)", messages)
+            text, want = state.group(1)[:150] if state else "?", 0
         else:
-            shown = re.search(r"PXC STEP " + re.escape(m[1]) + r" .*? Beats=[^(]*\(([0-9.]+)\)", messages)
             ok = bool(shown) and float(shown.group(1)) == float(beats)
             text = "the deck shows %s beats" % (shown.group(1) if shown else "?")
             want = 0

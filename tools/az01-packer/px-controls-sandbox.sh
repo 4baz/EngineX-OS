@@ -5,7 +5,7 @@
 #   bash tools/az01-packer/px-controls-sandbox.sh <new-private-dir> <board> [plan]
 # Boards: JP11 JC11 JC16 (first generation), JP20 JP21 JP11S JC11S (second generation). Plans are in px-controls-probe.qml
 # (default: controls). PXC_HOOK=<hook.so> (default: the tracked one), PXC_ROOTFS=<rootfs.ext2>, PXC_PACKS=<build_packs output> and
-# PXC_SUITE=<armhf enginex-suite> reuse earlier builds. PXC_SETTINGS is extra settings.conf text, PXC_SECONDS (120) the limit.
+# PXC_SUITE=<armhf enginex-suite> reuse earlier builds. PXC_THEN=<plan>: then restart Engine on the same /data with that plan (restart). PXC_SETTINGS is extra settings.conf text, PXC_SECONDS (120) the limit.
 # Output: <dir>/qt.tsv, engine.log, marks.tsv, out.s32 (S32_LE stereo), and the report of px_controls_report.py.
 # Run it in an enginex-run sandbox slot.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
@@ -113,15 +113,28 @@ $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/h
 suite=$!
 for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.1; done
 printf '{"screens":[{"name":"panel","x":0,"y":0,"width":1280,"height":800,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/lib/screen.json"
-case "$BOARD" in JC11) card="PRIME 4 Audio" ;; JC11S) card="PRIME 4+ Audio" ;; *) card=$BOARD ;; esac
+# The sound card's name as Engine looks for it: the plus models go by the first generation's.
+case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ;; JP11S) card=JP11 ;; *) card=$BOARD ;; esac
+run_engine() {
 $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
     QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt.tsv \
-    SBX_CARD="$card" SBX_OUT=8 SBX_IN=2 SBX_CLOCK_HZ=48000 PXC_OUT=/tmp/out.s32 PXC_MARKS=/tmp/marks.tsv PXC_PAIR="${PXC_PAIR:-0}" \
+    SBX_CARD="${PXC_CARD:-$card}" SBX_OUT=8 SBX_IN=2 SBX_CLOCK_HZ=48000 PXC_OUT=/tmp/out.s32 PXC_MARKS=/tmp/marks.tsv PXC_PAIR="${PXC_PAIR:-0}" \
     /usr/Engine/Engine -d0 -noSplashScreen > "$W/engine.log" 2>&1 &
-engine=$! start=$SECONDS why=exit
+engine=$!
+}
+run_engine
+start=$SECONDS why=exit
 while kill -0 "$engine" 2>/dev/null; do
     sleep 0.5
     if grep -aq 'PXC DONE|' "$R/tmp/qt.tsv" 2>/dev/null; then why=done; elif grep -aq 'QmlWarnings.qml.*Error' "$R/tmp/qt.tsv" 2>/dev/null; then why="probe error"; elif [ $((SECONDS - start)) -gt "${PXC_SECONDS:-120}" ]; then why=timeout; else continue; fi
+    if [ "$why" = done ] && [ -n "${PXC_THEN:-}" ]; then # quit as the deck does, keep its /data, start again with the next plan
+        kill -TERM "$engine" 2>/dev/null || true; for _ in $(seq 40); do kill -0 "$engine" 2>/dev/null || break; sleep 0.5; done
+        kill -KILL "$engine" 2>/dev/null || true; wait "$engine" 2>/dev/null || true
+        for f in qt.tsv marks.tsv out.s32; do mv "$R/tmp/$f" "$W/first-$f" 2>/dev/null || true; done
+        sed -i "s/readonly property string plan: \"$PLAN\"/readonly property string plan: \"$PXC_THEN\"/" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+        rm -f "$R"/data/enginex/ui/packs/*/.pack.bin; PXC_THEN=
+        run_engine; continue
+    fi
     kill -KILL "$engine" 2>/dev/null || true
     break
 done

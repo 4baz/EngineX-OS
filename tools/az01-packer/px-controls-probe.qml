@@ -30,7 +30,7 @@ Item {
         return "?"
     }
     function state() {
-        const v = ["bpm=" + val(tr("/Engine/Deck1/CurrentBPM"))]
+        const v = ["bpm=" + val(tr("/Engine/Deck" + deck + "/CurrentBPM"))]
         const list = view ? view.variantParameters : []
         for (let i = 0; i < list.length; ++i) v.push(list[i].label + "=" + list[i].valueText + "(" + list[i].value + ")" + (list[i].isTouchable ? "t" : "") + (list[i].ledOn ? "*" : ""))
         return "type=" + val(tr(fx + "Type")) + " on=" + val(tr(fx + "Active")) + " mix=" + val(tr(fx + "Mix")) + " sel=" + (ctl ? ctl.scFxSelected : "-") + " busy=" + (ctl ? ctl.scFxBusy : "-") + " | " + v.join(" ")
@@ -45,9 +45,12 @@ Item {
         if (!t) { log("NOPROP " + path); return }
         if (typeof value === "boolean") t.state = value; else if (typeof value === "string") t.string = value; else t.value = value
     }
+    // The panel's Wet/Dry knob and FX button write to every channel of the unit (FxAssignmentConfig.channelNames).
+    readonly property var paths: send ? [fx] : ["Channel1", "Channel2", "Channel3", "Channel4", "Main"].map(c => "/Engine/Mixer/" + c + "/DJFx/").filter(p => tr(p + "Mix"))
+    function setAll(name, value) { for (const p of paths) if (typeof value !== "boolean" || val(tr(p + name)) !== (value ? "On" : "Off")) set(p + name, value) }
     function add(label, wait, fn, until) { steps.push({label: label, wait: wait, fn: fn, until: until}) }
     // Choose an effect as the list on the screen does, and switch the unit on again: stock turns it off when the type changes.
-    function pick(name) { select(name); add("on", 250, () => { if (val(tr(fx + "Active")) !== "On") set(fx + "Active", true) }) }
+    function pick(name) { select(name); add("on", 250, () => setAll("Active", true)) }
     function select(name) { add("select:" + name.replace(/ /g, "_"), 900, () => ctl.scFxCommit(ctl.scFxNames.indexOf(name), false), () => !ctl.scFxBusy && val(tr(fx + "Type")) === (name.indexOf("(PX)") > 0 ? "Flanger" : name)) }
     function common() {
         add("views", 300, () => {
@@ -83,8 +86,8 @@ Item {
         })
         add("assign", 300, () => { set("/Engine/Mixer/Channel1/DJFx/Assigned", true) })
         select("Flanger")
-        add("on", 1000, () => set(fx + "Active", true))
-        add("wet", 1000, () => set(fx + "Mix", 1.0))
+        add("on", 1000, () => setAll("Active", true))
+        add("wet", 1000, () => setAll("Mix", 1.0))
         const controls = () => {
             add("beats-", 350, () => param("Beats").decValue())
             add("beats-", 350, () => param("Beats").decValue())
@@ -106,33 +109,50 @@ Item {
         add("unassign1", 500, () => set("/Engine/Mixer/Channel1/DJFx/Assigned", false))
         add("beats-", 350, () => param("Beats").decValue())
         add("assign1", 500, () => set("/Engine/Mixer/Channel1/DJFx/Assigned", true))
-        add("off", 500, () => set(fx + "Active", false))
+        add("off", 500, () => setAll("Active", false))
         add("beats-", 350, () => param("Beats").decValue())
-        add("on", 500, () => set(fx + "Active", true))
+        add("on", 500, () => setAll("Active", true))
         select("Echo")
         select("Spiral (PX)")
         add("beats+", 350, () => param("Beats").incValue())
         add("end", 500, () => {})
     }
     property string track: "pxc-clicks"
+    property int deck: 1
     function beats(want) {
-        const step = () => { const p = param("Beats"); if (p.value < want) p.incValue(); else if (p.value > want) p.decValue(); return p.value === want }
-        add("beats:" + want, 150, step, step)
+        let from = -1, wait = 0
+        const step = () => { // the next step when the deck shows the last one
+            const p = param("Beats")
+            if (wait > 0 && p.value === from) { --wait; return false }
+            if (p.value === want) return true
+            from = p.value; wait = 5
+            if (from < want) p.incValue(); else p.decValue()
+            return false
+        }
+        add("beats:" + want, 200, step, step)
     }
     function slider(label, v, wait) { add(label + ":" + v, wait || 200, () => { param(label).value = v }) }
+    // The unit on one channel, as the assign switch of the SC LIVE and the buttons of the PRIME GO leave it.
+    function assign(channel) {
+        for (const c of ["Channel1", "Channel2", "Channel3", "Channel4", "Main"]) {
+            const t = tr("/Engine/Mixer/" + c + "/DJFx/Assigned")
+            if (t) { log("ASSIGNED " + c + " was " + val(t)); if (c !== channel) t.state = false }
+        }
+        set("/Engine/Mixer/" + channel + "/DJFx/Assigned", true)
+    }
     function start(name) {
         track = name
         common()
-        if (!send) add("assign", 300, () => set("/Engine/Mixer/Channel1/DJFx/Assigned", true))
+        if (!send) add("assign", 400, () => assign("Channel1"))
         else add("assign", 300, () => set("/Engine/Mixer/Channel1/FxSlot1", true))
         select("Echo")
-        add("on", 300, () => { set(fx + "Active", true); set(fx + "Mix", 1.0) })
+        add("on", 300, () => { setAll("Active", true); setAll("Mix", 1.0) })
     }
     // Half wet: every burst of the click track stays, and the effect's repeats follow it.
     function echo() {
         start("pxc-clicks")
         const listen = 4300
-        add("half", 100, () => set(fx + "Mix", 0.5))
+        add("half", 100, () => setAll("Mix", 0.5))
         pick("Spiral (PX)"); add("m:Spiral:1:start", listen, () => {})
         beats(0.5); add("m:Spiral:0.5", listen, () => {})
         slider("Feedback", 0.1); add("m:Spiral:0.5:low", listen, () => {})
@@ -159,6 +179,31 @@ Item {
         pick("Slip Roll (PX)"); beats(1)
         add("speed", 800, () => set("/Engine/Deck1/Speed", 0.75)) // the pitch fader, past the middle
         add("m:Slip_Roll:1:fast", 2200, () => {})
+    }
+    // The other channel with its own track and tempo, a new track under a running effect, the units together.
+    function second() {
+        start("pxc-noise")
+        pick("Slip Roll (PX)"); beats(0.5)
+        add("deck2", 1500, () => { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck2").url = "file:///data/music/pxc-noise.wav" },
+            () => { const t = tr("/Engine/Deck2/Track/SongLoaded"); return !!(t && t.state) })
+        add("play2", 900, () => { set("/Engine/Deck1/Play", false); set("/Engine/Deck2/Speed", 0.75); set("/Engine/Deck2/Play", true); deck = 2 })
+        if (!send) add("assign2", 400, () => assign("Channel2"))
+        else add("assign2", 300, () => set("/Engine/Mixer/Channel2/FxSlot1", true))
+        pick("Slip Roll (PX)")
+        add("again", 400, () => setAll("Active", false)); add("on", 300, () => setAll("Active", true))
+        add("m:Slip_Roll:0.5:deck2", 2000, () => {})
+        beats(0.25); add("m:Slip_Roll:0.25:deck2", 1500, () => {})
+        add("newtrack", 1500, () => { set("/Engine/Deck2/Play", false); tr("/Client/Librarian/AddToDatabaseAndLoadToDeck2").url = "file:///data/music/pxc-noise2.wav" },
+            () => { const t = tr("/Engine/Deck2/Track/SongLoaded"); return !!(t && t.state) })
+        add("play2", 900, () => set("/Engine/Deck2/Play", true))
+        add("on", 400, () => { setAll("Active", false) }); add("on", 300, () => setAll("Active", true))
+        add("m:Slip_Roll:0.25:newtrack", 1500, () => {})
+    }
+    // PXC_THEN=restart: what the unit comes back with, and that a PX effect chosen then follows its controls.
+    function restart() {
+        add("m:any:0:restarted", 300, () => {})
+        start("pxc-noise")
+        pick("Slip Roll (PX)"); beats(0.5); add("m:Slip_Roll:0.5", 1600, () => {})
     }
     Timer {
         id: stepper
@@ -191,9 +236,10 @@ Item {
         onTriggered: {
             ++tries
             const ready = typeof PlanckGUI !== "undefined" && PlanckGUI.views && probe.view && probe.ctl.scFxEnabled
-            if (!ready && tries < 200) return
+            if (!ready && tries < 100) return
             stop()
-            probe.log("READY after " + tries / 5 + " s" + (ready ? "" : ": no PX controller") + " board=" + probe.board + " unit=" + probe.unit)
+            if (!ready) { probe.log("ERROR no PX effects on this board"); probe.log("DONE|"); return }
+            probe.log("READY after " + tries / 5 + " s board=" + probe.board + " unit=" + probe.unit)
             probe[probe.plan]()
             stepper.start()
         }

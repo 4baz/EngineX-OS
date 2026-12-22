@@ -249,18 +249,24 @@ FX_CONTROLLER = r'''
     readonly property var scFxBeats: [16, 1, 1, 0.25, 0.25, 1, 4]
     property bool scFxBeatsDue: false
     onScFxSelectedChanged: scFxBeatsDue = true
-    onScFxBusyChanged: if (!scFxBusy && scFxBeatsDue && scFxQueued < 0) { scFxBeatsDue = false; scFxBeatsStep.left = 12; scFxBeatsStep.start() }
-    // One division per tick, read back each time: of several steps at once Engine can drop one.
+    onScFxBusyChanged: if (!scFxBusy && scFxBeatsDue && scFxQueued < 0) { scFxBeatsDue = false; scFxBeatsStep.left = 40; scFxBeatsStep.wait = 0; scFxBeatsStep.start() }
+    // One division at a time, the next one when Engine shows the last (it can come late, and of several at once one can be
+    // dropped); a step that shows nothing for a quarter of a second is made again.
     Timer {
         id: scFxBeatsStep
         property int left: 0
-        interval: 20; repeat: true; triggeredOnStart: true
+        property int wait: 0
+        property real from: 0
+        interval: 30; repeat: true; triggeredOnStart: true
         onTriggered: {
             const mode = scCtrl.scFxSelected >= 0 ? scCtrl.scFxSelected - scCtrl.scFxStock.length + 1 : 0, p = scCtrl.scFxTimeParameter
             const want = scCtrl.scFxBeats[mode]
-            if (scCtrl.scFxBusy || !p || !(p.value > 0) || p.value === want || --left < 0 || scCtrl.scFxTypeName !== "Flanger" ||
+            if (scCtrl.scFxBusy || !p || !(p.value > 0) || --left < 0 || scCtrl.scFxTypeName !== "Flanger" ||
                 (root.scFxTimeMode === "ms" && (mode === 1 || mode === 2 || mode === 4))) { stop(); return }
-            if (p.value < want) p.incValue(); else p.decValue()
+            if (wait > 0 && p.value === from) { --wait; return }
+            if (p.value === want) { stop(); return }
+            from = p.value; wait = 8
+            if (from < want) p.incValue(); else p.decValue()
         }
     }
     property int scFxIndex: -1
