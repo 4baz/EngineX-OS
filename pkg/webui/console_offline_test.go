@@ -116,3 +116,22 @@ try{
 }catch(err){res.err=String(err&&err.stack||err)}
 console.log(JSON.stringify(res))})();
 `
+
+// Cosmetic rules seen in the browser walk: field hints cut mid-letter on a phone, two empty boxes on the Stems
+// card before its first scan.
+func TestConsoleFieldsStayTidyOnAPhone(t *testing.T) {
+	page, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"input{text-overflow:ellipsis}",
+		"#stemsManagerCard select:empty{display:none}",
+		"#spClient,#cloudOneId,#amToken,#cfToken,#analyzePath{flex-basis:100%}",
+		`<select id="stemsDriveFilter" data-i18n-aria="stemsMgrDrive"></select>`,
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("index.html lacks %s", want)
+		}
+	}
+}
