@@ -32,9 +32,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORK = Path(os.environ.get("SHADOW_TWIN_WORK", "/var/tmp/shadow-twin"))
 LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
-# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (the 5.4.0 image and qrc dir); 5.3.0 stays the default.
-FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.3.0/SC5000-5.3.0-Update.img")))
-QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.3.0/qrc")))
+# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir); 5.4.0 is the default.
+FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.4.0/SC5000-5.4.0-Update.img")))
+QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.4.0/qrc")))
 
 DEFAULT_REF = "origin/agent/sandbox-main-20261110"
 HW_REF = "origin/agent/shadow-grid-halfwave-20261110"
@@ -329,7 +329,7 @@ def ensure_base_artifacts(
             except OSError:
                 pass
         if not ext2.is_file():
-            print("==> Unpacking official SC5000 5.3.0 rootfs.ext2...", flush=True)
+            print("==> Unpacking official SC5000 rootfs.ext2...", flush=True)
             shutil.rmtree(WORK / "base/image", ignore_errors=True)
             sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
             for p in (WORK / "base/image").glob("*.payload"):
