@@ -137,6 +137,15 @@ class PreviewButtonTest(unittest.TestCase):
             tap(0); const x = sent[0]; rows[0].absolutePath = 'file:///media/STICK/other.mp3'; x.finish(200); assert.equal(starts, 0, 'the row holds another track now');
         """)
 
+    def test_a_reader_that_never_answers_does_not_silence_the_row(self):
+        """stream-sync takes the request and hangs: after 15 s a tap is stock's start, and a late answer does nothing more."""
+        self.run_js(self.ours, """
+            tap(0); const x = sent[0]; now += 14000; tap(0); assert.equal(starts, 0, 'a slow stick is still waited for');
+            now += 2000; tap(0); assert.equal(starts, 1, 'the row stays silent'); assert.equal(x.aborted, true);
+            assert.equal(previewController.currentPath, '/media/STICK/a.mp3');
+            x.readyState = 4; x.onreadystatechange(); assert.equal(starts, 1); assert.equal(previewController.currentPath, '/media/STICK/a.mp3');
+        """)
+
     def test_a_tap_just_as_a_long_awaited_sound_begins_is_no_stop(self):
         self.run_js(self.ours, """
             tap(0); now += 3000; read(); now += 100; tap(0); assert.notEqual(previewController.currentPath, '');
