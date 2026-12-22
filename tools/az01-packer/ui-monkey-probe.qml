@@ -348,10 +348,9 @@ Item {
         for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
         page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
         page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
-        // Each write is a page of its own, last in the tour and never in the monkey: writing these died in Engine itself on SC LIVE 2
-        // (JP20, stock UI too) and Mixstream Pro (NH08).
-        page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
-        for (const s of ["Deck", "DeckLeft", "DeckRight"]) for (const v of ["B", "A"]) {
+        // Each write is a page of its own, last in the tour and never in the monkey, and only where the board has a layer control.
+        if (layerControls) page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
+        for (const s of layerControls ? ["Deck", "DeckLeft", "DeckRight"] : []) for (const v of ["B", "A"]) {
             const path = "/GUI/Decks/" + s + "/Layer", want = v
             page("layer." + s + "." + v, function () {
                 const l = tr(path)
@@ -359,7 +358,7 @@ Item {
                 if (l) l.string = want
             })
         }
-        page("layer.off", function () { setState("/GUI/ShowLayerB", false) })
+        if (layerControls) page("layer.off", function () { setState("/GUI/ShowLayerB", false) })
         const want = onlyPages ? onlyPages.split(",") : []
         if (want.length) pages = pages.filter(function (p) { return want.some(function (w) { return p.name.indexOf(w) === 0 }) })
     }
@@ -667,7 +666,10 @@ Item {
         "/GUI/Views/ToggleQuickBrowserSource", "/GUI/ShowControlCenterTabOrClose", "/GUI/Scripted/ShowTrackInfo", "/GUI/CycleLayerCount",
         "/Engine/Deck1/PlayPause", "/Engine/Deck2/PlayPause", "/Engine/Deck1/Track/CueAction", "/Engine/Deck1/PadModeButton0Pressed", "/Engine/Deck1/PadModeButton1Pressed",
         "/Engine/Deck2/PadModeButton2Pressed", "/Engine/Deck2/PadModeButton3Pressed", "/Engine/Deck1/Pads/Pad1Action", "/Engine/Deck1/TryUnload",
-        "/GUI/Views/DJFxView1/Select", "/GUI/Views/DJFxView2/Select", "/Engine/Mixer/DJFxEnabled", "/GUI/ShowLayerB"]
+        "/GUI/Views/DJFxView1/Select", "/GUI/Views/DJFxView2/Select", "/Engine/Mixer/DJFxEnabled"].concat(layerControls ? ["/GUI/ShowLayerB"] : [])
+    // Boards whose stock controller assignments hold a layer control. On the others a DJ cannot reach the layer states, and
+    // writing them ends Engine by itself (SC LIVE 2, stock UI too: switching /GUI/ShowLayerB off segfaults).
+    readonly property bool layerControls: ["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JP21", "JP24"].indexOf(board) >= 0
     function turn(n) {
         const t = tr("/Qml/ControlFocus/Index")
         if (t && typeof t.incValue === "function") t.incValue(n, 1, 0, false, false)

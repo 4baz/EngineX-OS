@@ -75,6 +75,7 @@ class Report(unittest.TestCase):
             ({}, [START], "the page tour never ended"),
             ({}, [START, END, ("W", "UIMK STUCK|ep3|MessageBox")], "STUCK: ep3|MessageBox"),
             ({}, [START, END, ("W", "UIMK DEAD|ep4|no swipe")], "DEAD: ep4|no swipe"),
+            ({}, [START, END, ("F", "UIMK CRASH|11|pc=libqml.so+0x10|lr=Engine+0x20|Main")], "CRASH: 11|pc=libqml.so+0x10|lr=Engine+0x20|Main"),
             ({"memory": grow}, [START, END], "memory grows by 12000 kB per minute"),
         ]
         for kw, texts, want in cases:
@@ -255,6 +256,29 @@ class Runner(unittest.TestCase):
                     subprocess.run(["bash", "-eu", "-c", block], check=True, env={"BOARD": board, "R": str(r), "PATH": "/usr/bin:/bin"})
                     online = r / "sys/class/power_supply/az01-ac-power/online"
                     self.assertEqual(online.is_file() and online.read_text() == "1\n", want)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "needs gcc on Linux (run on the build host)")
+    def test_a_crash_names_its_module(self):
+        # The shim's handler: a fault after the probe's first line leaves where it happened, and the process still dies of it.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "main.c").write_text(
+                '#include <stddef.h>\n#include <stdint.h>\n#include <signal.h>\n'
+                'struct context { int version, line; const char *file, *function, *category; };\n'
+                'struct qstring { void *d; const uint16_t *ptr; ptrdiff_t size; };\n'
+                'typedef void (*handler)(int, const struct context *, const struct qstring *);\n'
+                'extern handler install(handler h) __asm__("_Z22qInstallMessageHandlerPFv9QtMsgTypeRK18QMessageLogContextRK7QStringE");\n'
+                'static handler got;\n'
+                'static void keep(int type, const struct context *c, const struct qstring *s) { (void)type; (void)c; (void)s; }\n'
+                'int main(void) { static const uint16_t text[] = {\'U\',\'I\',\'M\',\'K\',\' \',\'X\'};\n'
+                '  struct qstring s = {0, text, 6}; install(keep); got = install(keep); (void)got;\n'
+                '  extern void tee_probe(const struct qstring *); tee_probe(&s); raise(SIGSEGV); return 0; }\n')
+            (t / "shim_test.c").write_text('#include "%s"\nvoid tee_probe(const struct qstring *s) { tee(1, NULL, s); }\n' % (HERE / "ui-monkey-log.c"))
+            subprocess.run(["gcc", "-O0", "-Wall", "-o", str(t / "a"), str(t / "shim_test.c"), str(t / "main.c"), "-ldl", "-lpthread"], check=True, capture_output=True)
+            r = subprocess.run([str(t / "a")], env={"UIMONKEY_LOG": str(t / "log"), "PATH": "/usr/bin:/bin"}, capture_output=True)
+            log = (t / "log").read_text()
+        self.assertEqual(r.returncode, -11, r.stderr)
+        self.assertRegex(log, r"UIMK CRASH\|11\|pc=[^|]+\+0x[0-9a-f]+\|lr=")
 
 
 if __name__ == "__main__":
