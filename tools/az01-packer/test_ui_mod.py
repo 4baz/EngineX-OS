@@ -14017,6 +14017,7 @@ assert.deepEqual(calls, ['selectTidal', 'invalidateUI', 'startTimer']);
 // scEnterTimer must ignore disabled delegates while transitioning.
 let pushes = 0, stops = 0, mockRow = { enabled: false, push() { pushes++; } };
 globalThis.scFindMyPlaylists = () => mockRow;
+globalThis.scStreamingLists = {}; globalThis.scStreamingChosen = () => true; // the browser is on streaming
 function stop() { stops++; }
 function enterTick() {
 """ + timer_body + """

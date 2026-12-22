@@ -86,7 +86,7 @@ assert.equal(rows(),6); assert.equal(hidden(),false);
         script = """
 const assert=require('node:assert/strict');
 let pushed=0, stopped=0, scSelectPending=false, scEnterTries=8;
-const uiContainer={};
+const uiContainer={}, scStreamingLists={}, scStreamingChosen=()=>true; let scEnterSeen=false;
 const carrier={selectedProviderName:'TIDAL'};
 const Planck={librarianController:{streamingInterfaceController:carrier}};
 let row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
