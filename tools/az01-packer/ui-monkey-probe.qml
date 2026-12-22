@@ -155,13 +155,18 @@ Item {
         if (v.sourceScreenView && v.sourceScreenView.visible) v.sourceScreenView.close()
         for (const p of viewStates) setState(p, false)
     }
-    function dialogs() { // message boxes and prompts in front of everything
+    function dialogs() { // message boxes and prompts in front of everything (not the Control Center, a drawer)
         const out = []
         const f = root.foreground
-        if (f) for (let i = 0; i < f.children.length; i++) {
-            const c = f.children[i]
-            if (c.visible && c.width > 0 && c.height > 0) out.push(c)
+        const take = function (c, popupOnly) {
+            if (!c.visible || !(c.width > 0) || !(c.height > 0) || (popupOnly && !/^QQuickPopupItem/.test(String(c)))) return
+            if (popupOnly && (c.width >= area.width * 0.98 || named("ControlCenterTabView", c))) return
+            if (popupOnly && !scan(c, function (x) { return typeof x.clicked === "function" }, 3000)) return
+            out.push(c)
         }
+        if (f) for (let i = 0; i < f.children.length; i++) take(f.children[i], false)
+        const o = probe.Overlay.overlay
+        if (o) for (let i = 0; i < o.children.length; i++) take(o.children[i], true)
         return out
     }
     function describe(o) {
@@ -169,11 +174,12 @@ Item {
         scan(o, function (x) { if (typeof x.text === "string" && x.text && t.length < 6) t.push(x.text.replace(/\s+/g, " ").slice(0, 40)) }, 2000)
         return String(o).replace(/_QML.*/, "") + "/" + (o.objectName || "-") + " \"" + t.join(" / ") + "\""
     }
-    function dialogButton() { // the last button of the front dialog: Cancel / No / Close on the stock boxes, OK on a notice
+    function dialogButton() { // Cancel / No / Close first, then every other button in turn
         const d = dialogs()
         if (!d.length) return null
-        const b = []
+        const b = [], first = /^(cancel|no|close|dismiss|later|not now|ok|取消|关闭|關閉|否|cerrar|cancelar|no)$/i
         scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
+        b.sort(function (p, q) { return (first.test(String(q.text || "")) ? 1 : 0) - (first.test(String(p.text || "")) ? 1 : 0) })
         return b.length ? b[homeTry % b.length] : null
     }
     property int homeTry: 0
@@ -264,7 +270,7 @@ Item {
     function ccPage(tab, sub) {
         const cc = PlanckGUI.views.controlCenter
         cc.openTab(tab)
-        if (sub >= 0) { const b = subTabBar(); if (b && b.currentIndex !== sub) b.currentIndex = sub }
+        if (sub >= 0) { const b = subTabBar(); if (b && b.currentIndex !== sub && sub < (b.count || 99)) b.currentIndex = sub }
     }
     function deckView(n, waves) {
         const p = PlanckGUI.views.performanceViewController
@@ -291,7 +297,7 @@ Item {
     property var pages: []
     function page(name, fn, scroll) { pages.push({ name: name, open: fn, scroll: scroll || 0 }) }
     function buildPages() {
-        const cc = [[ControlCenterTabNameControlCenter, "cc", 1], [ControlCenterTabNameLayout, "layout", 1], [ControlCenterTabNameUserProfile, "profile", 4], [ControlCenterTabNameSettings, "settings", 5]]
+        const cc = [[ControlCenterTabNameControlCenter, "cc", 1], [ControlCenterTabNameLayout, "layout", 1], [ControlCenterTabNameUserProfile, "profile", 6], [ControlCenterTabNameSettings, "settings", 7]]
         page("main", function () {})
         for (const t of cc)
             for (let s = 0; s < t[2]; s++) {
@@ -307,7 +313,7 @@ Item {
         page("browse.history", function () { browse(CollectionNameHistory) }, 1)
         page("browse.search", function () { browse(CollectionNameSearch) })
         page("browse.trackinfo", function () { browse(CollectionNameCraylist); select(0); fire("/GUI/Scripted/ShowTrackInfo"); setState("/GUI/ShowTrackInfo", true) })
-        page("deck.trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoFromDeck(1); setState("/GUI/ShowTrackInfo", true) })
+        page("deck.trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoForDeckId(1); setState("/GUI/ShowTrackInfo", true) })
         page("wifi", function () { setState("/GUI/ShowWifiView", true) })
         page("bluetooth", function () { if (PlanckGUI.views.bluetoothSelect) PlanckGUI.views.bluetoothSelect.show(0) })
         page("timezone", function () { setState("/GUI/ShowTimeZoneView", true) }, 1)
@@ -329,7 +335,7 @@ Item {
         }
         const pv = function () { return PlanckGUI.views.performanceViewController }
         for (let i = 0; i < 3; i++) page("view.style" + i, function () { step(pv().deckController.deckStyleSetting) })
-        for (let i = 0; i < 3; i++) page("view.layout" + i, function () { step(pv().layoutController.layoutSetting) })
+        for (let i = 0; i < 3; i++) page("view.layout" + i, function () { const c = pv().layoutController; if (c) step(c.layoutSetting) })
         for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
         page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
         page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
@@ -338,8 +344,12 @@ Item {
         const want = onlyPages ? onlyPages.split(",") : []
         if (want.length) pages = pages.filter(function (p) { return want.some(function (w) { return p.name.indexOf(w) === 0 }) })
     }
-    function qScroll() { // two finger swipes up, one down, over the middle of the page
-        qSwipe(area.width * 0.35, area.height * 0.75, area.width * 0.35, area.height * 0.25, 5)
+    function qScroll(p) { // to the end of the page: by a finger in a list, directly in the Control Center (a swipe up closes it)
+        if (!/^(cc|layout|profile|settings)/.test(p.name)) qSwipe(area.width * 0.35, area.height * 0.75, area.width * 0.35, area.height * 0.25, 5)
+        else add("scroll", 50, function () {
+            const f = PlanckGUI.views.controlCenter.currentFlickable
+            if (f && f.contentHeight > f.height) f.contentY = Math.min(f.contentHeight - f.height, f.contentY + f.height * 0.8)
+        })
         add("scrolled", 250, function () {})
     }
     function qPage(p, label) {
@@ -395,7 +405,7 @@ Item {
             qHome(p.name)
             qPage(p, "tour")
             if (shots) add("shot", 350, function () { shot(p.name) })
-            for (let s = 0; s < p.scroll; s++) qScroll()
+            for (let s = 0; s < p.scroll; s++) qScroll(p)
             if (p.scroll && shots) add("shot", 350, function () { shot(p.name + "-end") })
             if (hasPack && /^(settings\.0|browse\.demo|deck\.trackinfo|cc$|layout|main)/.test(p.name)) {
                 const l = languages[1 + i % 3]
