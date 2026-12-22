@@ -41,6 +41,8 @@ func TestMain(m *testing.M) {
 	// A build host runs other sandboxes' Engines: no test follows them (#451's watcher tests use a
 	// stand-in process of their own).
 	logEngineStops = func(context.Context) <-chan engineStop { return nil }
+	// Nor does a pass wait for the analysis of a real Engine beside it (the tests of that wait have a stand-in).
+	engineAnalysers = func() []int { return nil }
 	// stream-sync's journal place for the catch-up after its own restart (the watcher's tests give the
 	// guard's crash record a path of their own).
 	logWatchPosPath = at("run", "enginex", "stream-sync", "log-watch.pos")
