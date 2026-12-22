@@ -253,5 +253,59 @@ class RowArtTest(unittest.TestCase):
         self.assertEqual(got["tenMinutes"]["misses"], 7, msg)
 
 
+# A deck's picture, played with the pack's own lines: Engine names no cover, the gateway answers a slow one with 404 after a second and a
+# half, and only a request that says so (wait=1) gets it when it has come.
+DECK = r"""
+const Image = {Null: 0, Ready: 1, Loading: 2, Error: 3}, GATEWAY = "http://127.0.0.1:8080/v1/enginex/art?"
+const track = {SongLoaded: {state: true}, SongName: {string: ""}, ArtistName: {string: "A & B"}}
+const root = {scPlainTitle: s => s, scTr: p => track[p.split("/").pop()]}, covers = {}, asked = []
+let status = 0, source = "", shown = ""
+const image = {scArtTick: 0, scArtMissed: "", deckIndex: 1, albumArtPath: "", deckView: null}, albumArt = image
+const microDeck = {deckIndex: 1, loadedDeckAlbumArtPath: "", loadedDeckSongName: ""}
+const {functions, binding, missed} = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+eval("with (root) {" + functions + "}")
+const wanted = eval("(function () { return " + binding + " })"), failed = eval("(function () { with (image) {" + missed + "} })")
+function settle() { // what Qt does until nothing moves: the binding, the request, its answer, the handler
+    for (let n = 0; n < 20; n++) {
+        const next = wanted()
+        if (next === source) return
+        source = next; asked.push(source.replace(GATEWAY, "")); shown = ""
+        const song = /song=([^&]*)/.exec(source)[1], cover = covers[song]
+        const there = cover === "here" || (cover === "slow" && source.endsWith("&wait=1"))
+        status = there ? Image.Ready : Image.Error
+        if (there) shown = song
+        failed()
+    }
+    throw new Error("it never stops asking: " + asked)
+}
+const out = {}
+for (const [name, cover] of [["Slow", "slow"], ["Quick", "here"], ["None", ""], ["Slow", "here"]]) {
+    asked.length = 0; covers[name] = cover; track.SongName.string = name; settle(); out[name + " " + cover] = [shown, asked.length]
+}
+console.log(JSON.stringify(out))
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
+class DeckArtTest(unittest.TestCase):
+    def test_a_deck_gets_a_cover_that_is_slow_to_come(self):
+        patched()
+        functions = "".join(m[0] + f"root.{m[1]} = {m[1]}\n" for m in re.finditer(r"(?ms)^\tfunction (scDeckArt\w+)\(.*?\n\t\}\n", bp.SERVICES_MAIN))
+        for rel in ("DeckItem/AlbumArt.qml", "MicroDeck.qml"):
+            with self.subTest(rel):
+                lines = "\n".join(new for _old, new in _EDITS["Skins/EngineOS/UI/CompositeControls/Deck/" + rel]).splitlines()
+                binding = next(line for line in lines if "source: " in line and "root.scDeckArtUrl(" in line).split("source: ", 1)[1]
+                missed = next((line.split("onStatusChanged: ", 1)[1] for line in lines if "onStatusChanged: " in line), "")
+                run = subprocess.run(["node", "-e", DECK], input=json.dumps({"functions": functions, "binding": binding, "missed": missed}),
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                got = json.loads(run.stdout)
+                self.assertEqual(got["Slow slow"], ["Slow", 2])
+                self.assertEqual(got["Quick here"], ["Quick", 1])
+                self.assertEqual(got["None "], ["", 2])  # and then it is quiet
+                self.assertEqual(got["Slow here"][0], "Slow")
+
+
+
 if __name__ == "__main__":
     unittest.main()

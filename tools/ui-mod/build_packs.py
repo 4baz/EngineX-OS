@@ -7159,14 +7159,20 @@ SERVICES_MAIN = """
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.
 	// Native song-name bindings invalidate on track changes; retry only while metadata is missing.
-	function scDeckArtUrl(deck, path, tick, metadata) {
+	// The gateway answers a cover that is slow to come with 404 after a second and a half. A row of a list asks again by itself; a deck's
+	// picture asks once more here, and that request waits for the cover (missed: the address that failed, scDeckArtMissed).
+	function scDeckArtUrl(deck, path, tick, metadata, missed) {
 		const p = String(path || "")
 		if (p !== "" && p !== "image://streaming/") return p
 		const t = k => (root.scTr("/Engine/Deck" + deck + "/Track/" + k) || {})
 		if (!t("SongLoaded").state) return p
 		const title = scPlainTitle(t("SongName").string || "")
 		if (title === "") return p
-		return "http://127.0.0.1:8080/v1/enginex/art?song=" + encodeURIComponent(title) + "&artist=" + encodeURIComponent(t("ArtistName").string || "")
+		const url = "http://127.0.0.1:8080/v1/enginex/art?song=" + encodeURIComponent(title) + "&artist=" + encodeURIComponent(t("ArtistName").string || "")
+		return url === missed ? url + "&wait=1" : url
+	}
+	function scDeckArtMissed(deck, path, source, missed) { // a deck's Image reached Image.Error
+		return String(source).indexOf("&wait=1") < 0 ? scDeckArtUrl(deck, path, 0, "", "") : missed
 	}
 	function scDeckArtPending(deck, path, url) {
 		if (path !== "" && path !== "image://streaming/") return false
@@ -16351,6 +16357,8 @@ def art_retry(ind, deck, path, image):
     """Keep retry state and its Timer on the Image, outside PropertyChanges."""
     lines = [
         "property int scArtTick: 0",
+        'property string scArtMissed: ""',
+        f"onStatusChanged: if (status === Image.Error && {GUARD}) scArtMissed = root.scDeckArtMissed({deck}, {path}, source, scArtMissed)",
         "Timer {",
         "    interval: 500; repeat: true",
         f"    running: {image}.visible && {GUARD} && root.scDeckArtPending({deck}, {path}, {image}.source)",
@@ -22295,7 +22303,7 @@ def edits(dev: bool):
         ("                id: albumArt\n",
          "                id: albumArt\n" + art_retry("                ", "microDeck.deckIndex", "microDeck.loadedDeckAlbumArtPath", "albumArt")),
         ("                source: microDeck.loadedDeckAlbumArtPath\n",
-         f"                source: {GUARD} ? root.scDeckArtUrl(microDeck.deckIndex, microDeck.loadedDeckAlbumArtPath, albumArt.scArtTick, microDeck.loadedDeckSongName) : microDeck.loadedDeckAlbumArtPath\n")]
+         f"                source: {GUARD} ? root.scDeckArtUrl(microDeck.deckIndex, microDeck.loadedDeckAlbumArtPath, albumArt.scArtTick, microDeck.loadedDeckSongName, albumArt.scArtMissed) : microDeck.loadedDeckAlbumArtPath\n")]
     scaled["Skins/EngineOS/UI/CompositeControls/MediaDeck/MediaDeckLoader.qml"] = [(
         "    readonly property bool isPlaylistDeck: playlistView && playlistView.isOpen && deckIndex === playlistDeckIndex\n",
         "    readonly property bool isPlaylistDeck: playlistView && playlistView.isOpen && deckIndex === playlistDeckIndex\n"
@@ -22739,12 +22747,14 @@ def edits(dev: bool):
         "        antialiasing: true\n"
         "        fillMode: Image.PreserveAspectCrop\n"
         "        property int scArtTick: 0\n"
+        '        property string scArtMissed: ""\n'
+        f"        onStatusChanged: if (status === Image.Error && {GUARD}) scArtMissed = root.scDeckArtMissed(albumArt.deckIndex, albumArt.albumArtPath, source, scArtMissed)\n"
         "        Timer {\n"
         "            interval: 500; repeat: true\n"
         f"            running: albumArt.visible && albumArt.useOpacityMask && {GUARD} && root.scDeckArtPending(albumArt.deckIndex, albumArt.albumArtPath, image.source)\n"
         "            onTriggered: image.scArtTick = (image.scArtTick + 1) & 0xffff\n"
         "        }\n"
-        f"        source: {GUARD} ? root.scDeckArtUrl(albumArt.deckIndex, albumArt.albumArtPath, image.scArtTick, albumArt.deckView && albumArt.deckView.artistSongView ? albumArt.deckView.artistSongView.songName : \"\") : albumArt.albumArtPath\n"
+        f"        source: {GUARD} ? root.scDeckArtUrl(albumArt.deckIndex, albumArt.albumArtPath, image.scArtTick, albumArt.deckView && albumArt.deckView.artistSongView ? albumArt.deckView.artistSongView.songName : \"\", image.scArtMissed) : albumArt.albumArtPath\n"
         "        visible: false\n",
     )]
     # In the 4-deck layout the deck colour came out white (measured on a 1+3 deck with

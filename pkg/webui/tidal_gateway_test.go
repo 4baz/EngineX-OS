@@ -662,6 +662,7 @@ func TestArtServesAKnownRowOnly(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatal(resp.StatusCode)
 	}
+	waitForCovers(t, ui.tidal)
 }
 
 // #70: a logged-in source whose playlists fail (Spotify 403 for an account the
