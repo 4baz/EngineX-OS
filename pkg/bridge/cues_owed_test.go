@@ -117,13 +117,19 @@ func TestCuesOwedComeBackAndAreNeverDeleted(t *testing.T) {
 	}
 }
 
-// The DJ set a hot cue on the track while Engine had it without rekordbox's: the row stays the DJ's, and rekordbox's own
-// cue is not taken for deleted, at this insert or later.
+// The DJ set a hot cue on the track while Engine had it without rekordbox's: the row stays the DJ's, rekordbox's own cue is
+// not taken for deleted, at this insert or later, and the DJ's is put beside it.
 func TestCuesOwedRowTheDJWorkedOnStays(t *testing.T) {
 	for _, filled := range []bool{false, true} {
 		mount, tr, _ := owedStick(t, filled)
 		rules8Edit(t, mount, tr.id, 2, 1300, 1700001000)
-		writeBackKeeps(t, mount, "after the load")
+		rules8WriteBack(t, mount, 1)
+		for _, ext := range []string{"DAT", "EXT"} {
+			cues := readSingleANLZCues(t, mount, issue381ANLZRel(1, ext))
+			if len(cues) != 2 || cues[0].HotCue != 1 || !near(cues[0].TimeMS, rules8A.TimeMS) || cues[1].HotCue != 3 {
+				t.Fatalf(".%s has %+v, want rekordbox's A and the DJ's C", ext, cues)
+			}
+		}
 		want := readPerfRow(t, mount, tr.id)
 		mountNow(t, mount, MountOptions{OnDemand: true})
 		if got := readPerfRow(t, mount, tr.id); !bytes.Equal(got.cues, want.cues) || !bytes.Equal(got.beats, want.beats) {

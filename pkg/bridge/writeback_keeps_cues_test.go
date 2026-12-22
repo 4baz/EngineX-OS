@@ -414,3 +414,47 @@ func TestDeckEditKeepsEntriesNobodyUnderstands(t *testing.T) {
 		}
 	}
 }
+
+// What the DJ sets on a track that lacks rekordbox's cues reaches rekordbox's files beside them: a hot cue on a free pad.
+// Nothing of rekordbox's is replaced or taken away, at once and after the next insert, which leaves the row to the DJ.
+func TestDJsCuesAreAddedToRekordboxsWhenTheRowLacksThem(t *testing.T) {
+	mount, tracks := storedWithoutCues(t, 1, true, true)
+	at := func(pad uint32) (ms uint32) {
+		for _, c := range readSingleANLZCues(t, mount, issue381ANLZRel(1, "EXT")) {
+			if c.HotCue == pad {
+				ms = c.TimeMS
+			}
+		}
+		return ms
+	}
+	a := at(1)
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000) // B
+	rules8Edit(t, mount, tracks[0].id, 0, 3000, 1700001001) // a cue of the DJ's own on A
+	if passNow(t, mount); at(2) == 0 || at(1) != a {
+		t.Fatalf("B at %d ms, A at %d ms: want B written and A still at %d", at(2), at(1), a)
+	}
+	if wb := passNow(t, mount); wb.FilesUpdated != 0 {
+		t.Fatalf("%d files written again without an edit", wb.FilesUpdated)
+	}
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	if s := snapshot(t, mount); !trackOf(t, s, tracks[0].rel).CuesKept {
+		t.Fatal("the next insert did not leave the row to the DJ")
+	}
+	rules8Edit(t, mount, tracks[0].id, 2, 2000, 1700001002) // C
+	if passNow(t, mount); at(3) == 0 || at(2) == 0 || at(1) != a {
+		t.Fatalf("A %d, B %d, C %d ms: want A at %d and both of the DJ's", at(1), at(2), at(3), a)
+	}
+	// Taking one away again on the deck takes nothing out of rekordbox's files: this row's gaps say nothing.
+	db := openStickDB(t, mount)
+	if err := enginedb.SetQuickCue(t.Context(), db, tracks[0].id, 2, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE Track SET lastEditTime=1700001003"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if passNow(t, mount); at(3) == 0 || at(1) != a {
+		t.Fatalf("A %d, C %d ms after the deck lost C", at(1), at(3))
+	}
+}
