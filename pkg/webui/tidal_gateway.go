@@ -3848,7 +3848,9 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 			if wrote {
-				return
+				// The answer is chunked: ending it normally would hand the deck a cut-off track as a
+				// whole one. Break the connection so Engine sees the transfer fail.
+				panic(http.ErrAbortHandler)
 			}
 			fail(w, fetchFailStatus(err), err)
 			return

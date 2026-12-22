@@ -213,6 +213,14 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 			}
 		} else {
 			dl = j.p.Deemix.Cached(strings.TrimSuffix(name, filepath.Ext(name)))
+			// A server's file keeps its own format. Cached looks for the services'
+			// only, so a WAV or AIFF was downloaded again after every restart.
+			if dl == nil && strings.HasPrefix(name, "nas-") { // a NAS or peer-deck download
+				p := filepath.Join(j.p.Deemix.DownloadDir, filepath.Base(name))
+				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+					dl, _ = j.finishDownloadedTrack(p)
+				}
+			}
 		}
 		if dl == nil {
 			return ""
@@ -598,6 +606,7 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 		j.mu.Unlock()
 		if done {
 			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				j.p.Deemix.MarkUsed(f.dl.Path)
 				if !j.queueImport(session, t, guest, f, gen) {
 					return "", errNASChanged
 				}
@@ -811,6 +820,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		}
 		if done {
 			if st, err := os.Stat(f.dl.Path); err == nil && st.Mode().IsRegular() {
+				j.p.Deemix.MarkUsed(f.dl.Path)
 				if !skipImport && !j.queueImport(session, t, guest, f, gen) {
 					return "", errNASChanged
 				}
@@ -1816,6 +1826,11 @@ func (j *Jobs) worker() {
 			cancel()
 			if err != nil {
 				j.update(id, func(v *Job) { v.State = "error"; v.Error = err.Error() })
+				// Nothing was filed: the next load of the track tries again (a busy
+				// library, a full disk, a file trimmed before its turn).
+				j.mu.Lock()
+				delete(j.queued, v.Playlist+"\x00"+trackKey(v.Track))
+				j.mu.Unlock()
 			}
 		}
 	}
