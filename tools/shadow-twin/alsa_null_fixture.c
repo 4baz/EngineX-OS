@@ -280,6 +280,18 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     return real_readi(pcm, buf, frames);
 }
 
+/* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels). */
+static void record_pcm(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
+    static int fd = -2;
+    static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
+    if (fd == -2) {
+        const char *path = getenv("SBX_PCM");
+        fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+        to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
+    }
+    if (fd >= 0 && to_bytes) (void)!write(fd, buf, (size_t)to_bytes(pcm, (snd_pcm_sframes_t)frames));
+}
+
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     static unsigned long n;
@@ -287,6 +299,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
 #ifdef LSW_PLAY
     if (pcm == play_pcm) trace_block(buf, frames);
 #endif
+    record_pcm(pcm, buf, frames);
     pace_stream(0, frames);
     if (++n == 1) {
         fprintf(stderr, "SBXA WRITEI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
