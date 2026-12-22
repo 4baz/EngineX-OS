@@ -22,6 +22,7 @@ edisksd-hook-armhf arm32 OUT=$O.so sh tools/edisksd-hook/build.sh
 # what the hook takes from the deck: nothing before a feature is used; the build refuses static tables over the limit and names them
 hook-memory arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_hook_memory.c $LIBS -o $O && $O
 hook-memory-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_hook_memory.c $LIBS -o $O && $O
+hook-thread-stacks arm32 $A32 -O2 -w -fPIC -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -funwind-tables -fcallgraph-info=su -c tools/ui-mod/engine_ui_hook.c -o $W/hook.o && python3 tools/ui-mod/check_thread_stacks.py $W/hook.ci
 hook-static-memory any echo 'static char big_table[3 << 20]; void *f(int i) { return big_table + i; }' > $W/t.c && gcc -shared -fPIC $W/t.c -o $O && ! python3 tools/ui-mod/check_static_memory.py $O 1048576 2> $W/said && grep -q '3145728  big_table' $W/said && python3 tools/ui-mod/check_static_memory.py $O 3200000
 
 # --- audio thread rules and budgets
