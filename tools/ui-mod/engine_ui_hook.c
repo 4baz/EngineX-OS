@@ -51,9 +51,19 @@
 #define SC_HOOK_HAS_THR_EPOCH 1
 #if !defined(__aarch64__)
 #include "rekordbox_rows.h"
+#endif
+#if defined(__aarch64__)
+// The 64-bit models take the drive half of these: no Pro DJ Link rows, no shadow copies.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
 #include "rekordbox_analysis.h"
 #include "rekordbox_stage.h"
+#include "rekordbox_file.h"
 #include "shadow_analysis.h"
+#if defined(__aarch64__)
+#pragma GCC diagnostic pop
 #endif
 #include "dsp_smooth.h"
 #include "master_limiter.h"
@@ -9865,10 +9875,6 @@ static void oa_log(const char *what, const char *path, long us) {
     close(fd);
 }
 
-#if defined(__aarch64__)
-static const char *sc_shadow_root = OA_SHADOW;
-#endif
-
 static int oa_peer_dir_ok(const char *d) {
     if (!d || strncmp(d, "peer-", 5)) return 0;
     size_t hash = strspn(d + 5, "0123456789abcdef");
@@ -10305,6 +10311,64 @@ static void oa_replay_strip(void *o, const struct oa_perf *p, const char *perf, 
     free(rgb);
 }
 
+// A track of a rekordbox stick is never analysed again: what rekordbox stored is emitted as Engine's analysis would
+// emit its own. The row is normally filled before Engine reads it (rekordbox_stage.h) and no analysis is asked for;
+// this is for every load where it was not: a write-protected drive, a stick too slow for the load's deadline, a build
+// or thread without the row fill. rgb_only (prefs[12]): the row has its analysis and lacks the RGB overview.
+// 0: not such a track, rekordbox did not analyse it, or the DJ asked Engine to analyse it again.
+#ifndef OA_REKORDBOX_WAIT_MS
+#define OA_REKORDBOX_WAIT_MS 6000
+#endif
+static int oa_rekordbox_replay(void *o, const char *path, int rgb_only) {
+    if (!sc_rbw_on_stick(path)) return 0;
+    const long long started = oa_bgx_now_ms(), until = started + OA_REKORDBOX_WAIT_MS;
+    unsigned char *reply = NULL;
+    size_t size = 0;
+    int status = 0;
+    // No answer, or one that says "not now", is asked for again: reading beats analysing for many seconds.
+    while (!(reply = sc_rbw_ask(SC_RBW_ANALYSIS, path, rgb_only, 3500, &size, &status)) && (!status || status >= 500) &&
+           oa_bgx_now_ms() < until && !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE))
+        oa_pause_us(150000);
+    unsigned char *part[2];
+    uint32_t len[2];
+    struct oa_perf p = {0};
+    if (!reply || !sc_rbw_parse_analysis(reply, size, part, len) || !oa_read_perf_buffer((char *)part[0], len[0], &p) ||
+        (rgb_only && !len[1])) {
+        oa_log("rekordbox-none", path, reply ? 0 : status);
+        free(reply);
+        return 0;
+    }
+    const char *rgb = len[1] ? (const char *)part[1] : p.part[2];
+    const uint32_t rgb_len = len[1] ? len[1] : p.len[2];
+    double progress = 1.0, bpm = rgb_only ? -1.0 : (double)(float)p.bpm;
+    oa_emit(o, OA_STARTED, NULL);
+    if (!rgb_only) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    }
+    oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
+    oa_emit_bytes(o, OA_OVERVIEW_RGB, rgb, rgb_len);
+    // The deck's loader resets the grid while it runs (oa_settle): the same again when it is over.
+    if (!rgb_only && !oa_settle_since(o, p.part[0], p.len[0], started)) {
+        oa_emit(o, OA_STOPPED, NULL);
+        oa_emit(o, OA_FINISHED, NULL);
+        free(reply);
+        oa_log("stopped", path, 0);
+        return 1;
+    }
+    if (!rgb_only) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    }
+    *(float *)((char *)o + OA_PROGRESS) = 1.0f;
+    oa_emit(o, OA_PROGRESS_SIG, &progress);
+    oa_emit(o, OA_DONE, &bpm);
+    oa_emit(o, OA_FINISHED, NULL);
+    free(reply);
+    oa_log("rekordbox", path, (long)(oa_bgx_now_ms() - started) * 1000);
+    return 1;
+}
+
 static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     char path[PATH_MAX];
     struct timespec t0, t1;
@@ -10313,6 +10377,7 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     // RGB-only request (prefs[12]): Engine builds the RGB overview from the audio as stock does, so a shadow copy
     // and its source deck draw the same colours (the replayed bytes differed and blanked a Link copy's overview).
     if (prefs[12]) {
+        if (oa_rekordbox_replay(o, path, 1)) return 1;
         oa_log("rgb-stock", path, 0);
         return 0;
     }
@@ -10347,6 +10412,7 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
         named = sc_rbx_replay_named(path, OA_ENGINE_COPIES, perf, sizeof perf);
 #endif
         if (!named) {
+            if (oa_rekordbox_replay(o, path, 0)) return 1;
             if (!strncmp(path, OA_ENGINE_COPIES, strlen(OA_ENGINE_COPIES))) oa_log("analyse", path, 0);
             return 0;
         }
@@ -11714,6 +11780,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
+
 #else
 // Target of an unconditional ARM B at "at", or 0.
 static uintptr_t arm_branch_target(uintptr_t at) {

@@ -3156,6 +3156,8 @@ static void test_readonly_media_hooks(void) {
     puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://, #451 the deck's own library): PASS");
 }
 
+#include "test_rekordbox_file.h"
+
 int main(int argc, char **argv) {
     for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
         // Hooks and counters are process-global; each build starts pristine.
@@ -3182,6 +3184,8 @@ int main(int argc, char **argv) {
     test_offline_analyzer();
     test_shadow_replay();
     test_shadow_rgb_request();
+    rbw_setup();
+    test_rekordbox_guard();
     test_stems_processor_fallback();
     test_stems_processor_prefers_enginex();
     test_alsa_boot_hook();
