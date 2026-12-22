@@ -24,7 +24,7 @@ const RekordboxAnalysisRoute = "/v1/enginex/rekordbox/track-analysis"
 
 type rbFileRequest struct {
 	File string `json:"file"`          // the audio file Engine loads ("/media/<volume>/Contents/...")
-	RGB  bool   `json:"rgb,omitempty"` // only the overviews are missing: the row has its analysis
+	RGB  bool   `json:"rgb,omitempty"` // the load read the row's analysis and cues; only its colour overview is missing
 }
 
 // fileOnStick is the volume of file and its path as m.db has it ("../Contents/...").
@@ -68,7 +68,7 @@ func (s *Server) decodeFileRequest(w http.ResponseWriter, r *http.Request) (req 
 // time of the question was filled after that read, by another read of the same track, and asking Engine to calculate it
 // again was what made some tracks of a slow stick wait.
 func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) {
-	_, track, ok := s.decodeFileRequest(w, r)
+	req, track, ok := s.decodeFileRequest(w, r)
 	if !ok {
 		return
 	}
@@ -95,6 +95,12 @@ func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) 
 	body := append(make([]byte, 0, 13+len(expf)+len(entry.res.RGB)), "RBXP1"...)
 	for _, part := range [][]byte{expf, entry.res.RGB} {
 		body = append(binary.LittleEndian.AppendUint32(body, uint32(len(part))), part...)
+	}
+	// Engine holds the track without rekordbox's cues now. Noted before it can store it like that.
+	if !req.RGB && entry.id.importKey > 0 && entry.res.CuesToOwe {
+		if err := bridge.NoteCuesOwed(entry.id.liveUUID, entry.id.engineID); err != nil {
+			log.Printf("stream-sync: the cues of %s are not noted as owed: %v", track.EnginePath, err)
+		}
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))

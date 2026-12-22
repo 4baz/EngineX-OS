@@ -205,7 +205,7 @@ static void test_rekordbox_guard(void) {
         static const int rgb[] = {OA_STARTED, OA_OVERVIEW, OA_OVERVIEW_RGB, OA_PROGRESS_SIG, OA_DONE, OA_FINISHED};
         rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
         assert(rbw_replay("LIBRARY/Contents/a.mp3", 1) == 1 && rbw_count == 6 && !memcmp(rbw_seen, rgb, sizeof rgb) && rbw_double[4] == -1.0);
-        assert(strstr(rbw_request, "\"rgb\":true}"));
+        assert(strstr(rbw_request, "\"rgb\":true}")); // that load has the row's cues: none are owed
         rbw_expect(&(struct rbw_answer){200, bare, plain, 0}, 1);
         assert(!rbw_replay("LIBRARY/Contents/a.mp3", 1) && !rbw_count);
     }

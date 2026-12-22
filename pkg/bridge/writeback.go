@@ -111,6 +111,7 @@ type noted struct {
 	written    []byte
 	hotColors  []byte
 	loopColors []byte
+	cuesOwed   bool // the row has not been compared: the snapshot notes that its cues are owed, and nothing else
 }
 
 type recordUpdate struct {
@@ -629,7 +630,10 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 		}
 	}
 	for key, n := range rows {
-		if t, ok := snap.Tracks[key]; ok {
+		if t, ok := snap.Tracks[key]; ok && n.cuesOwed {
+			t.CuesOwed, t.CuesKept = true, false
+			snap.Pending.Perf = max(snap.Pending.Perf, 1) // the next insert looks at the rows
+		} else if ok {
 			if t.Edit != n.edit || len(t.Synced) > 0 && !bytes.Equal(t.Synced, n.digest) || len(n.written) > 0 && len(t.Written) > 0 && !bytes.Equal(t.Written, n.written) {
 				t.ANLZDeckOwned = true
 			}
@@ -1330,6 +1334,9 @@ func needsCueRead(row dbCandidate) bool {
 	if len(row.trackData) == 0 || (len(row.quickCues) == 0 && len(row.loops) == 0) || row.track == nil {
 		return false
 	}
+	if row.track.CuesKept {
+		return false // the DJ worked on a row that never had rekordbox's cues: what is missing was not deleted
+	}
 	if row.track.Synced != nil && len(row.now.digest) > 0 && bytes.Equal(row.track.Synced, row.now.digest) {
 		return false
 	}
@@ -1692,6 +1699,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 		}
 	}
 
+	owed := cuesOwed(snap.LibraryUUID)
 	for start := 0; start < len(reads); start += candidateIDChunk {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -1726,6 +1734,14 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 			}
 			c.engineID, c.key, c.track = base.engineID, base.key, base.track
 			c.now = noted{edit: edit}
+			if owed[id] || c.track.CuesOwed && !c.track.CuesKept {
+				// Engine stored the row without rekordbox's cues: what is missing was never there, so nothing is
+				// deleted from rekordbox's files. The next insert puts the row right (cues_owed.go).
+				if !c.track.CuesOwed {
+					out.insync[c.key], out.needSaveSynced = noted{cuesOwed: true}, true
+				}
+				continue
+			}
 			// A hook journal is local to a deck. Without it or a durable
 			// Written/Built, a filled row on another deck could still be
 			// using Rules 7 positions. Do not even settle the cursor on an

@@ -1,0 +1,167 @@
+package bridge
+
+import (
+	"bytes"
+	"cmp"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+)
+
+// A row whose cues are owed.
+//
+// Engine read the row before rekordbox's data was in it: the stick was slower than the load can wait. OfflineAnalyzer
+// then gets rekordbox's grid and waveforms (pkg/webui/rekordbox_file.go), but an analysis carries no cues. Engine keeps
+// the track without rekordbox's hot cues and loops, and stores it like that, also over a row another read has filled
+// meanwhile. The DJ deleted none of them.
+//
+// So the row is marked when that analysis is given out: an empty file named by Track.id in the deck's stage, "owed"
+// beside filled.jsonl, and at the next write-back pass CuesOwed in the stick's snapshot, for every other deck.
+//   - Write-back leaves the cues of a marked row alone: what is missing in it was never there.
+//   - The next insert gives the row its import stub back, and the next load fills it whole. A row the DJ worked on
+//     meanwhile stays as it is.
+const cuesOwedDir = "owed"
+
+func cuesOwedPath(uuid string) string {
+	root, err := rbstate.StageRoot()
+	if err != nil || !validStageUUID(uuid) {
+		return ""
+	}
+	return filepath.Join(root, uuid, cuesOwedDir)
+}
+
+// NoteCuesOwed marks the row id of the library uuid.
+func NoteCuesOwed(uuid string, id int64) error {
+	dir := cuesOwedPath(uuid)
+	if dir == "" || id <= 0 {
+		return os.ErrInvalid
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, strconv.FormatInt(id, 10)), nil, 0o600)
+}
+
+// cuesOwed is the marked rows of the library uuid on this deck.
+func cuesOwed(uuid string) map[int64]bool {
+	dir := cuesOwedPath(uuid)
+	if dir == "" {
+		return nil
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	ids := make(map[int64]bool, len(files))
+	for _, f := range files {
+		if id, err := strconv.ParseInt(f.Name(), 10, 64); err == nil && id > 0 {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+func dropCuesOwed(uuid string, ids []int64) {
+	if dir := cuesOwedPath(uuid); dir != "" {
+		for _, id := range ids {
+			_ = os.Remove(filepath.Join(dir, strconv.FormatInt(id, 10)))
+		}
+		_ = os.Remove(dir) // when it is empty
+	}
+}
+
+// snapshotOwesCues: another deck marked rows of this stick, and no window has looked at them since.
+func snapshotOwesCues(snap *rbstate.Snapshot) bool {
+	for _, t := range snap.Tracks {
+		if t != nil && t.CuesOwed && !t.CuesKept {
+			return true
+		}
+	}
+	return false
+}
+
+// settleOwedCues gives the marked rows their import stub back, so that the next load fills them whole. The window comes
+// before Engine sees the drive: no copy of the row without its cues is loaded any more.
+func (w *window) settleOwedCues() error {
+	marks := cuesOwed(w.lib.UUID())
+	var owed []*rbstate.Track
+	for _, t := range w.snap.Tracks {
+		if t != nil && !t.Native && t.EngineID != 0 && (marks[t.EngineID] || t.CuesOwed && !t.CuesKept) {
+			owed = append(owed, t)
+			delete(marks, t.EngineID)
+		}
+	}
+	for id := range marks { // of rows that are gone, or not the bridge's
+		dropCuesOwed(w.lib.UUID(), []int64{id})
+	}
+	w.owedLeft = len(owed)
+	if len(owed) == 0 || w.left {
+		return nil
+	}
+	slices.SortFunc(owed, func(a, b *rbstate.Track) int { return cmp.Compare(a.EngineID, b.EngineID) })
+	fills := readFilledRules(w.lib.UUID())
+	reset, kept := 0, 0
+	var done []int64
+	_, err := w.inBatches(len(owed), applyBatch, func(int) bool { return w.st.more(applyReserve) }, func(b *enginedb.Batch, i int) error {
+		t := owed[i]
+		row, ok, err := b.ImportRow(w.ctx, t.EngineID)
+		if err != nil {
+			return err
+		}
+		fill, filled := fills[t.Key]
+		switch {
+		case !ok || row.Untouched: // gone, or Engine never stored it
+			t.CuesOwed, t.CuesKept = false, false
+		case filled && fill.ID == t.EngineID && bridgeWroteRow(rulesCandidate{t: t, fill: &fill}, row): // filled, and whole
+			t.CuesOwed, t.CuesKept = false, false
+		default:
+			locked, err := b.ImportGridLocked(w.ctx, t.EngineID)
+			if err != nil {
+				return err
+			}
+			if locked || !row.LeftWithoutCues() {
+				t.CuesOwed, t.CuesKept = true, true // the DJ's work on it stays, and write-back goes on leaving its cues alone
+				kept++
+				break
+			}
+			if err = b.ResetToImportStub(w.ctx, t.EngineID, t.FastCues, t.FastLoops, t.FastActive); err != nil {
+				return err
+			}
+			edit, digest, err := b.Synced(w.ctx, t.EngineID)
+			if err != nil {
+				return err
+			}
+			// Tags write-back has not taken yet stay to be read.
+			if row.LastEditTime != t.Edit && !bytes.Equal(t.MetaDigest, enginedb.MetadataDigest(row.Genre, row.Comment, row.Label)) {
+				digest = nil
+			}
+			t.Edit, t.Synced = edit, digest
+			t.SyncedColorTag, t.SyncedHotColors, t.SyncedLoopColors = nil, nil, nil
+			if r, ok := w.index[t.Key]; ok {
+				r.Edit = edit
+				w.index[t.Key] = r
+			}
+			t.Perf, t.Written, t.Built = rbstate.PerfNone, nil, rbstate.TrackSig{Rules: rbstate.Rules}
+			t.CuesOwed, t.CuesKept = false, false
+			reset++
+		}
+		done = append(done, t.EngineID)
+		w.owedLeft--
+		return nil
+	}, func(int) error {
+		dropCuesOwed(w.lib.UUID(), done)
+		done = done[:0]
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	w.res.Applied += reset
+	log.Printf("rb-bridge: %d rows that Engine stored without rekordbox's cues are filled again at the next load, %d kept as the deck's, %d left", reset, kept, w.owedLeft)
+	return nil
+}

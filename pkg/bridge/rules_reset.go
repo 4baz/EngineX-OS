@@ -746,6 +746,7 @@ func (w *window) refreshStaleRules() error {
 				return err
 			}
 			t.Perf, t.Written = rbstate.PerfNone, nil
+			t.CuesOwed, t.CuesKept = false, false
 			t.ExportRefresh = false
 			reset++
 		default: // the deck's

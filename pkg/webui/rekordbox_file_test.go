@@ -125,6 +125,7 @@ func TestRekordboxAnalysisRoute(t *testing.T) {
 // does not hold up. Before OfflineAnalyzer asks, another read of the same track fills the row. The question is still that
 // load's: rekordbox's analysis is the answer, for the bridge's row and for one of Engine's own.
 func TestRekordboxAnalysisOfARowFilledInBetween(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, t.TempDir())
 	stick, ask := fileServer(t, 1, convert(t))
 	file := filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))
 	dir := filepath.Join(stick, "Engine Library", "Database2")
@@ -152,6 +153,26 @@ func TestRekordboxAnalysisOfARowFilledInBetween(t *testing.T) {
 	snap, err := rbstate.Load(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Engine has the track without rekordbox's hot cues now, and the row is marked for it. A load that only lacked the
+	// colour overview had read them: it marks nothing.
+	marks := func() int {
+		root, err := rbstate.StageRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _ := os.ReadDir(filepath.Join(root, snap.LibraryUUID, "owed"))
+		return len(files)
+	}
+	if n := marks(); n != 1 {
+		t.Fatalf("%d rows marked as owed their cues, want 1", n)
+	}
+	root, _ := rbstate.StageRoot()
+	if err = os.RemoveAll(filepath.Join(root, snap.LibraryUUID, "owed")); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file, RGB: true}); status != http.StatusOK || marks() != 0 {
+		t.Fatalf("only the colours: status %d, %d rows marked", status, marks())
 	}
 	for _, tr := range snap.Tracks {
 		tr.Native = true
