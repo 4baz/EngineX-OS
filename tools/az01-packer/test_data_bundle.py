@@ -1872,6 +1872,42 @@ exec REAL "$@"
         self.assertEqual(conf.read_text(), '[TimeDateSettings]\nTZEnvVar=UTC\n')
         self.assertFalse(marker.exists())
 
+    def test_restore_tz_keeps_engine_conf_when_the_copy_is_cut_short(self):
+        # On a full /data BusyBox awk says 0 although its output was cut: the Gen-1 writer counts the lines of
+        # the copy, the Gen-2 one published whatever was there and Engine lost the rest of its settings.
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-full'
+        dest = root / 'enginex'
+        (dest / 'bundle').mkdir(parents=True)
+        shutil.copy2(src / 'boot-activate.sh', dest / 'bundle/boot-activate.sh')
+        (dest / 'state').mkdir()
+        (dest / 'state/timezone').write_text('Europe/Berlin\n')
+        conf = root / '.config/jp21.user.settings/AIR Music Technology/Engine.conf'
+        conf.parent.mkdir(parents=True)
+        text = '[General]\n' + ''.join(f'Setting{i}=value\n' for i in range(300)) + '[TimeDateSettings]\nTZEnvVar=UTC\n'
+        conf.write_text(text)
+        os.utime(conf, (1000, 1000))
+        zdir = self.tmp / 'zoneinfo-full'
+        (zdir / 'Europe').mkdir(parents=True)
+        (zdir / 'Europe/Berlin').write_bytes(b'TZif2')
+        shim = self.tmp / 'short-awk'
+        shim.mkdir()
+        real = shutil.which('awk')
+        (shim / 'awk').write_text(f'#!/bin/sh\ncase "$*" in *tz=*) "{real}" "$@" | head -c 100; exit 0 ;; esac\n'
+                                  f'exec "{real}" "$@"\n')
+        (shim / 'awk').chmod(0o755)
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_ZONEINFO_DIR=str(zdir), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz-newer'),
+                   PATH=f'{shim}:{self.env.get("PATH", os.environ["PATH"])}')
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(conf.read_text(), text)
+        self.assertEqual(sorted(x.name for x in conf.parent.iterdir()), ['Engine.conf'])
+        # with a whole copy the zone is restored as before
+        (shim / 'awk').unlink()
+        subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, check=True, capture_output=True)
+        self.assertEqual(conf.read_text(), text.replace('TZEnvVar=UTC', 'TZEnvVar=Europe/Berlin'))
+
     def test_234_boot_activate_over_an_older_releases_run(self):
         """#234: an update in place from a release before 5.3.0.5 (its updater ends its daemons by name
         and runs this boot-activate.sh; its installer runs it over SSH) leaves that release's units,

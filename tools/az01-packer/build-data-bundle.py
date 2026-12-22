@@ -564,6 +564,8 @@ restore_gen2_timezone() {
                     }
                 }
             ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+            # BusyBox awk says 0 for output it could not write: every line of the original, or the copy is not used
+            [ "$(wc -l < "$tmp")" -ge "$(wc -l < "$conf")" ] || { rm -f "$tmp"; return 0; }
         else
             printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
         fi
