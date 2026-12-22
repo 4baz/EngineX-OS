@@ -110,6 +110,14 @@ count=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; tail -n 8 "$MOCK_ROOT/log" >&2; exit 1; }
 ok() { count=$((count + 1)); printf 'ok %02d - %s\n' "$count" "$*"; }
 has() { grep -Fq -- "$1" "$2" || fail "missing $1 in $2"; }
+# engine-ui-guard watch in the background until the condition holds: a busy machine needs longer than any fixed time. Ten seconds at most.
+watch_until() { # condition [NAME=value...]
+    local condition=$1 watch i
+    shift
+    env "$@" sh "$GUARD" watch > /dev/null 2>&1 & watch=$!
+    for ((i = 0; i < 100; i++)); do ! eval "$condition" || break; /bin/sleep .1; done
+    kill "$watch" 2>/dev/null || :; wait "$watch" 2>/dev/null || :
+}
 lacks() { if grep -Fq -- "$1" "$2"; then fail "unexpected $1 in $2"; fi; }
 expect_fail() { if "$@" > "$MOCK_ROOT/output" 2>&1; then fail "unexpected success: $*"; fi; }
 run_storage() { sh "$STORAGE" "$@" > "$MOCK_ROOT/output" 2>&1; }
@@ -1016,9 +1024,7 @@ sh "$GUARD" post; sleep 1.5
 [[ -e $ENGINEX_UI_DIR/boot-count ]] || fail 'uptime alone must not clear a boot without UI readiness'
 token=$(cat "$ENGINEX_UI_DIR/boot-token")
 sh "$GUARD" ready "$token"
-ENGINEX_BOOT_POLL_INTERVAL=.1 sh "$GUARD" watch > "$TMP/ui-watch.log" 2>&1 & ui_watch=$!
-sleep .3
-kill "$ui_watch"; wait "$ui_watch" || :
+watch_until '[[ ! -e $ENGINEX_UI_DIR/boot-count ]]' ENGINEX_BOOT_POLL_INTERVAL=.1
 [[ ! -e $ENGINEX_UI_DIR/boot-count ]] || fail 'only the current UI-ready attempt may clear boot-count'
 # #140 (b82197b): a power cut after a UI-ready start leaves running-sentinel; the second boot
 # purges the possibly truncated QML cache and is no crash.
@@ -1051,8 +1057,7 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
     printf '%0200d' 0 > "$warm_root/ui/qml-cache/good.qmlc"
     tok=$(cat "$warm_root/ui/boot-token")
     sh "$GUARD" ready "$tok"
-    sh "$GUARD" watch >/dev/null 2>&1 &
-    wpid=$!; sleep .25; kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
+    watch_until '[[ -s $warm_root/ui/qml-cache/.warm ]]'
     [[ -f $warm_root/ui/qml-cache/.warm && $(cat "$warm_root/ui/qml-cache/.warm") == pack-a ]] ||
         fail 'watch did not seal warm qml-cache on ui-ready'
     # Healthy power cut: stop hook never ran, running-sentinel remains, no boot-token.
@@ -2314,7 +2319,7 @@ ok 'enginex-suite-exec hashes the read-only archive once per boot for concurrent
     SERVICE_RESULT=success sh "$GUARD" stop
     sh "$GUARD" pre; sh "$GUARD" post; token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
     printf '#!/bin/sh\nprintf "60000\\t%%s\\n" "$2"\n' > "$wb/shim/du"
-    PATH=$wb/shim:$PATH sh "$GUARD" watch > /dev/null 2>&1 & w=$!; sleep .6; kill "$w" 2>/dev/null || :; wait "$w" 2>/dev/null || :
+    watch_until '[[ -e $wb/ui/engine-cache-oversize ]]' PATH="$wb/shim:$PATH"
     [[ -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'watch must mark an oversize cache and leave the live cache in place'
     SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
     PATH=$wb/shim:$PATH sh "$GUARD" pre
