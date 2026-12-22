@@ -79,21 +79,35 @@ func TestSettingsCopyViewsAllowlistAndModel(t *testing.T) {
 }
 
 func TestSettingsCopyPresetIsCleanedOrRefused(t *testing.T) {
-	base := func(change string) []byte {
-		return []byte(`{"id":"p","name":"N","jog":{},"tempoSlider":{},"controls":{"a":{"type":"note","number":1,"action":"toggle_play"}}` + change + `}`)
+	// preset is a valid one with some top-level fields replaced or added.
+	preset := func(fields string) []byte {
+		all := map[string]json.RawMessage{}
+		base := `{"id":"p","name":"N","jog":{},"tempoSlider":{},"controls":{"a":{"type":"note","number":1,"action":"toggle_play"}}}`
+		for _, part := range []string{base, "{" + fields + "}"} {
+			if err := json.Unmarshal([]byte(part), &all); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, _ := json.Marshal(all)
+		return b
 	}
-	if _, out, ok := cleanCopyPreset(base(`,"password":"x","vendor":"me@example.org","ledFeedback":{"note":"http://a.invalid"}`)); !ok || string(out) != string(base("")) {
+	_, out, ok := cleanCopyPreset(preset(`"password":"x","vendor":"me@example.org","description":"d","ledFeedback":{"note":"http://a.invalid"}`))
+	if !ok || string(out) != string(preset("")) {
 		t.Fatalf("unknown keys and prose must be dropped: %v %s", ok, out)
 	}
 	for _, bad := range []string{
-		`,"name":"rtsp://cam"`, `,"name":"dj@example.org"`, `,"name":"deck 192.168.1.20"`, `,"name":"my-nas.local"`, `,"name":"fe80::1c2:3"`,
-		`,"model":"0123456789abcdef0123456789abcdef"`, `,"controls":{"http://a":{"type":"note","number":1,"action":"toggle_play"}}`,
-		`,"controls":{"a":{"type":"note","number":1,"action":"toggle_play","label":"user@host"}}`, `,"match":{"alsaClientPatterns":["www.x"]}`,
-		`,"controls":{}`, `,"id":"../x"`, `,"jog":null`, `,"version":{"url":"x"}`,
+		`"name":"rtsp://cam"`, `"name":"dj@example.org"`, `"name":"deck 192.168.1.20"`, `"name":"my-nas.local"`, `"name":"fe80::1c2:3"`,
+		`"model":"0123456789abcdef0123456789abcdef"`, `"controls":{"http://a":{"type":"note","number":1,"action":"toggle_play"}}`,
+		`"controls":{"a":{"type":"note","number":1,"action":"toggle_play","label":"user@host"}}`, `"match":{"alsaClientPatterns":["www.x"]}`,
+		`"controls":{}`, `"id":"../x"`, `"jog":null`, `"version":{"url":"x"}`,
 	} {
-		if _, out, ok := cleanCopyPreset(base(bad)); ok {
+		if _, out, ok := cleanCopyPreset(preset(bad)); ok {
 			t.Errorf("travels: %s -> %s", bad, out)
 		}
+	}
+	twice := `{"id":"p","name":"N","name":"M","jog":{},"tempoSlider":{},"controls":{"a":{"type":"note","number":1,"action":"toggle_play"}}}`
+	if _, _, ok := cleanCopyPreset([]byte(twice)); ok {
+		t.Error("a repeated key travels")
 	}
 }
 

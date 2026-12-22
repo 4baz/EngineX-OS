@@ -42,7 +42,8 @@ func copyFlowDeck(t *testing.T, mapper bool) (*Server, string) {
 	t.Cleanup(func() { uiScaleEnvPath = old })
 	if mapper {
 		mod := filepath.Join(root, "mods", "midi-controller-mapper")
-		copyFlowWrite(t, filepath.Join(mod, "mod.json"), `{"id":"midi-controller-mapper","name":"MIDI","version":"1.2.0","author":"EngineX-OS","description":"mapper"}`)
+		copyFlowWrite(t, filepath.Join(mod, "mod.json"), `{"id":"midi-controller-mapper","name":"MIDI","version":"1.2.0","author":"EngineX-OS","description":"mapper","script":"start.sh"}`)
+		copyFlowWrite(t, filepath.Join(mod, "start.sh"), "#!/bin/sh\n")
 		copyFlowWrite(t, filepath.Join(mod, "presets", "pioneer-cdj-400.json"), `{"id":"pioneer-cdj-400","name":"CDJ-400","jog":{},"tempoSlider":{},"controls":{"p":{"type":"note","number":0,"action":"toggle_play"}}}`)
 	}
 	return s, root

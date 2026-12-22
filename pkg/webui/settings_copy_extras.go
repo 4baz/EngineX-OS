@@ -215,12 +215,17 @@ func filterCopyJSON(raw json.RawMessage, shape copyShape) ([]byte, error) {
 		return nil, errors.New("unexpected preset value")
 	}
 	out := []byte{'{'}
+	seen := map[string]bool{}
 	for d.More() {
 		token, err := d.Token()
 		if err != nil {
 			return nil, err
 		}
 		key, _ := token.(string)
+		if seen[key] { // one reader takes the last, another merges them: neither is what was checked
+			return nil, errors.New("duplicate preset key")
+		}
+		seen[key] = true
 		var value json.RawMessage
 		if err := d.Decode(&value); err != nil {
 			return nil, err
