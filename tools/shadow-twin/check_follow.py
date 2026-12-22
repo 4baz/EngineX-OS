@@ -268,7 +268,7 @@ ACTIONS = {
     "reverse": ([SEEK(0.5), PLAY], hold("/Track/Direction", 1200), 2.5),
     "censor": ([SEEK(0.5), PLAY], hold("/Track/Bleep", 1200), 2.5),
     "nudge": ([PLAY], hold("/Track/NudgeForward", 500), 2.0),
-    "pitch": ([PLAY], SPEED(4, 8), 2.5),
+    "pitch": ([SPEED(0, 8), PLAY], SPEED(4, 8), 2.5),
     "scratch": ([SEEK(0.4), PLAY], SCRATCH, 3.5),
 }
 
@@ -321,6 +321,8 @@ def run_action(name, item, feed, sr, copy):
 
 def judge(name, rows, t_cmd, sr, r="replayed"):
     t0 = onset(rows, t_cmd, sr)
+    if t0 is None and name == "loop-exit":
+        t0 = t_cmd  # A plays on in a straight line out of the loop; B has to do the same from here on
     res = {"action": name, "eval": r}
     if t0 is None:
         res["note"] = "A's line did not move"
