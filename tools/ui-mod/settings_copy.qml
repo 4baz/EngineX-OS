@@ -16,6 +16,57 @@
     property string scCopySaveDrive: ""
     property string scCopyClearedUSBID: ""
     property double scCopyLoadStarted: 0
+    // #205: saved views and MIDI mappings, ticked in the summary before the copy; off until the DJ ticks them.
+    property bool scCopyViews: false
+    property bool scCopyMidi: false
+    property int scCopyViewsFound: 0
+    property int scCopyMidiFound: 0
+    readonly property Component scCopyExtrasBox: scCopyExtrasChecks
+    Component {
+        id: scCopyExtrasChecks
+        Column {
+            spacing: 8
+            visible: root.scCopyViewsFound > 0 || root.scCopyMidiFound > 0
+            CheckBox {
+                objectName: "EngineX_CopyViews"
+                visible: root.scCopyViewsFound > 0
+                height: 56
+                text: root.scT("Saved views")
+                font: Style.fontH2
+                checked: root.scCopyViews
+                onToggled: root.scCopyViews = checked
+                contentItem: Text {
+                    text: parent.text
+                    font: parent.font
+                    color: Style.font01Color
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: parent.indicator.width + parent.spacing
+                }
+            }
+            CheckBox {
+                objectName: "EngineX_CopyMidi"
+                visible: root.scCopyMidiFound > 0
+                height: 56
+                text: root.scT("MIDI mappings")
+                font: Style.fontH2
+                checked: root.scCopyMidi
+                onToggled: root.scCopyMidi = checked
+                contentItem: Text {
+                    text: parent.text
+                    font: parent.font
+                    color: Style.font01Color
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: parent.indicator.width + parent.spacing
+                }
+            }
+        }
+    }
+    function scCopyOfferExtras(preview) {
+        scCopyViews = false
+        scCopyMidi = false
+        scCopyViewsFound = preview && preview.views ? preview.views : 0
+        scCopyMidiFound = preview && preview.midi ? preview.midi : 0
+    }
     property var scShareState: ({peers: [], undo: false, lastCopy: null})
     property bool scShareStatusBusy: false
     property bool scShareBusy: false
@@ -108,9 +159,12 @@
         scCopyRequest("begin", {peer: peer}, function(ok, error) { if (!ok) scCopyNotice(error); else scCopyNotice(scT("Approve the request on the source deck")) })
     }
     function scCopySummary(value) {
-        const skipped = (value.skippedNative || []).concat(value.skippedUI || [])
+        const skipped = (value.skippedNative || []).concat(value.skippedUI || [], value.skippedViews || [], value.skippedMidi || [])
         return scT("Stock preferences") + ": " + (value.native || []).length + "\n" +
                scT("EngineX settings") + ": " + (value.ui || []).length +
+               (value.views ? "\n" + scT("Saved views") + ": " + value.views : "") +
+               (value.midi ? "\n" + scT("MIDI mappings") + ": " + value.midi : "") +
+               (value.noMidiMapper ? "\n" + scT("MIDI mappings") + ": " + scT("MIDI Controller Mapper is not installed") : "") +
                (skipped.length ? "\n" + scT("Skipped settings") + ": " + skipped.join(", ") : "")
     }
     function scCopyConfirm(preview, undo, failedImport) {
@@ -118,7 +172,9 @@
         const text = (preview ? scCopySummary(preview) + "\n\n" : "") +
                      scT("Engine will restart and playback will stop.") + "\n" +
                      scT("Player number, role, colours and identity stay on this deck.")
+        scCopyOfferExtras(preview)
         const prompt = PlanckGUI.views.prompts.post({title: scT(undo ? "Undo last copy" : "Copy settings"), message: scCopyEscape(text), options: Prompt.Cancel | Prompt.Ok})
+        if (scCopyViewsFound || scCopyMidiFound) prompt.extras = scCopyExtrasChecks
         prompt.finished.connect(function(role) {
             if (role !== Prompt.AcceptRole) {
                 if (!undo) scCopyRequest("cancel", {}, function() {})
@@ -128,6 +184,7 @@
             const body = scCopyCapture()
             body.bundleHash = preview ? preview.bundleHash : ""
             body.confirmed = true; body.playing = false; body.previousDrive = scCopyCurrentDrive()
+            body.includeViews = scCopyViews; body.includeMidi = scCopyMidi
             scCopyRequest(undo ? (failedImport ? "rollback" : "undo") : "apply", body, function(ok, error) {
                 if (!ok) { scCopyRequest("cancel", {}, function() {}); scCopyNotice(error); return }
                 if (scCopyPlaying()) {
@@ -181,10 +238,14 @@
             if (load.state || Date.now() - scCopyLoadStarted < 500) return
             scCopyLoadStage = 3
             const capture = scCopyCapture(); capture.id = scCopyNativeID
+            // A stick copy writes views.json while this Engine runs: hold the autosave, then read the views again.
+            const views = op.operation === "usb" && scCopyViews
+            if (views) root.scViewQuiet = Date.now() + 15000
             scCopyRequest("finish", capture, function(ok, error) {
                 if (scCopyLoadStage !== 3) return
                 if (!ok) { scCopyFailure(error); return }
                 root.scCall()
+                if (views) { scCopyViews = false; root.scViewReady = false; root.scViewsRead = false }
                 scCopyReturning = op.operation !== "usb"
                 scCopyReturnUntil = Date.now() + 3000
                 if (scCopyReturning && op.previousDrive) scCopySelect(op.previousDrive.split("/").pop())
@@ -350,10 +411,12 @@
             if (!preview) { console.warn("settings-copy: drive profile preview failed: " + error); finish(); return }
             dialog.scCopyIncludeAvailable = !!preview.includeEngineXAvailable
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
+            scCopyOfferExtras(preview)
             const apply = function(autoMode) {
                 const next = scCopyCapture()
                 next.drive = drive; next.includeEngineX = autoMode ? false : dialog.scCopyInclude
                 next.profileHash = preview.profileHash; next.confirmed = true
+                next.includeViews = autoMode ? false : scCopyViews; next.includeMidi = autoMode ? false : scCopyMidi
                 scCopyRequest("usb-prepare", next, function(ok, failure) {
                     if (!ok) { finish(); scCopyNotice(failure); return }
                     scCopyAutoUSB = !!autoMode

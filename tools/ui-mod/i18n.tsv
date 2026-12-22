@@ -693,6 +693,9 @@ Undo last copy	撤销上次复制	復原上次複製	Deshacer última copia
 Stock preferences	原厂偏好设置	原廠偏好設定	Preferencias de fábrica
 EngineX settings	EngineX 设置	EngineX 設定	Ajustes de EngineX
 Skipped settings	已跳过的设置	已略過的設定	Ajustes omitidos
+Saved views	已保存的视图	已儲存的視圖	Vistas guardadas
+MIDI mappings	MIDI 映射	MIDI 對應	Asignaciones MIDI
+MIDI Controller Mapper is not installed	未安装 MIDI Controller Mapper	未安裝 MIDI Controller Mapper	MIDI Controller Mapper no está instalado
 Engine will restart and playback will stop.	Engine 将重启，播放会停止。	Engine 將重新啟動，播放會停止。	Engine se reiniciará y la reproducción se detendrá.
 Player number, role, colours and identity stay on this deck.	保留本机的碟机编号、角色、颜色和身份信息。	保留本機的碟機編號、角色、顏色與身分資訊。	El número de reproductor, rol, colores e identidad se mantienen en este deck.
 Allow settings copy?	允许复制设置？	允許複製設定？	¿Permitir copia de ajustes?
