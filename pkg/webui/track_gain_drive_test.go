@@ -45,8 +45,7 @@ type tdDeck struct {
 
 func newTdFix(t *testing.T, n int) *tdFix {
 	t.Helper()
-	// stream-sync's record of a deck that loads stands for 10 s: one of an earlier test must not hold these passes back.
-	t.Cleanup(bridge.SetPriorityDirForTest(t.TempDir()))
+	noOtherTestsDecks(t)
 	f := &tdFix{media: t.TempDir(), files: map[int64]string{}, clock: &tgClock{t: time.Unix(1_800_000_000, 0)}}
 	f.vol = filepath.Join(f.media, "CARD")
 	tdLibrary(t, f.vol, tdUUID, n, f.files)

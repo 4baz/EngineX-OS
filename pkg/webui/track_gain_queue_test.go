@@ -113,7 +113,7 @@ func tgResetState() {
 
 func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.FileLoudness, error)) *tgFix {
 	t.Helper()
-	t.Cleanup(bridge.SetPriorityDirForTest(t.TempDir())) // rb-deck-activity.json of another test must not leak in
+	noOtherTestsDecks(t)
 	f := &tgFix{media: t.TempDir(), doneCh: make(chan trackGainKey, 64), failCh: make(chan trackGainKey, 64), clock: &tgClock{t: time.Unix(1_800_000_000, 0)}}
 	f.vol = filepath.Join(f.media, "SC LIVE 4")
 	dbDir := filepath.Join(f.vol, "Engine Library", "Database2")
