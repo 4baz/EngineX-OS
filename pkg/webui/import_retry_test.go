@@ -55,7 +55,11 @@ func TestFailedImportIsTriedAgainOnTheNextLoad(t *testing.T) {
 	}
 	load("error")
 	// The mark is dropped after the job's state is set.
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "the failed import's mark to be dropped", func() bool {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		return len(j.queued) == 0
+	})
 	load("done")
 	if n := library.calls.Load(); n != 2 {
 		t.Fatalf("imports = %d, want 2", n)
