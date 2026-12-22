@@ -1478,8 +1478,9 @@ STREAMING_INTERNAL_SAVE = """
     // To Engine the internal save drive is a second drive, so its own single-source
     // auto-select stopped and the Sources list opened at every start. The only drive is
     // a row whose identifier is a path (another deck's drive over Engine Link is
-    // net://…), other than the internal drive, the read-only demo devices (type 6) and
-    // Engine 5.4.0's Offline Streaming source (type 8, /data/Offline Streaming).
+    // net://…), other than the internal drive, the read-only demo devices (type 6),
+    // Engine 5.4.0's Offline Streaming source (type 8, /data/Offline Streaming) and the
+    // Wi-Fi Drop folder on internal storage (#311), which starts nothing by itself.
     // Re-check on each try within the 15 x 2 s window so a late-mounting drive is
     // picked and a second drive arriving during start-up stops selection; wait while
     // an internal save or native device selection is running, and stop once any real
@@ -1492,7 +1493,7 @@ STREAMING_INTERNAL_SAVE = """
             const index = model.index(row, 0)
             const id = String(model.data(index, 257) || "")
             const type = model.data(index, 259)
-            if (!id.startsWith("/") || id === "/data/enginex/stream-save" || type === 6 || type === 8) continue
+            if (!id.startsWith("/") || id === "/data/enginex/stream-save" || id === "/data/Wi-Fi Drop" || type === 6 || type === 8) continue
             if (only) return null
             only = id
         }
@@ -22512,6 +22513,12 @@ def edits(dev: bool):
             '                        )\n',
         ),
     ]
+    # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no
+    # channel button to assign the layer with. Engine Connect mixers have four.
+    scaled[v + "EngineConnect/Layer.qml"] = [(
+        "                model: Planck.engineConnect.numberOfMixerChannels\n",
+        "                model: Planck.engineConnect.numberOfMixerChannels || 4\n",
+    )]
     scaled[v + "TouchFx/TouchFxViewLowerBar.qml"] = [(
         "            visible: Config.device.isPlayer && PlanckGUI.views.touchFxView.hasMute\n",
         f"            visible: {is_player} && PlanckGUI.views.touchFxView.hasMute\n",

@@ -610,6 +610,15 @@ assert.deepEqual(selections, ['/media/Denon DJ', '/media/Denon DJ']);
 assert.equal(selected, '/media/Denon DJ');
 assert.equal(timer, false);
 """,
+            "wifi_drop_folder_starts_nothing": r"""
+// #311: the upload folder on internal storage is a drive of its own on a deck that lists no
+// internal source. It does not turn one SD card into two drives, and alone it starts nothing.
+rows.splice(1, 0, ['/data/Wi-Fi Drop', 0]); accept = 1; startUp();
+assert.deepEqual(selections, ['/media/Denon DJ']);
+rows.shift(); startUp();
+for (let i = 0; i < 20; i++) tick();
+assert.deepEqual(selections, []);
+""",
             "internal_save_and_busy_guards": r"""
 // Engine remembered the internal save drive at start-up: it is not a browsable
 // source, so the deck still browses its only local drive.
@@ -30750,6 +30759,37 @@ console.log(JSON.stringify([flick.scBuilt, calls, built.children[0].scBuilt]));
         self.assertNotIn(bp.ROOT + "Views/ControlCenter/Tabs/LayoutManagerTab.qml", bp.LAZY_ROW_PAGES)
         main = (REPO / "tools/ui-mod/build_packs.py").read_text()
         self.assertIn("base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding=\"utf-8\"), page_id, rel)", main)
+
+@unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+@unittest.skipUnless(shutil.which("node"), "Node is required to run the QML expressions")
+class EngineConnectChannelCountTest(unittest.TestCase):
+    """An SC6000 on Engine Connect with an X1800 whose channel count stayed 0 showed no channel button."""
+
+    LAYER = "Skins/Embedded/Views/EngineConnect/Layer.qml"
+
+    def buttons(self, reported):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        text = (LAB / "5.4.0/qrc" / self.LAYER).read_text()
+        for old, new in edits.get(self.LAYER, []):
+            text = bp.patch(text, old, new, self.LAYER)
+        model = re.search(r"id: channelRepeater\n\s*model: (.*)\n", text).group(1)
+        script = "const Planck = {engineConnect: {numberOfMixerChannels: %d}}; console.log(%s)" % (reported, model)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(result.stdout)
+
+    def test_a_mixer_that_reports_no_channel_still_shows_four(self):
+        self.assertEqual(self.buttons(0), 4)
+
+    def test_the_mixers_own_count_is_kept(self):
+        for count in (2, 4):
+            self.assertEqual(self.buttons(count), count)
+
 
 if __name__ == "__main__":
     unittest.main()

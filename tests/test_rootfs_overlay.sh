@@ -1215,6 +1215,30 @@ for content in present missing blocked; do
     fi
 done
 ok 'the streaming save drive retains stock Demo content when present and preserves the launch without it'
+# #311: uploads to internal storage get a drive of their own where the deck lists none for /data.
+drop_case() { # <name> <internal mount, "" = none>: launches with <name>/enginex/ui as the UI folder
+    local root=$TMP/drop-$1
+    mkdir -p "$root/enginex/ui"
+    DEMO_ARGS=$root/args ENGINEX_PRIMARY_UI_DIR=$root/enginex/ui ENGINEX_UI_DIR=$root/enginex/ui \
+        ENGINEX_INTERNAL_MOUNT=${2:-$TMP/no-such-mount} sh "$TMP/demo-guard" launch "$TMP/demo-engine" -d0 2> "$root/launch.err"
+    has "-extraDriveDir=$root/enginex/stream-save" "$root/args"
+}
+rm -rf "$TMP/stock-demo"; mkdir "$TMP/stock-demo"
+drop_case none ''
+lacks 'Wi-Fi Drop' "$TMP/drop-none/args"
+mkdir -p "$TMP/drop-uploaded/Wi-Fi Drop"
+drop_case uploaded ''
+has "-extraDriveDir=$TMP/drop-uploaded/Wi-Fi Drop" "$TMP/drop-uploaded/args"
+[[ $(grep -c '^-demoDriveDir=' "$TMP/drop-uploaded/args") == 1 ]] || fail 'stock Demo content once beside two extra drives'
+# /data already mounted as the internal drive (-ef: the same folder): Engine lists it, so no second drive.
+mkdir -p "$TMP/drop-bound/Wi-Fi Drop"
+drop_case bound "$TMP/drop-bound"
+lacks 'Wi-Fi Drop' "$TMP/drop-bound/args"
+mkdir -p "$TMP/drop-link" "$TMP/elsewhere"
+ln -s "$TMP/elsewhere" "$TMP/drop-link/Wi-Fi Drop"
+drop_case link ''
+lacks 'Wi-Fi Drop' "$TMP/drop-link/args"
+ok 'an internal-storage upload folder is a drive only where the deck lists no internal source (#311)'
 # #49: in the 4-deck layout the guard binds, per start, a player's assignment file for
 # its role (bindings only: the assignment loader rejects handlers); off, the stock file.
 assign=$TMP/assign; mkdir -p "$assign/JP07" "$assign/JP13" "$TMP/ui-roles"

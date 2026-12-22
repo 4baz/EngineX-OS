@@ -431,8 +431,11 @@ static void *render_thread(void *arg)
 static void *event_thread(void *arg)
 {
     (void)arg;
+    unsigned n = 0;
     while (!__atomic_load_n(&stop_events, __ATOMIC_ACQUIRE)) {
         sc_dsp_fx_mark_transition(NULL, SC_DSP_FX_TRANSITION_CHANGE);
+        void *effect = &thread_commons[n++ % COMMONS]; /* a mark that names its chain, beside it */
+        sc_dsp_fx_mark_effects(&effect, 1, 0, SC_DSP_FX_TRANSITION_SWITCH);
         sched_yield();
     }
     return NULL;

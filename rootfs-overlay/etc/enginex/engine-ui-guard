@@ -445,12 +445,24 @@ launch)
     # Stock folder drives can hold streaming metadata without removable media.
     # Engine creates its own library; never copy a user's library into this one.
     stream_dir=${primary_ui%/*}/stream-save
+    extra_drive=
     if (umask 077; mkdir -p "$stream_dir") && [ -w "$stream_dir" ]; then
         set -- "$@" "-extraDriveDir=$stream_dir"
-        # The extra drive replaces Engine's implicit Demo source.
-        if [ -d /usr/Engine/Content/DemoDevice ]; then
-            set -- "$@" "-demoDriveDir=/usr/Engine/Content/DemoDevice"
-        fi
+        extra_drive=1
+    fi
+    # #311: Wi-Fi Drop uploads to internal storage. A deck with no /media/az01-internal
+    # (PRIME 4 G2, SYSTEM ONE) lists no source for /data, so the folder is a drive of its own.
+    data_dir=${primary_ui%/*}
+    data_dir=${data_dir%/*}
+    drop_dir="$data_dir/Wi-Fi Drop"
+    if [ -d "$drop_dir" ] && [ ! -L "$drop_dir" ] && [ -w "$drop_dir" ] &&
+        ! [ "${ENGINEX_INTERNAL_MOUNT:-/media/az01-internal}" -ef "$data_dir" ]; then
+        set -- "$@" "-extraDriveDir=$drop_dir"
+        extra_drive=1
+    fi
+    # An extra drive replaces Engine's implicit Demo source.
+    if [ -n "$extra_drive" ] && [ -d /usr/Engine/Content/DemoDevice ]; then
+        set -- "$@" "-demoDriveDir=/usr/Engine/Content/DemoDevice"
     fi
     begin_attempt
     LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so} "$@" &

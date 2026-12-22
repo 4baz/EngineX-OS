@@ -110,6 +110,29 @@ static unsigned char sender_self[128], owner[0x400], handler[64], event[64];
 static unsigned long long clock_ns = 1;
 static unsigned phase;
 static int trip; /* selftest: make one banned call inside an audio block */
+/* BH-O55-6: a ChannelDJFx whose effects the FX event hooks can name (their mapping walks them). */
+static _Alignas(16) unsigned char fx_channel[0x400], fx_lane[0x40], fx_effect[3][0x400], fx_handler[64], fx_event[64];
+static struct { void *vtable; void **begin, **end; } fx_collection;
+static void *fx_list[3];
+static void fx_channel_init(void) {
+    static const char *const names[3] = {"Phaser", "Flanger", "Echo"};
+    for (int i = 0; i < 3; i++) {
+        const struct fx_name name = {names[i], strlen(names[i])};
+        memcpy(fx_effect[i] + FX_EFFECT_NAME, &name, sizeof name);
+        fx_list[i] = fx_effect[i];
+    }
+    fx_collection.begin = fx_list;
+    fx_collection.end = fx_list + 3;
+    const void *p = &fx_collection;
+    memcpy(fx_lane + FX_LANE_EFFECTS, &p, sizeof p);
+    p = fx_lane;
+    memcpy(fx_channel + FX_LANE, &p, sizeof p);
+    const struct fx_name selected = {"Echo", 4}, next = {"Flanger", 7};
+    memcpy(fx_channel + FX_CUR_NAME, &selected, sizeof selected);
+    memcpy(fx_event + FX_EVENT_NAME, &next, sizeof next);
+    p = fx_channel;
+    memcpy(fx_handler + (sizeof(void *) == 8 ? 24 : 0x0c), &p, sizeof p);
+}
 #if !defined(__aarch64__)
 static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet Flanger */
 static int px_effect2;          /* #502: the carrier of `owner`, the event hooks' bound object */
@@ -246,6 +269,10 @@ static void audio_block(int channels, int frames) {
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
     hook_fx_turn_off(handler, event); hook_fx_turn_on(handler, event); hook_fx_switch(handler, event);
     hook_fx_change(handler, event); hook_fx_enable(handler, event);
+    dsp_fx_mapped = 1; /* BH-O55-6: an event that names its chains, then one of them renders */
+    hook_fx_switch(fx_handler, fx_event); hook_fx_turn_on(fx_handler, fx_event);
+    hook_fx_common_chain(fx_effect[1] + FX_COMMON, pair, pair, (uint32_t)frames);
+    dsp_fx_mapped = 0;
     hook_fx_mix(handler, event); hook_fx_parameter(handler, event);
     hook_playback_nudge(handler, event); hook_playback_tempo(handler, event); hook_time_stretch_jump(handler, event);
 #if !defined(__aarch64__)
@@ -343,6 +370,7 @@ int main(int argc, char **argv) {
     dsp_originals[DSP_AUTOGATE] = dsp_originals[DSP_COMMON] = dsp_originals[DSP_DUB_ECHO] = (void *)fake_process;
     dsp_originals[DSP_WASH] = dsp_originals[DSP_FLANGER] = (void *)fake_process;
     dsp_originals[DSP_MASTER] = (void *)fake_master;
+    fx_channel_init();
     /* A MemberFunctionHandler bound to `owner` (dsp_bound_owner), and a finite event for every hook. */
     void *bound = owner;
     memcpy(handler + (sizeof(void *) == 8 ? 24 : 0x0c), &bound, sizeof bound);
@@ -522,7 +550,7 @@ int main(int argc, char **argv) {
             }
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
     assert(rt_mic_wet); /* and so did the Mic FX */
-    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
+    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {

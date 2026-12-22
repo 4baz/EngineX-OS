@@ -4887,6 +4887,61 @@ static void hook_px_set_param(void *obj, int id, float value) {
 }
 #endif
 
+/* The chains behind one ChannelDJFx (BH-O55-6). Offsets of the verified 5.4.0 Engines, the ones
+ * their own handlers use: the current effect's name (ChannelDJFx::onSwitch/onChange write it from
+ * the event's), the effect collection of the lane in use (onParameter looks the effect up there),
+ * its {begin,end}, the effect's name, and the common tail every effect's process() calls with
+ * effect + FX_COMMON. Names are {data,length} pairs. */
+#if defined(__aarch64__) || UINTPTR_MAX == UINT64_MAX
+enum { FX_CUR_NAME = 0x3a0, FX_EVENT_NAME = 0x10, FX_LANE = 0x398, FX_LANE_EFFECTS = 0x28,
+       FX_EFFECT_NAME = 0x50, FX_COMMON = 0xb8 };
+#else
+enum { FX_CUR_NAME = 0x294, FX_EVENT_NAME = 0x08, FX_LANE = 0x290, FX_LANE_EFFECTS = 0x14,
+       FX_EFFECT_NAME = 0x28, FX_COMMON = 0x68 };
+#endif
+struct fx_name { const char *data; size_t length; };
+static int dsp_fx_mapped; // the running Engine is one of those, with the DSP sites installed
+
+static const char *fx_ptr(const void *base, size_t offset) {
+    const char *p = NULL;
+    memcpy(&p, (const char *)base + offset, sizeof p);
+    return p;
+}
+
+static void *dsp_fx_effect(const void *owner, struct fx_name want) {
+    const char *lane = fx_ptr(owner, FX_LANE);
+    const char *effects = lane ? fx_ptr(lane, FX_LANE_EFFECTS) : NULL;
+    if (!effects || !want.data) return NULL;
+    const char *begin = fx_ptr(effects, sizeof(void *)), *end = fx_ptr(effects, 2 * sizeof(void *));
+    if (!begin || end < begin || (size_t)(end - begin) > 128 * sizeof(void *)) return NULL;
+    for (const char *at = begin; at < end; at += sizeof(void *)) {
+        const char *effect = fx_ptr(at, 0);
+        struct fx_name name;
+        if (!effect) continue;
+        memcpy(&name, effect + FX_EFFECT_NAME, sizeof name);
+        if (name.length == want.length && name.data && !memcmp(name.data, want.data, want.length))
+            return (void *)effect;
+    }
+    return NULL;
+}
+
+/* The effects an event touches: the selected one and, for a type change, the one it selects.
+ * 0 when any of them cannot be named, so that every chain reacts. */
+static unsigned dsp_fx_touched(unsigned slot, const void *owner, const void *event, void **touched) {
+    struct fx_name name[2] = {{NULL, 0}, {NULL, 0}};
+    unsigned count = 0;
+    if (!dsp_fx_mapped || !owner) return 0;
+    memcpy(&name[0], (const char *)owner + FX_CUR_NAME, sizeof name[0]);
+    if ((slot == DSP_SWITCH || slot == DSP_CHANGE) && event)
+        memcpy(&name[1], (const char *)event + FX_EVENT_NAME, sizeof name[1]);
+    for (unsigned i = 0; i < 2; i++) {
+        if (!name[i].length) continue;
+        if (!(touched[count] = dsp_fx_effect(owner, name[i]))) return 0;
+        count++;
+    }
+    return count;
+}
+
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
 #if !defined(__aarch64__)
     if (fx_selector_supported && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
@@ -4897,7 +4952,9 @@ static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const vo
     if (fx_selector_supported && (slot == DSP_TURN_OFF || slot == DSP_TURN_ON))
         sc_pfx_reset_owner(dsp_bound_owner(handler));
 #endif
-    sc_dsp_fx_mark_transition(dsp_bound_owner(handler), kind);
+    void *touched[2];
+    unsigned count = dsp_fx_touched(slot, dsp_bound_owner(handler), event, touched); // before stock renames it
+    sc_dsp_fx_mark_effects(touched, count, FX_COMMON, kind);
     ((dsp_event_fn)dsp_originals[slot])(handler, event);
 }
 
@@ -8407,6 +8464,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
+    dsp_fx_mapped = dsp_ready; // BuildID and prologues verified: FX events can be mapped to their chains
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
         __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
         hf_runtime_off(HF_TRACK_GAIN);

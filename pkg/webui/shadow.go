@@ -3239,6 +3239,11 @@ type streamTrack struct{ path, title, artist string }
 
 const streamLibMax = 16
 
+func regularFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
 // streamedRowLibraries are the m.db files that may hold Engine's row for a streamed track (TrackUri streaming://...)
 // besides stm.db. With a USB/SD drive, the internal library or the EngineX save library selected, Engine 5.3.0 writes a
 // streamed track's row into that library's m.db (path ../../../data/downloads/TIDAL/<sha1>[.<ext>]). Stale or non-library
@@ -3247,6 +3252,10 @@ func streamedRowLibraries(dataRoot, mediaRoot string) []string {
 	libs := []string{
 		filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"),
 		filepath.Join(dataRoot, "enginex/stream-save/Engine Library/Database2/m.db"),
+	}
+	// The upload folder is a drive of its own on a deck with no internal source (#311).
+	if drop := filepath.Join(dataRoot, dropDir, "Engine Library", "Database2", "m.db"); regularFile(drop) {
+		libs = append(libs, drop)
 	}
 	vols, _ := os.ReadDir(mediaRoot)
 	for _, v := range vols {
@@ -3257,7 +3266,7 @@ func streamedRowLibraries(dataRoot, mediaRoot string) []string {
 			continue
 		}
 		mdb := filepath.Join(mediaRoot, v.Name(), "Engine Library", "Database2", "m.db")
-		if st, err := os.Stat(mdb); err == nil && st.Mode().IsRegular() {
+		if regularFile(mdb) {
 			libs = append(libs, mdb)
 		}
 	}
