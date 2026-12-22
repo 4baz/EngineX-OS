@@ -11,6 +11,7 @@
 #   SFX_PREPARE=1        only prepare <work-dir> (needs no sandbox slot)
 #   SFX_HOLD=1           no scenario: keep the sandbox up until <work-dir>/<board>/stop exists (drive it from inside its network namespace with
 #                        stem-fx-driver.py --js '<expression>'); SFX_HOLD=after does it after the scenario, SFX_HOLD=fail only when that failed
+#   SFX_NO_DRAW=1        the screen is not painted: much faster on a busy host, but no screenshots
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
@@ -157,7 +158,7 @@ chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mn
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!
