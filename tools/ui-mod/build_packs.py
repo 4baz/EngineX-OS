@@ -23008,200 +23008,47 @@ def edits(dev: bool):
     out.setdefault(row_parts + "BrowseViewRating.qml", []).append((
         "        !row.isRenderingStems &&\n", "        !row.isRenderingStems &&\n        !row.scStem &&\n"))
     # #336 S7: long-session UI longevity.
-    # 1) BreadcrumbView proxy-model lifecycle: StackViewHandler parents each
-    # root proxy model to breadcrumbView without destroying it on replace(),
-    # and BreadcrumbStackView overwrites/splices/clears childModels[] or pushes
-    # deepSelect models without releasing replaced instances. Track ownership
-    # with scOwnsModel, publish childModels mutations via observable
-    # scChildModelsRev (without reading it inside the childModel binding) so
-    # currentItemChildModel refreshes before old proxies are destroyed, and
-    # release unreferenced models via scReleaseChildModel() (O(depth) per
-    # released model; O(k * depth) for k models on bulk splice/clear).
-    svh_rel = v + "BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
-    bsv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
-    bv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"
-    ind = "    "
-    out.setdefault(svh_rel, []).extend([
-        (
-            "            stackView.pop(null, StackView.Immediate)\n",
-            "            if (stackView.scDetachAll) stackView.scDetachAll()\n"
-            "            stackView.pop(null, StackView.Immediate)\n",
-        ),
-        (
-            "                        model: breadcrumbView.createModelComponent(\n"
-            "                            breadcrumbView,\n"
-            "                            breadcrumbView.model,\n"
-            "                            breadcrumbView.rootModelIndex\n"
-            "                        ),\n",
-            "                        model: breadcrumbView.createModelComponent(\n"
-            "                            breadcrumbView,\n"
-            "                            breadcrumbView.model,\n"
-            "                            breadcrumbView.rootModelIndex\n"
-            "                        ),\n"
-            "                        scOwnsModel: true,\n",
-        ),
-    ])
-    # Detaching sets the current item's model to null for the moment before replace(). This stock handler read
-    # sourceParentIndex through it: a TypeError on every library, source and language change (#499). Without a model the
-    # last index stays, as it did when the read threw, until the new item's model is there.
-    out.setdefault(v + "BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml", []).append((
-        "                stackView.currentItem.model.sourceParentIndex\n",
-        "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
-    ))
-
-    # An AIRTouchList keeps a bare pointer to its model. A list the DJ leaves slides out for about 0.4 s after it left the stack,
-    # so who still shows a model is asked of scLists (every list from its creation until it let go of its model), not of the
-    # stack; and a sub-list's model belongs to the stack view, not to the list above it, which may be replaced during the slide.
-    # Otherwise the end of the slide reads a freed model and Engine segfaults: another USB drive chosen right after Back, or
-    # Filters with a category open when stock resets them.
-    # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
-    # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
-    # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
+    # 1) The browser's lists keep their models as in stock: nothing is freed before its list goes (freeing them ourselves restarted
+    # decks, #499).
     # A row Engine asks for while a list slides waits for the end of the slide. Its plain index still says "valid" after its
     # drive has gone, and Engine does not survive it. The breadcrumb's models keep theirs as a persistent index, which turns
     # into "no row" then, so the request waits in one of those (scHold). An index that means "no row" from the start (the
     # header) passes as in stock.
-    def _breadcrumb_lifecycle_edits(i):
-        clear_body = (
-            f"{i*5}const prevModels = contentView.childModels\n"
-            f"{i*5}contentView.childModels = []\n"
-            f"{i*5}stackView.scNotifyChildModels(contentView)\n"
-            f"{i*5}for (let i = 0; i < prevModels.length; i++) stackView.scReleaseChildModel(prevModels[i])\n"
-        )
-        rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
-        return [
-            (f"{i}function deepSelectRememberedLocation(",
-             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
-             f"{i}property var scLists: ({{ all: [] }})\n\n"
-             f"{i}Component {{\n"
-             f"{i*2}id: scWaitingRow\n"
-             f"{i*2}HierarchyFilterModel {{ readonly property bool scHeld: true }}\n"
-             f"{i}}}\n\n"
-             f"{i}function scHold(at) {{\n"
-             f"{i*2}return at && at.valid ? scWaitingRow.createObject(stackView, {{ sourceModel: at.model, sourceParentIndex: at }}) : at\n"
-             f"{i}}}\n\n"
-             f"{i}function scQueueRow(at) {{\n"
-             f"{i*2}const old = queuedSelectionInfo.index\n"
-             f"{i*2}queuedSelectionInfo.index = scHold(at)\n"
-             f"{i*2}if (old && old.scHeld) old.destroy()\n"
-             f"{i}}}\n\n"
-             f"{i}function scNotifyChildModels(cv) {{\n"
-             f"{i*2}if (!cv) return\n"
-             f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
-             f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
-             f"{i}}}\n\n"
-             f"{i}function scReleaseChildModel(m, wait) {{\n"
-             f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
-             f"{i*2}for (const it of scLists.all) {{\n"
-             f"{i*3}if (it.model === m) {{\n"
-             f"{i*4}it.scOwnsModel = true\n"
-             f"{i*4}return\n"
-             f"{i*3}}}\n"
-             f"{i*2}}}\n"
-             f"{i*2}m.destroy(wait || 0)\n"
-             f"{i}}}\n\n"
-             f"{i}function scForgetList(it) {{\n"
-             f"{i*2}const at = scLists.all.indexOf(it)\n"
-             f"{i*2}if (at >= 0) scLists.all.splice(at, 1)\n"
-             f"{i}}}\n\n"
-             f"{i}function scDetachItem(it) {{\n"
-             f"{i*2}if (!it) return\n"
-             f"{i*2}scForgetList(it)\n"
-             f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
-             f"{i*2}it.scOwnsModel = false\n"
-             f"{i*2}if (it.model) it.model = null\n"
-             f"{i*2}const prevModels = it.childModels\n"
-             f"{i*2}if (prevModels && prevModels.length) {{\n"
-             f"{i*3}it.childModels = []\n"
-             f"{i*3}scNotifyChildModels(it)\n"
-             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i], 5000)\n"
-             f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy(5000)\n"
-             f"{i}}}\n\n"
-             f"{i}function scDetachAll() {{\n"
-             f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
-             f"{i}}}\n\n"
-             f"{i}function deepSelectRememberedLocation("),
-            (f"{i*3}queuedSelectionInfo.index = modelIndex\n",
-             f"{i*3}scQueueRow(modelIndex)\n"),
-            (f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
-             f"{i*4}selectIndexInDelegate(\n"
-             f"{i*5}queuedSelectionInfo.index,\n",
-             f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
-             f"{i*4}const scHeld = !!queuedSelectionInfo.index && !!queuedSelectionInfo.index.scHeld\n"
-             f"{i*4}const scRow = scHeld ? queuedSelectionInfo.index.sourceParentIndex : queuedSelectionInfo.index\n"
-             f"{i*4}if (!scHeld || scRow && scRow.valid) selectIndexInDelegate(\n"
-             f"{i*5}scRow,\n"),
-            (f"{i*4}queuedSelectionInfo.index = null\n",
-             f"{i*4}scQueueRow(null)\n"),
-            (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
-             f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
-            (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
-             f"{i*5}var childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
-            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}contentView,\n",
-             f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}stackView,\n"),
-            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}contentView,\n",
-             f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}stackView,\n"),
-            (f"{i*3}Component.onCompleted: updateHasChildren()\n",
-             f"{i*3}Component.onCompleted: {{\n"
-             f"{i*4}stackView.scLists.all.push(contentView)\n"
-             f"{i*4}updateHasChildren()\n"
-             f"{i*3}}}\n"),
-            (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
-             f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
-            (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
-             f"{i*7}model: childModel,\n{i*7}scOwnsModel: true,\n{i*7}name: currentItem.model.data(index),\n"),
-            (f"{i*3}property var childModels: []\n",
-             f"{i*3}property var childModels: []\n"
-             f"{i*3}property bool scOwnsModel: false\n"
-             f"{i*3}property int scChildModelsRev: 0\n"
-             f"{i*3}StackView.onRemoved: stackView.scDetachItem(contentView)\n"),
-            (f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
-             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n",
-             f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
-             f"{i*6}!model || !model.sourceModel ||\n"
-             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n"),
-            (f"{i*4}target: model.sourceModel\n",
-             f"{i*4}target: model ? model.sourceModel : null\n"),
-            (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
-             f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
-             f"{i*4}if (stackView) stackView.scForgetList(contentView)\n"
-             f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
-             f"{i*5}const scOwned = model\n"
-             f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
-             f"{i*6}contentView.scOwnsModel = false\n"
-             f"{i*6}contentView.model = null\n"
-             f"{i*5}}}\n"
-             f"{i*5}scOwned.destroy(5000)\n"
-             f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
-             f"{i*5}contentView.model = null\n"
-             f"{i*4}}}\n"
-             f"{i*3}}}\n"),
-            (f"{i*5}let localIndex = model.mapFromSource(index)\n",
-             f"{i*5}if (!model) return\n"
-             f"{i*5}let localIndex = model.mapFromSource(index)\n"),
-            (f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1) {{\n",
-             f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1 || !contentView.model) {{\n"),
-            (f"{i*5}contentView.childModels.splice(first, last - first + 1)\n",
-             f"{i*5}const removed = contentView.childModels.splice(first, last - first + 1)\n"
-             f"{i*5}stackView.scNotifyChildModels(contentView)\n"
-             f"{i*5}for (let i = 0; i < removed.length; i++) stackView.scReleaseChildModel(removed[i])\n"),
-            rows_inserted,
-            (f"{i*6}contentView.childModels[rowIndex] = newChildModel\n",
-             f"{i*6}const prevChild = contentView.childModels[rowIndex]\n"
-             f"{i*6}contentView.childModels[rowIndex] = newChildModel\n"
-             f"{i*6}stackView.scNotifyChildModels(contentView)\n"
-             f"{i*6}if (prevChild && prevChild !== newChildModel) {{\n"
-             f"{i*7}stackView.scReleaseChildModel(prevChild)\n"
-             f"{i*6}}}\n"),
-        ]
-
-    out.setdefault(bsv_rel, []).extend(_breadcrumb_lifecycle_edits(ind))
-    out.setdefault(bv_rel, []).extend([(
-        f"{ind*3}contentContainer.stackView.currentItem.childModels[currentIndex]\n",
-        f"{ind*3}contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scChildModelsRev !== -1\n"
-        f"{ind*4}? contentContainer.stackView.currentItem.childModels[currentIndex] : null\n",
-    )])
+    bsv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+    ind = "    "
+    out.setdefault(bsv_rel, []).extend([
+        (f"{ind}function deepSelectRememberedLocation(",
+         f"{ind}Component {{\n"
+         f"{ind*2}id: scWaitingRow\n"
+         f"{ind*2}HierarchyFilterModel {{ readonly property bool scHeld: true }}\n"
+         f"{ind}}}\n\n"
+         f"{ind}function scHold(at) {{\n"
+         f"{ind*2}return at && at.valid ? scWaitingRow.createObject(stackView, {{ sourceModel: at.model, sourceParentIndex: at }}) : at\n"
+         f"{ind}}}\n\n"
+         f"{ind}function scQueueRow(at) {{\n"
+         f"{ind*2}const old = queuedSelectionInfo.index\n"
+         f"{ind*2}queuedSelectionInfo.index = scHold(at)\n"
+         f"{ind*2}if (old && old.scHeld) old.destroy()\n"
+         f"{ind}}}\n\n"
+         f"{ind}function deepSelectRememberedLocation("),
+        (f"{ind*3}queuedSelectionInfo.index = modelIndex\n",
+         f"{ind*3}scQueueRow(modelIndex)\n"),
+        (f"{ind*3}if (queuedSelectionInfo.index !== null) {{\n"
+         f"{ind*4}selectIndexInDelegate(\n"
+         f"{ind*5}queuedSelectionInfo.index,\n",
+         f"{ind*3}if (queuedSelectionInfo.index !== null) {{\n"
+         f"{ind*4}const scHeld = !!queuedSelectionInfo.index && !!queuedSelectionInfo.index.scHeld\n"
+         f"{ind*4}const scRow = scHeld ? queuedSelectionInfo.index.sourceParentIndex : queuedSelectionInfo.index\n"
+         f"{ind*4}if (!scHeld || scRow && scRow.valid) selectIndexInDelegate(\n"
+         f"{ind*5}scRow,\n"),
+        (f"{ind*4}queuedSelectionInfo.index = null\n",
+         f"{ind*4}scQueueRow(null)\n"),
+    ])
+    # A current item without a model for a moment: the last index stays (stock's handler throws there, #499).
+    out.setdefault(v + "BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml", []).append((
+        "                stackView.currentItem.model.sourceParentIndex\n",
+        "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
+    ))
     # 2) Bounded async album art on non-BrowseView slots: set explicit
     # sourceSize + asynchronous: true to request smaller decoded textures off
     # the main UI thread instead of unscaled full-resolution textures.
