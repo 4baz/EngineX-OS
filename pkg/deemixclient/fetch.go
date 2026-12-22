@@ -508,11 +508,15 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	return &Download{Path: final, Quality: q}, nil
 }
 
-// RemoveStaleParts clears unfinished downloads left by a previous run.
+// RemoveStaleParts clears unfinished downloads left by a previous run. Every writer of
+// the cache has its own temporary name: a NAS download, a cloud drive's and a tag
+// rewrite too. Trim counts them against the cache budget and never evicts them.
 func (c *Client) RemoveStaleParts() {
-	parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, ".part-*"))
-	for _, p := range parts {
-		os.Remove(p)
+	for _, pattern := range []string{".part-*", ".tmp-download-*", ".cloud-*.part", ".*.tag.tmp"} {
+		parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, pattern))
+		for _, p := range parts {
+			os.Remove(p)
+		}
 	}
 }
 
