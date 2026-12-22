@@ -373,11 +373,12 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	driveDir, drive, rowID, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	trackID = rowID
 	if isDriveReadOnly(driveDir) {
 		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
 		return
@@ -473,7 +474,9 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.Chmod(tmp.Name(), 0o644)
-	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, color, req.PositionMS)
+	// The library gets the request's own colour: none keeps the pad's colour there. The one above
+	// is what the console saw before, and the deck may have changed it since (#485).
+	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, strings.ToUpper(req.Color), req.PositionMS)
 	if err != nil {
 		fail(w, http.StatusConflict, err)
 		return

@@ -205,7 +205,9 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
+			// unique). That move is dropped; an error would hold back the whole queue for good.
+			r, err := tx.ExecContext(ctx, `UPDATE OR IGNORE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 			if err != nil {
 				return 0, err
 			}
@@ -214,7 +216,18 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+	// A library without PerformanceData keeps its cues in the sidecar file alone: a queued
+	// edit for it has nothing to write here, and an error would hold back the whole queue.
+	var cueTable bool
+	if len(p.HotCues) > 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)`).Scan(&cueTable); err != nil {
+			return 0, err
+		}
+	}
 	for _, c := range p.HotCues {
+		if !cueTable {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
@@ -233,8 +246,7 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		// Sync Manager in Engine DJ Desktop skips a track whose flag is not set (#521). Same in webui.handleTrackMetadata.
-		r, err := tx.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=?, isMetadataOfPackedTrackChanged=1 WHERE id=?`, m.Genre, m.Comment, m.Label, m.TrackID)
+		r, err := SetTrackMetadata(ctx, tx, m.TrackID, m.Genre, m.Comment, m.Label)
 		if err != nil {
 			return 0, err
 		}
@@ -307,6 +319,21 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		return n, err
 	}
 	return n, nil
+}
+
+// SetTrackMetadata writes a deck's genre, comment and label. Sync Manager in Engine DJ Desktop
+// skips a track whose flag is not set (#521). A library without that column takes the three
+// fields alone: failing there refused the edit and held back every other queued one.
+func SetTrackMetadata(ctx context.Context, q sqlExecQuerier, trackID int64, genre, comment, label string) (sql.Result, error) {
+	var flagged bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('Track') WHERE name='isMetadataOfPackedTrackChanged' COLLATE NOCASE)`).Scan(&flagged); err != nil {
+		return nil, err
+	}
+	set := `genre=?, comment=?, label=?`
+	if flagged {
+		set += `, isMetadataOfPackedTrackChanged=1`
+	}
+	return q.ExecContext(ctx, `UPDATE Track SET `+set+` WHERE id=?`, genre, comment, label, trackID)
 }
 
 type sqlExecQuerier interface {
