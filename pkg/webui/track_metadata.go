@@ -110,6 +110,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.SetMaxOpenConns(1)
+		// Sync Manager in Engine DJ Desktop skips a track whose flag is not set (#521). Same in enginedb.ApplyPending.
 		result, execErr := db.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=?, isMetadataOfPackedTrackChanged=1 WHERE id=?`, req.Genre, req.Comment, req.Label, trackID)
 		_ = db.Close()
 		if execErr != nil {
