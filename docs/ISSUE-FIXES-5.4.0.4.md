@@ -174,6 +174,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: a rekordbox track loaded over Engine Link has rekordbox's small and large waveform on the player without the stick** (maintainer: waveforms calculated again; that player read the file a second time over the network and calculated both; it asks the player with the stick now) | `pkg/webui/rekordbox_link_file.go`, `tools/ui-mod/rekordbox_file.h`, `tools/ui-mod/engine_ui_hook.c` | 938 | `main` after r3 | two real SC5000 software players: 6-minute track whole after 0.1 s, 8.1 s before |
 | **After r3: the shadow deck of a rekordbox track shows rekordbox's large waveform** (its copy was read and calculated at every load) | `pkg/webui/shadow_wave.go`, `tools/ui-mod/rekordbox_wave.h`, `tools/ui-mod/engine_ui_hook.c` | 939 | `main` after r3 | the same two players: 0 of 2 shadow copies before, all now; load times within the limits |
 | **After r3: test bench: sticks with only a OneLibrary, loads during the import, overview styles, and two players when a merge touches the waveforms** | `tools/shadow-twin/check_rb_no_reanalysis.py`, `tools/shadow-twin/check_load_times.py`, `tools/dev/integrate.sh` | 940 | test only | 36 of 36 loads at once |
+| **After r3: test bench: a rekordbox 5 stick with every kind of file** (maintainer's question; no fault found) | `tools/shadow-twin/check_rb_no_reanalysis.py` | 941 | test only | real SC5000 software: 12 of 12 loads in 0.4 to 1.0 s, nothing analysed, hot cue there |
 
 ## 1b. Deferred to the next update
 
