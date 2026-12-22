@@ -454,15 +454,26 @@ func saveShadowRGB(ctx context.Context, local, perfURL string) {
 }
 
 func writeShadowRGB(local string, b []byte) {
-	out := local + ".perf.rgb"
-	_ = os.Remove(out)
-	if len(b) == 0 {
-		return
-	}
-	if os.WriteFile(out+".tmp", b, 0o644) != nil || os.Rename(out+".tmp", out) != nil {
-		os.Remove(out + ".tmp")
+	stored, err := enginedb.QCompress(b)
+	for _, f := range []struct {
+		out string
+		b   []byte
+	}{
+		{local + ".perf.rgb", b},
+		{local + shadowRGBStored, stored}, // as Engine keeps it: the hook puts this one beside the copy's row
+	} {
+		_ = os.Remove(f.out)
+		if len(b) == 0 || err != nil {
+			continue
+		}
+		if os.WriteFile(f.out+".tmp", f.b, 0o644) != nil || os.Rename(f.out+".tmp", f.out) != nil {
+			os.Remove(f.out + ".tmp")
+		}
 	}
 }
+
+// shadowRGBStored is SC_SHADOW_RGB of tools/ui-mod/shadow_analysis.h.
+const shadowRGBStored = ".rgbz"
 
 func fetchShadowRGB(ctx context.Context, perfURL string) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -688,6 +699,7 @@ func fetchShadowAnalysisPair(ctx context.Context, perfURL string) (shadowAnalysi
 func removeShadowSidecars(local string) {
 	_ = os.Remove(local + ".perf")
 	_ = os.Remove(local + ".perf.rgb")
+	_ = os.Remove(local + shadowRGBStored)
 	_ = os.Remove(local + ".perf.regrid")
 	_ = os.Remove(local + ".perf.regrid.run")
 	_ = os.Remove(local + ".analysis")

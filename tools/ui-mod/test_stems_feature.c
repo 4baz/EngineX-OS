@@ -2061,6 +2061,12 @@ static void test_shadow_rgb_request(void) {
     assert(shadow_analysis_skipped(obj, prefs));
     f = fopen(settings, "w"); assert(f); fputs("scope=deezer\nwaveform=rgb\nremote_load=0\n", f); fclose(f);
     assert(!shadow_analysis_skipped(obj, prefs));
+    // The source sent its own RGB overview (placed for Engine by sc_shadow_rgb_place): nothing left to decode the track for.
+    char rgb[200];
+    snprintf(rgb, sizeof rgb, "%s" SC_SHADOW_RGB, audio);
+    f = fopen(rgb, "wb"); assert(f); fputs("stored overview", f); fclose(f);
+    assert(shadow_analysis_skipped(obj, prefs));
+    assert(!unlink(rgb));
     f = fopen(settings, "w"); assert(f); fputs("waveform=3band\n", f); fclose(f);
     track[0x31d] = 0;
     assert(!shadow_analysis_skipped(obj, prefs));
