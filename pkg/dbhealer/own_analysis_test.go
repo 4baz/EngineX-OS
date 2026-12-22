@@ -9,6 +9,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 )
 
 // engineBeats is beatData as the stock Engine 5.4.0 stored it for a 90 s track at 128 BPM (sandbox, 2026-12-22):
@@ -57,18 +58,18 @@ func blobs(t *testing.T, r *analyzer.Result) (track, overview, beats []byte) {
 func TestOwnDSPAnalysisMark(t *testing.T) {
 	for _, bpm := range []float64{87, 118.4, 128, 174} {
 		r := clicks(t, bpm)
-		track, overview, beats := blobs(t, r)
-		if !ownDSPAnalysis(track, overview, beats, r.BPM) {
+		track, _, beats := blobs(t, r)
+		if !ownDSPAnalysis(track, beats, r.BPM) {
 			t.Fatalf("%.1f BPM: our own analysis is not recognized (%+v)", bpm, r.Beatgrid)
 		}
-		if ownDSPAnalysis(track, overview, beats, r.BPM+0.5) {
+		if ownDSPAnalysis(track, beats, r.BPM+0.5) {
 			t.Fatal("a grid that is not the BPM's")
 		}
 		stock, _ := hex.DecodeString(engineBeats)
-		if ownDSPAnalysis(track, overview, stock, 128) {
+		if ownDSPAnalysis(track, stock, 128) {
 			t.Fatal("Engine's grid taken for ours")
 		}
-		if raw, err := DecodeQCompress(stock); err != nil || len(raw) != 138 || ownDSPAnalysis(track, overview, EncodeQCompress(raw), 128) {
+		if raw, err := DecodeQCompress(stock); err != nil || len(raw) != 138 || ownDSPAnalysis(track, EncodeQCompress(raw), 128) {
 			t.Fatalf("Engine's grid re-encoded by one of our repairs taken for ours (%v)", err)
 		}
 		// The same track analyzed by BeatGridX: a choice of the DJ's, not a wrong grid.
@@ -80,7 +81,7 @@ func TestOwnDSPAnalysisMark(t *testing.T) {
 		g.Markers = []beatgrid.Marker{{Time: r.FirstBeat + first*p, Beat: int64(first)}, {Time: r.FirstBeat + last*p, Beat: int64(last)}}
 		bgx := *r
 		bgx.Beatgrid = g.BeatMarkers(int(sr))
-		if track, overview, beats := blobs(t, &bgx); ownDSPAnalysis(track, overview, beats, r.BPM) {
+		if track, _, beats := blobs(t, &bgx); ownDSPAnalysis(track, beats, r.BPM) {
 			t.Fatal("a BeatGridX grid taken for the DSP analyzer's")
 		}
 	}
@@ -88,13 +89,13 @@ func TestOwnDSPAnalysisMark(t *testing.T) {
 
 // The mark does not depend on the Go version of the build that wrote the row.
 func TestOwnDSPAnalysisMarkAcrossGoVersions(t *testing.T) {
-	track, overview, _ := blobs(t, clicks(t, 128))
+	track, _, _ := blobs(t, clicks(t, 128))
 	for name, want := range map[string]bool{ownBeatsGo124: true, ownBeatsGo127: true, ownBeatsZlib: false} {
 		b, err := hex.DecodeString(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ownDSPAnalysis(track, overview, b, 128); got != want {
+		if got := ownDSPAnalysis(track, b, 128); got != want {
 			t.Errorf("%s...: %v, want %v", name[:24], got, want)
 		}
 	}
@@ -105,6 +106,58 @@ func TestOwnDSPAnalysisMarkAcrossGoVersions(t *testing.T) {
 	for _, b := range [][]byte{EncodeQCompress(raw), EncodeQCompress(raw[:44])} {
 		if !goDeflated(b) {
 			t.Errorf("this Go version ends its streams differently: %x", b)
+		}
+	}
+}
+
+// Every kind of row the importer of downloads, Wi-Fi Drop, cloud and NAS files left behind.
+func TestOwnAnalysisMarkCoversEveryKindOfImport(t *testing.T) {
+	r := clicks(t, 118.4)
+	track, overview, beats := blobs(t, r)
+	raw := func(b []byte) []byte {
+		out, err := DecodeQCompress(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	spb := 60 * float64(r.SampleRate) / r.BPM
+	at := func(zero float64) []byte { // the grid with beat 0 moved to sample zero, as FixMP3Grids moves it
+		out := *r
+		out.Beatgrid = append([]analyzer.BeatMarker(nil), r.Beatgrid...)
+		d := zero - (r.Beatgrid[0].SampleOffset + 4*spb)
+		for i := range out.Beatgrid {
+			out.Beatgrid[i].SampleOffset += d
+		}
+		_, _, b := blobs(t, &out)
+		return b
+	}
+	old := raw(track)[:44:44] // before 5.3.0.4: 44 bytes, no peaks
+	clear(old[20:44])
+	repaired := EncodeQCompress(enginedb.TrackDataPeaks(old, raw(overview)))
+	neutral := *r
+	neutral.BPM = 120
+	n := int64(math.Ceil(float64(r.TotalSamples)/(float64(r.SampleRate)/2))) + 1
+	neutral.Beatgrid = []analyzer.BeatMarker{{SampleOffset: -2 * float64(r.SampleRate), BeatNumber: -4, NumBeats: int32(n + 4)}, {SampleOffset: float64(n) * float64(r.SampleRate) / 2, BeatNumber: n}}
+	nt, _, nb := blobs(t, &neutral)
+	for _, c := range []struct {
+		name         string
+		track, beats []byte
+		bpm          float64
+		want         bool
+	}{
+		{"DSP grid", track, beats, r.BPM, true},
+		{"DSP grid from before 5.3.0.4", EncodeQCompress(old), beats, r.BPM, true},
+		{"the same with the peaks repaired", repaired, beats, r.BPM, true},
+		{"the same, an MP3 whose grid was moved to before the start", repaired, at(-1700), r.BPM, true},
+		{"neutral 120 BPM grid", nt, nb, 120, true},
+		{"a measured track with beat 0 before the start (BeatGridX)", track, at(-1700), r.BPM, false},
+		{"beat 0 in the fourth period (a Traktor or rekordbox grid)", track, at(3.5 * spb), r.BPM, false},
+		{"moved further than any encoder delay", repaired, at(-9000), r.BPM, false},
+		{"a neutral grid is 120 BPM", nt, at(0), r.BPM, false},
+	} {
+		if got := ownDSPAnalysis(c.track, c.beats, c.bpm); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -124,6 +177,11 @@ func TestMountGivesOwnAnalysesBack(t *testing.T) {
 	exec("DELETE FROM Track")
 	noCues := quickCuesBlobs(-1, false)
 	freeLoops := append([]byte{1, 0, 0, 0, 0, 0, 0, 0, 0}, make([]byte, 22)...)
+	engineOverview := append([]byte(nil), overview...)
+	engineOverview[6] |= 1 // zlib's single final block; what it holds does not matter here
+	if goDeflated(engineOverview) {
+		t.Fatal("still marked as Go's")
+	}
 	setLoops := append([]byte(nil), freeLoops...)
 	setLoops[8+1+16], setLoops[8+1+17] = 1, 1
 	type row struct {
@@ -133,11 +191,13 @@ func TestMountGivesOwnAnalysesBack(t *testing.T) {
 		cues  []byte
 		loops []byte
 		beats []byte
-		back  bool
+		// Engine replaces the overview of our rows at their first load, compressed by zlib.
+		overview []byte
+		back     bool
 	}
 	rows := []row{
 		{name: "ours", back: true},
-		{name: "ours, loaded once", cues: noCues, loops: freeLoops, back: true},
+		{name: "ours, loaded once", cues: noCues, loops: freeLoops, overview: engineOverview, back: true},
 		{name: "ours, import key 0", track: ",pdbImportKey=0", back: true},
 		{name: "ours, tagged key", track: ",key=(key+5)%24", back: true},
 		{name: "engine", beats: stock},
@@ -149,8 +209,11 @@ func TestMountGivesOwnAnalysesBack(t *testing.T) {
 		{name: "moved main cue", cues: quickCuesBlobs(-1, true)},
 		{name: "saved loop", loops: setLoops},
 		{name: "damaged cues", cues: []byte{0, 0, 0, 9, 1}},
-		{name: "download", track: ",comment='[FLAC] 16-bit/44100 Hz'"},
-		{name: "download mp3", track: ",comment='320 MP3 44100 Hz; FLAC unavailable'"},
+		{name: "download", track: ",comment='[FLAC] 16-bit/44100 Hz'", back: true},
+		{name: "download mp3", track: ",comment='[320k] MP3 44100 Hz; FLAC unavailable'", back: true},
+		{name: "download, locked grid", track: ",comment='[FLAC] 16-bit/44100 Hz',isBeatGridLocked=1"},
+		{name: "download, hot cue", track: ",comment='[FLAC] 16-bit/44100 Hz'", cues: quickCuesBlobs(44100, false)},
+		{name: "download, saved loop", track: ",comment='[FLAC] 16-bit/44100 Hz'", loops: setLoops},
 		{name: "never analyzed", track: ",isAnalyzed=0"},
 	}
 	for i, c := range rows {
@@ -158,9 +221,12 @@ func TestMountGivesOwnAnalysesBack(t *testing.T) {
 		if c.beats == nil {
 			c.beats = beats
 		}
+		if c.overview == nil {
+			c.overview = overview
+		}
 		exec("INSERT INTO Track(id,path,title,isAnalyzed,bpm,bpmAnalyzed,key,length) VALUES(?,?,?,1,118,?,?,40)", id, "../"+c.name+".wav", c.name, r.BPM, int64(r.Key.EngineID))
 		exec("INSERT INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData,quickCues,loops) VALUES(?,?,?,?,?,?) ON CONFLICT(trackId) DO UPDATE SET trackData=excluded.trackData,overviewWaveFormData=excluded.overviewWaveFormData,beatData=excluded.beatData,quickCues=excluded.quickCues,loops=excluded.loops",
-			id, track, overview, c.beats, c.cues, c.loops)
+			id, track, c.overview, c.beats, c.cues, c.loops)
 		exec("UPDATE Track SET title=title"+c.track+" WHERE id=?", id)
 		exec("UPDATE PerformanceData SET trackId=trackId"+c.perf+" WHERE trackId=?", id)
 	}
@@ -190,7 +256,7 @@ func TestMountGivesOwnAnalysesBack(t *testing.T) {
 			if analyzed != 0 || bpm != nil || blobs != 0 {
 				t.Errorf("%s: not given back: analyzed=%d bpm=%v blobs=%d", c.name, analyzed, bpm, blobs)
 			}
-			if tagged := c.name == "ours, tagged key"; tagged != (key != nil) {
+			if want := int64(-1); c.name != "ours, tagged key" && key != want || c.name == "ours, tagged key" && key == want {
 				t.Errorf("%s: key=%v", c.name, key)
 			}
 		} else if blobs != 3 || bpm == nil {

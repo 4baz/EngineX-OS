@@ -440,7 +440,7 @@ func TestAnalyzeTrackNativeReturnsEngineFormatBlobs(t *testing.T) {
 		if math.Float64frombits(binary.BigEndian.Uint64(tr[:8])) != 44100 || binary.BigEndian.Uint64(tr[8:16]) != uint64(a.TotalSamples) {
 			t.Fatal("trackData units")
 		}
-		_, res, err := j.analyzeFile(path, nil, on)
+		_, res, err := j.analyzeLocalFile(path, nil, on)
 		if err != nil {
 			t.Fatal(err)
 		}

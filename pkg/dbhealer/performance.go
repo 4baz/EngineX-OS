@@ -313,7 +313,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 			}
 			last = p.id
 			if !r.history && p.analyzed {
-				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.overview, p.beat, p.cues, p.loops)
+				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.beat, p.cues, p.loops)
 				if err != nil {
 					return err
 				}

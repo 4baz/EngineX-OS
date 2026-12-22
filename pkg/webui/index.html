@@ -1258,7 +1258,7 @@ function renderJobs(data,force){
 async function jobs(){
  const data=await api('jobs');lastJobs=data;renderJobs(data);
  const newest=(data.jobs||[]).find(j=>j.state==='done');
- if(newest&&lastWave!==newest.id){
+ if(newest&&newest.waveform&&lastWave!==newest.id){
   const v=await api('jobs/'+newest.id+'/waveform');lastWave=newest.id;
   $('wave').hidden=false;const c=$('wave').getContext('2d');c.clearRect(0,0,1024,70);
   v.overview.forEach((p,i)=>{c.fillStyle='rgb('+p.LowValue+','+p.MidValue+','+p.HighValue+')';const h=Math.max(p.LowValue,p.MidValue,p.HighValue)*70/255;c.fillRect(i,(70-h)/2,1,h)});
