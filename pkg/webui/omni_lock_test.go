@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -112,6 +114,16 @@ func TestOmniSearchAnswersWhileTheSettingsAreLocked(t *testing.T) {
 	}
 	s.uiMu.Unlock()
 	<-done
+	// The search of the servers was left out of the answer and ends on its own, reading the settings: not
+	// into the next test.
+	waitFor(t, "the left-out searches to end", func() bool {
+		buf := make([]byte, 1<<20)
+		all := buf[:runtime.Stack(buf, true)]
+		return !bytes.Contains(all, []byte("(*tidalGateway).omniSearch")) && !bytes.Contains(all, []byte("(*tidalGateway).serverSearch"))
+	})
+	// The lock it read the settings under: its read is ordered before what follows, for the race detector too.
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
 }
 
 // memDAV is WebDAV servers in memory (no socket, so a synctest bubble's clock sees every
