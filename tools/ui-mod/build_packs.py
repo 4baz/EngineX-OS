@@ -11,6 +11,41 @@ import tarfile
 from pathlib import Path
 
 
+# Qt 6.7 (5.4.0's Engine) never lets go of a request that came to nothing: QQmlXMLHttpRequest::send() takes a lasting reference to its own
+# object, finished() gives it back, error() does not. Error is every status from 400 on, a refused connection, one that was cut. The object
+# stays, with its answer and everything its handler closes over, and the JavaScript collector, which stops the screen while it runs, walks
+# through all of them each time. So every request of the pack is made by scRequest(): one that failed goes out once more, a few seconds
+# later, to an empty data: address, which needs no network and ends well, and Qt lets go of it. Nothing is shared between two callers, so
+# they see what they always saw. In the source a request is still written "new XMLHttpRequest()"; share_requests() puts the helper in.
+REQUESTS = """
+	property var scRequests: [] // {x: request, over: when it was first seen to have come to nothing}
+	function scNothing() {}
+	function scRequest() {
+		const now = Date.now(), still = [], x = new XMLHttpRequest() // the helper itself
+		for (const r of scRequests) {
+			const s = r.x.readyState
+			if (s === 4 && r.x.status >= 200 && r.x.status < 400) continue
+			if (s > 0 && s < 4) { if (now - r.at < 600000) still.push(r); continue }
+			// Failed, cut off or never sent. Its caller may still look at it in this moment.
+			if (!r.over) r.over = now
+			if (now - r.over < 3000) { still.push(r); continue }
+			r.x.onreadystatechange = scNothing
+			r.x.open("GET", "data:,")
+			r.x.send()
+		}
+		still.push({x: x, at: now, over: 0})
+		scRequests = still
+		return x
+	}
+"""
+
+
+def share_requests(text):
+    """Every new XMLHttpRequest() of an EngineX file goes through root.scRequest(), but for the lines marked "// kept" (one object that is
+    opened again and again, whose handler is set once) and the helper's own."""
+    return re.sub(r"new XMLHttpRequest\(\)(?! // (?:kept|the helper itself))", "root.scRequest()", text)
+
+
 def _load_splash_anim():
     path = Path(__file__).resolve().parent / "splash_anim.py"
     spec = importlib.util.spec_from_file_location("enginex_splash_anim", path)
@@ -1254,7 +1289,7 @@ DEV_HARNESS = """
 		interval: 500; running: true; repeat: true
 		property string last: ""
 		onTriggered: {
-			const x = new XMLHttpRequest()
+			const x = new XMLHttpRequest() // kept out: the sandbox's eval harness, never in a release
 			x.open("GET", "file:///tmp/ui-eval.js")
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4 || !x.responseText) return
@@ -3148,7 +3183,7 @@ SERVICES_MAIN = """
 	property real scShadowVer: 0
 	property int scShadowGen: 0
 	// Planck.getProperty is a C++ lookup; the shadow code runs it thousands of times a second.
-	property var scPropCache: ({})
+@REQUESTS@	property var scPropCache: ({})
 	function scTr(path) {
 		let t = scPropCache[path]
 		if (t === undefined) {
@@ -3402,8 +3437,9 @@ SERVICES_MAIN = """
 	}
 	property var scDeckClockNetCache: ({})
 	function scDeckClockTrackNet(d, loaded, trackLen) {
-		if (!loaded) { delete scDeckClockNetCache[d]; return "" }
 		let c = scDeckClockNetCache[d]
+		// Kept, not deleted, while the deck is empty: it knows that the path is watched, and a second watch per load never goes away.
+		if (!loaded) { if (c) c.dirty = true; return "" }
 		if (c && c.len === trackLen && !c.dirty) return c.net
 		const tr = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
 		if (!c) {
@@ -3482,7 +3518,7 @@ SERVICES_MAIN = """
 		const now = Date.now()
 		let x = scDeckClockRequest
 		if (!x) {
-			x = new XMLHttpRequest()
+			x = new XMLHttpRequest() // kept: one object for good
 			x.onreadystatechange = function() {
 				if (x.readyState === 4) {
 					if (x.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(x.responseText)
@@ -4472,7 +4508,7 @@ SERVICES_MAIN = """
 	function scShadowPost(mine, now, edge) {
 		let post = scShadowPostRequest
 		if (!post) {
-			post = new XMLHttpRequest(); scShadowPostRequest = post
+			post = scShadowPostRequest = new XMLHttpRequest() // kept: one object for good
 			// 409 on a ping: stream-sync restarted or our decks went stale there.
 			post.onreadystatechange = function() {
 				if (post.readyState !== 4) return
@@ -4627,7 +4663,7 @@ SERVICES_MAIN = """
 	function scShadowPoll() {
 		let x = scShadowPollRequest
 		if (!x) {
-			x = new XMLHttpRequest()
+			x = new XMLHttpRequest() // kept: one object for good
 			scShadowPollRequest = x
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
@@ -7270,7 +7306,7 @@ SERVICES_MAIN = """
 			if (!root.scUiLoaded) return
 			let x = root.scMidiXhr
 			if (!x) {
-				x = new XMLHttpRequest()
+				x = new XMLHttpRequest() // kept: one object for good
 				root.scMidiXhr = x
 				x.onreadystatechange = function() {
 					if (x.readyState !== 4) return
@@ -7674,7 +7710,7 @@ SERVICES_MAIN = """
 			}
 			if (typeof scUiPending !== "undefined" && scUiPending > 0) return
 			if (!scUiPoll) {
-				scUiPoll = new XMLHttpRequest()
+				scUiPoll = new XMLHttpRequest() // kept: one object for good
 				scUiPoll.onreadystatechange = scUiPollReply
 			}
 			if (scUiPoll.readyState !== 0 && scUiPoll.readyState !== 4) {
@@ -8006,7 +8042,7 @@ SERVICES_MAIN = """
 		const now = Date.now()
 		if (now - scUiBusyAt < 800) return
 		scUiBusyAt = now
-		if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest()
+		if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest() // kept: one object for good
 		else if (scUiBusyXhr.readyState !== 0 && scUiBusyXhr.readyState !== 4) return
 		scUiBusyXhr.open("POST", "http://127.0.0.1:8080/v1/enginex/ui-busy?kind=" + encodeURIComponent(kind || "browse"))
 		scUiBusyXhr.send()
@@ -9851,7 +9887,7 @@ SERVICES_MAIN = """
 		root.scHintTick(now)
 		let x = scRemoteXhr
 		if (!x) {
-			x = new XMLHttpRequest()
+			x = new XMLHttpRequest() // kept: one object for good
 			x.onreadystatechange = root.scRemoteReply
 			scRemoteXhr = x
 		}
@@ -11271,7 +11307,7 @@ SERVICES_MAIN = """
 		const key = source + ":" + (deck || 0) + ":" + (hasPath ? path : net)
 		if (key === scPriorityLast) return
 		scPriorityLast = key
-		if (!scPriorityXhr) scPriorityXhr = new XMLHttpRequest()
+		if (!scPriorityXhr) scPriorityXhr = new XMLHttpRequest() // kept: one object for good
 		if (scPriorityXhr.readyState > 0 && scPriorityXhr.readyState < 4) scPriorityXhr.abort()
 		scPriorityXhr.open("POST", "http://127.0.0.1:8080/v1/enginex/rekordbox/priority")
 		scPriorityXhr.setRequestHeader("Content-Type", "application/json")
@@ -11358,6 +11394,7 @@ SERVICES_MAIN = """
 # Perf wave 2: the deck-side default of the Web Console switch "Rest hidden waveforms"; keep equal to
 # uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PauseHiddenWaveformsDefaultTest checks it).
 PAUSE_HIDDEN_WAVEFORMS_DEFAULT = True
+SERVICES_MAIN = SERVICES_MAIN.replace("@REQUESTS@", REQUESTS)
 SERVICES_MAIN = SERVICES_MAIN.replace("@PAUSE_HIDDEN_WAVEFORMS_DEFAULT@", "true" if PAUSE_HIDDEN_WAVEFORMS_DEFAULT else "false")
 
 USB_PREPARING_BANNER = """
@@ -20142,7 +20179,7 @@ def edits(dev: bool):
         '        interval: 10000; running: true; repeat: true; triggeredOnStart: true\n'
         '        onTriggered: {\n'
         '            if (!scGlobalConfig.scPollXhr) {\n'
-        '                const x = new XMLHttpRequest()\n'
+        '                const x = new XMLHttpRequest() // kept: one object for good\n'
         '                x.onreadystatechange = function() {\n'
         '                    if (x.readyState !== XMLHttpRequest.DONE || x.status !== 200) return\n'
         '                    const dg = String(x.getResponseHeader("X-UI-Digest") || "")\n'
@@ -25000,7 +25037,7 @@ ULTRA_MAIN = r"""
 	readonly property bool scMinimalVisuals: true
 	readonly property bool scPerfBlocksOptional: true
 	function scT(s) { return s }
-	function scSetPerformanceMode(mode) {
+@REQUESTS@	function scSetPerformanceMode(mode) {
 		if (!mode || mode === scPerformanceMode) return
 		const prompt = PlanckGUI.views.prompts.post({
 			type: Prompt.Warning,
@@ -25040,6 +25077,7 @@ ULTRA_MAIN = r"""
 		}
 	}
 """
+ULTRA_MAIN = ULTRA_MAIN.replace("@REQUESTS@", REQUESTS)
 
 
 def ultra_files(qrc: Path):
@@ -25245,7 +25283,7 @@ def main():
             if changed != source:
                 files[rel] = changed
         for rel, text in files.items():
-            text = render_language(text, lang, dicts, build_tag, prefer)
+            text = share_requests(render_language(text, lang, dicts, build_tag, prefer))
             target = a.out / lang / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
@@ -25258,7 +25296,7 @@ def main():
             u_text = u_text.replace("@LANG@", lang).replace("@RESTART_MSG@", restart_msg).replace("@CANCEL_TEXT@", cancel_text).replace("@OK_TEXT@", ok_text)
             u_target = a.out / f"{lang}-ultra" / rel
             u_target.parent.mkdir(parents=True, exist_ok=True)
-            u_target.write_text(u_text, encoding="utf-8")
+            u_target.write_text(share_requests(u_text), encoding="utf-8")
         print(f"{lang}-ultra", len(ultra_base), "files")
     # Engine's start-up screens: store ONCE in packs/shared/ (not duplicated per language) so
     # Gen-2/AZ04 unpacked bundles and Mode-C /data images save ~9.5 MiB while engine_ui_hook.c

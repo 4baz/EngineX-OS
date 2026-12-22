@@ -7237,7 +7237,7 @@ class XMLHttpRequest {
     this.readyState = 4; this.onreadystatechange();
   }
 }
-const root = {scBtLayers: [], scBtLayer: ""};
+const root = {scBtLayers: [], scBtLayer: "", scRequest: () => new XMLHttpRequest()};
 """
     BT_CHECKS = """
 scBtLoad();
@@ -12945,7 +12945,7 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                         self.assertRegex(switch, r'if\s*\(!next\s*&&[\s\S]+?SoundSwitch.stopBackend\(\)')
                         self.assertIn('typeof SoundSwitch.stopBackend === "function"', switch)
                         self.assertIn('http://127.0.0.1:8080/v1/enginex/ui?engineLighting=', switch)
-                        self.assertIn('XMLHttpRequest', switch)
+                        self.assertIn('const req = root.scRequest()', switch)
                         self.assertIn('interval: 1500', switch)
                         self.assertIn('req.status !== 200', switch)
                         main = (out / lang / f"Skins/{skin}/EmbeddedMain.qml").read_text()
@@ -21416,6 +21416,7 @@ function viewBoard(boardName, scPlayer, setting, views) {
                 root[pref[0]] = typeof root[pref[0]] === 'boolean' ? value === '1' : value;
             }
         } };
+    root.scRequest = () => new vctx.XMLHttpRequest(); // the built pack asks its request helper
     getter(root, 'scIsPlayerBoard', [root, vctx], V.player);
     getter(root, 'scIsMixstream', [root, vctx], V.mixstream);
     for (const f of V.functions) root[f.name] = fn([root, vctx], f.src);
@@ -28536,7 +28537,7 @@ const live = {{
     "/Engine/Deck1/Track/SongLoaded": {{ state: false }},
     "/Engine/Deck1/Track/FileName": {{ string: "" }},
 }};
-const root = {{ scTr(p) {{ return live[p] || null; }} }};
+const root = {{ scTr(p) {{ return live[p] || null; }}, scRequest: () => new XMLHttpRequest() }};
 const pLoading = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoading"]; }} }};
 const pLoaded = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoaded"]; }} }};
 const pFileName = {{ get translator() {{ return live["/Engine/Deck1/Track/FileName"]; }} }};

@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | storm (browse-storm.sh)
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | soak | storm (browse-storm.sh)
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -81,7 +81,7 @@ Item {
     property double condUntil: 0
     property var cond: null
     property string condName: ""
-    function add(label, wait, fn, until) { queue.push([label, wait, fn, until || null]) }
+    function add(label, wait, fn, until, patience) { queue.push([label, wait, fn, until || null, patience || 8000]) }
     Timer {
         interval: 15; repeat: true; running: true
         onTriggered: {
@@ -98,7 +98,7 @@ Item {
             const s = probe.queue.shift()
             try { s[2]() } catch (e) { probe.errors++; probe.say("PROBE-ERROR|" + s[0] + "|" + e) }
             probe.nextAt = Date.now() + s[1]
-            if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + 8000 }
+            if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + s[4] }
         }
     }
 
@@ -931,6 +931,161 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- soak: an evening in fast motion, two decks playing all the time -------------------------------------------------------------
+    readonly property int soakLoads: "@LOADS@" === "0" ? 0 : Number("@LOADS@") || 150
+    property int soakN: 0
+    property double soakEnd: 0
+    property double soakT: 0
+    property string soakOld: ""
+    property var soakRow: ({})
+    // How late a 10 ms timer on the GUI thread comes: the lag a DJ feels. lag() reports what came since the last call.
+    Timer {
+        id: lagTimer
+        interval: 10; repeat: true; running: probe.mode === "soak"
+        property double last: 0
+        property var gaps: []
+        onTriggered: { const now = Date.now(); if (last) gaps.push(now - last); last = now }
+    }
+    function lag(what) {
+        const g = lagTimer.gaps.sort(function (a, b) { return a - b })
+        lagTimer.gaps = []
+        let all = 0, late = 0
+        for (const x of g) { all += x; if (x > 40) late += x - 40 }
+        if (g.length) say("LAG|" + soakN + "|" + what + "|ms=" + Math.round(all) + "|ticks=" + g.length + "|p50=" + g[g.length >> 1] + "|p95=" + g[Math.floor(g.length * 0.95)] + "|max=" + g[g.length - 1] + "|late=" + Math.round(late))
+    }
+    function timed(what, fn) { // how long the GUI thread is busy with one action, up to its next turn
+        const t = Date.now()
+        fn()
+        const t1 = Date.now()
+        Qt.callLater(function () { say("ACT|" + soakN + "|" + what + "|call=" + (t1 - t) + "|turn=" + (Date.now() - t)) })
+    }
+    function file(d) { const t = tr("/Engine/Deck" + d + "/Track/FileName"); return t ? String(t.string) : "" }
+    function on(path) { const t = tr(path); return !!(t && t.state) }
+    function rows() { const c = Planck.librarianController.currentCollectionController, m = c ? c.collectionModel : null; return m ? m.rowCount() : 0 }
+    function part(name) { return !onlyPages || ("," + onlyPages + ",").indexOf("," + name + ",") >= 0 }
+    function snap(label) {
+        add("tidy", 1500, function () { closeAll() })
+        // The second collection finds nothing to free: its time is what the collector needs for the live objects alone, each time it stops the screen.
+        for (const k of ["first", "again"]) add("collect", 700, function () { const t = Date.now(); gc(); say("GC|" + soakN + "|" + k + "|" + (Date.now() - t)) })
+        add("snap", 100, function () { say("SNAP|" + label) })
+    }
+    function soakLoad(n) {
+        const deck = 1 + n % 2, from = ["USB-A", "RB-C"][Math.floor(n / 5) % 2], T = "/Engine/Deck" + deck
+        add("rest", 600, function () { soakN = n; lagTimer.gaps = [] })
+        add("rested", 1, function () { lag("rest") })
+        if (n % 5 === 0) {
+            add("drive", 300, function () { timed("drive " + from, function () { pickDrive(from) }) }, function () { return drive() === from })
+            add("list", 200, function () { timed("list", function () { setState("/GUI/ShowBrowseView", true) }) }, function () { return rows() >= 5 }, 20000)
+        } else add("list", 200, function () { timed("list", function () { setState("/GUI/ShowBrowseView", true) }) })
+        add("row", 200, function () { const r = soakRow[from] || 0; soakRow[from] = r + 1; select(r % rows()) })
+        add("stop", 120, function () { lag("browse"); setState(T + "/Play", false) })
+        add("press", 20, function () {
+            soakOld = file(deck); soakT = Date.now()
+            timed("load", function () { fire("/Client/Librarian/LoadToDeck" + deck) })
+        }, function () { return file(deck) !== soakOld && loaded(deck) && !on(T + "/Track/SongLoading") }, 30000)
+        add("loaded", 1, function () { say("SOAK|" + n + "|deck" + deck + "|" + from + "|" + file(deck) + "|loaded=" + (Date.now() - soakT)); setState("/GUI/ShowBrowseView", false) },
+            function () { return on(T + "/Track/SongAnalyzed") }, 60000)
+        add("analysed", 800, function () { say("SOAK|" + n + "|analysed=" + (Date.now() - soakT)) })
+        add("lag", 1, function () { lag("load") })
+        if (part("play")) {
+            add("play", 300, function () { setState(T + "/Play", true) })
+            for (let k = 1; k <= 3; k++) {
+                const pad = k
+                add("cue", 90, function () { fire(T + "/Track/QuickCue" + pad) })
+                add("jump", 90, function () { fire(T + "/Track/BeatJump/JumpForward") })
+            }
+            add("loop", 300, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("loop off", 100, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("played", 1, function () { lag("play"); say("PLAY|" + n + "|deck" + deck + "|play=" + on(T + "/Play") + "|cue1=" + on(T + "/Track/QuickCue1Exists")) })
+        }
+        if (n % 10 !== 9) return
+        if (part("cc")) for (const p of pages.filter(function (p) { return /^(cc|layout|settings)/.test(p.name) }))
+            add(p.name, 350, function () { timed(p.name, p.open) })
+        if (part("cc")) add("cc close", 400, function () { timed("cc.close", closeAll) })
+        if (part("layer") && layerControls) for (const l of ["B", "A"]) add("layer", 350, function () { timed("layer " + l, function () { tr("/GUI/Decks/Deck/Layer").string = l }) })
+        add("lag", 1, function () { lag("control center and layers") })
+        snap(String(n + 1))
+    }
+    // UIMONKEY_PAGES=xhrcost: a thousand failed requests four times over; the collector's times in soak.tsv say what they cost.
+    // UIMONKEY_PAGES=xhr: 200 requests of each ending, made the way the pack makes its own (root.scRequest) where it has one; a measure
+    // after each says which endings leave a QQmlXMLHttpRequest behind.
+    function soakRequests() {
+        const cost = onlyPages === "xhrcost", count = cost ? 1000 : 200
+        const api = "http://127.0.0.1:8080/v1/enginex/"
+        const fails = ["409", api + "boot/ready"], fine = ["200", api + "deck-share"]
+        const kinds = cost ? [fails, fails, fails, fails, fine] : [fine, fails, ["404", api + "stems/source?id=1"], ["refused", "http://127.0.0.1:1/"], ["aborted", api + "media/prompt/wait?seen="], fine]
+        const make = function () { return typeof root.scRequest === "function" && !cost ? root.scRequest() : new XMLHttpRequest() }
+        for (let k = 0; k < kinds.length; k++) {
+            const kind = kinds[k][0], url = kinds[k][1], label = String(10 * (k + 1))
+            const state = {done: 0, last: 0, x: null}
+            for (let i = 0; i < count; i++) {
+              add("request", cost ? 1 : 25, function () {
+                const x = make()
+                state.x = x
+                x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) { state.done++; state.last = x.status } }
+                x.open(kind === "409" ? "POST" : "GET", url, true)
+                x.send(kind === "409" ? '{"token":"none"}' : undefined)
+              })
+              if (/^aborted/.test(kind)) add("abort", 10, function () { state.x.abort() })
+            }
+            add("answers", 1200, function () { state.x = null })
+            add("later", 3500, function () {})
+            add("helper", 600, function () { make() })  // a request that failed is let go of with the next one made after three seconds
+            add("said", 1, function () { say("XHR|" + label + "|" + kind + "|answered=" + state.done + "|status=" + state.last) })
+            snap(label)
+        }
+    }
+    // UIMONKEY_PAGES=cut: long polls that are cut off, and how long a plain request to the same service then waits for its answer.
+    function soakCuts() {
+        const api = "http://127.0.0.1:8080/v1/enginex/"
+        for (const cuts of [0, 1, 2, 4, 5, 6, 8, 12, 0]) {
+            const polls = []
+            for (let i = 0; i < cuts; i++) {
+                add("poll", 300, function () { const x = new XMLHttpRequest(); polls.push(x); x.open("GET", api + "media/prompt/wait?seen=", true); x.send() })
+                add("cut", 30, function () { polls[i].abort() })
+            }
+            let at = 0, took = -1
+            add("ask", 50, function () {
+                const x = new XMLHttpRequest(); at = Date.now()
+                x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) took = Date.now() - at }
+                x.open("GET", api + "deck-share", true); x.send()
+            }, function () { return took >= 0 }, 60000)
+            add("said", 1, function () { say("CUT|" + cuts + "|" + took + " ms") })
+            add("calm", 27000, function () {}) // longer than the service holds a poll
+        }
+    }
+    // UIMONKEY_PAGES=preview: the preview button of a drive's track asks for its track with the pack's helper.
+    function soakPreview() {
+        add("drive", 300, function () { pickDrive("USB-A") }, function () { return drive() === "USB-A" })
+        add("list", 1500, function () { setState("/GUI/ShowBrowseView", true) }, function () { return rows() >= 5 }, 20000)
+        add("tap", 2500, function () {
+            const b = scan(probe.Window.window.contentItem, function (x) { return typeof x.scToggle === "function" && x.height > 0 })
+            if (b) b.scToggle()
+            say("PREVIEW|" + (b ? "found|asks=" + !!b.scRead : "none"))
+        })
+    }
+    function soakMore() { // false: the evening is over
+        if (!soakEnd) {
+            soakEnd = Date.now() + seconds * 1000
+            add("drives come", 1500, function () {}, function () { return hasDrive("USB-A") && hasDrive("RB-C") }, 30000)
+            snap("start")
+            if (onlyPages === "preview") { soakPreview(); soakN = -1 }
+            if (onlyPages === "cut") { soakCuts(); soakN = -1 }
+            if (/^xhr/.test(onlyPages)) { soakRequests(); soakN = -1 }
+            return true
+        }
+        if (soakN < 0) return false
+        if (soakLoads > 0 && soakDone < soakLoads) { soakLoad(soakDone++); return true }
+        if (soakLoads === 0 && Date.now() < soakEnd) { soakDone++; const k = soakDone; add("rest", 28000, function () { lagTimer.gaps = [] }); add("rested", 1, function () { lag("rest") }); snap("rest" + k); return true }
+        soakN = -1
+        for (const d of [1, 2]) add("stop", 300, function () { setState("/Engine/Deck" + d + "/Play", false) })
+        add("still", 20000, function () { closeAll() })
+        snap("end")
+        add("trim", 300, function () { say("TRIM|trim") })
+        return true
+    }
+    property int soakDone: 0
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -977,7 +1132,8 @@ Item {
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
         if (!toured && mode === "wait") { toured = true; waitSteps(); return }
-        if (!toured) { tour(); return }
+        if (mode === "soak" && soakMore()) return
+        if (!toured && mode !== "soak") { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
             say("DONE|episodes=" + episode + "|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors)

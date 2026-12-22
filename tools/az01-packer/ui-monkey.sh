@@ -13,7 +13,11 @@
 # close lists in a hurry (a closed list still slides for 0.4 s): -source picks another source with a playlist open, -back leaves a
 # playlist folder while something happens to the list above, -filter leaves Search with a filter open and comes back, -usb changes,
 # ejects and pulls USB drives 24 times (UIMONKEY_PAGES=<drive>,<drive>[,<case>] of USB-A USB-B RB-C RB-D; "filter@before": a filter
-# was left open in Search), -wait pulls a drive while a row Engine asked for waits for the end of a slide. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# was left open in Search), -wait pulls a drive while a row Engine asked for waits for the end of a slide. -soak plays an evening in fast motion: UIMONKEY_LOADS (150)
+# loads from an Engine drive and a rekordbox stick onto two playing decks, with cues, loops, the Control Center and the layers in
+# between; soak.tsv has what Engine holds every ten loads (ui-soak-trace.c), ui_soak_report.py prints the slopes. UIMONKEY_LOADS=0
+# leaves the decks playing for UIMONKEY_SECONDS instead (the control); UIMONKEY_PAGES picks parts (load play cc layer).
+# Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # <ui>-storm: drives pulled and ejected while a hurried DJ browses; run it through browse-storm.sh.
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
@@ -61,7 +65,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-monkey | enginex-monkey | ultra-monkey | stock-storm | enginex-storm | ultra-storm) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-soak | enginex-soak | stock-monkey | enginex-monkey | ultra-monkey | stock-storm | enginex-storm | ultra-storm) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -108,6 +112,7 @@ PY
     $cc $flags -o "$W/ctlseq.so" "$REPO/tools/az01-packer/controller-seq-fixture.c" -ldl -lpthread
     $cc $flags -o "$W/qtlog.so" "$REPO/tools/az01-packer/ui-monkey-log.c" -ldl -lpthread
     $cc $flags -fno-omit-frame-pointer -o "$W/gone.so" "$REPO/tools/az01-packer/ui-monkey-gone.c" -ldl -lpthread
+    $cc $flags -o "$W/soaktrace.so" "$REPO/tools/az01-packer/ui-soak-trace.c" -ldl -lpthread
     $cc -O2 -shared -fPIC -Wall -Wextra -o "$W/alsa-null.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
     case " ${arms[*]} " in *-storm*) . "$REPO/tools/az01-packer/browse-storm-guest.sh"; storm_build ;; esac
     # Four short tracks (a tone and a click each, 44.1 kHz stereo).
@@ -157,12 +162,18 @@ db.commit()
 db.execute('VACUUM')
 PY
     case " ${arms[*]} " in *-usb* | *-wait*) python3 "$REPO/tools/az01-packer/ui_monkey_drives.py" "$W/demo.db" "$W/music" "$W/drives" ;; esac
+    # UIMONKEY_DRIVES=<folder made by ui_soak_drives.py>: its music is linked, its databases are copied.
+    case " ${arms[*]} " in *-soak*)
+        [ -n "${UIMONKEY_DRIVES:-}" ] || { python3 "$REPO/tools/az01-packer/ui_soak_drives.py" "$W/demo.db" "$W/made"; UIMONKEY_DRIVES=$W/made; }
+        cp -al "$UIMONKEY_DRIVES" "$W/drives"
+        find "$W/drives" -type f ! -name '*.mp3' -exec cp --remove-destination {} {}.new \; -exec mv {}.new {} \; ;;
+    esac
     for arm in "${arms[@]}"; do
         unshare -m -n -p -f --kill-child bash "$0" "$W" "$BOARD" --inner "$arm"
     done
     # A run keeps what the report and a person read (logs, tables, pictures); the image and the stand-ins go (up to 900 MB a board).
     if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
-        rm -rf "$W/rootfs.ext2" "$W/music" "$W/drives" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
+        rm -rf "$W/rootfs.ext2" "$W/music" "$W/drives" "$W/made" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
     fi
     case " ${arms[*]} " in *-storm*) exec python3 -I "$REPO/tools/az01-packer/browse_storm.py" report "$W" ;; esac
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
@@ -232,6 +243,8 @@ done
 mkdir -p "$R/tmp/lib"
 cp "$W/libengine-ui-hook.so" "$W/ctlseq.so" "$W/alsa-null.so" "$W/qtlog.so" "$W/gone.so" "$R/tmp/lib/"
 preload=/tmp/lib/qtlog.so:/tmp/lib/gone.so:/tmp/lib/alsa-null.so:/tmp/lib/libengine-ui-hook.so:/tmp/lib/ctlseq.so
+# The soak arms count what lives and grows; nothing may be kept back there.
+[ "$mode" != soak ] || { cp "$W/soaktrace.so" "$R/tmp/lib/"; preload=/tmp/lib/soaktrace.so:${preload/\/tmp\/lib\/gone.so:/}; }
 [ "$KIND" = gen1 ] || { cp "$W/identity.so" "$R/tmp/lib/"; preload=/tmp/lib/identity.so:$preload; }
 pack=$R/data/enginex/ui/packs/en
 case "$ui" in
@@ -248,15 +261,17 @@ esac
 for p in "$R"/data/enginex/ui/packs/*; do
     [ "${p##*/}" != shared ] || continue
     mkdir -p "$p/Skins/Common/Items"
-    sed "s/@BOARD@/$BOARD/g; s/@UI@/$ui/g; s/@MODE@/$mode/g; s/@SEED@/${UIMONKEY_SEED:-1}/g; s/@SECONDS@/${UIMONKEY_SECONDS:-240}/g; s/@BURST@/${UIMONKEY_BURST:-25}/g; s/@PAGES@/${UIMONKEY_PAGES:-}/g; s/@SHOTS@/${UIMONKEY_SHOTS:-0}/g" \
+    sed "s/@BOARD@/$BOARD/g; s/@UI@/$ui/g; s/@MODE@/$mode/g; s/@SEED@/${UIMONKEY_SEED:-1}/g; s/@SECONDS@/${UIMONKEY_SECONDS:-240}/g; s/@BURST@/${UIMONKEY_BURST:-25}/g; s/@PAGES@/${UIMONKEY_PAGES:-}/g; s/@SHOTS@/${UIMONKEY_SHOTS:-0}/g; s/@LOADS@/${UIMONKEY_LOADS:-150}/g" \
         "$REPO/tools/az01-packer/ui-monkey-probe.qml" > "$p/Skins/Common/Items/QmlWarnings.qml"
 done
 cp "$W/music/"*.wav "$R/data/music/"
 printf 'lang=en\n%b' "${UIMONKEY_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 [ "$ui" != ultra ] || printf 'performance_mode=ultra\n' >> "$R/data/enginex/ui/settings.conf"
+# The guard's boot token, as on a deck: without one the screens ask for it once a second all evening.
+[ "$mode" != soak ] || printf 'soak\n' > "$R/data/enginex/ui/boot-token"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 # USB drives by a stand-in for the deck's drive service, all plugged in at the start; the probe pulls and plugs them.
-if [ "$mode" = usb ] || [ "$mode" = wait ]; then
+if [ "$mode" = usb ] || [ "$mode" = wait ] || [ "$mode" = soak ]; then
     mount -t tmpfs tmpfs "$R/media"
     cp "$W/enginex-suite" "$R/tmp/rb-bridge"
     names=()
@@ -325,13 +340,14 @@ case "$BOARD" in JC11 | JC11S) card="PRIME 4 Audio" ins=8 ;; JP11S) card=JP11 in
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
 if [ "$mode" = storm ]; then storm_run; exit 0; fi
 limit=$((420 + ${UIMONKEY_SECONDS:-240}))
+[ "$mode" != soak ] || limit=$((limit + 15 * ${UIMONKEY_LOADS:-150}))
 [ "$mode" != text ] || limit=1500
 start=$SECONDS runs=0
 echo -e 'seconds\tkind\tkB' > "$O/memory.tsv"
 while :; do
     runs=$((runs + 1))
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
-        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv ${UIMONKEY_POISON:+UIMONKEY_POISON=1} \
+        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv UIMONKEY_SNAP=/tmp/soak.tsv ${UIMONKEY_POISON:+UIMONKEY_POISON=1} \
         SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
         /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$runs.log" 2>&1 &
     engine=$!
@@ -360,6 +376,6 @@ done
 cat "$R"/tmp/qt-*.tsv > "$O/qt.tsv" 2>/dev/null || true
 cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/tmp/uimk-crash.txt" "$O/crash.txt" 2>/dev/null || true
-cp "$R/tmp/blocked.log" "$O/" 2>/dev/null || true
+cp "$R/tmp/blocked.log" "$R/tmp/soak.tsv" "$O/" 2>/dev/null || true
 cp "$R/data/enginex/ui/settings.conf" "$O/settings-after.conf" 2>/dev/null || true
 echo "UIMONKEY $BOARD $arm: $(tail -n 1 "$O/runs.tsv" | tr '\t' ' '), $(wc -l < "$O/qt.tsv") messages"

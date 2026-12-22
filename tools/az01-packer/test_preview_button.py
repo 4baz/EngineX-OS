@@ -29,6 +29,7 @@ class XMLHttpRequest {
     finish(status) { sent = sent.filter(x => x !== this); this.readyState = 4; this.status = status; inMemory.add(this.body.path); this.onreadystatechange() }
 }
 XMLHttpRequest.DONE = 4;
+const root = { scRequest: () => new XMLHttpRequest() }; // the build puts the pack's helper in
 const inMemory = new Set(), slow = 6000;
 const rows = ['a.mp3', 'b.mp3'].map((n, index) => ({ index, absolutePath: 'file:///media/STICK/' + n, isCurrentRow: false, isSelectedRow: false, forceActiveFocus() {} }));
 const trackList = { songEditMode: false, stopPreviewingOnOverlayChanged: true, visible: true };

@@ -2735,7 +2735,9 @@ for (const [group, rows] of Object.entries(p.groups)) {
                     footer = next(p for p in en.rglob("*.qml") if "onClicked: root.scOpen(modelData.id)" in p.read_text(encoding="utf-8"))
                     tap_expr = re.search(r"onClicked: (root\.scOpen\(modelData\.id\))", footer.read_text(encoding="utf-8")).group(1)
                     methods = "\n".join(extract_function(main_text, n) for n in names)
-                    driver = self._round2_js_harness() + "\n" + methods + f"\nconst tap = modelData => {tap_expr};\n" + fixture_js
+                    # The built pack asks its request helper for every request (test_ui_perf.py has the helper's own tests).
+                    helper = "root.scRequest = () => new XMLHttpRequest();\n"
+                    driver = self._round2_js_harness() + "\n" + helper + methods + f"\nconst tap = modelData => {tap_expr};\n" + fixture_js
                     with self.subTest(source="release_pack", firmware=ver):
                         run_matrix(driver, f"release_pack/{ver}")
                     # Shadow clock + revision + hook flags + library view picker check on real built pack.

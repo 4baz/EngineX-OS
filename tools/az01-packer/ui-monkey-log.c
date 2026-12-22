@@ -109,6 +109,9 @@ static void watch_crashes(void) {
     sigaction(SIGABRT, &a, NULL);
 }
 
+/* ui-soak-trace.c, when it is preloaded too: takes its measure when the probe asks for one. */
+__attribute__((weak)) void uimk_message(const uint16_t *text, size_t length);
+
 static void tee(int type, const struct context *c, const struct qstring *s) {
     static uint64_t t0;
     char thread[17] = "";
@@ -133,6 +136,7 @@ static void tee(int type, const struct context *c, const struct qstring *s) {
         fflush(out);
     }
     pthread_mutex_unlock(&mu);
+    if (uimk_message && s && s->size > 0) uimk_message(s->ptr, (size_t)s->size);
     if (engine_handler) engine_handler(type, c, s);
 }
 
