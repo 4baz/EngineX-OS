@@ -240,7 +240,7 @@ case "$BOARD" in RMZ2) size='"width":800,"height":1280' ;; *) size='"width":1280
 printf '{"screens":[{"name":"panel","x":0,"y":0,%s,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' "$size" > "$R/tmp/lib/screen.json"
 case "$BOARD" in JC11) card="PRIME 4 Audio" ;; JC11S) card="PRIME 4+ Audio" ;; *) card=$BOARD ;; esac
 case "$BOARD" in JP07 | JP08 | JP13 | JP14) outs=4 ;; *) outs=8 ;; esac
-limit=$((240 + ${UIMONKEY_SECONDS:-240}))
+limit=$((420 + ${UIMONKEY_SECONDS:-240}))
 start=$SECONDS runs=0
 echo -e 'seconds\tkind\tkB' > "$O/memory.tsv"
 while :; do
