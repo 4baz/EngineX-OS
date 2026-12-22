@@ -186,10 +186,11 @@
             const arrow = function () { const s = stackIn(cray), n = rows().indexOf(name), it = n < 0 ? null : scan(s.currentItem, function (o) { return o.objectName === "Browser_Collection_StackView_ViewDelegate" && o.rowIndex === n && o.height > 0 }, 4000); return it ? !!it.hasChildren : null }
             const at = function () { const c = named(cray), n = rows().indexOf(name); return c.model.index(n, 0, c.rootModelIndex) }
             if (k === 0) {
-                add("row in view", 200, function () { const s = stackIn(cray); s.currentItem.positionViewAtIndex(rows().indexOf(name)) })
-                add("inside", 1, function () { say("ARROW|plain list|" + arrow()); named(cray).controller.createList(at(), "Inside") }, function () { return arrow() === true })
+                add("row in view", 200, function () { const s = stackIn(cray); s.currentItem.positionViewAtIndex(rows().indexOf(name)); say("ARROW|plain list|" + arrow()) })
+                add("inside", 800, function () { named(cray).controller.createList(at(), "Inside") }) // Engine opens the list it made it in
+                goBack(cray)
                 add("inside", 300, function () { say("ARROW|with a list in it|" + arrow()); if (arrow() !== true) say("FAIL|the row of a playlist that got a list in it shows no arrow") })
-                add("emptied", 1, function () { const c = named(cray), p = at(); if (c.model.rowCount(p) > 0) c.controller.removeList(c.model.index(0, 0, p)) }, function () { return arrow() === false })
+                add("emptied", 800, function () { const c = named(cray), p = at(); if (rows().indexOf(name) >= 0 && c.model.rowCount(p) > 0) c.controller.removeList(c.model.index(0, 0, p)) })
                 add("emptied", 300, function () { say("ARROW|empty again|" + arrow()); if (arrow() !== false) say("FAIL|the row of an emptied playlist still shows the arrow") })
             }
             does("list.remove", function () {

@@ -82,6 +82,8 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
         storm_ask "/plug?d=BIG"
         storm_probe "$seed" "$left" "$replay"
         rm -f "$R/tmp/engine-quit-reason"
+        # A boot attempt, as engine.service makes one: the screens say once that they are up. Without it they ask every second for good.
+        printf 'storm-%s\n' "$n" > "$R/data/enginex/ui/boot-token"
         local env=(UIMONKEY_LOG=/tmp/storm/qt-$n.tsv UIMONKEY_CRASH=/tmp/storm/crash-$n.txt MALLOC_ARENA_MAX=1)
         local libs=${preload/qtlog.so:/qtlog.so:/tmp/lib/poison.so:}
         if [ -n "${STORM_SOAK:-}" ]; then # an evening: memory as on a deck, and what grows is counted
