@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -725,6 +725,84 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- source: a playlist is open and the DJ picks another source; the library's models go away under the browser ---------------
+    function otherSource(n) { // another connected drive, else a streaming service: whatever the source screen offers next to the Demo
+        const bsc = Planck.librarianController.browserSourceControllerPtr(), names = []
+        for (let i = 0; i < connSources.count; i++) { const it = connSources.itemAt(i); if (it && !it.isDemo && !/Demo/i.test(it.rowName)) names.push([it.rowName, bsc.connectedSourceModel().index(i, 0)]) }
+        for (let i = 0; i < availSources.count; i++) { const it = availSources.itemAt(i); if (it && !/Demo/i.test(it.rowName)) names.push([it.rowName, bsc.availableSourceModel().index(i, 0)]) }
+        if (!names.length) { say("MISS|another source"); return }
+        const s = names[n % names.length]
+        say("ACT|source|" + n + "|" + s[0])
+        bsc.select(s[1])
+    }
+    function sourceSteps() {
+        for (let i = 1; i <= 16; i++) {
+            const n = i
+            qHome("source" + n)
+            add("playlists", 1200, function () { say("PAGE|source|" + n); selectDemo(); browse(CollectionNameCraylist) })
+            qTap(area.width * 0.2, area.height * 0.3) // a row of the playlist list, under Collection
+            add("playlist open", 900, function () { if (n <= 2) shot("source-" + n + "-playlist"); say("DEVICE|" + tr("/Client/Librarian/DevicesController/CurrentDevice").string) })
+            add("other source", [150, 600, 1500][n % 3], function () { otherSource(n) })
+            add("picture", 300, function () { if (n <= 2) shot("source-" + n + "-other") })
+        }
+        qHome("source end")
+        qAlive("source end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- back: out of a playlist folder, and something else happens to the list above while the folder still slides out ----------
+    function textItem(t) { return scan(probe.Window.window.contentItem, function (x) { return x.text === t && x.paintedWidth > 0 }) }
+    function craylist() { return named("Browser_Craylists") }
+    function depth(list) { const c = list || craylist(), v = c ? named("Browser_Collection_StackView", c) : null; return v ? v.depth : 0 }
+    readonly property var backCases: [
+        ["back only", function () {}],
+        ["a playlist is made", function () { const c = craylist(); c.controller.createList(c.rootModelIndex, "UIMK new " + Date.now() % 100000) }],
+        ["the folder above goes", function () { const c = craylist(); c.controller.removeList(c.model.index(folderRow, 0, c.rootModelIndex)) }],
+        ["edit mode on", function () { setState("/Client/Librarian/SongEditMode", true) }],
+        ["another source", function () { otherSource(0) }],
+        ["the browser closes", function () { setState("/GUI/ShowBrowseView", false) }],
+        ["back again and in", function () { const c = craylist(); c.push() }],
+        ["the language changes", function () { setLang(languages[1]) }]]
+    property int folderRow: -1
+    function backSteps() {
+        const only = onlyPages ? onlyPages.split(",").map(Number) : backCases.map(function (c, i) { return i })
+        for (let i = 0; i < 2 * only.length; i++) {
+            const n = only[i % only.length], gap = i < only.length ? 40 : 180
+            qHome("back" + i)
+            add("playlists", 1300, function () { setState("/Client/Librarian/SongEditMode", false); say("PAGE|back|" + backCases[n][0] + "|" + gap + " ms"); selectDemo(); browse(CollectionNameCraylist) })
+            for (let k = 0; k < 2; k++) qTapItem(function () { return depth() < 2 ? textItem("UIMK Set") : null }, "folder")
+            add("inside", 700, function () {}, function () { return depth() > 1 })
+            add("where", 1, function () { say("BACK|inside|depth=" + depth()); if (shots && i < only.length) shot("back-" + n) })
+            qTapItem(function () { return textItem("UIMK One") }, "a list in it")
+            add("out", gap, function () { say("ACT|back|" + backCases[n][0]); craylist().pop() })
+            add("meanwhile", 1500, function () { backCases[n][1]() })
+            add("after", 1, function () { say("BACK|after|depth=" + depth()) })
+        }
+        add("english", 500, function () { setLang("en") })
+        qHome("back end")
+        qAlive("back end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- filter: Search with a filter category open, left and opened again: stock closes the category and rebuilds the panel -------
+    function filterSteps() {
+        const panel = function () { return named("Browser_TrackList_Filters") }
+        for (let i = 0; i < 8; i++) {
+            const n = i, name = ["Artist", "Genre", "Album", "Key"][i % 4]
+            qHome("filter" + i)
+            add("search", 1100, function () { say("PAGE|filter|" + n + "|" + name); if (!n) selectDemo(); browse(CollectionNameSearch) })
+            qTapItem(function () { const p = panel(); return p ? scan(p, function (x) { return x.text === name && x.paintedWidth > 0 }) : null }, name)
+            add("category", 600, function () {}, function () { return depth(panel()) > 1 })
+            add("where", 1, function () { say("FILTER|open|depth=" + depth(panel())); if (shots && n < 2) shot("filter-" + n) })
+            add("playlists", 900, function () { browse(CollectionNameCraylist) })
+            add("search again", 1600, function () { say("ACT|filter|" + n + "|search again"); browse(CollectionNameSearch) })
+            add("where", 1, function () { say("FILTER|after|depth=" + depth(panel())); if (shots && n < 2) shot("filter-" + n + "-after") })
+        }
+        qHome("filter end")
+        qAlive("filter end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -765,6 +843,9 @@ Item {
         if (!toured && mode === "lang") { toured = true; langSteps(); return }
         if (!toured && mode === "air") { toured = true; airSteps(); return }
         if (!toured && mode === "repro") { toured = true; reproSteps(); return }
+        if (!toured && mode === "source") { toured = true; sourceSteps(); return }
+        if (!toured && mode === "back") { toured = true; backSteps(); return }
+        if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true

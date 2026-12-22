@@ -9,7 +9,8 @@
 # with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
 # changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
 # level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines).
-# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times (the SC LIVE 2 segfault). Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times. stock-source and enginex-source pick
+# another source with a playlist open, sixteen times. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
@@ -55,7 +56,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-monkey | enginex-monkey | ultra-monkey) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -118,7 +119,8 @@ for n in range(1, 5):
 PY
     # The Demo library with two streamed rows, for the swipe actions (#513).
     debugfs -R "dump \"/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db\" $W/demo.db" "$W/rootfs.ext2" 2>/dev/null
-    python3 -I - "$W/demo.db" <<'PY'
+    case " ${arms[*]} " in *-back*) nested=1 ;; *) nested=0 ;; esac
+    python3 -I - "$W/demo.db" $nested <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 uuid, = db.execute('SELECT uuid FROM Information').fetchone()
@@ -139,6 +141,11 @@ for (playlist,) in lists:   # at the head of each: a list shows few rows on some
     for n, (track, origin) in enumerate(order):
         db.execute('INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,?,?,0)',
                    (first + n, playlist, track, origin, first + n + 1 if n + 1 < len(order) else 0))
+if sys.argv[2] == '1':   # the back arms need a playlist folder: the Demo library has none
+    add = 'INSERT INTO Playlist(title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported) VALUES(?,?,1,0,1700000000,1)'
+    folder = db.execute(add, ('UIMK Set', 0)).lastrowid
+    for title in ('UIMK One', 'UIMK Two', 'UIMK Three'):
+        db.execute(add, (title, folder))
 db.commit()
 db.execute('VACUUM')
 PY
