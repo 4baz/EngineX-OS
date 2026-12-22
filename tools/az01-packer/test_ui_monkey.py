@@ -223,6 +223,44 @@ class Fixes(unittest.TestCase):
             written = set(re.findall(r"\bitem\.(\w+) = ", (self.qrc / "Skins/UIKit/Elements/private/BasicButtonBase.qml").read_text()))
             self.assertEqual(written, {"color", "implicitWidth", "implicitHeight"}, "stock's button writes other icon properties now")
 
+    def test_our_prompts_buttons_follow_the_language(self):
+        # Fails before: these passed Prompt.Cancel | Prompt.Ok and the like, whose button texts Engine only has in English, under
+        # a translated title and message. The one left is the drive-profile prompt that stands in for stock's own.
+        flags = []
+        for f in ("settings_copy.qml", "build_packs.py"):
+            for line in (REPO / "tools/ui-mod" / f).read_text().splitlines():
+                if re.search(r"\boptions: Prompt\.", line):
+                    flags.append(line.strip())
+        self.assertEqual(len(flags), 1, flags)
+        self.assertIn("scCopySummary(preview)", flags[0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_copy_settings_asks_in_the_deck_language_and_the_accept_button_accepts(self):
+        source = (REPO / "tools/ui-mod/settings_copy.qml").read_text()
+        functions = "".join(re.search(r"\n    function %s\([\s\S]*?\n    }\n" % n, source).group(0) for n in ("scCopyConfirm", "scCopySourcePrompt"))
+        script = ("const Prompt = {Cancel: 1, Ok: 2, No: 4, Yes: 8, AcceptRole: 'accept', RejectRole: 'reject'}, posted = [], asked = []\n"
+                  "const PlanckGUI = {views: {prompts: {post: p => { posted.push(p); return {finished: {connect: f => { p.answer = f }}} }}}}\n"
+                  "const scT = s => 't:' + s, scCopyEscape = s => s, scCopyPlaying = () => false, scCopyNotice = () => {}, scCopySummary = () => ''\n"
+                  "const scCopyCapture = () => ({}), scCopyCurrentDrive = () => '', scCopyRequest = action => asked.push(action)\n"
+                  "const Planck = {quit: () => {}}, QuitReasons = {}\nlet scCopySeenIncoming = ''\n" + functions +
+                  "scCopyConfirm(null, false, false)\nscCopySourcePrompt({token: 'x', peer: 'p'})\n"
+                  "const out = posted.map(p => p.options.map(o => [o.text, o.role]))\n"
+                  "posted[1].answer(posted[1].options[1].role); posted[1].answer(posted[1].options[0].role)\n"
+                  "console.log(JSON.stringify([out, asked]))\n")
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        buttons, asked = json.loads(r.stdout)
+        self.assertEqual(buttons, [[["t:Cancel", "reject"], ["t:OK", "accept"]], [["t:No", "reject"], ["t:Yes", "accept"]]])
+        self.assertEqual(asked, ["allow", "deny"])
+
+    def test_track_info_labels_fit_their_column(self):
+        # Fails before (real Engine, Spanish): "Tipo de archivo" ran into the value ("Tipo de archWAV") and "Lanzamiento" into its
+        # "-". Stock's Track Info gives these labels a narrow fixed column; nine characters fit it.
+        rows = {r[0]: r[1:] for r in (l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()) if len(r) == 4}
+        for label in ("Album", "Genre", "Label", "Source", "Release", "File Type"):
+            with self.subTest(label=label):
+                self.assertLessEqual(len(rows[label][2]), 9, rows[label][2])
+
     def test_every_view_controller_exists(self):
         # Fails before: PlanckGUI.views.controlCenterView is in no Engine 5.4.0 build, so "poll faster while the Control Center is
         # open" (the settings poll and the settings-copy poll) never held. Stock's own QML reads controlCenter.isOpen.
