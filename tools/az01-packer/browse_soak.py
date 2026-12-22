@@ -3,8 +3,9 @@
 
     browse_soak.py <run directory> ...    several next to each other: the same evening with different packs
 
-Per thing the DJ does: ms until the result stands, ms of the GUI thread's CPU for all of it, and objects made, at the start (rounds 2 to 5) and
-at the end (as many rounds), with the slope over the second half in ms per 100 rounds. Then the collector's pause, memory and what is alive.
+Per thing the DJ does: ms until the result stands, ms of the GUI thread's CPU for all of it, and objects made, at the start (from round 2) and
+at the end (as many rounds), with the slope over the second half per 100 rounds. Engine draws all the time; what that costs is measured at rest
+with the browser open in the same round and taken off, so a busy host, which draws fewer pictures, changes the figures little. Then the collector's pause, memory and what is alive.
 """
 import re
 import statistics
@@ -19,7 +20,7 @@ def slope(points):
 
 
 def read(directory):
-    """(things {kind: [(round, stands ms, cpu ms, collector ms, objects made)]}, counts [(label, {figure: n}, {class: n}, {sender: n}, {object: n})], pauses [(s, ms)])"""
+    """(things {kind: [(round, stands ms, cpu ms, collector ms, objects made, ms in all)]}, counts [(label, {figure: n}, {class: n}, {sender: n}, {object: n})], pauses [(s, ms)])"""
     things, counts, pauses, began, stood, n = {}, [], [], {}, {}, 0
     marks = sorted(Path(directory).rglob("marks-*.tsv"))
     zero = None
@@ -36,7 +37,7 @@ def read(directory):
                 stood[kind] = wall
             elif kind in began and kind in stood:
                 b = began.pop(kind)
-                things.setdefault(kind, []).append((n, (stood[kind] - b[0]) / 1000, (cpu - b[1]) / 1000, (gc - b[2]) / 1000, made - b[3]))
+                things.setdefault(kind, []).append((n, (stood[kind] - b[0]) / 1000, (cpu - b[1]) / 1000, (gc - b[2]) / 1000, made - b[3], (wall - b[0]) / 1000))
         elif f[0] == "g":
             pauses.append((int(f[1]), int(f[2]) / 1000))
         elif f[0] == "c":
@@ -44,6 +45,11 @@ def read(directory):
         elif f[0] in "kse" and counts:
             at = counts[-1]["kse".index(f[0]) + 2]
             at[f[3]] = at.get(f[3], 0) + int(f[2])
+    drawing = {r[0]: r[2] / r[5] for r in things.get("rest.open", []) if r[5]}
+    usual = statistics.median(drawing.values()) if drawing else 0
+    for kind, rows in things.items():
+        if not kind.startswith("rest"):
+            things[kind] = [(*r[:2], max(0.0, r[2] - drawing.get(r[0], usual) * r[5]), *r[3:]) for r in rows]
     return things, counts, [((a - (zero or a)) / 1e6, ms) for a, ms in pauses]
 
 
@@ -70,7 +76,7 @@ def report(directories, out=print):
         for name, c in (("all, a round", 2), ("collector", 3), ("objects made", 4)):
             total = {}
             for kind, rows in things.items():
-                if kind != "gc":
+                if kind != "gc" and not kind.startswith("rest"):
                     for r in rows:
                         total[r[0]] = total.get(r[0], 0) + r[c]
             t = [(k, v) for k, v in sorted(total.items())]
