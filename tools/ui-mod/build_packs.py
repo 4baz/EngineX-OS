@@ -5965,7 +5965,7 @@ SERVICES_MAIN = """
 	property bool scRecChecked: false
 	property var scSetPosts: []
 	property int scSetWaiting: 0
-	property bool scSetBusy: false
+	property double scSetBusy: 0 // when the post now under way left
 	property bool scUpfaderEcho: false
 	readonly property bool scHasCrossfaderReverse: @STOCK_FADER_REVERSE@ && scHasMixer && scBoard !== "RMZ2"
 	readonly property var scCrossfaderReverse: scHasCrossfaderReverse ? scTr("/Engine/Mixer/CrossfaderReverse") : null
@@ -8950,19 +8950,21 @@ SERVICES_MAIN = """
 		if (postXf && typeof postXf.unnormalized === "number" && postXf.unnormalized <= 0.05) return false
 		return true
 	}
-	// A set's posts go out one at a time and in order. While stream-sync restarts they wait, and the timer below sends them again.
+	// A set's posts go out one at a time and in order. While stream-sync restarts or hangs they wait, and the timer below sends them
+	// again; it takes a post it already has as the same one.
 	function scSetPost(path) {
 		scSetPosts.push(path)
 		scSetWaiting = scSetPosts.length
 		scSetSend()
 	}
 	function scSetSend() {
-		if (scSetBusy || !scSetPosts.length) return
-		scSetBusy = true
+		const at = Date.now()
+		if (at - scSetBusy < 15000 || !scSetPosts.length) return
+		scSetBusy = at
 		const x = new XMLHttpRequest()
 		x.onreadystatechange = function() {
-			if (x.readyState !== 4) return
-			scSetBusy = false
+			if (x.readyState !== 4 || scSetBusy !== at) return
+			scSetBusy = 0
 			if (x.status === 0 || x.status >= 500) return
 			scSetPosts.shift()
 			scSetWaiting = scSetPosts.length

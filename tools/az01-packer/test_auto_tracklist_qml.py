@@ -30,7 +30,7 @@ def pack():
         if at >= 0:
             funcs[name] = src[at:src.index("\n\t}", at) + 3].strip()
     for name in PROPERTIES:
-        m = re.search(rf"^\tproperty \w+ {name}: (.*)$", src, re.M)
+        m = re.search(rf"^\tproperty \w+ {name}: ([^\n]*?)(?: //[^\n]*)?$", src, re.M)
         if m:
             props[name] = m.group(1)
     timer = re.search(r"\n\tTimer \{\n\t\tinterval: 1000; repeat: true\n\t\trunning: ([^\n]*scAutoTracklist[^\n]*)\n\t\tonTriggered: ([^\n]*)\n\t\}", src)
@@ -66,11 +66,12 @@ class XMLHttpRequest {
     open(method, url) { this.path = method + ' ' + url.replace('http://127.0.0.1:8080/v1/enginex/', '') }
     send() {
         if (server === 200) posts.push(this.path)
+        if (server === 'hangs') return void hung.push(this)
         this.readyState = 4; this.status = server
         if (this.onreadystatechange) pending.push(() => this.onreadystatechange())
     }
 }
-const pending = []
+const pending = [], hung = []
 const settle = () => { while (pending.length) pending.shift()() }
 
 const recorder = {state: S.DriveSelect}
@@ -203,6 +204,21 @@ const got = take().filter(p => p.rec || p.id)
 assert.deepEqual(got.map(p => p.title || p.rec), ['1', 'One', 'Two', '0'])
 near(got[1].pos, 2); near(got[2].pos, 7)
 assert.equal(running(), false)
+""")
+
+    def test_stream_sync_hangs(self):
+        """A post without an answer goes out again, and its late answer does not take the next one for sent."""
+        self.node(r"""
+root.scAutoTracklist = true
+state('Ready'); seconds(1); take()
+server = 'hangs'
+state('Recording'); play(1, 'One'); seconds(10)
+assert.equal(hung.length, 1, 'one post at a time')
+server = 200; seconds(10)
+const late = hung.pop()
+late.readyState = 4; late.status = 200; late.onreadystatechange()
+seconds(2)
+assert.deepEqual(take().filter(p => p.rec || p.id).map(p => p.title || p.rec), ['1', 'One'])
 """)
 
     def test_beside_a_live_stream(self):
