@@ -112,6 +112,28 @@ func TestBootStillRepairsAnOverlayThatDiffers(t *testing.T) {
 	}
 }
 
+// #499: a power cut while a theme is copied leaves the staging folder on /data. The next start removes it, also when the
+// overlay itself is fine, and also after the last mod was switched off.
+func TestStartRemovesAnUnfinishedOverlayCopy(t *testing.T) {
+	m, overlay := enabledOverlayDeck(t)
+	stage := filepath.Join(m.uiDir, ".mods-overlay-stage-410017199")
+	for _, on := range []bool{true, false} {
+		writeOverlayFile(t, filepath.Join(stage, "Skins/Views/A.qml.modtmp"), "Item {")
+		if !on {
+			if err := m.SetModEnabled("mod-a", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.StartEnabled()
+		if fileExists(stage) {
+			t.Errorf("mod on=%v: the unfinished copy is still on /data", on)
+		}
+		if fileExists(overlay) != on {
+			t.Errorf("mod on=%v: overlay present=%v", on, fileExists(overlay))
+		}
+	}
+}
+
 func writeOverlayFile(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

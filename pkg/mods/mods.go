@@ -1399,6 +1399,12 @@ func (m *Manager) ApplyActiveOverlay(activePackDir string) error {
 
 func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	overlayDir := filepath.Join(m.uiDir, "mods-overlay")
+	// A power cut while a theme was being copied leaves the unfinished copy behind; nothing else ever removed it (#499).
+	if stale, err := filepath.Glob(filepath.Join(m.uiDir, overlayStagePrefix+"*")); err == nil {
+		for _, dir := range stale {
+			_ = os.RemoveAll(dir)
+		}
+	}
 	if activePackDir != "" {
 		if err := cleanStalePackBackupTemps(activePackDir, time.Now()); err != nil {
 			log.Printf("mods: cleaning old backup staging files: %v", err)
@@ -1448,7 +1454,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	if activePackDir == "" && overlayCurrent(overlayDir, filepath.Join(m.uiDir, "mods-keyboard-overlay"), activeMods) {
 		return nil
 	}
-	stagingDir, err := os.MkdirTemp(m.uiDir, ".mods-overlay-stage-*")
+	stagingDir, err := os.MkdirTemp(m.uiDir, overlayStagePrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -1556,6 +1562,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 
 	return nil
 }
+
+const overlayStagePrefix = ".mods-overlay-stage-"
 
 // swapOverlay puts the staged overlay in place in one step: a reader finds the old set or the new
 // one, never a missing or half-deleted directory. After an exchange the old set is under staged,
