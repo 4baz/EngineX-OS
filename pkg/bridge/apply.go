@@ -609,8 +609,8 @@ func (w *window) count() {
 		}
 		p.Perf += max(w.rulesLeft, exportPending)
 	}
-	p.Perf += w.owedLeft
 	s.Pending = p
+	s.Header.CuesOwed = snapshotOwesCues(s)
 	s.Header.BrowseAt, s.Header.BrowseStamp = 0, ""
 	s.Header.AllSettled = rbstate.ComputeAllSettled(s)
 }

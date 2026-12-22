@@ -632,7 +632,7 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	for key, n := range rows {
 		if t, ok := snap.Tracks[key]; ok && n.cuesOwed {
 			t.CuesOwed, t.CuesKept = true, false
-			snap.Pending.Perf = max(snap.Pending.Perf, 1) // the next insert looks at the rows
+			snap.Header.CuesOwed = true // the next insert looks at the rows
 		} else if ok {
 			if t.Edit != n.edit || len(t.Synced) > 0 && !bytes.Equal(t.Synced, n.digest) || len(n.written) > 0 && len(t.Written) > 0 && !bytes.Equal(t.Written, n.written) {
 				t.ANLZDeckOwned = true
@@ -1272,6 +1272,43 @@ func normalizeMainCueForWrittenDigest(raw []byte) []byte {
 	}
 	clear(out[off+9:])
 	return out
+}
+
+// lacksExportCues reports that the export has a hot cue on a pad the row has nothing on, or more loops than the row.
+func lacksExportCues(r *compat.Resolver, analysisPath string, one []rekordbox.Cue, row dbCandidate) bool {
+	sources := [][]rekordbox.Cue{one}
+	if base, ok := anlzBase(analysisPath); ok {
+		for i, ext := range anlzExts {
+			if cues, ok := readANLZVariantCues(r, base, ext, i == 2); ok {
+				sources = append(sources, cues)
+			}
+		}
+	}
+	deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops)
+	if err != nil {
+		deck = enginedb.DeckCues{}
+	}
+	have := 0
+	for _, lp := range deck.Loops {
+		if lp != nil {
+			have++
+		}
+	}
+	for _, cues := range sources {
+		loops := 0
+		for _, c := range cues {
+			if c.Loop && c.EndMS > c.TimeMS {
+				loops++
+			}
+			if c.HotCue >= 1 && c.HotCue <= 8 && deck.HotCues[c.HotCue-1] == nil && deck.Loops[c.HotCue-1] == nil {
+				return true
+			}
+		}
+		if have < min(loops, len(deck.Loops)) {
+			return true
+		}
+	}
+	return false
 }
 
 func filledActiveLoopsDiffer(row dbCandidate) bool {
@@ -2024,6 +2061,13 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		hasExplicitCueBase := len(row.track.Written) > 0 || len(row.filledCues) > 0 || len(row.filledWritten) > 0 || len(row.filledWrittenNoMain) > 0 || row.track.Perf == rbstate.PerfDeck
 		needsCue := needsCueRead(row) && !cueStateMatchesSynced(row, change.refs) && (hasExplicitCueBase || !syncedWasUnknownCues(row, change.refs))
 		needsGrid := needsGridRead(row)
+		// Nothing says what cues the row had before, and it lacks some of rekordbox's: Engine stored it without them (it
+		// analysed the track itself, or the mark for it is on another deck). Noted as it is, the row would become the
+		// baseline, and the next cue set on the deck would delete rekordbox's own.
+		if !needsCue && !hasExplicitCueBase && needsCueRead(row) && !cueStateMatchesSynced(row, change.refs) && lacksExportCues(resolver, primary.AnalysisPath, oneOrig, row) {
+			rows[i].now = noted{cuesOwed: true}
+			continue
+		}
 		// If the expected OneLibrary is unreadable, it might be a legacy
 		// djay export that we have not yet identified. DeviceLibrary metadata
 		// may proceed, but do not touch shared ANLZ or repair it in that pass.
@@ -3435,6 +3479,34 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 	return mergeEngineCuesWithBaseline(orig, deck, offset, legacy, cueColorEdits{})
 }
 
+// moreLoopsThanSlots reports that rekordbox has more loops for the track than Engine has loop slots. The import leaves the
+// last ones out (enginedb.EncodePerformance), and nothing tells them from loops the DJ deleted: the track's memory loops
+// stay as rekordbox has them.
+func moreLoopsThanSlots(sources [][]rekordbox.Cue) bool {
+	var hot [9]bool
+	memory := 0
+	for _, cues := range sources {
+		n := 0
+		for _, c := range cues {
+			if !c.Loop || c.EndMS <= c.TimeMS {
+				continue
+			}
+			if c.HotCue == 0 {
+				n++
+			} else if c.HotCue <= 8 {
+				hot[c.HotCue] = true
+			}
+		}
+		memory = max(memory, n)
+	}
+	for _, used := range hot {
+		if used {
+			memory++
+		}
+	}
+	return memory > 8
+}
+
 func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
 	if deck.QuickCuesUnknown && deck.LoopsUnknown {
 		return append([]rekordbox.Cue(nil), orig...)
@@ -3445,9 +3517,9 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 		switch {
 		case c.HotCue > 0:
 			origHot[c.HotCue] = c
-		case c.Loop:
+		case c.Loop && c.EndMS > c.TimeMS:
 			memLoops = append(memLoops, c)
-		default:
+		default: // a loop without a length too: the import gives Engine its point only
 			memPoints = append(memPoints, c)
 		}
 	}
@@ -3587,7 +3659,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			out = append(out, rekordbox.Cue{HotCue: pad, TimeMS: start, Name: name, Color: rgb, ColorCode: code, Extended: true})
 		}
 	}
-	if deck.LoopsUnknown {
+	if deck.LoopsUnknown || moreLoopsThanSlots(cueSources) {
 		out = append(out, memLoops...)
 	} else {
 		for s, lp := range deck.Loops {
