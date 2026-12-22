@@ -116,19 +116,22 @@ PY
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 uuid, = db.execute('SELECT uuid FROM Information').fetchone()
-lists, = db.execute('SELECT id FROM Playlist').fetchall()
-order = [i for i, in db.execute('SELECT trackId FROM PlaylistEntity')]
+lists = db.execute('SELECT id FROM Playlist ORDER BY id').fetchall()   # one or several, depending on the board
 top, = db.execute("SELECT max(id) FROM Track").fetchone()
+streamed = []
 for n, service in enumerate(('Beatport', 'TIDAL')):
     uri = 'streaming://%s/Track/%d' % (service, 1000 + n)
     db.execute('INSERT INTO Track(id,length,bpm,bpmAnalyzed,path,filename,title,artist,fileType,isAnalyzed,isAvailable,streamingSource,uri,streamingFlags) '
                "VALUES(?,200,120,120.0,?,?,?,'EngineX','m4a',1,1,?,?,1)", (top + 1 + n, uri, uri, 'Streamed ' + service, service, uri))
-    order.insert(2 * n, top + 1 + n)
-db.execute('DELETE FROM PlaylistEntity')
-first, = db.execute("SELECT seq + 1 FROM sqlite_sequence WHERE name='PlaylistEntity'").fetchone()
-for n, track in enumerate(order):
-    db.execute('INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,?,?,0)',
-               (first + n, lists[0], track, uuid, first + n + 1 if n + 1 < len(order) else 0))
+    streamed.append(top + 1 + n)
+for (playlist,) in lists:   # at the head of each: a list shows few rows on some boards
+    old = db.execute('SELECT trackId, databaseUuid FROM PlaylistEntity WHERE listId=? ORDER BY id', (playlist,)).fetchall()
+    order = [(t, uuid) for t in streamed] + old
+    db.execute('DELETE FROM PlaylistEntity WHERE listId=?', (playlist,))
+    first, = db.execute("SELECT seq + 1 FROM sqlite_sequence WHERE name='PlaylistEntity'").fetchone()
+    for n, (track, origin) in enumerate(order):
+        db.execute('INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,?,?,0)',
+                   (first + n, playlist, track, origin, first + n + 1 if n + 1 < len(order) else 0))
 db.commit()
 db.execute('VACUUM')
 PY
