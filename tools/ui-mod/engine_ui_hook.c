@@ -6710,9 +6710,6 @@ static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *
 
 // Slot 4 of StemAccessSource's vtable, if it is the function we know. install_stem_fx needs it too.
 static void find_ls_single(uintptr_t base) {
-#if defined(__aarch64__)
-    return; // the 64-bit slot is known and checked against the file, but this has not run in the real 64-bit Engine yet
-#endif
     uintptr_t *slot = (uintptr_t *)(base + build->ls_stem_read_slot) + 2;
     if (!build->ls_single_fn || *slot != base + build->ls_single_fn) return;
     ls_single_original = (ls_single_fn)*slot;
