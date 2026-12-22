@@ -16337,6 +16337,20 @@ r = load(2, track(4)); r.answer(200, {'x-enginex-provider': 'spotify'}, {path: '
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_a_service_row_loaded_with_tidal_open_is_the_services(self):
+        self.run_node(self.PRELUDE + self.functions("scNoteService", "scServiceOf", "scOwnService", "scSwapStemmed") + self.LOADING + r"""
+// #513: a Deezer row of a playlist, loaded with real TIDAL open. The gateway plays it and says the load is its own: the deck shows Deezer's
+// mark and gets the row's Stems. A service's name alone (another track of the same number) still counts for nothing there.
+scScope = 'tidal'; scTidalLoggedIn = true;
+let r = load(1, track(3)); r.answer(404, {'x-enginex-provider': 'deezer', 'x-enginex-load': 'own'}); assert.equal(scOwnService(1), 'deezer'); assert.equal(loaded.length, 0);
+r = load(1, track(3)); r.answer(200, {'x-enginex-provider': 'deezer', 'x-enginex-load': 'own'}, {path: '/data/own.flac'});
+assert.equal(scOwnService(1), 'deezer'); assert.deepEqual(loaded, [[1, 'file:///data/own.flac']]);
+r = load(2, track(4)); r.answer(200, {'x-enginex-provider': 'deezer'}, {path: '/data/other.flac'}); assert.equal(scOwnService(2), 'tidal'); assert.equal(loaded.length, 1);
+// And the other way round: TIDAL's track of a playlist, loaded with Deezer open, is not Deezer's.
+scScope = 'deezer'; r = load(1, track(77640617)); assert.equal(scOwnService(1), 'deezer'); r.answer(404, {'x-enginex-load': 'tidal'}); assert.equal(scOwnService(1), 'tidal');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
     def test_immediate_playback_does_not_reload_when_stems_are_not_ready(self):
         self.run_node(self.PRELUDE + self.functions("scNoteService", "scServiceOf", "scOwnService", "scSwapStemmed") + self.LOADING + r"""
 scScope = 'deezer'; scTidalLoggedIn = false;

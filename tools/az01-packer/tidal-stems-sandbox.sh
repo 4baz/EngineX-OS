@@ -7,7 +7,7 @@
 # Boards: JP07 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
-#   TIDAL_CASES='rows plain encrypted elsewhere'   cases to run (default: all, see tidal-stems-driver.py)
+#   TIDAL_CASES='rows plain encrypted elsewhere loads'   cases to run (default: all, see tidal-stems-driver.py)
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
@@ -47,11 +47,11 @@ if [ "${2:-}" != --inner ]; then
     [ "$(uname -m)" = aarch64 ] || { echo 'native ARM build host (aarch64) required' >&2; exit 1; }
     for b in "$@"; do board_spec "$b" > /dev/null; done
     mkdir -p "$W/bin"
-    song() {
-        [ ! -f "$W/plain.flac" ] || return 0
-        python3 -I "$HERE/tidal-stems-tone.py" "$W/plain.wav" $SONG
-        ffmpeg -loglevel error -y -i "$W/plain.wav" -c:a flac "$W/plain.part.flac"
-        mv "$W/plain.part.flac" "$W/plain.flac"
+    song() { # name, pitch: TIDAL's, and another one for Deezer
+        [ ! -f "$W/$1.flac" ] || return 0
+        python3 -I "$HERE/tidal-stems-tone.py" "$W/$1.wav" $SONG "$2"
+        ffmpeg -loglevel error -y -i "$W/$1.wav" -c:a flac "$W/$1.part.flac"
+        mv "$W/$1.part.flac" "$W/$1.flac"
     }
     pack() {
         [ ! -f "$W/packs.ok" ] || return 0
@@ -102,7 +102,8 @@ PY
     }
     # Everything a run needs once, side by side: the test song, the pack, the programs of each architecture asked for, each rootfs.
     jobs=()
-    (set -e; song) & jobs+=($!)
+    (set -e; song plain 1) & jobs+=($!)
+    (set -e; song deezer 1.5) & jobs+=($!)
     (set -e; pack) & jobs+=($!)
     for arch in armhf arm64; do
         for b in "$@"; do
@@ -171,7 +172,8 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 
 # EngineX as on a deck: the programs, the pack, the settings with TIDAL as the open source, and the DJ's TIDAL login (the stand-in's).
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
-    "$R/data/enginex/stream-save" "$R/data/STICK"
+    "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/media"
+mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
 cp "$B/alsa.so" "$B/identity.so" "$B/libengine-ui-hook.so" "$B/enginex-suite" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it
     printf '#!/bin/sh\nexec /mnt/ex/enginex-suite stems-processor "$@"\n' > "$R$d/stems-processor"; chmod 755 "$R$d/stems-processor"
@@ -198,6 +200,9 @@ if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then
     chmod 600 "$R/data/enginex/state/tidal-auth.json" "$R/data/enginex/state/tidal-login-seen"
 fi
 # Another EngineX service signed in, with an invented login too: Deezer, whose public charts the stand-in has. Nothing leaves the sandbox.
+# The file of one of its songs is on the deck already, as after an earlier play.
+cp "$W/deezer.flac" "$R/data/enginex/Stream/7002.flac"
+printf '{"deezer:7002":"7002.flac"}' > "$R/data/enginex/Stream/.sources.json"
 printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data/enginex/state/deezer-owner.json"
 
 python3 -I "$HERE/tidal-stems-mock.py" $PORT "$W/plain.flac" "$O/tidal.log" $SONG 2> "$O/mock.err" &
@@ -215,7 +220,7 @@ start_engine() {
     chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 \
         QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${TIDAL_LOG:-}" \
-        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/data/STICK -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
+        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
     engine=$!
 }
 start_engine

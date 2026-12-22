@@ -7,6 +7,7 @@ package webui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -183,6 +184,9 @@ type tidalGateway struct {
 	mu               sync.Mutex
 	ids              map[string]int64
 	tracks           map[int64]trackRef
+	tidalRows        map[int64]int64 // numbers in tracks that TIDAL listed last (tidal_slot.go), under mu with the two below
+	slotLoads        map[int64]bool  // whose track a load got: true for TIDAL's
+	slotLoadSeen     map[int64]int64
 	lists            map[string]playlistRef
 	albums           map[int64]albumRef
 	albumIDs         map[string]int64
@@ -864,7 +868,8 @@ func (t *tidalRetryTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 // proxyToTidal passes a request on untouched when the deck is showing TIDAL itself,
 // so Engine talks to TIDAL's own servers with its own login and playback.
-func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clean string) {
+// With elsewhere another service is open, and one TIDAL track loads (tidal_slot.go).
+func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clean string, elsewhere bool) {
 	target := g.s.cfg.TidalAPIURL
 	if target == "" {
 		target = "https://api.tidal.com"
@@ -914,6 +919,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		}
 	}
 	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
+	listing := tidalListRequest(r.Method, clean)
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(out *httputil.ProxyRequest) {
@@ -922,6 +928,8 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			out.Out.Host = base.Host
 			if isDeviceAuth {
 				out.Out.Header.Set("Accept-Encoding", "identity")
+			} else if listing && strings.Contains(out.Out.Header.Get("Accept-Encoding"), "gzip") {
+				out.Out.Header.Set("Accept-Encoding", "gzip") // what noteTidalList reads
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -1066,9 +1074,33 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				tidalTemporarilyUnavailable(w, tidalReason(err))
 				return
 			}
+			if errors.Is(err, errTidalSignIn) {
+				g.tidalSignInNotice(w)
+				return
+			}
 			log.Print("stream-sync: TIDAL upstream request failed")
 			fail(w, 502, errors.New("could not reach TIDAL"))
 		},
+	}
+	answer := proxy.ModifyResponse
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if elsewhere && isSyntheticTidalToken(g.realAuth().RefreshToken) {
+			// The Engine DJ profile's login: only Engine renews it, with TIDAL open. A refresh here would throw it away.
+			if out, err := signedOut(resp); out || err != nil {
+				return cmp.Or(err, errTidalSignIn)
+			}
+		}
+		if err := answer(resp); err != nil {
+			return err
+		}
+		if elsewhere {
+			if out, err := signedOut(resp); out || err != nil {
+				return cmp.Or(err, errTidalSignIn)
+			}
+		} else if listing {
+			g.noteTidalList(resp)
+		}
+		return nil
 	}
 	proxy.ServeHTTP(w, r)
 }
@@ -1136,23 +1168,6 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// An unpaired TIDAL browser must not turn a known gateway row into an
-	// authentication failure. Paired TIDAL keeps its own numeric ID namespace.
-	localTrack := false
-	if rest, ok := strings.CutPrefix(clean, "/v1/tracks/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		raw, endpoint, _ := strings.Cut(rest, "/")
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "playbackinfopostpaywall/v4" || endpoint == "streamurl") {
-			g.mu.Lock()
-			ref, exists := g.tracks[id]
-			localTrack = exists
-			g.mu.Unlock()
-			if ref.track.Provider == listNoticeProvider {
-				fail(w, 404, errors.New("list notice is not audio"))
-				return
-			}
-			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, g.s.scope(), localTrack)
-		}
-	}
 	if !strings.HasPrefix(clean, "/v1/enginex/") && !strings.HasPrefix(clean, "/v1/stream/") {
 		// Clone before changing headers or form bodies used by Engine.
 		r = r.Clone(r.Context())
@@ -1164,7 +1179,34 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.s.uiMu.Lock()
 		v := g.s.loadUI()
 		g.s.uiMu.Unlock()
-		if v.Scope == "tidal" && slices.Contains(v.Sources, "tidal") && (!localTrack || g.hasRealAuth()) {
+		tidalOpen := v.Scope == "tidal" && slices.Contains(v.Sources, "tidal")
+		// A load goes by whose track it is, not by the open service (ownRow). A gateway row must not become an authentication failure in an
+		// unpaired TIDAL browser (#269), and a paired one plays TIDAL's track under a number both have when TIDAL listed it.
+		toTidal := tidalOpen
+		if id, load := trackRequest(r.Method, clean); load {
+			ref, own := g.ownRow(id)
+			if own && ref.track.Provider == listNoticeProvider {
+				fail(w, 404, errors.New("list notice is not audio"))
+				return
+			}
+			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, v.Scope, own)
+			toTidal = !own && (tidalOpen || g.hasRealAuth())
+			if toTidal && g.hasRealAuth() {
+				err := g.tidalRow(r.Context(), id, tidalOpen)
+				if a := g.realAuth(); err == nil && !tidalOpen && isSyntheticTidalToken(a.AccessToken) {
+					_, err = g.stemsLogin(r.Context(), a.AccessToken) // renewed here: prepareRealAuth would answer a failure with a 401
+				}
+				if err != nil {
+					log.Printf("stream-sync: load track=%d scope=%s step=tidal: %v", id, v.Scope, err)
+					g.failTidalLoad(w, err)
+					return
+				}
+			}
+			if own || toTidal {
+				g.noteLoad(id, toTidal)
+			}
+		}
+		if toTidal {
 			// Only real TIDAL grants rotate tokens. Keep synthetic logins independent.
 			if r.Method == http.MethodPost && strings.HasSuffix(clean, "/oauth2/token") {
 				g.refreshMu.Lock()
@@ -1183,7 +1225,7 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			r.Form = form
 			g.notePlay(r, clean)
-			g.proxyToTidal(w, r, clean)
+			g.proxyToTidal(w, r, clean, !tidalOpen)
 			return
 		}
 	}
@@ -2053,6 +2095,9 @@ func (g *tidalGateway) logPlaylistOpenFailure(r *http.Request, status int, id st
 	log.Printf("stream-sync: playlist open failed route=%s status=%d scope=%s playlist=%s provider=%s session=%s source_id=%s error=%s", r.URL.Path, status, g.s.scope(), id, provider, playlistOpenSession(ref), playlistOpenSourceID(ref), errText)
 }
 func (g *tidalGateway) trackJSON(id int64, t providers.Track) map[string]any {
+	g.mu.Lock()
+	delete(g.tidalRows, id) // listed by the gateway now (ownRow)
+	g.mu.Unlock()
 	// Engine shows the BPM it is given for the track and builds its grid on it. A service's
 	// tempo is metadata, often another than the audio's (Supermanera: 84 here, 140 analysed),
 	// and a shadow copy, a local file, gets Engine's own analysis: the two units showed
@@ -3154,13 +3199,7 @@ func gatewayTrackID(net string) (int64, bool) {
 // (streaming://TIDAL/Track/<id>): the drive file of an OmniSource row, or the
 // finished download. "" when there is none yet.
 func (g *tidalGateway) streamedFile(net string) string {
-	id, ok := gatewayTrackID(net)
-	if !ok {
-		return ""
-	}
-	g.mu.Lock()
-	ref, ok := g.tracks[id]
-	g.mu.Unlock()
+	_, ref, ok := g.loadedRow(net)
 	switch {
 	case !ok:
 		return ""
@@ -3177,41 +3216,21 @@ func (g *tidalGateway) streamedFile(net string) string {
 // Engine stores it in the track's row, and IDs are per player, so it tells this player's row from another player's
 // under the same ID.
 func (g *tidalGateway) streamedTitle(net string) string {
-	id, ok := gatewayTrackID(net)
-	if !ok {
-		return ""
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.tracks[id].track.Title
+	_, ref, _ := g.loadedRow(net)
+	return ref.track.Title
 }
 
 // streamedMeta returns the gateway ID, provider, and whether the track is a local drive file
 // for a streaming:// URI registered on this gateway.
 func (g *tidalGateway) streamedMeta(net string) (id int64, provider string, isLocal bool, ok bool) {
-	tid, found := gatewayTrackID(net)
-	if !found {
-		return 0, "", false, false
-	}
-	g.mu.Lock()
-	ref, found := g.tracks[tid]
-	g.mu.Unlock()
-	if !found {
-		return 0, "", false, false
-	}
-	return tid, ref.track.Provider, ref.file != "", true
+	id, ref, ok := g.loadedRow(net)
+	return id, ref.track.Provider, ref.file != "", ok
 }
 
 // rekordboxLoaded is the computer's address and rekordbox track id behind a deck's
 // streaming uri when that row came from the rekordbox source.
 func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok bool) {
-	gid, found := gatewayTrackID(net)
-	if !found {
-		return "", 0, false
-	}
-	g.mu.Lock()
-	ref, found := g.tracks[gid]
-	g.mu.Unlock()
+	_, ref, found := g.loadedRow(net)
 	parts := strings.Split(ref.track.ID, "\x00")
 	if !found || ref.track.Provider != rekordboxScope || len(parts) != 3 {
 		return "", 0, false
@@ -3223,7 +3242,7 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
 // the deck, which can take a while (a copy over the network), then it is a drive row.
 func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw string) (int64, trackRef, bool) {
-	id, ref, ok := g.lookupLoad(w, raw)
+	id, ref, ok := g.lookup(w, raw)
 	if ok && isCloud(ref.track.Provider) {
 		p := g.s.cloudFor(ref.session, ref.track.Provider, ref.guest)
 		if p == nil || !p.Owns(ref.track.ID) {
@@ -3289,7 +3308,7 @@ func (g *tidalGateway) ensureWebDAVDuration(ctx context.Context, id int64, ref t
 }
 
 func (g *tidalGateway) trackInfo(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.lookupLoad(w, r.PathValue("id")); ok {
+	if id, ref, ok := g.lookup(w, r.PathValue("id")); ok {
 		ref = g.ensureWebDAVDuration(r.Context(), id, ref)
 		// Lists preview a catalog tempo. A track on a deck is Engine's to analyse.
 		t := ref.track

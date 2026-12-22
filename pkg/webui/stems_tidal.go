@@ -287,22 +287,6 @@ func (g *tidalGateway) rowOfTidalSlot(ctx context.Context, number string, row pr
 	return 0, errOtherSong
 }
 
-// lookupLoad is lookup for what Engine asks when a track loads. A TIDAL track of a playlist or History is asked by TIDAL's number while
-// another service is open, and the gateway answered "Track not found" even when it had made its Stems (#513). Once rowOfTidalSlot has told
-// that number to be TIDAL's, the gateway serves the track as it serves every row of its own; a number it knows nothing of stays unknown.
-func (g *tidalGateway) lookupLoad(w http.ResponseWriter, raw string) (int64, trackRef, bool) {
-	if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		g.mu.Lock()
-		_, own := g.tracks[id]
-		ref, told := g.tracks[g.ids[refKey(trackRef{track: providers.Track{Provider: officialProvider, ID: "tidal-" + raw}})]]
-		g.mu.Unlock()
-		if !own && told {
-			return id, ref, true
-		}
-	}
-	return g.lookup(w, raw)
-}
-
 // is reports whether row shows this track: its title with or without the version, one of its artists, and its length.
 func (v tidalTrack) is(row providers.Track) bool {
 	full, plain := v.track(), v.track()

@@ -136,7 +136,7 @@ class OfficialStemsFlowTest(unittest.TestCase):
 const assert = require('node:assert/strict');
 String.prototype.arg = function(v) { return this.replace('%1', v) };
 const xhrs = [], notices = [], loads = [], uris = {}, library = {};
-class XMLHttpRequest { open(m, u) { this.url = u } setRequestHeader() {} send() { xhrs.push(this) }
+class XMLHttpRequest { open(m, u) { this.url = u } setRequestHeader() {} getResponseHeader() { return null } send() { xhrs.push(this) }
     answer(status, body) { this.readyState = 4; this.status = status; this.responseText = body === undefined ? '' : JSON.stringify(body); this.onreadystatechange() } }
 let playing = false, scStemRows = {}, scStemTotal = 0, scStemDone = 0, scStemOfficialIds = {};
 console.warn = () => {};
