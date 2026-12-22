@@ -55,6 +55,7 @@
 #include "rekordbox_analysis.h"
 #include "rekordbox_stage.h"
 #include "rekordbox_file.h"
+#include "rekordbox_wave.h"
 #if defined(__aarch64__)
 // The 64-bit models have no shadow copies: they take the paths and the statement test of this one.
 #pragma GCC diagnostic push
@@ -4154,6 +4155,9 @@ struct engine_build {
     uchar wf_start_prefix[8];
     uint32_t wf_pop_slot, wf_pop_fn;
     uchar wf_pop_prefix[8];
+    // The "Calculating track waveform" job (rekordbox_wave.h): run()'s vtable slot, its target and that code's start.
+    uint32_t wf_run_slot, wf_run_fn;
+    uchar wf_run_prefix[8];
     // Drive Removal Protection: "Eject anyway" per-deck check, the eject precondition check, cachedFileMap,
     // and the cache factory (airCachedFile set-up: its space check, then a copy in mode 0 or a Link fetch in mode 1).
     uint32_t eject_deck_cb, eject_blocker, cached_file_map_mutex, cached_file_map_header, cache_factory;
@@ -7402,6 +7406,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
      .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9},
+     .wf_run_slot = 0x2edb878, .wf_run_fn = 0x1010f30,
+     .wf_run_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb8, 0xa9},
      .eject_deck_cb = 0x8129b0, .eject_blocker = 0x7d2388, .cached_file_map_mutex = 0x30597b8, .cached_file_map_header = 0x30597f0,
      .cache_factory = 0x1942f44,
      .load_track_to_deck_fn = 0x85074c,
@@ -7598,6 +7604,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .wf_run_slot = 0x2ce4440, .wf_run_fn = 0xf60e24,
+     .wf_run_prefix = {0xec, 0x3f, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .eject_deck_cb = 0x684d84, .eject_blocker = 0x63a124, .cached_file_map_mutex = 0x2e0943c, .cached_file_map_header = 0x2e09458,
      .cache_factory = 0x18d798c,
      .load_track_to_deck_fn = 0x6cdcac,
@@ -7661,6 +7669,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .wf_run_slot = 0x2d66224, .wf_run_fn = 0xf72938,
+     .wf_run_prefix = {0xf0, 0x3f, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .eject_deck_cb = 0x69721c, .eject_blocker = 0x64aff8, .cached_file_map_mutex = 0x2e8b990, .cached_file_map_header = 0x2e8b9ac,
      .cache_factory = 0x192b734,
      .load_track_to_deck_fn = 0x6bac2c,
@@ -7742,6 +7752,8 @@ static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static int install_overview_analyze_fix(uintptr_t base, size_t page);
 static int install_overview_paint_fix(uintptr_t base, size_t page);
+static void install_rekordbox_wave(uintptr_t base, size_t page);
+static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 #if defined(__aarch64__)
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
@@ -8712,6 +8724,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
     install_overview_paint_fix(base, page);
+    install_rekordbox_wave(base, page);
     install_drive_protect_hook(base, page);
 #if defined(__aarch64__)
     install_jp24_lc6000_hook(base, page);
@@ -11386,6 +11399,141 @@ static void oa_install(void) {
     oa_log("installed", oa_stream_ov_slot ? "stream-ov" : "", 0);
 }
 
+// Engine's large waveform (rekordbox_wave.h). LibrarianTrackData::startWaveformBuilder makes a builder with one empty
+// block per 1/105 s (Denon, 3-Band) or 1/315 s (RGB) and a job that reads the whole track's audio to fill them. A
+// rekordbox stick has that waveform ready: on the job's own thread, before it reads any audio, the blocks are filled
+// with rekordbox's. The job then finds every block done and ends. Whatever does not fit (no detail waveform, another
+// length, an unknown builder, no answer in time) leaves the builder as it was, and Engine builds its own as before.
+//
+// The builder, the same for all three waveform styles: play position, channels, frames a block, blocks, last block
+// done, whether the band peaks are known, state (0 while it may run), the peaks, the blocks (three heights and three
+// colours of 16 bits; all ones: not done), and for each of those six the smoothing: rise, fall, value.
+#if defined(__aarch64__)
+#define WF_JOB_BUILDER_OFF 0x120u
+#define WF_JOB_PATH_OFF    0x130u
+#define WF_B_CHANNELS      0x0cu
+#define WF_B_FRAMES        0x10u
+#define WF_B_COUNT         0x14u
+#define WF_B_PEAKS_KNOWN   0x28u
+#define WF_B_PEAKS         0x30u
+#define WF_B_BLOCKS        0x40u
+#define WF_B_SMOOTH        0xe8u
+#else
+#define WF_JOB_BUILDER_OFF 0xa0u
+#define WF_JOB_PATH_OFF    0xa8u
+#define WF_B_CHANNELS      0x08u
+#define WF_B_FRAMES        0x0cu
+#define WF_B_COUNT         0x10u
+#define WF_B_PEAKS_KNOWN   0x24u
+#define WF_B_PEAKS         0x2cu
+#define WF_B_BLOCKS        0x38u
+#define WF_B_SMOOTH        0xbcu
+#endif
+#define WF_BLOCK_BYTES 12u
+#define WF_JOB_BLOCKS_DONE 1 // the job's signal (first block, blocks): redraw them
+#ifndef WF_REKORDBOX_WAIT_MS
+#define WF_REKORDBOX_WAIT_MS 1500
+#endif
+typedef void (*wf_run_fn_t)(void *job);
+typedef void (*wf_block_fn_t)(void *builder, int block, const float *samples, int count);
+typedef const void *(*wf_meta_fn_t)(const void *object);
+static wf_run_fn_t wf_run_orig;
+static void (*wf_activate)(void *, const void *, int, void **);
+
+static int wf_i32(const uchar *b, unsigned off) {
+    int v;
+    memcpy(&v, b + off, sizeof v);
+    return v;
+}
+
+// Fills the builder from w; emits the job's signal as it goes. Returns the blocks filled.
+static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
+    const int channels = wf_i32(b, WF_B_CHANNELS), frames = wf_i32(b, WF_B_FRAMES), count = wf_i32(b, WF_B_COUNT);
+    uchar *blocks, *end;
+    memcpy(&blocks, b + WF_B_BLOCKS, sizeof blocks);
+    memcpy(&end, b + WF_B_BLOCKS + sizeof blocks, sizeof end);
+    if (channels < 1 || channels > 16 || frames < 16 || frames > 8192 || count < 1 || !blocks || end < blocks ||
+        (size_t)(end - blocks) != ((size_t)count + 1) * WF_BLOCK_BYTES || !sc_rbw_fits(w, (long long)count * frames))
+        return 0;
+    float smooth[3][3], top[3] = {0, 0, 0}, silence[16] = {0};
+    memcpy(smooth, b + WF_B_SMOOTH + 36, sizeof smooth); // the colours'; the heights take rekordbox's own fall
+    for (int c = 0; c < 3; c++) smooth[c][2] = 0;
+    // The builder of 105 blocks a second stores heights within the track, by its peaks where it knows them. The one of
+    // 315, and either without known peaks, stores how loud the audio is. Peaks it does not know it learns from the audio
+    // it reads, which is none now: they are given to it.
+    const int known = b[WF_B_PEAKS_KNOWN], fine = w->rate / frames > 200, loud = !known || fine;
+    // The fine one also lifts a quiet track, by the sum of its peaks: at once when it knows them, else at the end.
+    float gain = 1.f;
+    if (known && fine) {
+        float peaks[3];
+        memcpy(peaks, b + WF_B_PEAKS, sizeof peaks);
+        const float sum = peaks[0] + peaks[1] + peaks[2];
+        if (sum > 0.05f && sum < 1.f) gain = 1.f / sum;
+    }
+    // Its own block function, given one silent frame, marks a block done, under its own lock, and on its first call
+    // makes the tables the drawing needs: nothing of Engine's is done in its place.
+    const wf_block_fn_t mark = (*(const wf_block_fn_t *const *)b)[4];
+    const void *meta = (*(const wf_meta_fn_t *const *)job)[0](job);
+    int first = 0;
+    for (int i = 0; i < count; i++) {
+        if (!(i & 1023) && __atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE)) return i;
+        float band[3];
+        uint16_t block[6];
+        sc_rbw_block(w, (double)i * frames, frames, band);
+        for (int c = 0; c < 3; c++) {
+            if (loud) band[c] *= w->peak[c] * gain;
+            if (band[c] > top[c]) top[c] = band[c];
+            const float apart = band[c] - smooth[c][2];
+            smooth[c][2] += apart * smooth[c][apart < 0];
+            block[c] = sc_rbw_u16(band[c]);
+            block[3 + c] = sc_rbw_u16(smooth[c][2]);
+        }
+        mark(b, i, silence, channels);
+        memcpy(blocks + (size_t)i * WF_BLOCK_BYTES, block, sizeof block);
+        if (i - first == 16383 || i == count - 1) {
+            int done = i + 1 - first;
+            void *args[] = {NULL, &first, &done};
+            if (!known) memcpy(b + WF_B_PEAKS, top, sizeof top);
+            wf_activate(job, meta, WF_JOB_BLOCKS_DONE, args);
+            first = i + 1;
+        }
+    }
+    return count;
+}
+
+static void waveform_job_run(void *job) {
+    uchar *builder;
+    memcpy(&builder, (uchar *)job + WF_JOB_BUILDER_OFF, sizeof builder);
+    const struct oa_string *file = (const void *)((uchar *)job + WF_JOB_PATH_OFF);
+    char path[PATH_MAX];
+    if (builder && file->ptr && file->size > 0 && file->size < PATH_MAX / 3 &&
+        utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path) && sc_rbw_on_stick(path)) {
+        const long long started = sc_rbs_mono_ns();
+        size_t size = 0;
+        int status = 0, filled = 0;
+        unsigned char *reply = sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
+        const long long read = sc_rbs_mono_ns();
+        struct sc_rbw_wave wave;
+        if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
+        fprintf(stderr, "engine-ui-hook: rekordbox waveform: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", filled,
+                wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
+        free(reply);
+    }
+    wf_run_orig(job);
+}
+
+static void install_rekordbox_wave(uintptr_t base, size_t page) {
+    if (!build || !hf_on(HF_RB_BRIDGE) || !build->wf_run_slot) return;
+    uintptr_t *slot = (uintptr_t *)(base + build->wf_run_slot);
+    const uintptr_t run = base + build->wf_run_fn;
+    if (*slot != run || memcmp((const void *)run, build->wf_run_prefix, sizeof build->wf_run_prefix)) return;
+    if (!wf_activate) wf_activate = dlsym(RTLD_DEFAULT, "_ZN11QMetaObject8activateEP7QObjectPKS_iPPv");
+    if (!wf_activate) return;
+    wf_run_orig = (wf_run_fn_t)run;
+    patch_pointer(HF_RB_BRIDGE, slot, (uintptr_t)waveform_job_run, page);
+    fprintf(stderr, "engine-ui-hook: rekordbox detail waveforms enabled\n");
+}
+
 // #55: Engine analyses in OfflineAnalyzer child processes, which inherit this
 // preload. Analysing a whole drive in the background must never compete with
 // playback: fair CPU class, nice 10 and best-effort I/O, off GUI/GL (1/2).
@@ -12261,6 +12409,64 @@ static int __attribute__((used)) tuned_sqlite_open(const char *filename, void **
     return rc;
 }
 
+// The row fill of a rekordbox stick's load (rekordbox_stage.h, feature rb-bridge), on every model: Engine binds a
+// track's id or path to its read, and just before that read the row gets what rekordbox stored.
+typedef int (*sqlite_bind_int64_fn)(void *, int, long long);
+typedef int (*sqlite_bind_text_fn)(void *, int, const char *, int, void (*)(void *));
+static sqlite_bind_int64_fn rbx_bind_original;
+static sqlite_bind_text_fn rbx_bind_text_original;
+static const char *(*rbx_statement_sql)(void *);
+static void *(*rbx_statement_db)(void *);
+static struct sc_rbx_sqlite rbx_sqlite;
+static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
+static __thread int analysis_filling;
+
+#if defined(__aarch64__)
+// No file or database work of ours on an audio thread or the screen's: that read goes on as stock.
+static int rbx_thread_ok(void) {
+    const int t = sc_rbs_thread_safe_for_ondemand();
+    return t != -1 && t != -2;
+}
+#else
+static int rbx_thread_ok(void) { return 1; }
+#endif
+
+static void rbs_fill(void *db, const char *main, long long track, int allow_ondemand) {
+    analysis_filling = 1;
+    const char *result = allow_ondemand ? sc_rbs_fill_perf(&rbx_sqlite, db, main, track)
+                                        : sc_rbs_fill_track(&rbx_sqlite, db, main, track);
+    analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
+}
+
+static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
+    long long track = 0;
+    analysis_filling = 1;
+    const char *result = sc_rbs_fill_path(&rbx_sqlite, db, main, path, n, &track);
+    analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
+}
+
+static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
+        const char *sql = rbx_statement_sql(stmt);
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
+                const int max_i = sc_rbs_path_bound(s);
+                if (max_i && i <= max_i && rbx_thread_ok()) {
+                    void *db = rbx_statement_db(stmt);
+                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    if (drive) rbs_fill_path(db, drive, text, n);
+                }
+            }
+        }
+    }
+    return rbx_bind_text_original(stmt, i, text, n, dtor);
+}
+
 #if defined(__aarch64__)
 // Target of an unconditional B at "at", or 0.
 static uintptr_t a64_branch_target(uintptr_t at) {
@@ -12269,163 +12475,44 @@ static uintptr_t a64_branch_target(uintptr_t at) {
     return at + (uintptr_t)((int64_t)((int32_t)(insn << 6) >> 6) * 4);
 }
 
-static int a64_sext(int value, unsigned bits) {
-    const int shift = 32 - (int)bits;
-    return (value << shift) >> shift;
-}
-
-static int a64_is_adr(uint32_t insn) { return (insn & 0x9f000000u) == 0x10000000u; }
-static int a64_is_adrp(uint32_t insn) { return (insn & 0x9f000000u) == 0x90000000u; }
-/* B and BL share the old mask.  BL must be refused until link-register
- * preservation is implemented; silently turning it into BR loses x30. */
-static int a64_is_b(uint32_t insn) { return (insn & 0xfc000000u) == 0x14000000u; }
-static int a64_is_bcond(uint32_t insn) { return (insn & 0xff000010u) == 0x54000000u; }
-static int a64_is_cb(uint32_t insn) { return (insn & 0x7e000000u) == 0x34000000u; }
-static int a64_is_tb(uint32_t insn) { return (insn & 0x7e000000u) == 0x36000000u; }
-static int a64_is_ldr_lit(uint32_t insn) {
-    return (insn & 0x3b000000u) == 0x18000000u;
-}
-
-/* These veneers are only valid at verified function entries.  AAPCS64 makes
- * x16/x17 IP0/IP1 dead at such an entry (a linker veneer may clobber them),
- * so the branch veneer may use x16.  A displaced instruction that reads or
- * writes either register would make that scratch live, however; refuse the
- * whole site instead of guessing at register liveness. */
-static int a64_uses_ip(uint32_t insn) {
-    unsigned rd = insn & 31u, rn = (insn >> 5) & 31u, rt2 = (insn >> 10) & 31u,
-             rm = (insn >> 16) & 31u;
-    #define IP(r) ((r) == 16u || (r) == 17u)
-    if ((insn & 0xfffff000u) == 0xd5032000u) return 0; /* HINT/PAC/BTI */
-    if (a64_is_b(insn) || a64_is_bcond(insn)) return 0; /* no register operands */
-    if (a64_is_cb(insn) || a64_is_tb(insn)) return IP(rd); /* Rt is bits 4:0 */
-    if (a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn)) return IP(rd); /* Rd/Rt */
-    if ((insn & 0x1f000000u) == 0x11000000u) return IP(rd) || IP(rn); /* add/sub immediate */
-    if ((insn & 0x3a000000u) == 0x28000000u) return IP(rd) || IP(rn) || IP(rt2); /* load/store pair */
-    if ((insn & 0x3a000000u) == 0x38000000u)
-        return IP(rd) || IP(rn); /* load/store unsigned, pre/post, register offset */
-    if ((insn & 0x1f800000u) == 0x12800000u) return IP(rd); /* move-wide */
-    if ((insn & 0x1f000000u) == 0x0a000000u || (insn & 0x1f000000u) == 0x0b000000u)
-        return IP(rd) || IP(rn) || IP(rm); /* register arithmetic/logical */
-    if ((insn & 0x1f800000u) == 0x13000000u || (insn & 0x1f800000u) == 0x13800000u)
-        return IP(rd) || IP(rn); /* bitfield/extract */
-    return 1; /* unknown class: do not guess liveness */
-    #undef IP
-}
-
-static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
-    if (a64_is_b(insn)) return pc + (uintptr_t)((int64_t)a64_sext((int)(insn & 0x03ffffffu), 26) * 4);
-    if (a64_is_bcond(insn) || a64_is_cb(insn))
-        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
-    if (a64_is_tb(insn))
-        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x3fffu), 14) * 4);
-    if (a64_is_adr(insn)) {
-        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
-        return pc + (uintptr_t)((int64_t)a64_sext((int)imm, 21));
-    }
-    if (a64_is_adrp(insn)) {
-        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
-        return (pc & ~(uintptr_t)0xfffu) + (uintptr_t)((int64_t)a64_sext((int)imm, 21) << 12);
-    }
-    if (a64_is_ldr_lit(insn))
-        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
+// Does insn only use what it also has in another place, without x16 and x17 (the way back needs them)? Known classes
+// only: 0 for a branch, a literal load or anything else.
+static int a64_movable(uint32_t insn) {
+    const unsigned rd = insn & 31, rn = insn >> 5 & 31, rt2 = insn >> 10 & 31, rm = insn >> 16 & 31;
+#define FREE(r) ((r) != 16 && (r) != 17)
+    if ((insn & 0xfffff000u) == 0xd5032000u) return 1;                                                 // hint: paciasp, bti
+    if ((insn & 0x1f000000u) == 0x11000000u) return FREE(rd) && FREE(rn);                              // add, sub immediate
+    if ((insn & 0x3a000000u) == 0x28000000u) return FREE(rd) && FREE(rn) && FREE(rt2);                 // ldp, stp
+    if ((insn & 0x3a000000u) == 0x38000000u) return FREE(rd) && FREE(rn) && (!(insn & 1u << 21) || FREE(rm)); // ldr, str
+    if ((insn & 0x1f800000u) == 0x12800000u) return FREE(rd);                                          // movz, movn, movk
+    if ((insn & 0x1e000000u) == 0x0a000000u) return FREE(rd) && FREE(rn) && FREE(rm);                  // and, orr (mov), add, sub register
+    if ((insn & 0x1f800000u) == 0x13000000u) return FREE(rd) && FREE(rn);                              // sbfm, ubfm (sxtw)
     return 0;
+#undef FREE
 }
 
-static unsigned a64_reloc_words(uint32_t insn) {
-    if ((insn & 0xfc000000u) == 0x94000000u) return 0; /* BL: preserve x30 or refuse */
-    if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) return 5;
-    if (a64_is_adr(insn) || a64_is_adrp(insn)) return 4;
-    if (a64_is_ldr_lit(insn)) {
-        /* Integer LDR/LDRSW literal forms. Other literal forms are refused rather than copied. */
-        uint32_t op = insn & 0xff000000u;
-        if (op == 0x18000000u || op == 0x58000000u || op == 0x98000000u) return 5;
-        return 0;
-    }
-    return 1;
-}
-
-static uint32_t a64_inv_cond(uint32_t insn, unsigned words) {
-    return (insn & ~((uint32_t)0x7ffffu << 5)) | ((words & 0x7ffffu) << 5) | ((insn ^ 1u) & 0xfu);
-}
-
-/* Relocate the four displaced AArch64 instructions. Every PC-relative class is
- * rewritten to an absolute literal sequence; an unrecognised literal form is
- * rejected so it cannot execute stale/zero trampoline bytes. */
-static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32_t *out, size_t cap) {
-    unsigned map[5] = {0}, words[4];
-    for (unsigned i = 0; i < 4; i++) {
-        if (a64_uses_ip(src[i])) return 0;
-        words[i] = a64_reloc_words(src[i]);
-        if (!words[i]) return 0;
-        map[i + 1] = map[i] + words[i];
-    }
-    if (map[4] + 4 > cap) return 0;
-    unsigned at = 0;
-    for (unsigned i = 0; i < 4; i++) {
-        const uint32_t insn = src[i];
-        const uintptr_t pc = entry + i * 4u;
-        uintptr_t target = a64_pc_target(insn, pc);
-        if (!target && (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn) ||
-                        a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn))) return 0;
-        if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) {
-            uintptr_t relocated = target;
-            /* A branch back into the displaced four instructions needs a second
-             * relocation pass and is rejected here until that path is explicitly
-             * represented; jumping to the original prologue would recurse. */
-            if (target >= entry && target < entry + 16u && ((target - entry) & 3u) == 0)
-                return 0;
-            out[at++] = a64_is_bcond(insn) ? a64_inv_cond(insn, 5) :
-                        a64_is_cb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x7ffffu << 5)) | (5u << 5) :
-                        a64_is_tb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x3fffu << 5)) | (5u << 5) :
-                        0x14000000u | (insn & 0x03ffffffu); /* replaced below for B */
-            if (a64_is_b(insn)) {
-                out[at - 1] = 0x58000050u;
-                out[at++] = 0xd61f0200u;
-            } else {
-                out[at++] = 0x58000050u;
-                out[at++] = 0xd61f0200u;
-            }
-            memcpy(&out[at], &relocated, 8); at += 2;
-            continue;
-        }
-        if (a64_is_adr(insn) || a64_is_adrp(insn)) {
-            unsigned rd = insn & 31u;
-            /* Keep the architectural destination register.  The decoder's
-             * ADRP x2 is followed by LDR x2,[x2,#1808]; loading x16 here
-             * leaves x2 caller-dependent and crashes on a real deck. */
-            out[at++] = 0x58000000u | (2u << 5) | rd;
-            out[at++] = 0x14000003u; /* skip the two-word literal pool entry */
-            memcpy(&out[at], &target, 8); at += 2;
-            continue;
-        }
-        if (a64_is_ldr_lit(insn)) {
-            uint32_t op = insn & 0xff000000u;
-            if (op != 0x18000000u && op != 0x58000000u && op != 0x98000000u) return 0;
-            unsigned rt = insn & 31u;
-            /* rt is overwritten by the literal load, so it is the only safe
-             * address scratch under the IP0/IP1 invariant above. */
-            out[at++] = 0x58000000u | (2u << 5) | rt;
-            out[at++] = 0x14000003u; /* skip the two-word address literal */
-            memcpy(&out[at], &target, 8); at += 2;
-            out[at++] = (op == 0x18000000u ? 0xb9400000u : op == 0x98000000u ? 0xb9800000u : 0xf9400000u) |
-                        (rt << 5) | rt;
-            continue;
-        }
-        out[at++] = insn;
-    }
-    out[at++] = 0x58000050u; out[at++] = 0xd61f0200u;
-    uintptr_t back = entry + 16u;
-    memcpy(&out[at], &back, 8); at += 2;
-    return at;
-}
-
-// The displaced 16 bytes, moved, then ldr x16, #8; br x16 to entry + 16. NULL when one of them cannot be moved: the
-// caller then patches nothing. Hooked pages lose PROT_BTI when made RX again, so landing mid-function is allowed.
+// The displaced 16 bytes, then ldr x16, #8; br x16 to entry + 16. An adrp loads its page from a literal instead. NULL
+// when an instruction cannot be moved: the caller then patches nothing. Hooked pages lose PROT_BTI when made RX again,
+// so landing mid-function is allowed.
 static void *function_trampoline(uintptr_t entry, size_t page) {
-    uint32_t code[64] = {0};
-    size_t words = a64_relocate_prologue(entry, (const uint32_t *)entry, code, 64);
-    if (!words) return NULL;
-    return rx_code(code, words * sizeof *code, page);
+    uint32_t code[4 * 4 + 4];
+    size_t n = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        const uint32_t insn = ((const uint32_t *)entry)[i], rd = insn & 31;
+        if ((insn & 0x9f000000u) == 0x90000000u && rd != 16 && rd != 17) {
+            const int64_t pages = (int64_t)((uint64_t)((insn >> 5 & 0x7ffffu) << 2 | (insn >> 29 & 3)) << 43) >> 43;
+            const uint64_t to = ((entry + 4 * i) & ~(uintptr_t)0xfff) + (uint64_t)(pages * 4096);
+            code[n++] = 0x58000040u | rd; // ldr xd, #8
+            code[n++] = 0x14000003;       // b over the literal
+            memcpy(&code[n], &to, 8);
+            n += 2;
+        } else if (a64_movable(insn)) code[n++] = insn;
+        else return NULL;
+    }
+    const uint64_t back = entry + 16;
+    code[n++] = 0x58000050; code[n++] = 0xd61f0200;
+    memcpy(&code[n], &back, 8);
+    return rx_code(code, (n + 2) * sizeof *code, page);
 }
 
 static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page) {
@@ -12451,6 +12538,13 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     if (!sqlite_open_v2_original) return;
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
+}
+
+// sqlite3_bind_text is "bti c; sxtw x3, w3; mov w5, #1; b bindText": its branch cannot move to a trampoline, so the
+// original is that call written out.
+static int (*rbs_bind_text_common)(void *, int, const char *, int64_t, void (*)(void *), unsigned char);
+static int rbs_bind_text_stock(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    return rbs_bind_text_common(stmt, i, text, n, dtor, 1);
 }
 
 #else
@@ -12600,26 +12694,10 @@ static void install_rekordbox_rows(uintptr_t base, size_t page) {
 // Any other statement costs a compare and nothing else. A drive's load goes to the stage fill
 // (rekordbox_stage.h, feature rb-bridge): a rekordbox stick's row the bridge has staged data for.
 typedef int (*sqlite_prepare_fn)(void *, const char *, int, unsigned, void *, void **, const char **);
-typedef int (*sqlite_bind_int64_fn)(void *, int, long long);
-typedef int (*sqlite_bind_text_fn)(void *, int, const char *, int, void (*)(void *));
 static sqlite_prepare_fn rbx_prepare_original;
-static sqlite_bind_int64_fn rbx_bind_original;
-static sqlite_bind_text_fn rbx_bind_text_original;
-static const char *(*rbx_statement_sql)(void *);
-static void *(*rbx_statement_db)(void *);
-static struct sc_rbx_sqlite rbx_sqlite;
 static struct sc_stream_ov_sqlite stream_ov_sqlite;
 static int rbx_bind_installed;
-static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
-static __thread int analysis_filling;
-#if defined(__aarch64__)
-// No file or database work of ours on an audio thread or the screen's: that read goes on as stock.
-static int rbx_thread_ok(void) {
-    const int t = sc_rbs_thread_safe_for_ondemand();
-    return t != -1 && t != -2;
-}
-#else
-static int rbx_thread_ok(void) { return 1; }
+#if !defined(__aarch64__)
 static int shadow_analysis_enabled;
 static void shadow_fill(void *db, long long id);
 #endif
@@ -12692,22 +12770,6 @@ static void stream_ov_fill(void *db, long long track) {
         fprintf(stderr, "engine-ui-hook: stream overview for track %lld: %s\n", track, result);
 }
 
-static void rbs_fill(void *db, const char *main, long long track, int allow_ondemand) {
-    analysis_filling = 1;
-    const char *result = allow_ondemand ? sc_rbs_fill_perf(&rbx_sqlite, db, main, track)
-                                        : sc_rbs_fill_track(&rbx_sqlite, db, main, track);
-    analysis_filling = 0;
-    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
-}
-
-static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
-    long long track = 0;
-    analysis_filling = 1;
-    const char *result = sc_rbs_fill_path(&rbx_sqlite, db, main, path, n, &track);
-    analysis_filling = 0;
-    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
-}
-
 static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
     sc_rbb_bump_prep_epoch();
     if (!analysis_filling && sql) {
@@ -12757,98 +12819,55 @@ static int rbx_bind(void *stmt, int i, long long value) {
     return rc;
 }
 
-static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
-    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
-        const char *sql = rbx_statement_sql(stmt);
-        const char *s = sc_sql_skip_ws_and_comments(sql);
-        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
-            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
-            const char *after = sc_sql_skip_ws_and_comments(s + 6);
-            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
-                const int max_i = sc_rbs_path_bound(s);
-                if (max_i && i <= max_i && rbx_thread_ok()) {
-                    void *db = rbx_statement_db(stmt);
-                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
-                    if (drive) rbs_fill_path(db, drive, text, n);
-                }
-            }
-        }
-    }
-    return rbx_bind_text_original(stmt, i, text, n, dtor);
-}
-
-// The sites are checked: wrap them. lock is sqlite3LockAndPrepare.
-static void rekordbox_analysis_wrap(uintptr_t lock, uintptr_t bind, uintptr_t bind_text, int gateway, int stage, size_t page) {
-    rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
-    if (!rbx_bind_original) return;
-    sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
-    if (gateway) {
-        rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(lock, page);
-        if (!rbx_prepare_original) return;
-        sc_rbx_load_track_map();
-        redirect_function(HF_GATEWAY, lock, rbx_prepare, page);
-        redirect_function(HF_GATEWAY, bind, rbx_bind, page);
-        __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
-        rbx_bind_installed = 1;
-        fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
-    }
-    if (stage) {
-        rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
-        if (!rbx_bind_text_original) return;
-        if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
-        redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
-        rbx_bind_installed = sc_rbs_enabled = 1;
-        fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
-    }
-}
-
 #if defined(__aarch64__)
 static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+    static const uint32_t bind_code[] = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29, x30, [sp, #-48]!; mov x29, sp; stp x19, x20, [sp, #16]
+    static const uint32_t text_code[] = {0xd503245f, 0x93407c63, 0x52800025};
+    static const uint32_t handle_code[] = {0xd503245f, 0xb4000060, 0xf9400000, 0xd65f03c0}, sql_code[] = {0xd503245f, 0xb4000060, 0xf9408000, 0xd65f03c0};
+    // sqlite3_prepare_v2 is "bti c; mov x5, x3; mov x6, x4; mov w3, #128; mov x4, #0; b sqlite3LockAndPrepare": where
+    // prepare_v3 and prepare16 go as well.
+    static const uint32_t prepare_code[] = {0xd503245f, 0xaa0303e5, 0xaa0403e6, 0x52801003, 0xd2800004};
+    static const uint32_t lock_code[] = {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29, x30, [sp, #-96]!; mov x29, sp; stp x19, x20, [sp, #16]
+    static const uint32_t config_code[] = {0xd503233f, 0xd10203ff, 0xa9037bfd}, mutex_code[] = {0xd503245f, 0xf9400c00, 0xd65f03c0};
+    static const uint32_t mutex_op_code[] = {0xd503245f, 0xb40000a0}; // bti c; cbz x0: enter and leave
     const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE);
-    if ((!gateway && !stage) || strcmp(build->name, "5.4.0-az04")) return;
-    // The same slots of sqlite3_api_routines as on 32-bit, each with its first instructions.
-    enum { BIND_INT = 4, BIND_INT64 = 5, BIND_TEXT = 10, DB_HANDLE = 49, EXEC = 55, PREPARE_V2 = 116, MUTEX_ENTER = 131, MUTEX_LEAVE = 133, SQL = 153,
-           DB_CONFIG = 163, DB_MUTEX = 164, CLOSE_V2 = 179, FILENAME = 180, DB_READONLY = 181 };
-    static const struct { int slot; uint32_t at, code[4]; } sites[] = {
-        {BIND_INT, 0x1c411e0, {0xd503245f, 0x93407c42, 0x17ffffd1}},                 // bti c; sxtw x2,w2; b bind_int64
-        {BIND_INT64, 0x1c4112c, {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3}},   // paciasp; stp x29,x30,[sp,#-48]!; mov x29,sp; stp x19,x20,[sp,#16]
-        {BIND_TEXT, 0x1c4100c, {0xd503245f, 0x93407c63, 0x52800025, 0x17ffff8e}},    // bti c; sxtw x3,w3; mov w5,#1; b bindText
-        {DB_HANDLE, 0x1c00120, {0xd503245f, 0xb4000060, 0xf9400000, 0xd65f03c0}},    // bti c; cbz x0; ldr x0,[x0]; ret
-        {EXEC, 0x1cc7608, {0xd503233f, 0xd10283ff}},
-        {PREPARE_V2, 0x1cac800, {0xd503245f, 0xaa0303e5, 0xaa0403e6, 0x52801003}},   // bti c; mov x5,x3; mov x6,x4; mov w3,#128; then "mov x4,#0; b lock"
-        {MUTEX_ENTER, 0x1bfdf68, {0xd503245f, 0xb40000a0}},                          // bti c; cbz x0
-        {MUTEX_LEAVE, 0x1bfdf84, {0xd503245f, 0xb40000a0}},
-        {SQL, 0x1c00204, {0xd503245f, 0xb4000060, 0xf9408000, 0xd65f03c0}},          // bti c; cbz x0; ldr x0,[x0,#256]; ret
-        {DB_CONFIG, 0x1c0b344, {0xd503233f, 0xd10203ff, 0xa9037bfd}},
-        {DB_MUTEX, 0x1c01a40, {0xd503245f, 0xf9400c00, 0xd65f03c0}},                 // bti c; ldr x0,[x0,#24]; ret
-        {CLOSE_V2, 0x1c7d4cc, {0xd503245f, 0x52800021}},                             // bti c; mov w1,#1; b sqlite3Close
-        {FILENAME, 0x1c150ec, {0xd503233f, 0xa9be7bfd}},
-        {DB_READONLY, 0x1c15080, {0xd503233f, 0xa9be7bfd}},
-    };
-    static const uint32_t lock_prefix[] = {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29,x30,[sp,#-96]!; mov x29,sp; stp x19,x20,[sp,#16]
-    const uintptr_t lock = base + 0x1cac424;
+    if ((!gateway && !stage) || !build->sqlite_api) return;
     const uint64_t *api = (const void *)(base + build->sqlite_api);
-    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
-        const uintptr_t at = base + sites[i].at;
-        if (api[sites[i].slot] != at) return;
-        for (unsigned w = 0; w < 4 && sites[i].code[w]; w++)
-            if (((const uint32_t *)at)[w] != sites[i].code[w]) return;
+    if (api[55] != base + build->sqlite_exec || memcmp((const void *)api[5], bind_code, sizeof bind_code) ||
+        memcmp((const void *)api[10], text_code, sizeof text_code) || memcmp((const void *)api[49], handle_code, sizeof handle_code) ||
+        memcmp((const void *)api[153], sql_code, sizeof sql_code) || !a64_branch_target(api[10] + 12)) return;
+    rbx_sqlite.exec = (sqlite_exec_fn)(base + build->sqlite_exec);
+    rbx_sqlite.filename = (const char *(*)(void *, const char *))api[180];
+    rbx_sqlite.db_readonly = (int (*)(void *, const char *))api[181];
+    rbx_statement_db = (void *(*)(void *))api[49];
+    rbx_statement_sql = (const char *(*)(void *))api[153];
+    sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
+    rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(api[5], page);
+    if (!rbx_bind_original) return;
+    const uintptr_t lock = a64_branch_target(api[116] + 20);
+    if (gateway && lock && !memcmp((const void *)api[116], prepare_code, sizeof prepare_code) && !memcmp((const void *)lock, lock_code, sizeof lock_code) &&
+        (rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(lock, page))) {
+        if (!memcmp((const void *)api[163], config_code, sizeof config_code) && !memcmp((const void *)api[164], mutex_code, sizeof mutex_code) &&
+            !memcmp((const void *)api[131], mutex_op_code, sizeof mutex_op_code) && !memcmp((const void *)api[133], mutex_op_code, sizeof mutex_op_code))
+            stream_ov_sqlite = (struct sc_stream_ov_sqlite){
+                .exec = rbx_sqlite.exec, .filename = rbx_sqlite.filename, .db_readonly = rbx_sqlite.db_readonly,
+                .db_config = (int (*)(void *, int, ...))api[163], .db_mutex = (void *(*)(void *))api[164],
+                .mutex_enter = (void (*)(void *))api[131], .mutex_leave = (void (*)(void *))api[133]};
+        sc_rbx_load_track_map();
+        redirect_function(HF_GATEWAY, lock, rbx_prepare, page);
+        __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
     }
-    if (base + build->sqlite_exec != api[EXEC] || a64_branch_target(api[PREPARE_V2] + 20) != lock || a64_branch_target(api[BIND_INT] + 8) != api[BIND_INT64] ||
-        memcmp((const void *)lock, lock_prefix, sizeof lock_prefix)) return;
-    rbx_sqlite.exec = (sqlite_exec_fn)(uintptr_t)api[EXEC];
-    rbx_sqlite.filename = (const char *(*)(void *, const char *))(uintptr_t)api[FILENAME];
-    rbx_sqlite.db_readonly = (int (*)(void *, const char *))(uintptr_t)api[DB_READONLY];
-    stream_ov_sqlite = (struct sc_stream_ov_sqlite){
-        .exec = rbx_sqlite.exec, .filename = rbx_sqlite.filename, .db_readonly = rbx_sqlite.db_readonly,
-        .db_config = (int (*)(void *, int, ...))(uintptr_t)api[DB_CONFIG],
-        .db_mutex = (void *(*)(void *))(uintptr_t)api[DB_MUTEX],
-        .mutex_enter = (void (*)(void *))(uintptr_t)api[MUTEX_ENTER],
-        .mutex_leave = (void (*)(void *))(uintptr_t)api[MUTEX_LEAVE],
-    };
-    rbx_statement_db = (void *(*)(void *))(uintptr_t)api[DB_HANDLE];
-    rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[SQL];
-    rekordbox_analysis_wrap(lock, api[BIND_INT64], api[BIND_TEXT], gateway, stage, page);
+    if (!stage && !rbx_prepare_original) return;
+    if (stage) redirect_function(HF_RB_BRIDGE, api[5], rbx_bind, page);
+    else redirect_function(HF_GATEWAY, api[5], rbx_bind, page);
+    rbx_bind_installed = 1;
+    if (!stage) return;
+    rbs_bind_text_common = (int (*)(void *, int, const char *, int64_t, void (*)(void *), unsigned char))a64_branch_target(api[10] + 12);
+    rbx_bind_text_original = rbs_bind_text_stock;
+    redirect_function(HF_RB_BRIDGE, api[10], rbx_bind_text, page);
+    sc_rbs_enabled = 1;
+    fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
 }
 #else
 static void install_rekordbox_analysis(uintptr_t base, size_t page) {
@@ -12910,7 +12929,27 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
         }
         rbx_statement_db = (void *(*)(void *))(uintptr_t)api[49];
         rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
-        rekordbox_analysis_wrap(entry, bind, bind_text, gateway, stage, page);
+        rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
+        if (!rbx_bind_original) return;
+        sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
+        if (gateway) {
+            rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(entry, page);
+            if (!rbx_prepare_original) return;
+            sc_rbx_load_track_map();
+            redirect_function(HF_GATEWAY, entry, rbx_prepare, page);
+            redirect_function(HF_GATEWAY, bind, rbx_bind, page);
+            __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
+            rbx_bind_installed = 1;
+            fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
+        }
+        if (stage) {
+            rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
+            if (!rbx_bind_text_original) return;
+            if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
+            redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
+            rbx_bind_installed = sc_rbs_enabled = 1;
+            fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+        }
         return;
     }
 }
