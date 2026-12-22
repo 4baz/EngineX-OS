@@ -153,6 +153,7 @@ BOOTSTRAP_JS = r"""
 QML_RT_HELPERS = """
 \tfunction rtTr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
 \tproperty var rtShadowItems: []
+\tproperty var rtLT: null
 \tproperty var rtPressQueue: []
 \tfunction rtPress(path) { rtPressQueue = rtPressQueue.concat([{path:path,step:0}]); rtPressTimer.restart() }
 \tTimer { id: rtPressTimer; interval:120; onTriggered: {
@@ -455,6 +456,7 @@ def write_instance_configs(side: str, mode: str, src_dir: Path, ver_info: dict) 
         f"four_deck_role={cfg['role']}\n"
         f"{shadow}"
         f"debug_telemetry=1\n"
+        + "".join(f"{line}\n" for line in os.environ.get("SHADOW_TWIN_SETTINGS", "").split(",") if line)  # e.g. waveform=rgb
     )
     (ui_dir / "settings.conf").write_text(settings)
 
@@ -830,7 +832,7 @@ def evj(side: str, js: str, name: str = "evalj", timeout: float = 12.0):
     raise TimeoutError(f"{side}: timed out waiting for JSON SCEVAL {ident}")
 
 
-def wait_engine_ready(side: str, timeout: float = 55.0) -> dict:
+def wait_engine_ready(side: str, timeout: float = float(os.environ.get("SHADOW_TWIN_READY_S", "55"))) -> dict:
     sdir = WORK / side
     log_path = sdir / "logs/engine.log"
     deadline = time.time() + timeout
