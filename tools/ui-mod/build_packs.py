@@ -1672,6 +1672,56 @@ SERVICES_MAIN = """
 	readonly property bool scPerfBlocksOptional: scPerformanceMode !== "standard"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
+	// #511 Output EQ and #493 Mic FX: EngineX's own effects, applied by engine_ui_hook.c. Where Engine shows its own of the same name
+	// (a licensed feature: getOutputEQ() / micFx is there), ours stay out of the way.
+	property bool scOutputEq: false
+	property bool scOutputEqBooth: false
+	property int scOutputEqLow: 0
+	property int scOutputEqMid: 0
+	property int scOutputEqHigh: 0
+	readonly property bool scHasOutputEq: !scIsPlayerBoard && !scIsAZ04 && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	property string scMicFx: "off" // off | reverb | echo
+	property int scMicFxAmount: 50
+	property string scMicFxBeats: "0.5"
+	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
+	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
+	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
+	property var scSlidePending: ({})
+	function scSlide(key, value) {
+		if (root.scSlideValue(key) === value) return
+		if (key === "outputEqLow") scOutputEqLow = value
+		else if (key === "outputEqMid") scOutputEqMid = value
+		else if (key === "outputEqHigh") scOutputEqHigh = value
+		else if (key === "micFxAmount") scMicFxAmount = value
+		else return
+		scSlidePending[key] = value
+		scSlideSave.restart()
+	}
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : undefined }
+	function scSlideFlush() {
+		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
+		scSlidePending = ({})
+		if (query) root.scCall(query)
+	}
+	Timer {
+		id: scSlideSave
+		interval: 300
+		onTriggered: root.scSlideFlush()
+	}
+	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
+	readonly property var scMicTempoTr: scHasMicFx && scMicFx === "echo" ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
+	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
+	Timer {
+		id: scMicTempoSend
+		interval: 300
+		onTriggered: {
+			if (!(root.scMicTempo > 0)) return
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/mic-fx/tempo?bpm=" + root.scMicTempo.toFixed(2))
+			x.send()
+		}
+	}
 	property string scTrackGain: "off" // off | 0 | -3 | -6: Track Gain on Load, applied by engine_ui_hook.c (HF_TRACK_GAIN)
 	// All 16 EngineX models with Track Gain on Load (tools/ui-mod/trackgain.h; TestTrackGainBoardsMatchTheHook and test_ui_mod.py keep them equal):
 	// Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1 standalone players.
@@ -7913,6 +7963,14 @@ SERVICES_MAIN = """
 			else if (key === "restoreBpmOnUnsync") scRestoreBpmOnUnsync = on
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
+			else if (key === "outputEq") scOutputEq = on
+			else if (key === "outputEqBooth") scOutputEqBooth = on
+			else if (key === "outputEqLow") scOutputEqLow = parseInt(val) || 0
+			else if (key === "outputEqMid") scOutputEqMid = parseInt(val) || 0
+			else if (key === "outputEqHigh") scOutputEqHigh = parseInt(val) || 0
+			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
+			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
+			else if (key === "micFxBeats" && val) scMicFxBeats = val
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -8491,6 +8549,16 @@ SERVICES_MAIN = """
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
+		scOutputEq = !!v.outputEq
+		scOutputEqBooth = !!v.outputEqBooth
+		if (!Object.keys(scSlidePending).length) { // not under the DJ's finger
+			scOutputEqLow = v.outputEqLow || 0
+			scOutputEqMid = v.outputEqMid || 0
+			scOutputEqHigh = v.outputEqHigh || 0
+			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
+		}
+		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
+		scMicFxBeats = String(v.micFxBeats || "0.5")
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -12092,6 +12160,44 @@ def switch_entry(text, flag, key, extra="", call="scCall"):
             f'\t\t\tcheckedExternally: !!root.{flag}\n'
             f'\t\t\tonClicked: root.{call}("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
 
+
+def slider_entry(text, prop, key, lo, hi, shown, value_text):
+    """A setting on Engine's own slider row; it plays while it moves and is saved when it rests (scSlide)."""
+    return (f'\n\t\tEntryBase.PrefsSliderEntry {{\n\t\t\ttext: "{text}"\n\t\t\tvisible: {shown}\n'
+            f'\t\t\tfrom: {lo}\n\t\t\tto: {hi}\n\t\t\tstepSize: 1\n\t\t\tsnapMode: 1 // Slider.SnapAlways\n'
+            f'\t\t\tsliderValue: root.{prop}\n\t\t\tsliderValueText: {value_text}\n'
+            f'\t\t\tonSliderMoved: root.scSlide("{key}", Math.round(value))\n\t\t}},\n')
+
+
+# #511: Settings -> Mixer, where Engine shows its own Output Equalizer on the models that have it.
+_EQ_ON = "root.scHasOutputEq && root.scOutputEq"
+OUTPUT_EQ_ENTRIES = (switch_entry("Output EQ", "scOutputEq", "outputEq", "\t\t\tvisible: root.scHasOutputEq\n")
+    + slider_entry("Output EQ Low", "scOutputEqLow", "outputEqLow", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqLow)")
+    + slider_entry("Output EQ Mid", "scOutputEqMid", "outputEqMid", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqMid)")
+    + slider_entry("Output EQ High", "scOutputEqHigh", "outputEqHigh", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqHigh)")
+    # Only the PRIME 4's second output pair is measured to be Booth (bluetoothLayers in pkg/webui/bluetooth.go).
+    + switch_entry("Output EQ on Booth", "scOutputEqBooth", "outputEqBooth", f'\t\t\tvisible: {_EQ_ON} && root.scBoard === "JC11"\n'))
+
+# #493: Settings -> Mic, where Engine shows its own Mic FX on the models that have it.
+MIC_FX_ENTRIES = """
+		EntryBase.ListEntry {
+			text: "Mic FX"
+			visible: root.scHasMicFx
+			readonly property var ids: ["off", "reverb", "echo"]
+			values: ["Off", "Reverb", "Echo"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMicFx))]
+			onSelected: function(index) { root.scCall("micFx=" + ids[index]) }
+		},
+""" + slider_entry("Mic FX Amount", "scMicFxAmount", "micFxAmount", 0, 100, 'root.scHasMicFx && root.scMicFx !== "off"', 'root.scMicFxAmount + "%"') + """
+		EntryBase.ListEntry {
+			text: "Mic Echo Beats"
+			visible: root.scHasMicFx && root.scMicFx === "echo"
+			readonly property var ids: ["0.25", "0.5", "0.75", "1"]
+			values: ["1/4", "1/2", "3/4", "1"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMicFxBeats))]
+			onSelected: function(index) { root.scCall("micFxBeats=" + ids[index]) }
+		},
+"""
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -17682,9 +17788,14 @@ def edits(dev: bool):
             # #453: the view buttons take two lines where one will not fit the screen (LayoutViewTab).
             ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
+        prefs + "MicTabContent.qml": [
+            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\n'),
+            ("MicFxSection {},", "MicFxSection {}," + MIC_FX_ENTRIES.rstrip()),
+        ],
         prefs + "MixerTabContent.qml": [
             ('import "Entries"\n',
              'import "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            ("OutputEQ {},", "OutputEQ {}," + OUTPUT_EQ_ENTRIES.rstrip()),
             *([("XFaderCutInLeft {},", """EntryBase.SwitchEntry {
             text: "Crossfader Reverse"
             readonly property var reverse: root.scCrossfaderReverse

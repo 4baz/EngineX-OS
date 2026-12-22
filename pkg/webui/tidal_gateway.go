@@ -617,6 +617,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	s.registerAppleMusicHelper(g.mux, "/v1/enginex/applemusic")
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("POST /v1/enginex/ui-busy", s.handleUIBusy)
+	g.mux.HandleFunc("POST /v1/enginex/mic-fx/tempo", s.micFXTempo)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	g.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
 	g.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
