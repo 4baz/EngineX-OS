@@ -538,17 +538,34 @@ func (s *CueSession) add(rows map[string]noted) {
 	maps.Copy(s.rows, rows)
 }
 
-// take returns what the session kept, with rows over it, and forgets it.
+// take returns what the session kept, with rows over it, and forgets it. Only the rows that owe cues stay: the snapshot has no
+// edit time for them, and without one every pass would read rekordbox's library for them again.
 func (s *CueSession) take(rows map[string]noted) map[string]noted {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.rows
 	s.rows = nil
 	if out == nil {
-		return rows
+		out = rows
+	} else {
+		maps.Copy(out, rows)
 	}
-	maps.Copy(out, rows)
+	for key, n := range out {
+		if n.cuesOwed {
+			if s.rows == nil {
+				s.rows = map[string]noted{}
+			}
+			s.rows[key] = n
+		}
+	}
 	return out
+}
+
+// owes reports that the row was compared in this session and owes cues.
+func (s *CueSession) owes(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows[key].cuesOwed
 }
 
 // State is the import stamp used by the write-back gate.
@@ -1575,7 +1592,7 @@ func appendCandidateRow(c dbCandidate, filled map[string]filledStageRow, out *ca
 	c.metaDigest = enginedb.MetadataDigest(c.metadata.Genre, c.metadata.Comment, c.metadata.Label)
 	if c.cuesOwed && c.track.WriteBackPending == 0 && len(c.track.MetaDigest) > 0 && bytes.Equal(c.track.MetaDigest, c.metaDigest) {
 		if !c.track.CuesOwed {
-			out.insync[c.key], out.needSaveSynced = noted{cuesOwed: true}, true
+			out.insync[c.key], out.needSaveSynced = noted{edit: c.now.edit, cuesOwed: true}, true
 		}
 		if !hasDeckCues(c) {
 			return // nothing of it to compare
@@ -1763,7 +1780,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 		filtered := make([]int64, 0, len(unsettledIDs))
 		for _, id := range unsettledIDs {
 			tr := byID[id]
-			if tr == nil || tr.Native || tr.Synced != nil || dirtySet[id] || opts.Session.has(tr.Key, tr.Edit) {
+			if tr == nil || tr.Native || tr.Synced != nil || dirtySet[id] || opts.Session.has(tr.Key, tr.Edit) || opts.Session.owes(tr.Key) {
 				continue
 			}
 			filtered = append(filtered, id)
@@ -2157,7 +2174,7 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		merge := mergeEngineCuesWithBaseline
 		if owed {
 			merge, needsCue, needsGrid = addDeckCues, hasDeckCues(row), false
-			rows[i].now = noted{cuesOwed: true, metaDigest: row.metaDigest}
+			rows[i].now = noted{edit: row.now.edit, cuesOwed: true, metaDigest: row.metaDigest}
 		} else if row.track.CuesKept {
 			merge, needsCue = addDeckCues, needsCueRead(row)
 		}

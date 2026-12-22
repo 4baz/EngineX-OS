@@ -187,3 +187,45 @@ func TestNothingIsAddedBesideAFileThatCannotBeRead(t *testing.T) {
 		t.Fatal("the DJ's hot cue B is not beside A once the file can be read")
 	}
 }
+
+// A row that owes cues and has some is compared with rekordbox's library once, not again at every change of the library: each
+// time costs the whole library's decryption and a new snapshot on the stick, while the DJ plays.
+func TestOwedRowIsComparedOnce(t *testing.T) {
+	mount, tracks := storedWithoutCues(t, 2, true, true)
+	reads := 0
+	writeBackReadLibsHook = func() { reads++ }
+	t.Cleanup(func() { writeBackReadLibsHook = nil })
+	sess := &CueSession{keys: newKeyCache()}
+	pass := func() {
+		t.Helper()
+		if _, err := WriteBackCues(t.Context(), mount, WriteBackOptions{DateDir: "2026-12-22", SkipPreparingCheck: true, Session: sess}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000) // the DJ's own cue on the row
+	pass()
+	played := func(i int) { // Engine writes its library when another track is loaded
+		db := openStickDB(t, mount)
+		defer db.Close()
+		if _, err := db.Exec("UPDATE Track SET timeLastPlayed=?, lastEditTime=? WHERE id=?", 1700002000+i, 1700002000+i, tracks[1].id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	played(0)
+	pass()
+	reads = 0
+	saved, _ := statIdent(filepath.Join(dbDir(mount), rbstate.SnapshotName))
+	for i := range 4 {
+		played(i + 1)
+		pass()
+	}
+	now, _ := statIdent(filepath.Join(dbDir(mount), rbstate.SnapshotName))
+	if reads != 0 || now != saved {
+		t.Fatalf("rekordbox's library read %d times in 4 passes without an edit, snapshot written again: %v", reads, now != saved)
+	}
+	// An edit of the row itself is still seen.
+	rules8Edit(t, mount, tracks[0].id, 2, 1300, 1700003000)
+	if pass(); !extHasPad(t, mount, 1, 3) || !extHasPad(t, mount, 1, 1) {
+		t.Fatal("the DJ's next cue on the row is not in rekordbox's file, or rekordbox's own is gone")
+	}
+}
