@@ -350,6 +350,42 @@ class EndToEndTest(unittest.TestCase):
                                                    "sh:tests/test_shell.sh"])
         self.assertTrue(ran[0] and ran[1])
 
+    def test_a_local_run_does_not_fail_for_a_test_that_slipped_once(self):
+        # Each test counts its runs in a file: the first is next to the others, the next three by itself.
+        self.write("tools/x/test_mixed.py", f"""
+            import unittest
+            class Mixed(unittest.TestCase):
+                def go(self, name, bad):
+                    path = {str(self.tmp)!r} + "/" + name
+                    with open(path, "a+") as f:
+                        f.write("x")
+                        f.seek(0)
+                        n = len(f.read())
+                    self.assertNotIn(n, bad)
+                def test_slips(self): self.go("slips", [1])
+                def test_now_and_then(self): self.go("now", [1, 3])
+        """)
+        self.env["GITHUB_ACTIONS"] = "true"
+        code, out = self.run_suites("--local")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.rows(out), {"Mixed.test_slips": ("load?", "pass", "-"),
+                                          "Mixed.test_now_and_then": ("NEW", "fail", "-")}, out)
+        self.assertEqual(re.findall("::warning title=.*::(.*)", out), ["py:tools/x/test_mixed.py Mixed.test_slips"])
+        self.assertIn("RESULT: 1 failed that the base does not have; 1 failed next to other tests and passed by itself", out)
+        self.assertEqual((self.tmp / "slips").read_text(), "xxxx", "three times by itself")
+
+        (self.tmp / "slips").unlink()
+        (self.tmp / "now").write_text("xxx")   # past its bad runs
+        code, out = self.run_suites("--local")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.rows(out), {"Mixed.test_slips": ("load?", "pass", "-")}, out)
+        self.assertIn("RESULT: nothing new failed; 1 failed next to other tests and passed by itself", out)
+        self.assertEqual((self.tmp / "now").read_text(), "xxxx", "what passed does not run again")
+
+        (self.tmp / "slips").unlink()
+        code, out = self.run_suites("--local", "--no-base")
+        self.assertEqual((code, self.rows(out)), (1, {"Mixed.test_slips": ("NEW", "-", "-")}), out)
+
 
 @unittest.skipUnless(shutil.which("go"), "Go required")
 class GoUnitTest(unittest.TestCase):

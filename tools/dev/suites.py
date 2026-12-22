@@ -14,6 +14,10 @@ on every host takes the next unit when a core is free, so a busy host simply doe
 again, alone, on the same host and on the base commit there, so the table tells a new failure from an old one and from
 one that depends on the load. A failure is never dropped because it passed the second time.
 
+With --local (GitHub's machines are small and shared, and hundreds of tests hold the clock against the code) what failed
+runs again by itself, up to three times. A test that passes each time stays in the table and is a warning on GitHub, but
+the run does not fail for it. The run on the hosts before a release does.
+
 REF defaults to HEAD, the base to origin/main. The hosts get the commits as a git bundle on top of the public clone;
 nothing is pushed. They need git, Go, gcc, node and Python 3.9 or later. SSHCTL names the remote command (sshctl),
 ENGINEX_TEST_DIR the work directory on the hosts (default /root/build/enginex-suites; it keeps a clone and the Go
@@ -50,6 +54,9 @@ TIMES = "tools/dev/suite-times.json"
 UNIT_SECONDS = 40       # the size a long suite is cut to
 DEFAULT_SECONDS = 2.0   # a file or package without a recorded time
 UNIT_TIMEOUT = 900
+# --local only: what failed must pass this often by itself, all of them together within the time. More failures than that
+# are no slips.
+AGAIN, AGAIN_SECONDS, AGAIN_TESTS = 3, 300, 10
 # Race detection for our code, the driver and everything else, but not inside the C-to-Go translation of SQLite: that
 # one package, which touches only memory of its own allocator, takes three quarters of the time of the library tests.
 RACE = ["-race", "-gcflags=modernc.org/sqlite/lib=-race=false"]
@@ -1173,14 +1180,33 @@ def local_run(options):
                       f"{r['passed']} passed{', %d skipped' % len(r['skipped']) if r['skipped'] else ''})", flush=True)
                 for test, text in r["failed"]:
                     print(f"\n--- {r['id']} {test}\n{text}\n", flush=True)
+        failures = {(r["id"], t): dict(host="", text=x, again="", base="") for r in pool.results for t, x in r["failed"]}
+        if not options.no_base and len(failures) <= AGAIN_TESTS:
+            by_itself(runner, pool.results, failures, started)
     except KeyboardInterrupt:
         print("stopped", flush=True)
         return 2
     finally:
         pool.stop()
         shutil.rmtree(work, ignore_errors=True)
-    failures = {(r["id"], t): dict(host="", text=x, again="", base="") for r in pool.results for t, x in r["failed"]}
     return report(pool.results, failures, [(u["id"], missing_text(u, caps)) for u in cannot], started, options)
+
+
+def by_itself(runner, results, failures, started):
+    """Runs what failed again with nothing next to it; failures[...]["again"] is "pass" when it passed every time."""
+    end = time.time() + AGAIN_SECONDS
+    for r in [r for r in results if r["failed"]]:
+        mine = {t: failures[r["id"], t] for t, _ in r["failed"]}
+        only = None if any(t.startswith("(") for t in mine) else list(mine)
+        for n in range(AGAIN):
+            if time.time() > end or n and not any(f["again"] == "pass" for f in mine.values()):
+                break
+            again = runner.run(dict(id=r["id"], key="again/" + r["id"], again=True, only=only))
+            for t, f in mine.items():
+                if f["again"] in ("", "pass"):
+                    f["again"] = verdict(t, again)
+            print(f"{int(time.time() - started):4d}s by itself, {n + 1} of {AGAIN}: {r['id']} ({again['secs']:.0f} s): "
+                  + ", ".join(f"{t} {f['again']}" for t, f in mine.items())[:200], flush=True)
 
 
 def missing_text(unit, caps):
@@ -1225,10 +1251,13 @@ def report(results, failures, cannot, started, options):
         print(f"\nNot run here ({len(cannot)}):")
         for why, n in collections.Counter(why for _, why in cannot).most_common():
             print(f"  {n:4d}  {why}")
-    rows, new = [], 0
+    rows, new, slips = [], 0, []
     for (uid, test), f in sorted(failures.items()):
         old = f["base"] == "fail"
-        new += not old
+        if options.local and f["again"] == "pass":
+            slips.append(f"{uid.split('#')[0]} {test}")
+        else:
+            new += not old
         rows.append([("old" if old else "load?" if f["again"] == "pass" else "NEW"), uid.split("#")[0], test[:90],
                      f["again"] or "-", f["base"] or "-", f["host"]])
     if rows:
@@ -1241,7 +1270,11 @@ def report(results, failures, cannot, started, options):
             print(f"\nWhat they printed: {options.details}")
     if options.save_times:
         save_times(results, options.save_times)
-    print("\nRESULT: " + ("nothing new failed" if not new else f"{new} failed that the base does not have"))
+    print("\nRESULT: " + ("nothing new failed" if not new else f"{new} failed that the base does not have")
+          + (f"; {len(slips)} failed next to other tests and passed by itself" if slips else ""))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for s in slips:
+            print(f"::warning title=Failed next to other tests, passed by itself::{s}")
     return 1 if new else 0
 
 
@@ -1386,7 +1419,7 @@ def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog="Hosts: ENGINEX_TEST_HOSTS. More in the file.")
     p.add_argument("ref", nargs="?", default="HEAD")
     p.add_argument("--base", default="origin/main", help="failures are compared with this commit")
-    p.add_argument("--no-base", action="store_true", help="do not run failures again, here or on the base")
+    p.add_argument("--no-base", action="store_true", help="do not run failures again, by themselves or on the base")
     p.add_argument("--local", action="store_true", help="run on this machine, on the tree as it is")
     p.add_argument("--part", help="with --local: N/M, one of M equal parts")
     p.add_argument("--only", help="kinds (go,py,sh,js,c) or parts of unit names, separated by commas")

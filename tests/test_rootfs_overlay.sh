@@ -2336,9 +2336,9 @@ ok 'engine-ui-guard pre: a warm boot forks no du/date/rm/cat/sed/tr, keeps its f
     fo=$TMP/feature-off.sh fc=$TMP/feature-off-custom
     mkdir -p "$fc"
     sed -n '/^feature_off() {/,/^}/p' "$GUARD" > "$fo"
-    old_feature_off() { # the pipeline it replaced
+    old_feature_off() { # the pipeline it replaced, without pipefail as in the guard: grep -q leaves at the first match, which can break tr's pipe
         local conf=$fc/hook-disable.conf
-        [[ -f $conf ]] && sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1"
+        [[ -f $conf ]] && ( set +o pipefail; sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1" )
     }
     new_feature_off() { ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off "$2"; rc=$?; case $- in *f*) echo "noglob left on" >&2; exit 99 ;; esac; exit $rc' sh "$fo" "$1"; }
     rm -f "$fc/hook-disable.conf"
