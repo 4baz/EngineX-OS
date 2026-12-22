@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -639,6 +639,69 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- air: is a playing deck heard on the master, and does the Live Stream take its title (#531) ------------------------
+    function readings(path) { const t = tr(path); return t ? t.value + "/" + t.unnormalized : "missing" }
+    function state(path) { const t = tr(path); return t ? (t.state !== undefined ? t.state : t.string) : "missing" }
+    function air(what) {
+        say("AIR|" + what + "|play=" + state("/Engine/Deck1/PlayState") + "|line=" + state("/Engine/Mixer/Channel1/Line")
+            + "|fader=" + readings("/Engine/Mixer/Channel1/Volume/Level") + "|xfader=" + readings("/Engine/Mixer/CrossfaderPosition")
+            + "|post=" + readings("/Engine/Mixer/Channel1/Crossfader/PostCrossfadeLevel")
+            + "|audible=" + (typeof root.scDeckAudibleOnMaster === "function" ? root.scDeckAudibleOnMaster(1) : "no function"))
+    }
+    function qSet(path, values) { // as the panel reports a moved control; Engine works out the gains when it moves
+        for (const v of values) {
+            const value = v
+            add("set", 120, function () { const t = tr("/Engine/Mixer/" + path); if (t) t.value = value })
+        }
+    }
+    function qPlay() { add("play", 1200, function () { const t = tr("/Engine/Deck1/PlayState"); if (t && !t.state) fire("/Engine/Deck1/PlayPause") }) }
+    property string liveTitle: ""
+    function broadcast(method, body, what) {
+        const x = new XMLHttpRequest()
+        x.onreadystatechange = function () {
+            if (x.readyState !== 4 || !what) return
+            let v = {}
+            try { v = JSON.parse(x.responseText) } catch (e) {}
+            say("LIVE|" + what + "|status=" + x.status + "|enabled=" + v.enabled + "|currentTrack=" + (v.currentTrack || "") + "|song=" + state("/Engine/Deck1/Track/SongName"))
+        }
+        x.open(method, "http://127.0.0.1:8080/v1/enginex/broadcast")
+        x.send(body ? JSON.stringify(body) : undefined)
+    }
+    function qLive(what) {
+        add("live " + what, 7000, function () {})
+        add("read " + what, 600, function () { broadcast("GET", null, what) })
+    }
+    function airSteps() {
+        qPlay()
+        add("as booted", 100, function () { air("as booted") })
+        qSet("Channel1/Volume/Level", [0, 1])
+        qSet("CrossfaderPosition", [0, 1, 0.5])
+        add("a", 500, function () { air("fader up, crossfader middle") })
+        qSet("Channel1/Volume/Level", [0])
+        add("b", 500, function () { air("fader down") })
+        qSet("Channel1/Volume/Level", [1])
+        qSet("CrossfaderPosition", [0])
+        add("c0", 500, function () { air("crossfader at 0") })
+        qSet("CrossfaderPosition", [1])
+        add("c1", 500, function () { air("crossfader at 1") })
+        qSet("CrossfaderPosition", [0.5])
+        add("live on", 1500, function () {
+            broadcast("POST", {enabled: true, protocol: "icecast", serverUrl: "http://127.0.0.1:18000", mountpoint: "/live", username: "source", password: "uimk"}, "")
+            root.scCall("broadcast=1")
+        })
+        qLive("first title")
+        add("next track", 2500, function () { load(1, 3) })
+        qPlay()
+        qLive("next title")
+        qSet("Channel1/Volume/Level", [0])
+        add("track with the fader down", 2500, function () { load(1, 4) })
+        qPlay()
+        qLive("fader down, title stays")
+        qSet("Channel1/Volume/Level", [1])
+        add("live off", 800, function () { broadcast("POST", {enabled: false}, ""); root.scCall("broadcast=0") })
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -677,6 +740,7 @@ Item {
         if (!prepared) { prepare(); return }
         if (!toured && mode === "text") { toured = true; textSteps(); return }
         if (!toured && mode === "lang") { toured = true; langSteps(); return }
+        if (!toured && mode === "air") { toured = true; airSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true

@@ -7,7 +7,8 @@
 # Arms (default: stock-tour enginex-tour enginex-monkey), one after the other: <ui>-<mode>, ui = stock | enginex | ultra (the Ultra
 # mode pack), mode = tour | monkey. enginex-text takes the pages EngineX added or changed through en, zh-Hans, zh-Hant and es,
 # with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
-# changes the language forty times, to see in memory.tsv whether it gives the memory back. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
+# level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines). Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
@@ -52,7 +53,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-monkey | enginex-monkey | ultra-monkey) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -251,6 +252,29 @@ if [ "$ui" != stock ]; then
         --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false --state-dir /tmp/home/state > "$O/stream-sync.log" 2>&1 &
     suite=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
+fi
+# A stand-in Icecast server for the Live Stream of the air arm, on the sandbox's own loopback.
+if [ "$mode" = air ]; then
+    python3 -I - "$O/icecast.log" <<'PY' &
+import socketserver, sys
+log = open(sys.argv[1], "a", buffering=1)
+class Source(socketserver.StreamRequestHandler):
+    def handle(self):
+        request = self.rfile.readline().decode("latin-1").strip()
+        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+            pass
+        log.write(request + "\n")
+        self.wfile.write(b"HTTP/1.0 200 OK\r\n\r\n")
+        self.wfile.flush()
+        if request.startswith(("PUT ", "SOURCE ")):
+            total = 0
+            while chunk := self.rfile.read1(65536):
+                total += len(chunk)
+            log.write("source closed after %d bytes\n" % total)
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = allow_reuse_address = True
+Server(("127.0.0.1", 18000), Source).serve_forever()
+PY
 fi
 # The panel as Engine lays it out: every model is 1280 x 800, SYSTEM ONE stands upright.
 case "$BOARD" in RMZ2) size='"width":800,"height":1280' ;; *) size='"width":1280,"height":800' ;; esac
