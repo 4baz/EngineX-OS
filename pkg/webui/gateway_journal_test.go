@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,5 +204,38 @@ func TestAFailedAppendWritesTheTableWholeNext(t *testing.T) {
 	file, _ := tableFiles(t, s)
 	if !bytes.Contains(file, []byte(`"x 1"`)) || !bytes.Contains(file, []byte(`"y 0"`)) {
 		t.Fatalf("rows lost after a failed append: %s", file)
+	}
+}
+
+// Whole writes do not follow one another while the DJ browses on: rows that come during one are appended after it.
+func TestRowsThatComeDuringAWholeWriteAreAppended(t *testing.T) {
+	floorLibrary(t)
+	s := player(t, t.TempDir())
+	s.tidal.saveTracks()
+	var whole atomic.Int32
+	began, goOn := make(chan struct{}), make(chan struct{})
+	stateIO.Store(&stateFiles{save: func(path string, v any) error {
+		if path == s.tidal.tracksPath() && whole.Add(1) == 1 {
+			close(began)
+			<-goOn // a big table on a slow card
+		}
+		return providers.SaveJSON(path, v)
+	}})
+	t.Cleanup(func() { stateIO.Store(nil) })
+	done := make(chan struct{})
+	go func() { defer close(done); s.tidal.saveTracks() }()
+	<-began
+	listed(s, "x", 2)
+	afterSave() // their own save is due while the whole write still runs
+	close(goOn)
+	<-done
+	for range 50 {
+		if _, journal := tableFiles(t, s); bytes.Contains(journal, []byte(`"x 1"`)) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, journal := tableFiles(t, s); whole.Load() != 1 || !bytes.Contains(journal, []byte(`"x 1"`)) {
+		t.Fatalf("%d whole writes, journal %q", whole.Load(), journal)
 	}
 }

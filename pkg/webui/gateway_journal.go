@@ -112,6 +112,10 @@ func (g *tidalGateway) saveChanged() {
 	if path == "" {
 		return
 	}
+	// While the file is written whole (6 s on a deck for a full table) no journal belongs to it. Ask after that: a DJ who browses on
+	// would otherwise start the next whole write, and that one the next.
+	g.saveMu.Lock()
+	g.saveMu.Unlock() //nolint:staticcheck // only the wait
 	g.mu.Lock()
 	full := !g.inStep()
 	j := &g.journal
