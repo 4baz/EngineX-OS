@@ -412,11 +412,15 @@
         const body = scCopyCapture(); body.drive = drive
         scCopyRequest("usb-preview", body, function(preview, error) {
             // Engine raised this because a drive was selected, not because the user asked for a copy: say nothing.
+            // The answer (and the DJ's Yes below) takes a moment, and Engine loads from the drive that is current then: with another
+            // one selected or this one pulled, the question starts over for the drive that is there now.
+            if (scCopyCurrentDrive() !== drive) { scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras); return }
             if (!preview) { console.warn("settings-copy: drive profile preview failed: " + error); finish(); return }
             dialog.scCopyIncludeAvailable = !!preview.includeEngineXAvailable
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
             scCopyOfferExtras(preview)
             const apply = function(autoMode) {
+                if (scCopyCurrentDrive() !== drive) { scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras); return }
                 const next = scCopyCapture()
                 next.drive = drive; next.includeEngineX = autoMode ? false : dialog.scCopyInclude
                 next.profileHash = preview.profileHash; next.confirmed = true
