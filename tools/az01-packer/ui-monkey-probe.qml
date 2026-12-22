@@ -1,0 +1,457 @@
+// Sandbox only (ui-monkey.sh), never shipped: loaded over QmlWarnings.qml (EmbeddedMain always creates it) in the sandbox /data.
+// @MODE@ "tour" opens every page of the real Engine's screen one after the other, the same list with the stock UI and with
+// the EngineX pack, so the QML warnings of the two runs can be compared. "monkey" then goes on with random real touches
+// (QtTest's TestEvent: through the window, as the touch screen sends them), swipes, encoder turns and button properties,
+// all drawn from @SEED@: the same seed plays the same list of actions. It works in episodes: close everything, check that the
+// screen answers (a swipe down from the top edge must open the Control Center), open a page, @BURST@ random actions.
+// Records are "UIMK <kind>|<field>|..." lines; ui_monkey_report.py reads them from the shim's log next to Qt's own messages.
+import QtQuick 2.12
+import QtQuick.Window 2.2
+import QtQuick.Controls 2.12
+import QtTest
+import Planck 1.0
+
+Item {
+    id: probe
+    visible: false
+    readonly property string board: "@BOARD@"
+    readonly property string ui: "@UI@"             // stock | enginex | ultra
+    readonly property string mode: "@MODE@"         // tour | monkey
+    readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
+    readonly property int burst: Number("@BURST@") || 25
+    readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
+    readonly property bool shots: "@SHOTS@" === "1"
+    readonly property bool hasPack: ui !== "stock"
+    property int rng: Number("@SEED@") || 1
+    property int stuck: 0
+    property int dead: 0
+    property int errors: 0
+    property var languages: ["en", "zh-Hans", "zh-Hant", "es"]
+
+    TestEvent { id: ev }
+
+    function say(t) { console.warn("UIMK " + t) }
+    function tr(path) { const p = Planck.getProperty(path); return p && p.translator ? p.translator : null }
+    function setState(path, v) { const t = tr(path); if (t && t.state !== undefined && t.state !== v) t.state = v }
+    function fire(path) {
+        const t = tr(path)
+        if (!t) return false
+        if (typeof t.trigger === "function") t.trigger()
+        else if (t.state !== undefined) t.state = !t.state
+        else return false
+        return true
+    }
+    function rand() { // mulberry32
+        rng = (rng + 0x6D2B79F5) | 0
+        let t = Math.imul(rng ^ (rng >>> 15), 1 | rng)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    function irand(n) { return Math.floor(rand() * n) }
+    function pick(a) { return a[irand(a.length)] }
+    readonly property Item area: probe.Overlay.overlay || (probe.Window.window ? probe.Window.window.contentItem : null)
+
+    function kids(o) {
+        const k = []
+        if (o.children) for (let i = 0; i < o.children.length; i++) k.push(o.children[i])
+        if (o.contentItem && k.indexOf(o.contentItem) < 0) k.push(o.contentItem)
+        return k
+    }
+    // Visible items below o, at most `limit` of them (a list-heavy page has tens of thousands).
+    function scan(o, f, limit) {
+        const todo = [o], seen = new Set()
+        let n = 0
+        while (todo.length && n < (limit || 60000)) {
+            const x = todo.pop()
+            if (!x || seen.has(x) || x.visible === false) continue
+            seen.add(x); n++
+            if (f(x) === true) return x
+            for (const c of kids(x)) todo.push(c)
+        }
+        return null
+    }
+    function named(name, from) { return scan(from || area, function (o) { return o.objectName === name && o.width > 0 }) }
+
+    // ---- a queue of [label, ms before the next one, function, condition to wait for (up to 8 s)] ----------------------------------
+    property var queue: []
+    property double nextAt: 0
+    property double condUntil: 0
+    property var cond: null
+    property string condName: ""
+    function add(label, wait, fn, until) { queue.push([label, wait, fn, until || null]) }
+    Timer {
+        interval: 15; repeat: true; running: true
+        onTriggered: {
+            const now = Date.now()
+            if (now < probe.nextAt) return
+            if (probe.cond) {
+                let ok = false
+                try { ok = !!probe.cond() } catch (e) { ok = false }
+                if (!ok && now < probe.condUntil) { probe.nextAt = now + 50; return }
+                if (!ok) probe.say("TIMEOUT|" + probe.condName)
+                probe.cond = null
+            }
+            if (!probe.queue.length) { probe.more(); return }
+            const s = probe.queue.shift()
+            try { s[2]() } catch (e) { probe.errors++; probe.say("PROBE-ERROR|" + s[0] + "|" + e) }
+            probe.nextAt = Date.now() + s[1]
+            if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + 8000 }
+        }
+    }
+
+    // ---- touch ------------------------------------------------------------------------------------------------------------------------
+    property var seq: null
+    function press(item, x, y) { seq = ev.touchEvent(item); seq.press(0, item, x, y); seq.commit() }
+    function move(item, x, y) { seq.move(0, item, x, y); seq.commit() }
+    function release(item, x, y) { seq.release(0, item, x, y); seq.commit() }
+    function qTap(x, y, hold) {
+        add("press", hold || 60, function () { press(area, x, y) })
+        add("release", 40, function () { release(area, x, y) })
+    }
+    function qSwipe(x0, y0, x1, y1, steps) {
+        const n = steps || 6
+        add("press", 16, function () { press(area, x0, y0) })
+        for (let i = 1; i <= n; i++) {
+            const x = x0 + (x1 - x0) * i / n, y = y0 + (y1 - y0) * i / n
+            add("move", 16, function () { move(area, x, y) })
+        }
+        add("release", 60, function () { release(area, x1, y1) })
+    }
+    function qTapItem(find, what) { // find() runs when its turn comes
+        let it = null, x = 0, y = 0
+        add("find " + what, 1, function () {
+            it = find()
+            if (!it) { say("MISS|" + what); return }
+            const p = it.mapToItem(area, it.width / 2, it.height / 2)
+            x = p.x; y = p.y
+            say("TAP|" + what + "|" + Math.round(x) + "," + Math.round(y))
+        })
+        add("press", 70, function () { if (it) press(area, x, y) })
+        add("release", 350, function () { if (it) release(area, x, y) })
+    }
+
+    // ---- home: everything closed, as a DJ leaves a page --------------------------------------------------------------------------------
+    readonly property var viewStates: ["/GUI/ShowWifiView", "/GUI/ShowTimeZoneView", "/GUI/MixerMenuShown", "/GUI/RecordingView", "/GUI/SoundSwitchView",
+        "/GUI/FxViewEnabled", "/GUI/ShowTrackInfo", "/GUI/ShowRemoteDeckPicker", "/GUI/ShowLoadToDeckMenu", "/GUI/ShowBrowseView"]
+    function startupViews() {
+        const v = PlanckGUI.views
+        if (v.outOfBoxUpdateScreenShowing) v.outOfBoxUpdateScreenShowing = false
+        if (v.onBoardingController) {
+            v.onBoardingController.close()
+            if (typeof v.onBoardingController.onIgnoreOnBoarding === "function") v.onBoardingController.onIgnoreOnBoarding()
+        }
+        v.prompts.drop("StemsDownload")
+        const nf = v.newFeaturePopupView
+        if (nf && nf.visible) {
+            if (v.newFeaturePopupNotifier) v.newFeaturePopupNotifier.close()
+            if (typeof nf.onDismissed === "function") nf.onDismissed()
+        }
+    }
+    function closeAll() {
+        const v = PlanckGUI.views
+        if (Qt.inputMethod.visible) Qt.inputMethod.hide()
+        setState("/GUI/CloseDialogs", true)
+        if (v.controlCenter.isOpen) v.controlCenter.close()
+        if (v.sourceScreenView && v.sourceScreenView.visible) v.sourceScreenView.close()
+        for (const p of viewStates) setState(p, false)
+    }
+    function dialogs() { // message boxes and prompts in front of everything
+        const out = []
+        const f = root.foreground
+        if (f) for (let i = 0; i < f.children.length; i++) {
+            const c = f.children[i]
+            if (c.visible && c.width > 0 && c.height > 0) out.push(c)
+        }
+        return out
+    }
+    function describe(o) {
+        const t = []
+        scan(o, function (x) { if (typeof x.text === "string" && x.text && t.length < 6) t.push(x.text.replace(/\s+/g, " ").slice(0, 40)) }, 2000)
+        return String(o).replace(/_QML.*/, "") + "/" + (o.objectName || "-") + " \"" + t.join(" / ") + "\""
+    }
+    function dialogButton() { // the last button of the front dialog: Cancel / No / Close on the stock boxes, OK on a notice
+        const d = dialogs()
+        if (!d.length) return null
+        const b = []
+        scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
+        return b.length ? b[homeTry % b.length] : null
+    }
+    property int homeTry: 0
+    function qHome(label) {
+        add("home " + label, 350, function () { homeTry = 0; closeAll() })
+        for (let i = 0; i < 4; i++) {
+            let it = null, x = 0, y = 0
+            add("dialog", 1, function () {
+                it = null
+                if (!root.messageBoxOpen && !dialogs().length) return
+                it = dialogButton()
+                homeTry++
+                const d = dialogs()
+                say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (it.text || it.objectName || "?") : "none"))
+                if (it) { const p = it.mapToItem(area, it.width / 2, it.height / 2); x = p.x; y = p.y; press(area, x, y); nextGap = 70 }
+            })
+            add("dialog up", 1, function () { if (it) { release(area, x, y); nextGap = 450 } })
+        }
+        add("home check", 50, function () {
+            closeAll()
+            const d = dialogs()
+            if (root.messageBoxOpen || d.length) { stuck++; say("STUCK|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen")); shot("stuck-" + stuck) }
+        })
+    }
+    property int nextGap: 0
+    onNextGapChanged: if (nextGap > 0) { const g = nextGap; nextGap = 0; Qt.callLater(function () { probe.nextAt = Date.now() + g }) }
+    // The screen answers: a swipe down from the top edge opens the Control Center (stock's own gesture).
+    function qAlive(label) {
+        let was = 0
+        add("alive", 1, function () { was = PlanckGUI.views.controlCenter.isOpen ? 1 : 0 })
+        qSwipe(area.width * 0.45, 4, area.width * 0.45, area.height * 0.7, 8)
+        add("alive wait", 500, function () {})
+        add("alive check", 10, function () {
+            if (PlanckGUI.views.controlCenter.isOpen && !was) return
+            dead++
+            say("DEAD|" + label + "|the swipe from the top edge did not open the Control Center (open before: " + was + ")|" + frontItems())
+            shot("dead-" + dead)
+        })
+        add("alive close", 350, function () { closeAll() })
+    }
+    function frontItems() { // what lies on top, for a report
+        const out = []
+        const o = area
+        if (o) for (let i = o.children.length - 1; i >= 0 && out.length < 6; i--) {
+            const c = o.children[i]
+            if (c.visible && c.width > 0 && c.height > 0 && c.opacity > 0) out.push(String(c).replace(/_QML.*|\(0x.*/, "") + "/" + (c.objectName || "-") + " " + Math.round(c.width) + "x" + Math.round(c.height))
+        }
+        return out.join("; ")
+    }
+    property int shotN: 0
+    function shot(tag) {
+        const f = "/tmp/uimk-shots/" + ("00" + shotN++).slice(-3) + "-" + tag.replace(/[^A-Za-z0-9._-]/g, "_") + ".png"
+        probe.Window.window.contentItem.grabToImage(function (r) { r.saveToFile(f) })
+    }
+
+    // ---- pages --------------------------------------------------------------------------------------------------------------------------
+    Repeater {
+        id: availSources
+        model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().availableSourceModel() : null
+        delegate: Item { property string rowName: String(model.name || "") }
+    }
+    Repeater {
+        id: connSources
+        model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().connectedSourceModel() : null
+        delegate: Item { property string rowName: String(model.name || ""); property bool isDemo: !!model.isDemoDevice }
+    }
+    function selectDemo() {
+        const bsc = Planck.librarianController.browserSourceControllerPtr()
+        for (let i = 0; i < connSources.count; i++) {
+            const it = connSources.itemAt(i)
+            if (it && (it.isDemo || /Demo/i.test(it.rowName))) { bsc.select(bsc.connectedSourceModel().index(i, 0)); return true }
+        }
+        for (let i = 0; i < availSources.count; i++) {
+            const it = availSources.itemAt(i)
+            if (it && /Demo/i.test(it.rowName)) { bsc.select(bsc.availableSourceModel().index(i, 0)); return false }
+        }
+        return false
+    }
+    function browse(collection) {
+        const ssv = PlanckGUI.views.sourceScreenView
+        if (ssv && ssv.visible) ssv.close()
+        setState("/GUI/ShowBrowseView", true)
+        tr("/Client/Librarian/Collections").string = collection
+        if (collection === CollectionNameCraylist)
+            Planck.librarianController.craylistController.select(Planck.librarianController.devicesController.selectedDeviceCraylistRootModelIndex, 1, true, false)
+    }
+    function subTabBar() { return named("ControlCenter_SubTabBar") }
+    function ccPage(tab, sub) {
+        const cc = PlanckGUI.views.controlCenter
+        cc.openTab(tab)
+        if (sub >= 0) { const b = subTabBar(); if (b && b.currentIndex !== sub) b.currentIndex = sub }
+    }
+    function deckView(n, waves) {
+        const p = PlanckGUI.views.performanceViewController
+        const dc = p && p.deckController, wc = p && p.waveformController
+        if (dc && dc.deckCountSetting) dc.deckCountSetting.setCurrentIndex(n)
+        if (wc && wc.waveformCountSetting) wc.waveformCountSetting.setCurrentIndex(waves)
+    }
+    function step(setting) { // the next choice of a stock view setting
+        if (!setting || !setting.settingNames) return
+        const n = setting.settingNames.length, i = setting.currentIndex
+        if (n > 1) setting.setCurrentIndex(((i >= 0 ? i : 0) + 1) % n)
+    }
+    function load(deck, n) {
+        const t = tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + deck)
+        if (t) t.url = "file:///data/music/uimk-" + n + ".wav"
+    }
+    function loaded(deck) { const t = tr("/Engine/Deck" + deck + "/Track/SongLoaded"); return !!(t && t.state) }
+    readonly property int decks: Config.audio.numberOfDecks === 4 ? 4 : 2
+    function select(index) { // a row of the current list, as the encoder does
+        const c = Planck.librarianController.currentCollectionController
+        const t = c ? tr("/Client/Librarian/" + c.who() + "/CurrentIndex") : null
+        if (t) t.unnormalized = index
+    }
+    property var pages: []
+    function page(name, fn, scroll) { pages.push({ name: name, open: fn, scroll: scroll || 0 }) }
+    function buildPages() {
+        const cc = [[ControlCenterTabNameControlCenter, "cc", 1], [ControlCenterTabNameLayout, "layout", 1], [ControlCenterTabNameUserProfile, "profile", 4], [ControlCenterTabNameSettings, "settings", 5]]
+        page("main", function () {})
+        for (const t of cc)
+            for (let s = 0; s < t[2]; s++) {
+                const tab = t[0], sub = t[2] > 1 ? s : -1
+                page(t[1] + (t[2] > 1 ? "." + s : ""), function () { ccPage(tab, sub) }, 3)
+            }
+        page("sources", function () { const v = PlanckGUI.views.sourceScreenView; if (!v.visible) v.onQuickSourceButtonClicked() })
+        page("sources.expanded", function () { const v = PlanckGUI.views.sourceScreenView; if (!v.visible) v.onQuickSourceButtonClicked(); if (!v.expanded) v.onExpandButtonClicked() }, 1)
+        page("browse.demo", function () { selectDemo(); browse(CollectionNameCraylist) }, 1)
+        page("browse.playlists", function () { browse(CollectionNameCraylist) }, 1)
+        page("browse.files", function () { browse(CollectionNameFiles) }, 1)
+        page("browse.prepare", function () { browse(CollectionNamePreparelist) })
+        page("browse.history", function () { browse(CollectionNameHistory) }, 1)
+        page("browse.search", function () { browse(CollectionNameSearch) })
+        page("browse.trackinfo", function () { browse(CollectionNameCraylist); select(0); fire("/GUI/Scripted/ShowTrackInfo"); setState("/GUI/ShowTrackInfo", true) })
+        page("deck.trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoFromDeck(1); setState("/GUI/ShowTrackInfo", true) })
+        page("wifi", function () { setState("/GUI/ShowWifiView", true) })
+        page("bluetooth", function () { if (PlanckGUI.views.bluetoothSelect) PlanckGUI.views.bluetoothSelect.show(0) })
+        page("timezone", function () { setState("/GUI/ShowTimeZoneView", true) }, 1)
+        page("mixermenu", function () { setState("/GUI/MixerMenuShown", true) })
+        page("recording", function () { setState("/GUI/RecordingView", true) })
+        page("touchfx", function () { setState("/GUI/TouchFxViewEnabled", !tr("/GUI/TouchFxViewEnabled").state) })
+        page("soundswitch", function () { setState("/GUI/SoundSwitchView", true) })
+        page("fxview", function () { setState("/GUI/FxViewEnabled", true) })
+        page("padsview", function () { const t = tr("/GUI/PadsViewEnabled"); if (t) t.state = !t.state })
+        for (let u = 1; u <= 2; u++) {
+            const unit = u
+            page("djfx" + u, function () { fire("/GUI/Views/DJFxView" + unit + "/Select"); const s = tr("/Engine/Mixer/DJFxUnit" + unit + "/Selecting"); if (s) s.state = true })
+        }
+        page("gridedit", function () { setState("/GUI/TrackDeckEditBPM1", true) })
+        page("loadmenu", function () { setState("/GUI/ShowLoadToDeckMenu", true) })
+        for (let d = 0; d < 2; d++) for (let w = 0; w < 2; w++) {
+            const dd = d, ww = w
+            page("view." + (d ? 4 : 2) + "decks." + (w ? 4 : 2) + "waves", function () { deckView(dd, ww) })
+        }
+        const pv = function () { return PlanckGUI.views.performanceViewController }
+        for (let i = 0; i < 3; i++) page("view.style" + i, function () { step(pv().deckController.deckStyleSetting) })
+        for (let i = 0; i < 3; i++) page("view.layout" + i, function () { step(pv().layoutController.layoutSetting) })
+        for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
+        page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
+        page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
+        page("layerB", function () { setState("/GUI/ShowLayerB", true); for (const s of ["Deck", "DeckLeft", "DeckRight"]) { const t = tr("/GUI/Decks/" + s + "/Layer"); if (t) t.string = "B" } })
+        page("layerA", function () { setState("/GUI/ShowLayerB", false); for (const s of ["Deck", "DeckLeft", "DeckRight"]) { const t = tr("/GUI/Decks/" + s + "/Layer"); if (t) t.string = "A" } })
+        const want = onlyPages ? onlyPages.split(",") : []
+        if (want.length) pages = pages.filter(function (p) { return want.some(function (w) { return p.name.indexOf(w) === 0 }) })
+    }
+    function qScroll() { // two finger swipes up, one down, over the middle of the page
+        qSwipe(area.width * 0.35, area.height * 0.75, area.width * 0.35, area.height * 0.25, 5)
+        add("scrolled", 250, function () {})
+    }
+    function qPage(p, label) {
+        add("page " + p.name, 900, function () { say("PAGE|" + label + "|" + p.name); p.open() })
+    }
+    function setLang(lang) { if (hasPack && typeof root.scCall === "function") { say("LANG|" + lang); root.scCall("lang=" + lang) } }
+
+    // ---- tour ---------------------------------------------------------------------------------------------------------------------------
+    property bool prepared: false
+    property bool toured: false
+    property double monkeyEnd: 0
+    property int episode: 0
+    function splashUnlocked() {
+        const sc = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
+        return !!(sc && sc.viewModel && sc.viewModel.isUnlocked)
+    }
+    function prepare() {
+        prepared = true
+        add("start", 500, function () {}, splashUnlocked)
+        for (let i = 0; i < 4; i++) add("startup views", 700, startupViews)
+        add("built", 100, function () {
+            buildPages()
+            say("START|" + board + "|" + ui + "|" + mode + "|seed=@SEED@|" + Config.device.name + "|decks=" + decks + "|area=" + Math.round(area.width) + "x" + Math.round(area.height) + "|pages=" + pages.length + "|pack=" + (typeof root.scCall === "function"))
+        })
+        qHome("start")
+        add("demo source", 500, function () { selectDemo() })
+        for (let d = 1; d <= 4; d++) {
+            const deck = d
+            add("load " + d, 300, function () { if (deck <= decks) load(deck, deck) }, function () { return deck > decks || loaded(deck) })
+        }
+        add("loads", 1000, function () { let s = ""; for (let d = 1; d <= decks; d++) s += loaded(d) ? 1 : 0; say("LOADED|" + s) })
+        add("play 1", 200, function () { setState("/Engine/Deck1/Play", true); fire("/Engine/Deck1/PlayPause") })
+    }
+    function trackInfoSteps() {
+        // The Track Info page's own fields (#520, PR #523): open each, type on the on-screen keyboard, Done; change the song meanwhile.
+        const p = pages.find(function (x) { return x.name === "deck.trackinfo" })
+        if (!p) return
+        for (const f of ["Comment", "Genre", "Label"]) {
+            qHome("trackinfo." + f)
+            qPage(p, "tour")
+            if (!hasPack) continue
+            qTapItem(function () { return named("TrackInfo_Edit" + f) }, "TrackInfo_Edit" + f)
+            add("keyboard", 700, function () { say("KEYBOARD|" + f + "|" + Qt.inputMethod.visible) })
+            for (let i = 0; i < 4; i++) qTap(area.width * (0.12 + 0.2 * i), area.height * 0.72)
+            if (f === "Genre") add("song changes", 1200, function () { load(1, 2) }, function () { return loaded(1) })
+            add("done key", 300, function () { Qt.inputMethod.commit(); Qt.inputMethod.hide() })
+        }
+    }
+    function tour() {
+        toured = true
+        for (let i = 0; i < pages.length; i++) {
+            const p = pages[i]
+            qHome(p.name)
+            qPage(p, "tour")
+            if (shots) add("shot", 350, function () { shot(p.name) })
+            for (let s = 0; s < p.scroll; s++) qScroll()
+            if (p.scroll && shots) add("shot", 350, function () { shot(p.name + "-end") })
+            if (hasPack && /^(settings\.0|browse\.demo|deck\.trackinfo|cc$|layout|main)/.test(p.name)) {
+                const l = languages[1 + i % 3]
+                add("lang", 1500, function () { setLang(l) })
+                add("lang back", 1500, function () { setLang("en") })
+            }
+        }
+        trackInfoSteps()
+        qHome("tour end")
+        qAlive("tour end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors); monkeyEnd = Date.now() + seconds * 1000 })
+    }
+
+    // ---- monkey -------------------------------------------------------------------------------------------------------------------------
+    readonly property var buttons: [
+        "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
+        "/Engine/ShiftViewBehaviour/DoublePress", "/Engine/ShiftViewBehaviour/HoldPress", "/Engine/ShiftViewBehaviour/Shift/SinglePress",
+        "/GUI/Views/ToggleQuickBrowserSource", "/GUI/ShowControlCenterTabOrClose", "/GUI/Scripted/ShowTrackInfo", "/GUI/CycleLayerCount",
+        "/Engine/Deck1/PlayPause", "/Engine/Deck2/PlayPause", "/Engine/Deck1/Track/CueAction", "/Engine/Deck1/PadModeButton0Pressed", "/Engine/Deck1/PadModeButton1Pressed",
+        "/Engine/Deck2/PadModeButton2Pressed", "/Engine/Deck2/PadModeButton3Pressed", "/Engine/Deck1/Pads/Pad1Action", "/Engine/Deck1/TryUnload",
+        "/GUI/Views/DJFxView1/Select", "/GUI/Views/DJFxView2/Select", "/Engine/Mixer/DJFxEnabled", "/GUI/ShowLayerB"]
+    function turn(n) {
+        const t = tr("/Qml/ControlFocus/Index")
+        if (t && typeof t.incValue === "function") t.incValue(n, 1, 0, false, false)
+        fire(n > 0 ? "/Qml/ControlFocus/Increment" : "/Qml/ControlFocus/Decrement")
+    }
+    function qRandom(i) {
+        const w = area.width, h = area.height
+        const r = rand() * 100
+        const x = Math.round(rand() * (w - 1)), y = Math.round(rand() * (h - 1))
+        const log = function (t) { add("log", 1, function () { say("ACT|" + episode + "|" + i + "|" + t) }) }
+        if (r < 46) { log("tap " + x + "," + y); qTap(x, y) }
+        else if (r < 50) { log("double " + x + "," + y); qTap(x, y, 30); qTap(x, y, 30) }
+        else if (r < 56) { log("hold " + x + "," + y); qTap(x, y, 900) }
+        else if (r < 66) { const x1 = Math.round(rand() * (w - 1)); log("swipe " + x + "," + y + " " + x1 + "," + y); qSwipe(x, y, x1, y, 4 + irand(5)) }
+        else if (r < 78) { const y1 = Math.round(rand() * (h - 1)); log("swipe " + x + "," + y + " " + x + "," + y1); qSwipe(x, y, x, y1, 4 + irand(5)) }
+        else if (r < 81) { const up = rand() < 0.5; log("edge " + (up ? "up" : "down") + " " + x); qSwipe(x, up ? h - 3 : 3, x, up ? h * 0.3 : h * 0.7, 7) }
+        else if (r < 89) { const n = (1 + irand(6)) * (rand() < 0.35 ? -1 : 1); log("turn " + n); for (let k = 0; k < Math.abs(n); k++) add("turn", 25, function () { turn(n > 0 ? 1 : -1) }) }
+        else if (r < 98) { const b = pick(buttons); log("button " + b); add("button", 60, function () { fire(b) }) }
+        else if (r < 99) { const d = 1 + irand(decks), n = 1 + irand(4); log("load deck" + d + " uimk-" + n); add("load", 200, function () { load(d, n) }) }
+        else { const l = pick(languages); log("lang " + l); add("lang", 300, function () { setLang(l) }) }
+    }
+    function more() {
+        if (finished) return
+        if (!prepared) { prepare(); return }
+        if (!toured) { tour(); return }
+        if (mode !== "monkey" || Date.now() >= monkeyEnd) {
+            finished = true
+            say("DONE|episodes=" + episode + "|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors)
+            return
+        }
+        episode++
+        qHome("ep" + episode)
+        qAlive("ep" + episode)
+        qPage(pick(pages), "ep" + episode)
+        for (let i = 0; i < burst; i++) qRandom(i)
+    }
+    property bool finished: false
+}

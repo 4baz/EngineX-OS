@@ -11165,7 +11165,7 @@ USB_PREPARING_BANNER = """
 							objectName: "EngineX_ReadOnlyPrompt_RO"
 							width: parent.btnW; height: 52; radius: 10
 							color: scRoBtnMa.pressed ? Style.surface01Color : Style.surface03Color
-							border.width: 1; border.color: Style.font03Color
+							border.width: 1; border.color: Style.disabled01Color
 							Text {
 								anchors.centerIn: parent
 								width: parent.width - 16
@@ -11226,7 +11226,7 @@ USB_PREPARING_BANNER = """
 			radius: 8
 			color: Style.surface03Color
 			border.width: 1
-			border.color: root.scUsbPrepareError !== "" ? (Style.errorColor || "#e05050") : Style.active01Color
+			border.color: root.scUsbPrepareError !== "" ? Style.error01Color : Style.active01Color
 			Text {
 				id: scUsbPreparingLabel
 				anchors.centerIn: parent
@@ -22418,6 +22418,13 @@ def edits(dev: bool):
             "                        scOwnsModel: true,\n",
         ),
     ])
+    # Detaching sets the current item's model to null for the moment before replace(). This stock handler read
+    # sourceParentIndex through it: a TypeError on every library, source and language change (#499). Without a model the
+    # last index stays, as it did when the read threw, until the new item's model is there.
+    out.setdefault(v + "BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml", []).append((
+        "                stackView.currentItem.model.sourceParentIndex\n",
+        "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
+    ))
 
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (

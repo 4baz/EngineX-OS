@@ -1,0 +1,80 @@
+/* Sandbox only (ui-monkey.sh), never shipped: writes every Qt message of the real Engine to a file, whole.
+ *
+ * Engine installs its own Qt message handler, which cuts a message at about 120 characters and folds repeats
+ * ("repeated 2 times"), so a QML warning loses its end and its count. Preloaded, this file stands in front of
+ * qInstallMessageHandler: Engine's handler still gets every message, and each one is also appended to UIMONKEY_LOG as
+ *   <ms since start> TAB <type: D I W C F> TAB <thread name> TAB <category> TAB <message, \n \t \\ escaped>
+ *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o ui-monkey-log.so ui-monkey-log.c -ldl -lpthread */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/prctl.h>
+#include <time.h>
+
+/* Qt 6 (6.7.2 in Engine 5.4.0): QMessageLogContext and QString (QArrayDataPointer<char16_t>). */
+struct context { int version, line; const char *file, *function, *category; };
+struct qstring { void *d; const uint16_t *ptr; ptrdiff_t size; };
+typedef void (*handler)(int type, const struct context *c, const struct qstring *s);
+
+handler install(handler h) __asm__("_Z22qInstallMessageHandlerPFv9QtMsgTypeRK18QMessageLogContextRK7QStringE");
+
+static handler engine_handler;
+static FILE *out;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
+static void put(uint32_t c) {
+    if (c == '\n') { fputs("\\n", out); return; }
+    if (c == '\t') { fputs("\\t", out); return; }
+    if (c == '\\') { fputs("\\\\", out); return; }
+    if (c < 0x20) return;
+    if (c < 0x80) { fputc((int)c, out); return; }
+    if (c < 0x800) { fputc((int)(0xC0 | c >> 6), out); }
+    else {
+        if (c < 0x10000) fputc((int)(0xE0 | c >> 12), out);
+        else { fputc((int)(0xF0 | c >> 18), out); fputc((int)(0x80 | (c >> 12 & 0x3F)), out); }
+        fputc((int)(0x80 | (c >> 6 & 0x3F)), out);
+    }
+    fputc((int)(0x80 | (c & 0x3F)), out);
+}
+
+static void tee(int type, const struct context *c, const struct qstring *s) {
+    static uint64_t t0;
+    char thread[17] = "";
+    prctl(PR_GET_NAME, thread);
+    pthread_mutex_lock(&mu);
+    if (out) {
+        if (!t0) t0 = now_ms();
+        fprintf(out, "%llu\t%c\t%s\t%s\t", (unsigned long long)(now_ms() - t0), type >= 0 && type <= 4 ? "DWCFI"[type] : '?',
+                thread, c && c->category ? c->category : "");
+        for (ptrdiff_t i = 0; s && i < s->size; i++) {
+            uint32_t u = s->ptr[i];
+            if (u >= 0xD800 && u < 0xDC00 && i + 1 < s->size && s->ptr[i + 1] >= 0xDC00 && s->ptr[i + 1] < 0xE000)
+                u = 0x10000 + ((u - 0xD800) << 10) + (s->ptr[++i] - 0xDC00u);
+            put(u);
+        }
+        fputc('\n', out);
+        fflush(out);
+    }
+    pthread_mutex_unlock(&mu);
+    if (engine_handler) engine_handler(type, c, s);
+}
+
+handler install(handler h) {
+    static handler (*real)(handler);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "_Z22qInstallMessageHandlerPFv9QtMsgTypeRK18QMessageLogContextRK7QStringE");
+    if (!out && getenv("UIMONKEY_LOG")) out = fopen(getenv("UIMONKEY_LOG"), "a");
+    handler was = engine_handler;
+    engine_handler = h;
+    if (real) real(tee);
+    return was;
+}

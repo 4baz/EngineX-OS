@@ -1,0 +1,168 @@
+"""ui-monkey.sh's report, and the static side of what it found (#499). Run: python3 -m unittest test_ui_monkey"""
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import legacy_names as legacy  # noqa: E402
+
+LAB = Path(legacy.LAB)
+spec = importlib.util.spec_from_file_location("ui_monkey_report", HERE / "ui_monkey_report.py")
+umr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(umr)
+
+
+def write_arm(root, name, texts, memory=(), runs="1\tdone\t143\t\n"):
+    d = Path(root) / name
+    d.mkdir()
+    (d / "qt.tsv").write_text("".join("%d\t%s\tSceneGraph\tdefault\t%s\n" % (i * 10, t[0], t[1]) for i, t in enumerate(texts)))
+    (d / "runs.tsv").write_text(runs)
+    (d / "memory.tsv").write_text("seconds\tkind\tkB\n" + "".join("%d\tengine\t%d\n" % m for m in memory))
+
+
+START = ("W", "UIMK START|JP07|enginex|tour|seed=1|JP07|")
+END = ("W", "UIMK TOUR-DONE|stuck=0|dead=0|errors=0")
+
+
+class Report(unittest.TestCase):
+    def run_report(self, *arms, **kw):
+        out = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for a in arms:
+                write_arm(tmp, *a[:2], **(a[2] if len(a) > 2 else {}))
+            rc = umr.report(tmp, out=out.append, **kw)
+        return rc, "\n".join(out)
+
+    def test_a_stock_warning_at_another_line_is_not_new(self):
+        # #499: our pack adds lines above a stock warning; file and text are the same.
+        rc, text = self.run_report(
+            ("stock-tour", [START, ("W", 'qrc:/C/ActionPads.qml:67: Error: Cannot assign to non-existent property "note"'), END]),
+            ("enginex-tour", [START, ("W", 'qrc:/C/ActionPads.qml:127: Error: Cannot assign to non-existent property "note"'), END]))
+        self.assertEqual(rc, 0, text)
+
+    def test_only_enginex_prints_it(self):
+        rc, text = self.run_report(
+            ("stock-tour", [START, END]),
+            ("enginex-tour", [START, ("W", "UIMK PAGE|tour|browse.files"), ("W", "UIMK TAP|row|10,20"),
+                              ("W", "qrc:/S/Handler.qml:16: TypeError: Cannot read property 'x' of null"),
+                              ("W", "qrc:/S/Handler.qml:18: TypeError: Cannot read property 'x' of null"), END]))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("NEW x2 on tour/browse.files: qrc:/S/Handler.qml:16: TypeError", text)
+        self.assertIn("after TAP|row|10,20", text)
+
+    def test_layout_and_colour_warnings_count(self):
+        for t in ("qrc:/a/B.qml:376:5: QML Loader: Detected anchors on an item that is managed by a layout. This is undefined behavior; use Layout.alignment instead.",
+                  "qrc:/a/B.qml:11494:25: Unable to assign [undefined] to QColor",
+                  '<Unknown File>: QML QQuickAnchors: Binding loop detected for property "leftMargin"'):
+            with self.subTest(t=t):
+                rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-tour", [START, ("W", t), END]))
+                self.assertEqual(rc, 1, text)
+
+    def test_crash_hang_stuck_dead_and_memory(self):
+        grow = [(i * 5, 400000 + i * 1000) for i in range(60)]
+        cases = [
+            ({"runs": "1\texit\t139\t\n"}, [START, END], "died with status 139"),
+            ({"runs": "1\ttimeout\t137\t\n"}, [START, END], "stopped by the harness (timeout)"),
+            ({}, [("W", "x")], "never reached the pages"),
+            ({}, [START], "the page tour never ended"),
+            ({}, [START, END, ("W", "UIMK STUCK|ep3|MessageBox")], "STUCK: ep3|MessageBox"),
+            ({}, [START, END, ("W", "UIMK DEAD|ep4|no swipe")], "DEAD: ep4|no swipe"),
+            ({"memory": grow}, [START, END], "memory grows by 12000 kB per minute"),
+        ]
+        for kw, texts, want in cases:
+            with self.subTest(want=want):
+                rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-monkey", texts, kw))
+                self.assertEqual(rc, 1, text)
+                self.assertIn(want, text)
+
+    def test_a_regular_quit_is_no_crash(self):
+        rc, text = self.run_report(("stock-tour", [START, END]),
+                                   ("enginex-monkey", [START, END], {"runs": "1\texit\t0\tREBOOT\n2\tdone\t143\t\n"}))
+        self.assertEqual(rc, 0, text)
+
+
+def replaced(old_new, name):
+    """The new text of the one edit of a file."""
+    return [new for old, new in old_new if name in new]
+
+
+class Fixes(unittest.TestCase):
+    """What the first runs of ui-monkey.sh found in the pack."""
+    @classmethod
+    def setUpClass(cls):
+        s = importlib.util.spec_from_file_location("bp_monkey", REPO / "tools/ui-mod/build_packs.py")
+        cls.bp = importlib.util.module_from_spec(s)
+        s.loader.exec_module(cls.bp)
+        cls.qrc = LAB / "5.4.0" / "qrc"
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_breadcrumb_index_survives_the_detached_model(self):
+        # Fails before: scDetachAll() leaves the current item without a model until replace(), and the stock handler threw
+        # "Cannot read property 'sourceParentIndex' of null" on every library, source and language change.
+        rel = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/Handlers/CurrentModelIndexHandler.qml"
+        body = ("        if (stackView.currentItem) {\n"
+                "            if (breadcrumbView.currentIndex >= 0 && breadcrumbView.currentItemChildModel) {\n"
+                "                currentItemChildModel.sourceParentIndex\n"
+                "            } else {\n"
+                "                stackView.currentItem.model.sourceParentIndex\n"
+                "            }\n"
+                "        } else {\n"
+                "            undefined\n"
+                "        }\n")
+        if self.qrc.is_dir():
+            self.assertIn(body, (self.qrc / rel).read_text(), "the stock handler changed")
+        for old, new in self.bp.edits(False).get(rel, []):
+            self.assertEqual(body.count(old), 1)
+            body = body.replace(old, new)
+        script = ("const run = (stackView, last) => {\n"
+                  "  const breadcrumbView = {currentIndex: -1, currentItemChildModel: null}, currentItemChildModel = null\n"
+                  "  const currentModelIndexHandler = {currentModelIndex: last}\n"
+                  "  return eval(" + json.dumps(body) + ")\n}\n"
+                  "const out = [run({currentItem: {model: {sourceParentIndex: 7}}}, 3), run({currentItem: {model: null}}, 3), run({currentItem: null}, 3)]\n"
+                  "console.log(JSON.stringify(out.map(x => x === undefined ? 'undefined' : x)))\n")
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [7, 3, "undefined"])
+
+    def test_every_style_name_exists(self):
+        # Fails before: Style.font03Color (the read-only prompt's button border) and Style.errorColor (the USB banner's) are in
+        # neither Style module; Qt then logs "Unable to assign [undefined] to QColor" and the item keeps its default colour.
+        if not self.qrc.is_dir():
+            self.skipTest(f"{self.qrc} not found (run on the build host)")
+
+        def modules(t):
+            return set(re.findall(r"^import\s+(EngineOS\.UI\.Style|UIKit\.Style)\b", t, re.M))
+
+        def names(t):
+            return set(re.findall(r"(?<![\w.])Style\.(\w+)", t))
+        known = {}
+        for f in self.qrc.rglob("*.qml"):
+            t = f.read_text("utf-8", "replace")
+            for m in modules(t):
+                known.setdefault(m, set()).update(names(t))
+        self.assertGreater(len(known["EngineOS.UI.Style"]), 100)
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(self.qrc), "--out", tmp + "/packs"],
+                           check=True, capture_output=True)
+            pack, bad = Path(tmp) / "packs" / "en", []
+            for f in sorted(pack.rglob("*.qml")):
+                t = f.read_text("utf-8", "replace")
+                rel = f.relative_to(pack)
+                stock = names((self.qrc / rel).read_text("utf-8", "replace")) if (self.qrc / rel).is_file() else set()
+                mine = names(t) - stock
+                have = set().union(*(known.get(m, set()) for m in modules(t))) if modules(t) else set()
+                if modules(t):
+                    bad += ["%s: Style.%s" % (rel, n) for n in sorted(mine - have)]
+        self.assertEqual(bad, [], "names no stock file uses from the same Style module: check that they exist")
+
+
+if __name__ == "__main__":
+    unittest.main()
