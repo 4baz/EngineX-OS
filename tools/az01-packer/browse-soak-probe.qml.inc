@@ -16,7 +16,7 @@
     property bool soakDue: false // the condition of the last step held
 
     function mark(t) { console.warn("UIMK MARK|" + t) }
-    function wanted(kind) { return !soakOnly || soakOnly.indexOf(kind) >= 0 }
+    function wanted(kind) { return !soakOnly || soakOnly[0] === "folders" || soakOnly.indexOf(kind) >= 0 }
     function does(kind, fn, until, settle) { // one measured thing; fn runs when its turn comes and may say false: nothing to do
         if (soakSkip.indexOf(kind) >= 0) return
         if (!wanted(kind)) { add(kind, 20, fn, until); add("settle", settle || 150, function () {}); return }
@@ -122,6 +122,14 @@
         add("collector", 400, function () { mark("t|b|gc|" + soakRound); gc(); mark("t|s|gc|" + soakRound); mark("t|e|gc|" + soakRound) })
         add("count", 200, function () { mark("c|" + label) })
     }
+    function folderStep(r) { // STORM_SOAK_ONLY=folders: folders only, for a comparison of two packs on a busy host
+        const crate = 1 + r % 6, set = 1 + r % 3, cray = "Browser_Craylists"
+        does("rest.open", function () {}, null, 700)
+        touchRow(cray, "Crate " + crate, "folder", true)
+        touchRow(cray, "Set " + crate + "-" + set, "folder", true)
+        goBack(cray)
+        goBack(cray)
+    }
     function soakStep(r) {
         const crate = 1 + r % 6, set = 1 + r % 3, hour = 1 + (r >> 1) % 3, cray = "Browser_Craylists"
         does("rest.closed", function () { setState("/GUI/ShowBrowseView", false) }, null, 1000)
@@ -219,13 +227,14 @@
         if (soakRound % every === 0 || soakRound === soakRounds) counts("r" + soakRound)
         if (soakRound >= soakRounds) {
             finished = true
-            changes()
+            if (!soakOnly) changes()
             add("done", 300, function () { shot("soak-end"); say("DONE|rounds=" + soakRound + "|things=" + soakN + "|errors=" + errors) })
             return
         }
         if (soakRound % 20 === 1) add("picture", 200, function () { shot("soak-" + soakRound) })
         const r = soakRound++
         add("round", 1, function () { say("ROUND|" + r) })
+        if (soakOnly && soakOnly[0] === "folders") { if (!r) source("BIG", "source"); folderStep(r); return }
         soakStep(r)
         if (r === 1) changes()
     }
