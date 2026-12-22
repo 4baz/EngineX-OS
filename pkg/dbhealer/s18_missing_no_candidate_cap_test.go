@@ -75,11 +75,30 @@ func seedMissingNoCandidateMount(t *testing.T, totalTracks, dirs int, isMissing 
 	return root, libUUID
 }
 
-// s18NothingSwept: on a busy machine the small cap of a -race build can be over before the first page of rows. Then
-// nothing was swept and the base heal waits (reanalysis 0), so the stick goes in again. A sweep without the cap, which is
-// what the test is about, ends with reanalysis 1 and still fails it.
-func s18NothingSwept(root, libUUID string, r Report) bool {
-	return s18RaceDetector && r.ReanalysisPending == 0 && readCleanProbeCursor(root, libUUID).lastID == 0
+// On a slow stick the work before the first row can use up the whole cap. The first 64 rows are looked at all the same, so every
+// insert gets further than the one before. The sweep used to stop at row 0 at every insert: no moved track was ever found again.
+func TestIdleCapLeavesTheFirstRowsOfEveryInsert(t *testing.T) {
+	cleanPathProbeCap = time.Nanosecond
+	t.Cleanup(func() { cleanPathProbeCap = 500 * time.Millisecond })
+	root, libUUID := seedMissingNoCandidateMount(t, 300, 3, func(int) bool { return false })
+	last := int64(0)
+	for insert := 1; insert <= 8; insert++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		r, err := HealMountDataOnlyContext(ctx, root, 0)
+		cancel()
+		if err != nil || !r.Healthy {
+			t.Fatalf("insert %d: healthy=%v err=%v", insert, r.Healthy, err)
+		}
+		if r.ReanalysisPending > 0 {
+			return // through all rows, and the rest of the heal ran
+		}
+		row := readCleanProbeCursor(root, libUUID).lastID
+		if row <= last {
+			t.Fatalf("insert %d got no further than row %d", insert, last)
+		}
+		last = row
+	}
+	t.Fatal("300 rows took more than 8 inserts")
 }
 
 func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
@@ -110,14 +129,6 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		cancel1()
 		if err != nil || !r1.Healthy {
 			t.Fatalf("insert 1 failed: healthy=%v err=%v", r1.Healthy, err)
-		}
-		for n := 0; s18NothingSwept(root, libUUID, r1) && n < 40; n++ {
-			ctx, cancel := context.WithTimeout(context.Background(), budget)
-			r1, err = HealMountDataOnlyContext(ctx, root, 0)
-			cancel()
-			if err != nil || !r1.Healthy {
-				t.Fatalf("insert again failed: healthy=%v err=%v", r1.Healthy, err)
-			}
 		}
 		if r1.PathsNormalized != 0 {
 			t.Fatalf("insert 1 unexpectedly rewrote %d rows without candidates", r1.PathsNormalized)
@@ -164,14 +175,6 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		cancelSteady()
 		if err != nil || !rS.Healthy {
 			t.Fatalf("steady insert failed: healthy=%v err=%v", rS.Healthy, err)
-		}
-		for n := 0; s18NothingSwept(root, libUUID, rS) && n < 40; n++ {
-			ctx, cancel := context.WithTimeout(context.Background(), budget)
-			rS, err = HealMountDataOnlyContext(ctx, root, 0)
-			cancel()
-			if err != nil || !rS.Healthy {
-				t.Fatalf("insert again failed: healthy=%v err=%v", rS.Healthy, err)
-			}
 		}
 		curS := readCleanProbeCursor(root, libUUID)
 		t.Logf("steady insert: elapsed=%s last_id=%d reanalysis=%d", dS, curS.lastID, rS.ReanalysisPending)
