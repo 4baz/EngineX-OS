@@ -194,7 +194,7 @@ Item {
     property int homeTry: 0
     function qHome(label) {
         add("home " + label, 350, function () { homeTry = 0; closeAll() })
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < (mode === "storm" ? 12 : 4); i++) { // a storm leaves several, one behind the other
             let it = null, x = 0, y = 0
             add("dialog", 1, function () {
                 it = null

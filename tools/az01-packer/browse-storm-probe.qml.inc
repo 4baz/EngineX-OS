@@ -13,6 +13,8 @@
     property double lastBeat: 0
     property double lastSaid: 0
     property string lastAct: "none"
+    property string lastKind: ""
+    property int replayRound: 0
     property var items: ({})
     readonly property int episodeActions: 40
 
@@ -58,7 +60,7 @@
         for (let i = 0; i < connSources.count; i++) { const it = connSources.itemAt(i); if (it) out.push(it.rowName) }
         return out
     }
-    function sourceIndex(name) { return sourceRows().findIndex(function (n) { return n.indexOf(name) >= 0 }) }
+    function sourceIndex(name) { return sourceRows().findIndex(function (n) { return n.toLowerCase().indexOf(name.toLowerCase()) >= 0 }) }
     function bsc() { return Planck.librarianController.browserSourceControllerPtr() }
     function currentDevice() { const t = tr("/Client/Librarian/DevicesController/CurrentDevice"); return t ? String(t.string || "") : "" }
     function collection() { const t = tr("/Client/Librarian/Collections"); return t ? String(t.string || "") : "" }
@@ -68,7 +70,7 @@
         return v ? v.depth : 0
     }
     function rowsNow() { const l = kept("Browser_TrackList"); return l && l.rowCount !== undefined ? l.rowCount : -1 }
-    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().split("/").pop().slice(0, 24), collection: collection(), browsing: browsing() } }
+    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().slice(-28), collection: collection(), browsing: browsing() } }
     // Touches at a place worked out when their turn comes.
     function tapAt(where, hold) {
         let p = null
@@ -99,17 +101,38 @@
     function chosen(list, r) { return list.length ? list[Math.min(list.length - 1, Math.floor(r * list.length))] : null }
 
     // ---- what a DJ does: weight, how to draw it, how to do it -----------------------------------------------------------------
-    readonly property var collections: [CollectionNameCraylist, CollectionNameCraylist, CollectionNameSearch, CollectionNameFiles, CollectionNamePreparelist, CollectionNameHistory]
+    readonly property var collections: [CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameSearch, CollectionNameSearch,
+        CollectionNameFiles, CollectionNamePreparelist, CollectionNameHistory]
     readonly property var typed: ["big", "0001", "a", "é", "mix", "zzz", "rek", "small 0", "list", " "]
     readonly property var stormKinds: ({
-        source: [12, function () { return [pick(stormDrives.concat(["Demo", "TIDAL", "Deezer", ""])), rand() < 0.5 ? 1 : 0] }, function (d) {
+        source: [12, function () { return [pick(stormDrives.concat(["BIG", "BIG", "Demo", "Tidal", ""])), rand() < 0.5 ? 1 : 0] }, function (d) {
             const by = d[0]
             const pickRow = function () { const n = by ? sourceIndex(by) : Math.floor(connSources.count / 2); return n < 0 ? 0 : n }
             if (!d[1]) { add("source", 1, function () { if (connSources.count) bsc().select(bsc().connectedSourceModel().index(pickRow(), 0)) }); return }
             add("menu", 350, function () { const v = PlanckGUI.views.sourceScreenView; if (!v.visible) v.onQuickSourceButtonClicked() })
             tapAt(function () { return centre(all("ConnectedSourceDelegate")[pickRow()]) })
         }],
-        open: [18, function () { return [rand(), rand() < 0.75 ? 0.4 : 0.93] }, function (d) { tapAt(function () { const b = treeBox(); return [b.x + b.w * d[1], b.y + 84 + (b.h - 90) * d[0] * 0.8] }) }],
+        // What a tap on a service's row does (the pack's own sources live there); its lists then load page by page while the DJ goes on.
+        service: [hasPack ? 8 : 0, function () { return [rand() < 0.7 ? "tidal" : "deezer", rand() < 0.3 ? 1 : 0] }, function (d) {
+            add("service", 1, function () {
+                setState("/GUI/ShowBrowseView", true)
+                tr("/Client/Librarian/CollectionCategories").string = CollectionCategoryStreaming
+                tr("/Client/Librarian/Collections").string = d[1] ? CollectionNameStreamingSearch : CollectionNameStreamingPlaylists
+                if (typeof root.scOpen === "function") root.scOpen(d[0])
+            })
+        }],
+        dive: [16, function () { return [rand(), rand(), rand(), 1 + irand(3)] }, function (d) { // down the folders, each as soon as it is there
+            add("playlists", 250, function () {
+                PlanckGUI.views.browseViewController.showExtendedTrackList = false
+                if (!browsing() || collection() !== CollectionNameCraylist) browse(CollectionNameCraylist)
+            })
+            for (let i = 0; i < d[3]; i++) {
+                const r = d[i]
+                tapAt(function () { const b = treeBox(); return [b.x + b.w * 0.4, b.y + 84 + (b.h - 90) * r * 0.8] })
+                add("deeper", i + 1 < d[3] ? 480 : 20, function () {})
+            }
+        }],
+        open: [14, function () { return [rand(), rand() < 0.75 ? 0.4 : 0.93] }, function (d) { tapAt(function () { const b = treeBox(); return [b.x + b.w * d[1], b.y + 84 + (b.h - 90) * d[0] * 0.8] }) }],
         back: [11, function () { return [] }, function () { tapAt(function () { const b = treeBox(); return [b.x + b.w * 0.25, b.y + 38] }) }],
         backbutton: [4, function () { return [1 + irand(3)] }, function (d) { for (let i = 0; i < d[0]; i++) add("back", 40, function () { fire("/Qml/ControlFocus/Back") }) }],
         tree: [6, function () { return [rand(), rand(), 3 + irand(5)] }, function (d) { swipeAt(function () { const b = treeBox(); return [b.x + b.w * 0.5, b.y + 90 + (b.h - 100) * d[0], b.x + b.w * 0.5, b.y + 90 + (b.h - 100) * d[1]] }, d[2]) }],
@@ -117,7 +140,7 @@
         row: [5, function () { return [rand(), rand() < 0.3 ? 900 : 60] }, function (d) { tapAt(function () { const b = listBox(); return [b.x + b.w * 0.45, b.y + b.h * d[0]] }, d[1]) }],
         preview: [5, function () { return [rand()] }, function (d) { tapAt(function () { const b = listBox(); return [b.x + 38, b.y + b.h * d[0]] }) }],
         swipe: [6, function () { return [rand(), rand() < 0.5 ? 1 : -1, 0.12 + rand() * 0.6] }, function (d) { swipeAt(function () { const b = listBox(), y = b.y + b.h * d[0]; return d[1] > 0 ? [b.x + b.w * 0.15, y, b.x + b.w * (0.15 + d[2]), y] : [b.x + b.w * 0.85, y, b.x + b.w * (0.85 - d[2]), y] }, 6) }],
-        collection: [8, function () { return [irand(collections.length)] }, function (d) { add("collection", 1, function () { setState("/GUI/ShowBrowseView", true); const t = tr("/Client/Librarian/Collections"); if (t) t.string = collections[d[0]] }) }],
+        collection: [8, function () { return [irand(collections.length)] }, function (d) { add("collection", 1, function () { setState("/GUI/ShowBrowseView", true); const c = tr("/Client/Librarian/CollectionCategories"), t = tr("/Client/Librarian/Collections"); if (c) c.string = CollectionCategoryPlanck; if (t) t.string = collections[d[0]] }) }],
         type: [6, function () { return [pick(typed), irand(4)] }, function (d) {
             tapAt(function () { return centre(kept("SearchField")) })
             add("keyboard", 150, function () {})
@@ -165,13 +188,20 @@
         // A drive that is out comes back soon: a storm without drives finds nothing.
         const out = stormDrives.filter(function (n) { return mountedDrives.indexOf(n) < 0 })
         let name = ""
-        if (out.length && rand() < 0.07 * out.length) return ["plug", pick(out), pause()]
+        if (out.length && rand() < 0.07 * out.length) { lastKind = "plug"; return ["plug", pick(out), pause()] }
         if (!browsing() && rand() < 0.3) return ["browser", pause()] // closed: open again before long
+        if (PlanckGUI.views.browseViewController.showExtendedTrackList && rand() < 0.3) return ["wide", pause()] // so the folders are back
+        // The next thing while the last list still slides (about 0.4 s): where the faults are.
+        const slides = ["dive", "open", "back", "backbutton", "source", "collection"].indexOf(lastKind) >= 0
+        if (lastKind === "dive" && rand() < 0.45) name = "back"
+        else if (slides && rand() < (lastKind === "back" ? 0.55 : 0.3)) name = pick(["source", "source", "back", "collection", "eject", "pull", "browser", "filter", hasPack ? "service" : "source"])
+        if (["plug", "pull", "eject", "pulltwo"].indexOf(lastKind) >= 0 && rand() < 0.4) name = "source"
         let sum = 0
         for (const k in stormKinds) sum += stormKinds[k][0]
         let r = rand() * sum
-        for (const k in stormKinds) { r -= stormKinds[k][0]; if (r < 0) { name = k; break } }
-        return [name || "back"].concat(stormKinds[name || "back"][1]().map(function (v) { return typeof v === "number" ? Math.round(v * 1000) / 1000 : v }), [pause()])
+        for (const k in stormKinds) { r -= stormKinds[k][0]; if (r < 0) { name = name || k; break } }
+        lastKind = name || "back"
+        return [lastKind].concat(stormKinds[lastKind][1]().map(function (v) { return typeof v === "number" ? Math.round(v * 1000) / 1000 : v }), [lastKind === "back" && rand() < 0.7 ? irand(380) : pause()])
     }
     function pause() { const r = rand(); return r < 0.35 ? irand(60) : r < 0.75 ? 60 + irand(340) : r < 0.92 ? 400 + irand(300) : 1500 }
     function perform(act) {
@@ -191,10 +221,14 @@
             const start = replayList ? replayList.start : null
             qHome("storm")
             qDrives(start ? start.in : stormDrives)
-            add("first source", 900, function () { const n = sourceIndex(start && start.device ? start.device : "BIG"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(start && start.collection ? start.collection : CollectionNameCraylist) })
+            add("first source", 900, function () { const n = sourceIndex(start && start.device ? stormDrives.find(function (d) { return start.device.indexOf(d) >= 0 }) || "Demo" : "BIG"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(start && start.collection ? start.collection : CollectionNameCraylist) })
             add("browser", 300, function () { setState("/GUI/ShowBrowseView", start ? !!start.browsing : true); shot("storm-start") })
             add("storm", 1, function () { say("STORM|" + (replayList ? "replay of " + replayList.acts.length : "seed @SEED@")); monkeyEnd = Date.now() + seconds * 1000 })
-            if (replayList) for (const a of replayList.acts) perform(a)
+            return
+        }
+        if (replayList && replayRound < 3) { // three times over: the pauses are never quite the same
+            if (replayRound++) { qHome("replay " + replayRound); qDrives(replayList.start.in); add("same source", 900, function () { const n = sourceIndex(stormDrives.find(function (d) { return String(replayList.start.device).indexOf(d) >= 0 }) || "Demo"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(replayList.start.collection || CollectionNameCraylist) }) }
+            for (const a of replayList.acts) perform(a)
             return
         }
         if (replayList || Date.now() >= monkeyEnd) {
