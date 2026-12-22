@@ -13,7 +13,8 @@
 # close lists in a hurry (a closed list still slides for 0.4 s): -source picks another source with a playlist open, -back leaves a
 # playlist folder while something happens to the list above, -filter leaves Search with a filter open and comes back, -usb changes,
 # ejects and pulls USB drives 24 times (UIMONKEY_PAGES=<drive>,<drive>[,<case>] of USB-A USB-B RB-C RB-D; "filter@before": a filter
-# was left open in Search), -wait pulls a drive while a row Engine asked for waits for the end of a slide. -soak plays an evening in fast motion: UIMONKEY_LOADS (150)
+# was left open in Search), -wait pulls a drive while a row Engine asked for waits for the end of a slide. -drag pulls a drive while
+# a finger holds one of its history lists or playlists (UIMONKEY_PAGES=history or playlists). -soak plays an evening in fast motion: UIMONKEY_LOADS (150)
 # loads from an Engine drive and a rekordbox stick onto two playing decks, with cues, loops, the Control Center and the layers in
 # between; soak.tsv has what Engine holds every ten loads (ui-soak-trace.c), ui_soak_report.py prints the slopes. UIMONKEY_LOADS=0
 # leaves the decks playing for UIMONKEY_SECONDS instead (the control); UIMONKEY_PAGES picks parts (load play cc layer).
@@ -65,7 +66,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-soak | enginex-soak | stock-monkey | enginex-monkey | ultra-monkey | stock-storm | enginex-storm | ultra-storm) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-wait | enginex-wait | stock-drag | enginex-drag | stock-soak | enginex-soak | stock-monkey | enginex-monkey | ultra-monkey | stock-storm | enginex-storm | ultra-storm) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -161,7 +162,7 @@ if sys.argv[2] == '1':   # the back arms need a playlist folder: the Demo librar
 db.commit()
 db.execute('VACUUM')
 PY
-    case " ${arms[*]} " in *-usb* | *-wait*) python3 "$REPO/tools/az01-packer/ui_monkey_drives.py" "$W/demo.db" "$W/music" "$W/drives" ;; esac
+    case " ${arms[*]} " in *-usb* | *-wait* | *-drag*) debugfs -R "dump \"/usr/Engine/Content/DemoDevice/Engine Library/Database2/hm.db\" $W/demo-hm.db" "$W/rootfs.ext2" 2>/dev/null; python3 "$REPO/tools/az01-packer/ui_monkey_drives.py" "$W/demo.db" "$W/music" "$W/drives" ;; esac
     # UIMONKEY_DRIVES=<folder made by ui_soak_drives.py>: its music is linked, its databases are copied.
     case " ${arms[*]} " in *-soak*)
         [ -n "${UIMONKEY_DRIVES:-}" ] || { python3 "$REPO/tools/az01-packer/ui_soak_drives.py" "$W/demo.db" "$W/made"; UIMONKEY_DRIVES=$W/made; }
@@ -271,7 +272,7 @@ printf 'lang=en\n%b' "${UIMONKEY_SETTINGS:-}" > "$R/data/enginex/ui/settings.con
 [ "$mode" != soak ] || printf 'soak\n' > "$R/data/enginex/ui/boot-token"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 # USB drives by a stand-in for the deck's drive service, all plugged in at the start; the probe pulls and plugs them.
-if [ "$mode" = usb ] || [ "$mode" = wait ] || [ "$mode" = soak ]; then
+if [ "$mode" = usb ] || [ "$mode" = wait ] || [ "$mode" = drag ] || [ "$mode" = soak ]; then
     mount -t tmpfs tmpfs "$R/media"
     cp "$W/enginex-suite" "$R/tmp/rb-bridge"
     names=()

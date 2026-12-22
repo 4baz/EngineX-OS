@@ -41,6 +41,8 @@ STOCK = {
     onDropped: info => {
         controller.getListPath(info.payload)
     }
+    onSongEditModeChanged: {
+    }
 }
 """ for name in ("Craylist", "Historylist")},
 }
@@ -145,6 +147,26 @@ onRowsAboutToBeRemoved(none, 0, 0);
 drop({matchingKeys: [TouchDragTracksToList], payload: {7: {uniqueID: 7}}, targetIndex: usbB});
 assert.equal(used.pop(), '7');
 """.replace("LETGO", let_go).replace("GONE", gone).replace("DROPPED", dropped))
+
+    def test_a_dragged_history_list_is_let_go_when_its_drive_goes(self):
+        """The same handle in the History view, whose stock file does not listen to its rows at all."""
+        text = patched(VIEWS + "BrowseView/Components/Historylist.qml")
+        name, listens = "function scLetGoOfDragged(parent, first, last)", "function onRowsAboutToBeRemoved(parent, first, last)"
+        self.node("""
+const assert = require('node:assert/strict');
+const none = {valid: false, row: -1}; none.parent = none;
+const row = (n, parent) => ({valid: true, row: n, parent});
+const usbA = row(0, none), usbB = row(1, none), evening = row(3, usbA);
+const model = {index: () => none}, handle = {objectName: 'DragHandle', isDragged: true, payload: evening}, children = [{}, handle];
+let dead = null;
+const deepSelect = i => { for (; i && i.valid; i = i.parent) if (i === dead) throw new Error('a row of a drive that went') }; // what lifting the finger does
+function scLetGoOfDragged(parent, first, last) LETGO
+function onRowsAboutToBeRemoved(parent, first, last) GONE
+onRowsAboutToBeRemoved(none, 1, 1); assert.equal(handle.payload, evening);      // the other drive
+onRowsAboutToBeRemoved(usbA, 0, 2); assert.equal(handle.payload, evening);      // other evenings
+onRowsAboutToBeRemoved(none, 0, 0); dead = usbA; deepSelect(handle.payload);
+assert.equal(handle.payload.valid, false);
+""".replace("LETGO", block(text, name) if name in text else "{}").replace("GONE", block(text, listens) if listens in text else "{}"))
 
     def test_the_search_menu_outlives_its_search_page(self):
         """The page goes with the drive or the browser, its menu of search fields stays open: a tap there finds no page."""
