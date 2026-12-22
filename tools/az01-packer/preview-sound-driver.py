@@ -326,8 +326,11 @@ def case_another():
         js(act)
         time.sleep(needed_ms("Mp3 One") / 1000 + 1)
         check(not sound.segments(t, only=preview_pairs), "nothing starts by itself after %s" % what, sound.segments(t, only=preview_pairs)[:2])
-    js("(PlanckGUI.views.controlCenter.close(), 1)")
-    time.sleep(0.5)
+    for _ in range(5):  # back to the list
+        js("(PlanckGUI.views.controlCenter.close(), Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
+        if until(lambda: js("!!list() && rowItems().length > 0"), bool, 3):
+            break
+        js("(Planck.getProperty('/GUI/CloseDialogs').translator.state = true, 1)")
 
 
 def case_wave():

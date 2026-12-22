@@ -5,7 +5,7 @@
 #   bash tools/az01-packer/preview-sound-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
 # It is tidal-stems-sandbox.sh with another stick and another driver: boards, output, TIDAL_PREPARE / TIDAL_HOLD / TIDAL_REPO are described
 # there. PREVIEW_CASES picks cases of preview-sound-driver.py (its limits are there), PREVIEW_BPS the stick's speed in bytes per second.
-# About 80 s for a board once the work directory is prepared. Exit 1 when a limit is broken.
+# About 100 s for a board once the work directory is prepared. Exit 1 when a limit is broken.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "${ENGINEX_MIGRATION:-$HERE/../../rootfs-overlay/usr/libexec/enginex-migration}"
