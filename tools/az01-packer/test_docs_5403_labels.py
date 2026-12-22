@@ -179,7 +179,7 @@ class Docs5403LabelsTest(unittest.TestCase):
                 cells = [c.strip() for c in line.split("|")]
                 if len(cells) < 4 or not cells[1].startswith("**"):
                     continue
-                for a, b in re.findall(r"(\d{3})(?:\s*[–-]\s*(\d{3}))?", cells[3]):
+                for a, b in re.findall(r"(\d{3,})(?:\s*[–-]\s*(\d{3,}))?", cells[3]):
                     cited.update(range(int(a), int(b or a) + 1))
         self.assertEqual([n for n in new_rows if n not in cited], [], "checklist rows no change in section 1 cites")
 
