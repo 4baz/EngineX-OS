@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"golang.org/x/text/unicode/norm"
 )
 
 type trackMetadataPostReq struct {
@@ -151,7 +153,11 @@ func (s *Server) resolveTrackDrive(ctx context.Context, drive string, trackID in
 		}
 		return dir, drive, nil
 	}
-	if trackID > 0 && strings.TrimSpace(trackURI) == "" && strings.TrimSpace(networkPath) == "" {
+	if trackID > 0 && (strings.TrimSpace(trackURI) != "" || strings.TrimSpace(networkPath) != "") {
+		// The id is the deck's: only the drive whose row of that id is the deck's file will do.
+		return s.driveOfDeckTrack(ctx, trackID, strings.TrimSpace(trackURI), strings.TrimSpace(networkPath))
+	}
+	if trackID > 0 {
 		var matchDir, matchName string
 		for _, entry := range s.mediaEntries() {
 			dir, err := validateDrive(s.mediaRoot(), entry)
@@ -199,6 +205,92 @@ func (s *Server) mediaEntries() []string {
 		}
 	}
 	return names
+}
+
+// driveOfDeckTrack finds the drive whose library row trackID is the track a deck names by its
+// TrackUri or TrackNetworkPath ("net://<uuid>/<volume>/<path>"). A file of the same name on
+// another drive is not it: that row is another song.
+func (s *Server) driveOfDeckTrack(ctx context.Context, trackID int64, trackURI, networkPath string) (string, string, error) {
+	var exact, suffixed []string // drive names
+	for _, entry := range s.mediaEntries() {
+		dir, err := validateDrive(s.mediaRoot(), entry)
+		if err != nil {
+			continue
+		}
+		db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(dir, "Engine Library", "Database2", "m.db")}).String()+"?mode=ro&_pragma=query_only(1)")
+		if err != nil {
+			continue
+		}
+		var stored, uri string
+		err = db.QueryRowContext(ctx, `SELECT COALESCE(path,'') FROM Track WHERE id=?`, trackID).Scan(&stored)
+		if err == nil {
+			// A library without the column has no streamed rows.
+			_ = db.QueryRowContext(ctx, `SELECT COALESCE(uri,'') FROM Track WHERE id=?`, trackID).Scan(&uri)
+		}
+		_ = db.Close()
+		if err != nil {
+			continue
+		}
+		if uri != "" && uri == trackURI {
+			exact = append(exact, entry)
+			continue
+		}
+		rel := path.Join("Engine Library", filepath.ToSlash(stored))
+		if stored == "" || rel == ".." || strings.HasPrefix(rel, "../") {
+			continue
+		}
+		switch namedOn(entry, rel, networkPath, trackURI) {
+		case 2:
+			exact = append(exact, entry)
+		case 1:
+			suffixed = append(suffixed, entry)
+		}
+	}
+	if len(exact) == 0 {
+		exact = suffixed
+	}
+	switch len(exact) {
+	case 1:
+		return filepath.Join(s.mediaRoot(), exact[0]), exact[0], nil
+	case 0:
+		return "", "", errors.New("track drive not found")
+	}
+	return "", "", errors.New("track identity matches multiple drives")
+}
+
+// namedOn says whether one of the deck's names is the file rel of drive: 2 it is, 1 it is under
+// the drive's name with a " (n)" suffix, 0 it is not. Names may be URL-escaped.
+func namedOn(drive, rel string, names ...string) int {
+	best := 0
+	want := norm.NFC.String(drive + "/" + rel)
+	for _, raw := range names {
+		variants := []string{raw}
+		if plain, err := url.PathUnescape(raw); err == nil && plain != raw {
+			variants = append(variants, plain)
+		}
+		for _, name := range variants {
+			name = norm.NFC.String(name)
+			rest, ok := strings.CutPrefix(name, "net://")
+			if !ok {
+				if strings.HasSuffix(name, "/"+want) {
+					return 2
+				}
+				continue
+			}
+			parts := strings.SplitN(rest, "/", 3) // uuid, volume, path
+			if len(parts) != 3 || parts[2] != norm.NFC.String(rel) {
+				continue
+			}
+			volume := parts[1]
+			if volume == norm.NFC.String(drive) {
+				return 2
+			}
+			if i := strings.LastIndex(volume, " ("); i > 0 && strings.HasSuffix(volume, ")") && volume[:i] == norm.NFC.String(drive) {
+				best = 1
+			}
+		}
+	}
+	return best
 }
 
 func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (int64, error) {
