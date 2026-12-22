@@ -1029,16 +1029,34 @@ Item {
             snap(label)
         }
     }
-    // UIMONKEY_PAGES=preview: the preview button of three rows of a drive, pressed; it asks for its track with the pack's helper.
+    // UIMONKEY_PAGES=cut: long polls that are cut off, and how long a plain request to the same service then waits for its answer.
+    function soakCuts() {
+        const api = "http://127.0.0.1:8080/v1/enginex/"
+        for (const cuts of [0, 1, 2, 4, 5, 6, 8, 12, 0]) {
+            const polls = []
+            for (let i = 0; i < cuts; i++) {
+                add("poll", 300, function () { const x = new XMLHttpRequest(); polls.push(x); x.open("GET", api + "media/prompt/wait?seen=", true); x.send() })
+                add("cut", 30, function () { polls[i].abort() })
+            }
+            let at = 0, took = -1
+            add("ask", 50, function () {
+                const x = new XMLHttpRequest(); at = Date.now()
+                x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) took = Date.now() - at }
+                x.open("GET", api + "deck-share", true); x.send()
+            }, function () { return took >= 0 }, 60000)
+            add("said", 1, function () { say("CUT|" + cuts + "|" + took + " ms") })
+            add("calm", 27000, function () {}) // longer than the service holds a poll
+        }
+    }
+    // UIMONKEY_PAGES=preview: the preview button of a drive's track asks for its track with the pack's helper.
     function soakPreview() {
-        const one = function (n) { let k = 0; return scan(probe.Window.window.contentItem, function (x) { return typeof x.pressed === "function" && x.scRead !== undefined && x.height > 0 && k++ === n }) }
         add("drive", 300, function () { pickDrive("USB-A") }, function () { return drive() === "USB-A" })
         add("list", 1500, function () { setState("/GUI/ShowBrowseView", true) }, function () { return rows() >= 5 }, 20000)
-        for (let i = 0; i < 3; i++) {
-            const n = i
-            add("tap", 2500, function () { const b = one(n); say("PREVIEW|" + n + "|" + (b ? "found" : "none")); if (b) b.pressed() })
-        }
-        add("said", 100, function () { const c = PlanckGUI.previewController || null; say("PREVIEW|done|" + (c ? c.currentPath : "")) })
+        add("tap", 2500, function () {
+            const b = scan(probe.Window.window.contentItem, function (x) { return typeof x.scToggle === "function" && x.height > 0 })
+            if (b) b.scToggle()
+            say("PREVIEW|" + (b ? "found|asks=" + !!b.scRead : "none"))
+        })
     }
     function soakMore() { // false: the evening is over
         if (!soakEnd) {
@@ -1046,6 +1064,7 @@ Item {
             add("drives come", 1500, function () {}, function () { return hasDrive("USB-A") && hasDrive("RB-C") }, 30000)
             snap("start")
             if (onlyPages === "preview") { soakPreview(); soakN = -1 }
+            if (onlyPages === "cut") { soakCuts(); soakN = -1 }
             if (/^xhr/.test(onlyPages)) { soakRequests(); soakN = -1 }
             return true
         }

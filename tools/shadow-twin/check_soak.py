@@ -52,9 +52,9 @@ def measure(label: str) -> None:
     def one(side: str) -> None:
         ev(side, "root.rtTr('/GUI/CloseDialogs').state = true; PlanckGUI.views.controlCenter.close(); 'closed'")
         time.sleep(1.5)
-        ev(side, f"root.rtSoak.gc({n})")
+        ev(side, f"root.rtBench.gc({n})")
         time.sleep(0.7)
-        ev(side, f"root.rtSoak.snap({json.dumps(label)})")
+        ev(side, f"root.rtBench.snap({json.dumps(label)})")
     twin.both(one)
 
 
@@ -82,11 +82,11 @@ def main() -> None:
     for side in twin.SIDES:
         for p in mine[side]:
             shutil.copy2(p, twin.WORK / side / "data/music" / f"{side.lower()}-{p.name}")
-        print(side, ev(side, "root.rtSoak = root.rtSoak || " + HELPERS + "; 'ready'"), len(mine[side]), "tracks", flush=True)
+        print(side, ev(side, "root.rtBench = root.rtBench || " + HELPERS + "; 'ready'"), len(mine[side]), "tracks", flush=True)
     measure("start")
     for n in range(1, int(args.rest) + 1):
         time.sleep(55)
-        twin.both(lambda s: ev(s, f"root.rtSoak.lag({n}, 'rest')"))
+        twin.both(lambda s: ev(s, f"root.rtBench.lag({n}, 'rest')"))
         measure(f"rest{n}")
         keep()
     for n in range(0 if args.rest else args.loads):
@@ -94,15 +94,15 @@ def main() -> None:
         song = mine[side][(n // 2) % len(mine[side])]
         deck = twin.SIDE_CFG[side]["deck"]
         T = f"/Engine/Deck{deck}"
-        twin.both(lambda s: ev(s, f"root.rtSoak.lag({n}, 'rest')"))
-        ev(side, f"root.rtTr('{T}/Play').state = false; root.rtSoak.watch({n}, {deck}, 'own'); "
+        twin.both(lambda s: ev(s, f"root.rtBench.lag({n}, 'rest')"))
+        ev(side, f"root.rtTr('{T}/Play').state = false; root.rtBench.watch({n}, {deck}, 'own'); "
                  f"root.rtTr('/Client/Librarian/AddToDatabaseAndLoadToDeck{deck}').url = {json.dumps('file:///data/music/' + side.lower() + '-' + song.name)}; 'asked'")
         until = time.monotonic() + 60
-        while time.monotonic() < until and ev(side, "String(root.rtSoak.busy())") != "0":
+        while time.monotonic() < until and ev(side, "String(root.rtBench.busy())") != "0":
             time.sleep(0.2)
         ev(side, f"root.rtTr('{T}/Play').state = true; root.rtTr('{T}/Track/QuickCue1').state = true; 'plays'")
         time.sleep(args.settle)
-        twin.both(lambda s: ev(s, f"root.rtSoak.lag({n}, {json.dumps('own load' if s == side else 'load on the other player')})"))
+        twin.both(lambda s: ev(s, f"root.rtBench.lag({n}, {json.dumps('own load' if s == side else 'load on the other player')})"))
         if n % args.every == args.every - 1:
             twin.both(lambda s: ev(s, "PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameControlCenter); 'open'"))
             time.sleep(1)
