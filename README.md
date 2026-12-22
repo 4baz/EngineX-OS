@@ -107,7 +107,7 @@ Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`;
 - **Linked players follow without delay**, also in loops, scratches and reverse; tracks appear there sooner.
 - **Stems on official streaming rows**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, with any `Stems Processing` choice; protected streams are left alone.
 - **Settings are tap buttons again**; where `- / +` is left, `+` always means more.
-- **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
+- **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic / Aux → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
 - **Effects and DVS**: Beats, Feedback and Frequency change every PX effect again, Space (PX) is audible; DVS decks follow the record directly and find their input by themselves.
 - **More**: faster lists, about 100 MB more free memory, `Profile → Library → Analyze Playlist` is off by default and uses Engine's own analysis, Track Info opens the keyboard again, a touch skips the opening film, and theme Mods no longer hang the deck.
 

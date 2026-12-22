@@ -880,11 +880,11 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 tabs='["Mixer", "混音台", "混音器"]'; rows='["Output EQ High", "输出 EQ 高频", "輸出 EQ 高頻"]'
             elif [ "$page" = mic ]; then
                 # Settings -> Mic with the own Mic FX (an SC LIVE image, DOC_SHOT_BOARD=JP21, DOC_SHOT_SET_PROPS='{"scMicFx":"echo"}')
-                tabs='["Mic", "麦克风", "麥克風"]'; rows='["Mic Echo Beats", "麦克风回声拍数", "麥克風回聲拍數"]'
+                tabs='["Mic", "Mic / Aux", "麦克风", "麦克风 / Aux", "麥克風", "麥克風 / Aux"]'; rows='["Mic Echo Beats", "麦克风回声拍数", "麥克風回聲拍數"]'
             elif [ "$page" = layout ]; then
                 # Layout -> ENGINEX VIEW PRESET (11); that page has no sub-tabs
                 cctab=ControlCenterTabNameLayout
-                tabs='[]'; rows='["Share Decks", "共享碟轨", "共享碟軌"]'
+                tabs='[]'; rows='["UI Scale", "界面缩放", "介面縮放"]'
             elif [ "$page" = layer ]; then
                 # Profile -> Playback on a player: the Layer A / B Output stepper rows
                 cctab=ControlCenterTabNameUserProfile
