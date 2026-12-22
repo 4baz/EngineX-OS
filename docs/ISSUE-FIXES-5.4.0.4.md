@@ -128,6 +128,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: #434 a track loaded from rekordbox over the network keeps its waveform when a request is dropped** (a lost request was cached as the track's analysis, and a failed first read was never repeated) | `pkg/webui/rekordbox_analysis.go`, `pkg/webui/rekordbox_source.go`, `pkg/webui/rekordbox_dbserver_fallback.go` | 890 | `main` after r3 | six tests with a stand-in rekordbox fail on the base; a live rekordbox is owed |
 | **After r3: Engine Connect shows four channel buttons when the mixer reports none** (SC6000 with an X1800) | `tools/ui-mod/build_packs.py` | 891 | `main` after r3 | QML test; the real pair is owed |
 | **After r3: #311 files uploaded to a PRIME 4 G2's or SYSTEM ONE's internal storage show up as the source Wi-Fi Drop** (these decks list no source for `/data`) | `rootfs-overlay/etc/enginex/engine-ui-guard`, `pkg/webui/shadow.go`, `pkg/webui/index.html`, `tools/ui-mod/build_packs.py` | 892 | `main` after r3 | stock 64-bit Engine lists the source and the track; a real G2 is owed |
+| **After r3: moved tracks are found again on a slow stick too** (the 500 ms for the path check also counted the work before the first row, so on a slow stick with a large rekordbox library it never got anywhere; found by the independent review) | `pkg/dbhealer/paths.go` | 893 | `main` after r3 | new test fails on the old code; the whole package passes with race detection |
 
 ## 1b. Deferred to the next update
 
