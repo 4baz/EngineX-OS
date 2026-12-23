@@ -18,7 +18,8 @@
  * 64-bit PRIME 4 G2: there the start picture belongs to a service of the boot image (az0x-splash). It paints it into a plain buffer, puts that on
  * the screen, gives the display up (DROP_MASTER) and keeps the buffer. The official Engine, which has the display's device open when we
  * get control, hands us that buffer (bv_screen_buffer in bootvid_hook.h): it is mapped, written to, and that is all. It can be read, so there
- * the picture on the screen must be the film's first.
+ * the picture on the screen must be the film's first. SYSTEM ONE is the same, but its picture stands upright: its clip holds the upright film lying on
+ * its right side, and it is turned like the others.
  *
  * The film has one clock. Every frame goes to the shared memory that Engine's splash reads (bootvid_hook.h) as well, so it goes on there
  * where it was. */

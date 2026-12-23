@@ -385,6 +385,18 @@ static void test_start_film(void) {
     assert(bv_film_start(fdir) == 0); /* the 64-bit models: not there */
     unlink(fpath("ui/icons/splash/1280x800/start.mp4"));
 #endif
+    /* SYSTEM ONE's upright start picture has a film of its own; the others' is not taken for it. Nobody has a display open here, so that is where it ends. */
+    snprintf(cmd, sizeof(cmd), "mkdir -p %s/ui/icons/splash/800x1280", fdir);
+    assert(system(cmd) == 0);
+    write_file(fpath("ui/icons/splash/800x1280/start.mp4"), "x", 0600);
+    for (int upright = 0; upright < 2; upright++) {
+        setenv("ENGINEX_START_FILM", upright ? "3" : "2", 1);
+        const int err = dup(2), to = open(fpath("said"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        dup2(to, 2);
+        const pid_t none = bv_film_start(fdir);
+        dup2(err, 2); close(err); close(to);
+        assert(none == 0 && strstr(slurp(fpath("said")), upright ? "the start picture's buffer is not to be had" : "no clip"));
+    }
     setenv("ENGINEX_START_FILM", "1", 1);
     assert(bv_film_start(fdir) == 0); /* no clip (another model, an older pack) */
     write_file(fpath("ui/icons/splash/1280x800/start.mp4"), "x", 0600);

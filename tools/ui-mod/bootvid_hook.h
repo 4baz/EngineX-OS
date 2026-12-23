@@ -564,11 +564,11 @@ static __attribute__((unused)) int bv_screen_buffer(struct bv_screen *s) {
     return out;
 }
 
-/* Which units: the 32-bit second generation, whose /dev/fb0 is the memory of the start picture, and the 64-bit PRIME 4 G2, whose start picture's
- * buffer can be asked for (see start_film.h). SYSTEM ONE's upright start picture has no film of its own yet. */
-static int bv_start_way(void) { /* 0: none, 1: /dev/fb0, 2: the buffer on the screen */
+/* Which units: the 32-bit second generation, whose /dev/fb0 is the memory of the start picture, and the 64-bit ones, whose start picture's
+ * buffer can be asked for (see start_film.h). SYSTEM ONE's start picture stands upright and has a film of its own. */
+static int bv_start_way(void) { /* 0: none, 1: /dev/fb0, 2: the buffer on the screen, 3: that, upright */
     const char *force = getenv("ENGINEX_START_FILM");
-    if (force && force[0] >= '0' && force[0] <= '2' && !force[1]) return force[0] - '0';
+    if (force && force[0] >= '0' && force[0] <= '3' && !force[1]) return force[0] - '0';
 #if defined(__arm__)
     return 1;
 #else
@@ -577,7 +577,7 @@ static int bv_start_way(void) { /* 0: none, 1: /dev/fb0, 2: the buffer on the sc
     if (fd < 0) return 0;
     if (read(fd, b, sizeof(b) - 1) < 4) b[0] = 0;
     close(fd);
-    return !strncmp(b, "JP24", 4) ? 2 : 0;
+    return !strncmp(b, "JP24", 4) ? 2 : !strncmp(b, "RMZ2", 4) ? 3 : 0;
 #endif
 }
 
@@ -593,12 +593,12 @@ static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
     if (access(path, F_OK) == 0) return 0; /* the official software is what starts */
     snprintf(path, sizeof(path), "%s/.base-upgrade-pending", custom);
     if (access(path, F_OK) == 0) return 0;
-    snprintf(clip, sizeof(clip), "%s/icons/splash/1280x800/start.mp4", ui);
-    snprintf(over, sizeof(over), "%s/icons/splash/1280x800/start.ovl", ui);
+    snprintf(clip, sizeof(clip), "%s/icons/splash/%s/start.mp4", ui, way == 3 ? "800x1280" : "1280x800");
+    snprintf(over, sizeof(over), "%s/icons/splash/%s/start.ovl", ui, way == 3 ? "800x1280" : "1280x800");
     const char *missing = access(clip, R_OK) ? "no clip" : !bv_find_player_bin(bin, sizeof(bin)) ? "no player" : way == 1 && access(fb, R_OK | W_OK) ? "no frame buffer" : NULL;
     struct bv_screen s = {0, 0, 0};
-    const int buffer = way == 2 && !missing ? bv_screen_buffer(&s) : -1;
-    if (way == 2 && !missing && buffer < 0) missing = "the start picture's buffer is not to be had";
+    const int buffer = way >= 2 && !missing ? bv_screen_buffer(&s) : -1;
+    if (way >= 2 && !missing && buffer < 0) missing = "the start picture's buffer is not to be had";
     if (missing) {
         fprintf(stderr, "engine-ui-hook: start: no start film (%s)\n", missing);
         return 0;
@@ -606,7 +606,7 @@ static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
     const int film = bv_film_on(ui);
     char *argv[24] = {bin, (char *)"start", clip, (char *)"--overlay", over, (char *)"--shm", (char *)bv_start_shm(), (char *)"--sentinel", (char *)bv_sentinel_path()};
     int n = 9;
-    if (way == 2) {
+    if (way >= 2) {
         snprintf(size, sizeof(size), "%ux%u", s.w, s.h);
         snprintf(stride, sizeof(stride), "%u", s.stride);
         char *const more[] = {(char *)"--dmabuf", (char *)"3", (char *)"--fb-size", size, (char *)"--stride", stride};

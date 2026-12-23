@@ -1625,19 +1625,20 @@ def default_boot_clip(prefix):
     return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
 
 
-def start_film_files(src, members):
-    """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. All second-generation units but
-    SYSTEM ONE, whose start picture stands upright."""
-    clip = SPLASH_CLIPS_DIR / 'gen2-start.mp4'
+def start_film_files(src, members, upright):
+    """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. SYSTEM ONE's start picture stands
+    upright, so it has its own."""
+    clip = SPLASH_CLIPS_DIR / ('az04-systemone-start.mp4' if upright else 'gen2-start.mp4')
     pictures = {m.name.lstrip('./'): m for m in members}
-    new, badge = (pictures.get(f'icons/splash/{n}') for n in ('1280x800/version_new.png', 'version.png'))
+    new, badge = (pictures.get(f'icons/splash/{n}') for n in ('800x1280/version_grey.png' if upright else '1280x800/version_new.png', 'version.png'))
     if not (clip.is_file() and new and badge):
         return {}
     spec = importlib.util.spec_from_file_location('start_overlay', Path(__file__).resolve().parents[2] / 'tools/bootvid/start_overlay.py')
     overlay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(overlay)
-    return {'icons/splash/1280x800/start.mp4': clip.read_bytes(),
-            'icons/splash/1280x800/start.ovl': overlay.build(src.extractfile(new).read(), src.extractfile(badge).read())}
+    where = 'icons/splash/800x1280' if upright else 'icons/splash/1280x800'
+    return {f'{where}/start.mp4': clip.read_bytes(),
+            f'{where}/start.ovl': overlay.build(src.extractfile(new).read(), src.extractfile(badge).read(), upright)}
 
 
 def ui_packs_tar(path, prefix=None, boot_clip=None):
@@ -1645,8 +1646,8 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
 
     When prefix is set and the pack includes icons/splash/, drops opposite-orientation
     splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
-    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4;
-    all but SYSTEM ONE get their start film too (start_film_files).
+    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4,
+    and the start film beside it (start_film_files).
     """
     with tarfile.open(path) as src:
         members = src.getmembers()
@@ -1697,7 +1698,7 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 info = tarfile.TarInfo(clip_arc)
                 info.size, info.mode = len(clip_bytes), 0o644
                 dst.addfile(info, io.BytesIO(clip_bytes))
-            for name, data in (start_film_files(src, members) if prefix and has_splash and prefix != 'SYSTEMONE' else {}).items():
+            for name, data in (start_film_files(src, members, prefix == 'SYSTEMONE') if prefix and has_splash else {}).items():
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = len(data), 0o644
                 dst.addfile(info, io.BytesIO(data))

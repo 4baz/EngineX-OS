@@ -557,7 +557,7 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         self.assertIn("bootvid_boot(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);", c)
         self.assertNotIn("bootvid_start(UI_ROOT", c)
 
-    def _check_overlay(self, data):
+    def _check_overlay(self, data, upright=False):
         self.assertEqual((data[:8], struct.unpack_from("<I", data, 8)[0]), (b"EXSTART1", 2))
         at, seen = 12, []
         for _ in range(2):
@@ -570,8 +570,13 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             seen.append((x, times))
         self.assertEqual(at, len(data))
         # Beside the official "5.4.0", which the clip has: in with its slide, out when the logo flies off. Then the finale's badge, which stays.
-        self.assertGreaterEqual(seen[0][0], 1210)
-        self.assertEqual(seen[0][1], [1350, 1850, 2600, 3050])
+        # SYSTEM ONE's film lies on its right side in the clip, so what is at the bottom of its screen is at the left.
+        if upright:
+            self.assertLess(seen[0][0], 100)
+            self.assertLess(seen[1][0], 200)
+        else:
+            self.assertGreaterEqual(seen[0][0], 1210)
+        self.assertEqual(seen[0][1], [1450 if upright else 1350, 1850, 2600, 3050])
         self.assertEqual(seen[1][1], [18200, 18700, 0, 0])
 
     def test_a_film_that_runs_already_goes_on_in_the_splash(self):
@@ -607,6 +612,9 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             self.assertNotIn(of_its_own, running)
         self.assertIn(f'source: "{sa.DEFAULT_VIDEO_SENTINEL_URL}"', running)
         self.assertIn("bgFailed: scBootRunTex.status === Image.Error", running)  # the player died: the still start picture, and no waiting
+        # SYSTEM ONE's upright film lies on its right side in the clip: turned back and over the whole screen.
+        self.assertIn("readonly property bool upright: parent.height > parent.width\n\t\t\t\t\t\trotation: upright ? 270 : 0\n", running)
+        self.assertIn("scale: upright ? Math.max(parent.width / 800, parent.height / 1280) : Math.max(parent.width / 1280, parent.height / 800)", running)
         # Without the video part (its shader is missing) nothing of it is there.
         self.assertNotIn("filmRuns", sa.build_splash_qml_snippet(include_video=False))
 
@@ -626,19 +634,21 @@ assert.equal(r.updates, 10, r.log.join('\n'));
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg decodes the clip")
     def test_start_film_begins_with_the_official_start_picture(self):
         # The player draws only when the film's first picture is the one on the panel, and nobody may see the change-over.
-        clip = SPLASH_DIR / "clips/gen2-start.mp4"
-        out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
-                             capture_output=True, check=True).stdout
-        self.assertEqual(len(out), 1280 * 1200)
-        self.assertLess(max(abs(c - 128) for c in out[1280 * 800:]), 3, "the official picture has no colour")
-        st = _load_mod("test_splash_tool_start", SPLASH_TOOL)
-        w, h, px = st.read_png(str(SPLASH_DIR / "1280x800/stock.png"))
-        self.assertEqual((w, h), (1280, 800))
-        shown = [min(255, ((max(0, y - 16) * 149 >> 1) + 32) >> 6) for y in range(256)]  # start_film.h start_line
-        off = [abs(shown[out[i]] - px[4 * i + 1]) for i in range(0, w * h, 7)]
-        self.assertLess(sum(off) / len(off), 0.1)
-        self.assertLess(sum(o > 24 for o in off) / len(off), 0.001)
-        self.assertLess(clip.stat().st_size, 5_000_000, "it shares the bundle's room with intro.mp4")
+        for name, stock in (("gen2-start", "1280x800"), ("az04-systemone-start", "800x1280")):
+            clip = SPLASH_DIR / f"clips/{name}.mp4"
+            out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
+                                 capture_output=True, check=True).stdout
+            self.assertEqual(len(out), 1280 * 1200)
+            self.assertLess(max(abs(c - 128) for c in out[1280 * 800:]), 3, "the official picture has no colour")
+            st = _load_mod("test_splash_tool_start", SPLASH_TOOL)
+            w, h, px = st.read_png(str(SPLASH_DIR / stock / "stock.png"))
+            self.assertEqual(f"{w}x{h}", stock)
+            shown = [min(255, ((max(0, y - 16) * 149 >> 1) + 32) >> 6) for y in range(256)]  # start_film.h start_line
+            # The upright picture lies on its right side in the clip: its pixel x, y is the clip's 1279 - y, x.
+            off = [abs(shown[out[i if w > h else (i % w) * 1280 + 1279 - i // w]] - px[4 * i + 1]) for i in range(0, w * h, 7)]
+            self.assertLess(sum(off) / len(off), 0.1, name)
+            self.assertLess(sum(o > 24 for o in off) / len(off), 0.001, name)
+            self.assertLess(clip.stat().st_size, 5_000_000, "it shares the bundle's room with intro.mp4")
 
     def test_early_boot_player_service_obeys_the_film_switch(self):
         # #475: enginex-bootvid.service plays the clip before Engine; its ExecCondition is run here as written.
@@ -868,12 +878,14 @@ assert.equal(r.updates, 10, r.log.join('\n'));
                 with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
                     mnames = set(mtf.getnames())
                 self.assertIn(want_clip, mnames)
-                # The start film (#475), for the start picture that lies: not for SYSTEM ONE's upright one.
-                start = {"icons/splash/1280x800/start.mp4", "icons/splash/1280x800/start.ovl"}
-                self.assertEqual(start & mnames, set() if prefix == "SYSTEMONE" else start)
-                if prefix != "SYSTEMONE":
-                    with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
-                        self._check_overlay(mtf.extractfile("icons/splash/1280x800/start.ovl").read())
+                # The start film (#475): SYSTEM ONE's start picture stands upright and has its own.
+                upright = prefix == "SYSTEMONE"
+                at = "icons/splash/" + ("800x1280" if upright else "1280x800")
+                self.assertEqual({n for n in mnames if "/start." in n}, {f"{at}/start.mp4", f"{at}/start.ovl"})
+                with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
+                    self._check_overlay(mtf.extractfile(f"{at}/start.ovl").read(), upright)
+                    clip = "az04-systemone-start" if upright else "gen2-start"
+                    self.assertEqual(mtf.extractfile(f"{at}/start.mp4").read(), (SPLASH_DIR / f"clips/{clip}.mp4").read_bytes())
                 self.assertFalse(any(n == drop_dir or n.startswith(drop_dir + "/") for n in mnames))
                 alloc = bdb.check_mode_c_budget(
                     {

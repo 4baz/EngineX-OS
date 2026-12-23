@@ -1400,7 +1400,10 @@ def _emit_running_component(comp_id: str, shader_url: str, sentinel_url: str = D
         "\t\t\t\t\t\tid: scBootRunVid",
         "\t\t\t\t\t\tobjectName: \"EngineX_BootVideo\"",
         "\t\t\t\t\t\twidth: 1280; height: 800; anchors.centerIn: parent",
-        "\t\t\t\t\t\tscale: Math.max(parent.width / 1280, parent.height / 800)",
+        # SYSTEM ONE's upright film lies on its right side in the clip (render_start_clip.py --upright).
+        "\t\t\t\t\t\treadonly property bool upright: parent.height > parent.width",
+        "\t\t\t\t\t\trotation: upright ? 270 : 0",
+        "\t\t\t\t\t\tscale: upright ? Math.max(parent.width / 800, parent.height / 1280) : Math.max(parent.width / 1280, parent.height / 800)",
         "\t\t\t\t\t\tproperty variant source: scBootRunTex",
         f"\t\t\t\t\t\tfragmentShader: {_qstr(shader_url)}",
         # Keeps the render thread drawing, and the hook with it uploading, while Engine's own thread builds the decks.

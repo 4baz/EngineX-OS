@@ -21,6 +21,7 @@
 #   START_KMS=1        Engine on the real screen of the host's card (a mode is set; alone on the host), START_CARD=card0. Default: offscreen
 #   START_PICTURE=<raw>  /dev/fb0 of the host is the unit's and holds this. "black": as a unit's kernel lets it be read; START_TURN=<degrees>: how the
 #                      device tree says the panel is built in (0 for the host's)
+#   START_MODE=800x1280  with START_KMS: the screen says it has this mode (SYSTEM ONE)
 #   START_SPLASH=<folder>  64-bit models with START_KMS: the unpacked file system of the boot image (its az0x-splash shows the start picture first, as on a unit)
 #   START_CPU=<percent>  the whole unit gets that much of one core: this host is many times faster than a unit, and what the official Engine
 #                      has reached when it is asked to stop depends on that. At 25 the times are about those of a real SC LIVE 4
@@ -216,7 +217,7 @@ printf '[Journal]\nStorage=volatile\nRateLimitIntervalSec=0\nRuntimeMaxUse=64M\n
   if [ -n "${START_KMS:-}" ]; then
       printf '{"device": "/dev/dri/%s", "hwcursor": false}\n' "${START_CARD:-card0}" > "$R/usr/Engine/enginex-sandbox-screen.json"
       for f in "$R"/usr/Engine/ScreenConfiguration/{Default,$BOARD}/ScreenConfiguration.json; do [ ! -f "$f" ] || cp "$R/usr/Engine/enginex-sandbox-screen.json" "$f"; done
-      echo 'Environment=QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2'
+      echo "Environment=QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 SCREEN_MODE=${START_MODE:-}"
   else
       echo 'Environment=QT_QPA_PLATFORM=offscreen'
   fi
@@ -226,7 +227,8 @@ if [ -n "${START_SPLASH:-}" ]; then
     mount -t overlay overlay -o "lowerdir=$(realpath "$START_SPLASH"),upperdir=$D/upper/splash-up,workdir=$D/upper/splash-work" "$D/splash"
     mkdir -p "$D"/splash/{proc,sys,dev,run}
     for n in proc sys dev run; do mount --rbind "$R/$n" "$D/splash/$n"; done
-    chroot "$D/splash" /usr/bin/az0x-splash --debug > "$D/splash.txt" 2>&1 &
+    install -m 0755 "$D/screen-format.so" "$D/splash/screen-format.so"
+    chroot "$D/splash" /usr/bin/env LD_PRELOAD=/screen-format.so SCREEN_MODE="${START_MODE:-}" /usr/bin/az0x-splash --debug > "$D/splash.txt" 2>&1 &
     for _ in $(seq 100); do [ -S "$R/run/az0x-splash-control" ] && break; sleep 0.05; done
     sleep 0.3
 fi

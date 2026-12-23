@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The start film of the 32-bit second-generation units as one clip (#475): original logo, the X covers it, the film, the finale.
+"""The start film of the second-generation units as one clip (#475): original logo, the X covers it, the film, the finale.
 
 Engine's splash draws the first five seconds and the finale with QML (tools/ui-mod/splash_anim.py) around the clip of the film. Before Engine is
 there, enginex-bootvid has only a decoder, so the same timeline is drawn here once, from the same spec.json and the same pictures, and
@@ -7,7 +7,9 @@ encoded with the film in the middle. The version is not in it: the clip would be
 top (start_overlay.py).
 
     python3 tools/bootvid/render_start_clip.py --out tools/ui-mod/icons/splash/clips/gen2-start.mp4      (ffmpeg with x264, numpy, Pillow)
-    ... --frame 1.2 --png out.png      one moment of it
+    ... --upright --out .../az04-systemone-start.mp4      SYSTEM ONE's, whose screen stands upright. In the clip it lies on its right side, so that
+                                                          the player has one size of picture; it turns pictures for the other panels anyway
+    ... --frame 1.2 --png folder      one moment of it
 """
 import argparse
 import importlib.util
@@ -23,15 +25,24 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[2]
 SPLASH = REPO / "tools/ui-mod/icons/splash"
-ART = SPLASH / "1280x800"
-W, H, FPS = 1280, 800, 30
+FPS = 30
 END_S = 18.8  # title and version are in, the hazard lights are off
 spec_ = importlib.util.spec_from_file_location("splash_anim", REPO / "tools/ui-mod/splash_anim.py")
 sa = importlib.util.module_from_spec(spec_)
 spec_.loader.exec_module(sa)
-SPEC = json.loads((ART / "spec.json").read_text())
-PRO, FIN = SPEC["prologue"], SPEC["finale"]
-BG = tuple(int(PRO["bg"][i:i + 2], 16) for i in (1, 3, 5))
+
+
+def use(upright):
+    global ART, W, H, SPEC, PRO, FIN, BG, UPRIGHT
+    UPRIGHT = upright
+    W, H = (800, 1280) if upright else (1280, 800)
+    ART = SPLASH / f"{W}x{H}"
+    SPEC = json.loads((ART / "spec.json").read_text())
+    PRO, FIN = SPEC["prologue"], SPEC["finale"]
+    BG = tuple(int(PRO["bg"][i:i + 2], 16) for i in (1, 3, 5))
+
+
+use(False)
 
 
 def at(anim, t):
@@ -95,6 +106,9 @@ def rect(cv, box, op, clip=None):
 
 def version_slide(cv, t):
     v = PRO["version_transition"]
+    if v["mode"] != "landscape_slide":  # upright: the old digits go, the new ones are not in the clip (start_overlay.py)
+        rect(cv, v["cover_box"], at(dict(from_s=v["from_s"], to_s=min(v["to_s"], v["from_s"] + 0.2), from_value=0.0, to_value=1.0, bezier="Smoothstep"), t))
+        return
     b = v["box"]
     rect(cv, b, 1)
     dx = at(dict(from_s=v["from_s"], to_s=v["to_s"], from_value=0.0, to_value=v["slide_dx"], bezier="Smoothstep"), t)
@@ -126,6 +140,10 @@ def prologue(cv, t):
         rect(cv, fly["x_cover"]["box"], 1 if t >= fly["start_s"] else 0)
         rect(cv, fly["version_cover"]["box"], at(fly["version_cover"]["anim"], t))
         if t >= fly["start_s"]:
+            if PRO.get("rmz2_rebased") and fly.get("rmz2_icon_cover_box"):  # SYSTEM ONE's own picture has a slightly larger logo
+                rect(cv, fly["rmz2_icon_cover_box"], 1)
+                s = mk["k_logo"] / mk["px_per_unit"] * at(dict(from_s=fly["start_s"], to_s=fly["end_s"], from_value=fly.get("rmz2_icon_scale_from", 1.104), to_value=1.0, bezier="Smoothstep"), t)
+                draw(cv, mk["image"], mk["o_logo"][0] - mk["unit_origin"][0] * s, mk["o_logo"][1] - mk["unit_origin"][1] * s, mk["size"][0] * s, mk["size"][1] * s)
             x, y = at(fly["x_anim"], t), at(fly["y_anim"], t)
             y += at(fly["lift_up"], t) if t < fly["lift_down"]["from_s"] else at(fly["lift_down"], t)
             m = at(fly["morph_anim"], t)
@@ -166,7 +184,7 @@ def finale(cv, t):
 
 
 def frame(t, film=None):
-    """One moment as RGB. film: the frame of the clip that belongs there (1280x800)."""
+    """One moment as RGB. film: the frame of the clip that belongs there."""
     cv = np.empty((H, W, 3), np.float32)
     cv[:] = np.asarray(BG, np.float32) / 255
     v = SPEC["video"]
@@ -193,19 +211,22 @@ def film_frames(path):
 
 def work(job):
     t, film = job
-    return frame(t, film).tobytes()
+    out = frame(t, film)
+    return (np.rot90(out, -1) if UPRIGHT else out).tobytes()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--film", type=Path, default=SPLASH / "clips/gen2-960x600.mp4")
+    ap.add_argument("--upright", action="store_true")
+    ap.add_argument("--film", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--frame", type=float, action="append", default=[])
     ap.add_argument("--png", type=Path, help="with --frame: a folder")
     ap.add_argument("--bitrate", default="2100k", help="two passes; it shares the bundle's room with the clip of the film")
     ap.add_argument("--jobs", type=int, default=3)
     a = ap.parse_args()
-    films = film_frames(a.film)
+    use(a.upright)
+    films = film_frames(a.film or SPLASH / "clips" / ("az04-systemone.mp4" if a.upright else "gen2-960x600.mp4"))
     start = SPEC["video"]["start_delay_ms"] / 1000
 
     def film_at(t):
@@ -218,9 +239,9 @@ def main():
         return
     n = round(END_S * FPS)
     master = a.out.with_suffix(".master.mkv")
-    enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+    enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1280x800", "-r", str(FPS), "-i", "-",
                             "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "ffv1", str(master)], stdin=subprocess.PIPE)
-    with ProcessPoolExecutor(a.jobs) as pool:
+    with ProcessPoolExecutor(a.jobs, initializer=use, initargs=(a.upright,)) as pool:
         for i in range(0, n, 24):
             for raw in pool.map(work, [(j / FPS, film_at(j / FPS)) for j in range(i, min(n, i + 24))]):
                 enc.stdin.write(raw)
