@@ -49,7 +49,7 @@
 
 <a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems 四轨分离"></a>
 
-<sub>PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。请打开声音。分轨事先由电脑完成。</sub>
+<sub>PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。打开声音效果最好。分轨事先由电脑完成。</sub>
 
 ### Stems 四轨分离
 

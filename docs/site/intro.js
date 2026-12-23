@@ -138,9 +138,9 @@ window.ENGINEX_INTRO = {
       "video": "stems",
       "shot": "40-profile-playback-stems-fx.png",
       "caption": {
-        "s": "PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。请打开声音。分轨事先由电脑完成。",
-        "t": "PRIME 4，已開啟 `分軌效果打擊墊`：人聲消失再回來，然後鼓組消失、留下回聲。請開啟聲音。分軌事先由電腦完成。",
-        "e": "PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Turn the sound on. A computer had separated the parts beforehand."
+        "s": "PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。打开声音效果最好。分轨事先由电脑完成。",
+        "t": "PRIME 4，已開啟 `分軌效果打擊墊`：人聲消失再回來，然後鼓組消失、留下回聲。開啟聲音效果最好。分軌事先由電腦完成。",
+        "e": "PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Best with the sound on. A computer had separated the parts beforehand."
       },
       "nav": { "s": "Stems", "t": "Stems", "e": "Stems" },
       "t": { "s": "Stems 四轨分离", "t": "Stems 四軌分離", "e": "Stems in four parts" },
