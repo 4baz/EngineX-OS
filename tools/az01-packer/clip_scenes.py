@@ -154,6 +154,15 @@ def pad(n, channel=4):
     return ("(function () { for (const v of [127, 0]) { const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:8098/note?ch=%d&note=%d&vel=' + v); x.send() } })()" % (channel, 14 + n))
 
 
+def on_the_bar(deck, bpm, js, latency=0.012):
+    """This step at the next first beat of the bar of this deck, whose song starts with one: JavaScript for a step of a film."""
+    return ("(function () { const p = '/Engine/Deck%d/', at = tr(p + 'Track/TrackPosition').unnormalized / tr(p + 'Track/SampleRate').value, bar = 240 / %f,"
+            " left = (bar - at %% bar) * %f / tr(p + 'CurrentBPM').unnormalized - %f; later(Math.max(0, left * 1000), %s) })()" % (deck, bpm, bpm, latency, json.dumps(js)))
+
+
+LOOP = "tr('/Engine/Deck%d/Track/AutoLoopEnable').state = true"  # a press on the loop knob: on, and off again
+
+
 @scene
 def scene_fourdecks(f):
     """PRIME 4, four songs: each comes in on SYNC, then a loop, and a hot cue to the drop."""
@@ -170,6 +179,16 @@ def scene_fourdecks(f):
         f.js("(tr('/GUI/ShowBrowseView').state = false, 1)")
         cues(f, d, parts)
         place(f, d, at)
+    f.js("(tr('/Engine/Deck1/Play').state = true, %s, 1)" % (LOOP % 1))  # does the loop let go?
+    time.sleep(2)
+    on = f.js("tr('/Engine/Deck1/Track/LoopEnableState').state")
+    f.js("(%s, 1)" % (LOOP % 1))
+    time.sleep(1)
+    off = f.js("tr('/Engine/Deck1/Track/LoopEnableState').state")
+    f.js("(tr('/Engine/Deck1/Play').state = false, 1)")
+    if not on or off:
+        raise RuntimeError("the loop: on %s, off %s" % (on, off))
+    place(f, 1, 30.968)
     time.sleep(1)
     f.shot("fourdecks-look")
     if os.path.exists(f.O + "/look"):
@@ -180,11 +199,10 @@ def scene_fourdecks(f):
     f.js("(tr('/Engine/Deck1/Play').state = true, 1)")
     f.film("fourdecks", [
         (0.8, come(2)), (2.7, come(3)), (4.6, come(4)),
-        (7.0, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = true"),
-        (10.8, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = false"),
-        (12.0, "tr('/Engine/Deck2/Pads/Pad5/Action').state = true"),
-        (12.2, "tr('/Engine/Deck2/Pads/Pad5/Action').state = false"),
-        (16.0, "1"),
+        (6.4, on_the_bar(4, 122, LOOP % 1)),
+        (10.2, on_the_bar(4, 122, LOOP % 1)),
+        (10.5, on_the_bar(4, 122, "tr('/Engine/Deck2/Pads/Pad5/Action').state = true; later(200, \"tr('/Engine/Deck2/Pads/Pad5/Action').state = false\")")),
+        (17.0, "1"),
     ], tail=0.3)
     for d in decks:
         f.js("(tr('/Engine/Deck%d/Play').state = false, 1)" % d)
@@ -225,11 +243,17 @@ def scene_stems(f):
 
 @scene
 def scene_settle(f):
-    """No film: what a unit has behind it after its first evening. Its dialogs are closed, and it knows."""
-    time.sleep(3)
-    f.js("dismiss()")
-    time.sleep(3)
-    f.shot("settled")
+    """No film: what a unit has behind it after its first evening. The start-up pages are told not to come again; those of this start only, so
+    clip-recorder.sh starts Engine until none comes (then there is a file `settled`)."""
+    f.until("PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.onBoardingController ? 1 : 0", bool, 120, 1)
+    time.sleep(4)
+    pages = f.js("PlanckGUI.views.onBoardingController.onboardingScreenShown ? PlanckGUI.views.onBoardingController.pageUrls.map(String) : []")
+    f.say("start-up pages", pages)
+    if not pages:
+        open(f.O + "/settled", "w").close()
+    for _ in range(2):
+        f.js("dismiss()")
+        time.sleep(1)
 
 
 @scene

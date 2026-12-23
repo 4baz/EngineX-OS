@@ -243,10 +243,15 @@ drive() { python3 "$HERE/clip_recorder.py" --root "$R" --out "$O" --board "$b" -
     --gen-record "$W/gen_record" "$@"; }
 rc=0
 : > "$O/engine.log"
-if [ "${1:-}" = startup ]; then # a unit in use: its first start, with the dialogs that belong to it, is behind it
-    start normal
-    drive settle || rc=1
-    kill -TERM "$engine" 2>/dev/null || true; for _ in $(seq 20); do kill -0 "$engine" 2>/dev/null || break; sleep 0.5; done; kill -KILL "$engine" 2>/dev/null || true
+if [ "${1:-}" = startup ]; then # a unit in use: the first starts, each with pages the DJ tells not to come again, are behind it
+    # The page to choose a Wi-Fi came at every one of four starts (2026-12-23): until that is solved the film ends on the title, before it.
+    for _ in 1 2; do
+        rm -f "$O/settled"
+        start normal
+        drive settle || rc=1
+        kill -TERM "$engine" 2>/dev/null || true; for _ in $(seq 20); do kill -0 "$engine" 2>/dev/null || break; sleep 0.5; done; kill -KILL "$engine" 2>/dev/null || true
+        [ ! -e "$O/settled" ] || break
+    done
     start film
 else
     start normal

@@ -16,8 +16,8 @@ if [ -n "$peak" ] && awk "BEGIN { exit !($peak > -60) }"; then
     end=$(awk "BEGIN { print $len - 0.25 }")
     sound=(-map 0:a -af "volume=$(awk "BEGIN { print -1 - ($peak) }")dB,afade=t=in:d=0.02,afade=t=out:st=$end:d=0.25" -c:a aac -b:a 160k)
 fi
-if [ -z "${CLIP_STILLS_ONLY:-}" ]; then # two passes: the best picture 5.7 MB can hold
-    rate=$(awk "BEGIN { printf \"%d\", 5700000 * 8 / $len - ${#sound[@]} / (${#sound[@]} + .001) * 160000 }")
+if [ -z "${CLIP_STILLS_ONLY:-}" ]; then # two passes: the best picture 5.6 MB can hold
+    rate=$(awk "BEGIN { printf \"%d\", 5550000 * 8 / $len - ${#sound[@]} / (${#sound[@]} + .001) * 160000 }")
     video=(-map 0:v -c:v libx264 -preset slow -profile:v high -b:v "$rate" -pix_fmt yuv420p -vf "scale=out_color_matrix=bt709:out_range=tv" \
         -colorspace bt709 -color_primaries bt709 -color_trc bt709 -passlogfile "$out/$name-pass")
     $ff -ss "$from" -t "$len" -i "$in" "${video[@]}" -pass 1 -an -f null -

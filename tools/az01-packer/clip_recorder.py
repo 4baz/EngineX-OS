@@ -449,7 +449,7 @@ def main():
     from clip_scenes import SCENES
     f, rc = Film(a), 0
     try:
-        if a.scenes[:1] != ["startup"]:  # that one films from Engine's first picture on
+        if a.scenes[:1] not in (["startup"], ["settle"]):  # those begin with Engine's first pictures
             f.ready()
         for name in a.scenes:
             f.say("scene", name)
