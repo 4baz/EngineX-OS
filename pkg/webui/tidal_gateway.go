@@ -1604,8 +1604,10 @@ func (g *tidalGateway) dropAppleMusicBrowse(sessionID string) {
 	if g == nil || g.browse == nil || sessionID == "" {
 		return
 	}
-	g.browse.drop(browseKey("applemusic", sessionID, "lists", ""))
-	g.browse.drop(browseKey("applemusic", sessionID, "tracks", providers.AppleMusicLikedID))
+	for _, whose := range []string{sessionID, cloudCacheSession(sessionID, g.s.appleMusic)} {
+		g.browse.drop(browseKey("applemusic", whose, "lists", ""))
+		g.browse.drop(browseKey("applemusic", whose, "tracks", providers.AppleMusicLikedID))
+	}
 }
 
 // addTrack assigns stable positive IDs per source track, kept across restarts.
@@ -2946,7 +2948,7 @@ func (g *tidalGateway) categoryList(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, "genres", ""), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "genres", ""), func(ctx context.Context) (browseData, error) {
 		genres, err := b.Genres(ctx)
 		lists := make([]providers.Playlist, 0, len(genres))
 		for _, genre := range genres {
@@ -3003,17 +3005,17 @@ func (g *tidalGateway) categoryPlaylists(w http.ResponseWriter, r *http.Request)
 	)
 	switch {
 	case isFeatured && catPath == "charts":
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "charts", ""), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "charts", ""), func(ctx context.Context) (browseData, error) {
 			lists, err := b.Charts(ctx, "")
 			return browseData{Lists: lists}, err
 		})
 	case isFeatured && catPath == "curated":
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "curated", ""), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "curated", ""), func(ctx context.Context) (browseData, error) {
 			lists, err := b.CuratedPlaylists(ctx)
 			return browseData{Lists: lists}, err
 		})
 	case !isFeatured:
-		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "genre-charts", catPath), func(ctx context.Context) (browseData, error) {
+		data, err = g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), "genre-charts", catPath), func(ctx context.Context) (browseData, error) {
 			lists, err := b.Charts(ctx, catPath)
 			return browseData{Lists: lists}, err
 		})
@@ -3051,7 +3053,7 @@ func (g *tidalGateway) categoryTracks(w http.ResponseWriter, r *http.Request) {
 		genreID = catPath
 		op = "genre-top100"
 	}
-	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, op, genreID), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(r.Context(), browseKey("beatport", cloudCacheSession(v.ID, v.p), op, genreID), func(ctx context.Context) (browseData, error) {
 		tracks, err := b.TopTracks(ctx, genreID)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge
@@ -3081,7 +3083,7 @@ func (g *tidalGateway) categoryTracks(w http.ResponseWriter, r *http.Request) {
 	sortStreamingTracks(refs, role, order)
 	items := g.refItems(refs)
 	if err != nil {
-		items = append(items, g.incompleteTrack("beatport", browseKey("beatport", v.ID, op, genreID), err))
+		items = append(items, g.incompleteTrack("beatport", browseKey("beatport", cloudCacheSession(v.ID, v.p), op, genreID), err))
 	}
 	respond(w, page(r, 500, items))
 }
@@ -3330,9 +3332,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 	if i := slices.IndexFunc(failed, func(err error) bool { return err != nil }); i >= 0 && len(trackItems)+len(listItems) == 0 && ctx.Err() == nil {
 		trackItems = append(trackItems, g.failedSearch(sources[i].provider, failed[i]))
 	}
-	if _, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
+	if k, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
 		var own []trackRef // one server: its rows are given once, before serverSearch returns
-		g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
+		err := g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
 			if live() {
 				own = refs
 			}
@@ -3341,6 +3343,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 			if id := g.addTrack(ref); id != 0 {
 				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
+		}
+		if err != nil && len(trackItems) == 0 && ctx.Err() == nil {
+			trackItems = append(trackItems, g.failedSearch(k.scope, err))
 		}
 	}
 	if k, peerKey, serverID, ok := parsePeerServerScope(scope); ok {

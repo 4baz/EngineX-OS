@@ -24,6 +24,17 @@ type Netease struct {
 	Cookie     string
 	UserID     int64
 }
+
+// CacheNamespace names the account whose lists these are, "" without a login.
+func (n *Netease) CacheNamespace() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.UserID == 0 || n.Cookie == "" {
+		return ""
+	}
+	return "id:" + strconv.FormatInt(n.UserID, 10)
+}
+
 type QRLogin struct {
 	Key  string `json:"key"`
 	URL  string `json:"url"`

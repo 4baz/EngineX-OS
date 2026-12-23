@@ -8,7 +8,7 @@
  * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. "small": a list of settings, not shown large.
  * "caption" stands under the clip, not under the screenshot. */
 window.ENGINEX_INTRO = {
-  "banner": "docs/assets/hero-banner.svg",
+  "banner": "docs/assets/hero-banner.png",
   "recordings": {
     "fourdecks": {"w": 1280, "h": 800, "sound": true},
     "startup": {"w": 1280, "h": 800, "sound": false},

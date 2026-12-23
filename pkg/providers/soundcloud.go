@@ -313,6 +313,8 @@ type soundCloudToken struct {
 	UserAccess  string    `json:"user_access_token,omitempty"`
 	UserRefresh string    `json:"user_refresh_token,omitempty"`
 	UserExpiry  time.Time `json:"user_expiry,omitzero"`
+	// UserLogin stays with one account login through its renewals and is never sent to SoundCloud.
+	UserLogin string `json:"user_login_id,omitempty"`
 }
 
 // Token returns a valid access token for the app.
@@ -356,7 +358,21 @@ func (a *SoundCloudAuth) load() {
 	a.loaded = true
 	if b, err := os.ReadFile(a.Path); err == nil {
 		json.Unmarshal(b, &a.saved)
+		if a.saved.UserAccess != "" && a.saved.UserLogin == "" { // saved by an earlier version
+			a.saved.UserLogin = RandomID()
+			SaveJSON(a.Path, a.saved) // best effort: without it the next start names it anew
+		}
 	}
+}
+
+// userLogin names the account login, "" when there is none.
+func (a *SoundCloudAuth) userLogin() string {
+	if !a.HasUser() {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.saved.UserLogin
 }
 
 // Reload refreshes cached credentials from disk.
@@ -422,7 +438,10 @@ func (a *SoundCloudAuth) SetUser(access, refresh string, expiry time.Time) error
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.load()
-	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry = access, refresh, expiry
+	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry, a.saved.UserLogin = access, refresh, expiry, ""
+	if access != "" {
+		a.saved.UserLogin = RandomID() // another login, perhaps another account
+	}
 	return SaveJSON(a.Path, a.saved)
 }
 
@@ -514,7 +533,7 @@ func (a *SoundCloudAuth) renewUser(ctx context.Context, r *soundCloudRenewal, ac
 
 // dropUser forgets a login that can no longer be renewed. Called with a.mu held.
 func (a *SoundCloudAuth) dropUser() {
-	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry = "", "", time.Time{}
+	a.saved.UserAccess, a.saved.UserRefresh, a.saved.UserExpiry, a.saved.UserLogin = "", "", time.Time{}, ""
 	SaveJSON(a.Path, a.saved) // best effort: the in-memory state is already cleared
 }
 
@@ -858,6 +877,21 @@ func (s *SoundCloud) get(ctx context.Context, address string, out any) error {
 		}
 	}
 	return err
+}
+
+// CacheNamespace names whose lists these are, "" when it is not known: the login's or the
+// pasted token's own, with its private ones, or a public profile's. A user ID alone would
+// not do: anyone can give the profile of the DJ who is signed in, and a login may stand
+// beside the profile of somebody else.
+func (s *SoundCloud) CacheNamespace() string {
+	switch root, err := s.library(); {
+	case err != nil:
+		return ""
+	case root == "/me":
+		return accountName("login", NormalizeSoundCloudToken(s.Token), s.Auth.userLogin())
+	default:
+		return "public:" + root
+	}
 }
 
 func (s *SoundCloud) list(path string, q url.Values) string {
