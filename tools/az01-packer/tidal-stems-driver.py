@@ -659,7 +659,38 @@ def case_twins():
     check(load_own(58, 1, "LOAD") == number, "after a restart of Engine the row loads under its new number")
 
 
-CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins, "soak": case_soak}
+def gain(n):
+    """What deck n's header says about its Track Gain: the console's state, and the badges that can be seen."""
+    return js("(() => ({status: root.scTrackGainStatus[%d] || null, "
+              "badges: find(o => o.objectName === 'EngineX_TrackGainBadge' && o.tg && shown(o)).map(o => [o.tg.state, o.tg.text])}))()" % n)
+
+
+def case_gain():
+    """#470: Track Gain on Load of a streamed track (needs TIDAL_SETTINGS='track_gain=-3'). The header flashes while the track is measured, then
+    shows the gain; the next load has it at once. The songs here are short, so the flashing can be over between two looks: INFO, not a check."""
+    for service, title, name in (("deezer", "Mock Chart", "Deezer Song"), ("tidal", "Mock Set", "Plain Track")):
+        open_service(service)
+        if not check(open_list(title, name), "gain: %s's list opens" % service):
+            continue
+        v = load(name, lambda v: v["loaded"] and v["song"] == name)
+        if not check(bool(v and v["loaded"] and v["song"] == name), "gain: %s: the track is on the deck" % name, v):
+            continue
+        n, seen, end = v.get("n", 1), [], time.time() + 60
+        while time.time() < end:
+            g = gain(n)
+            now = [(g["status"] or {}).get("state"), (g["status"] or {}).get("reason"), g["badges"][:1]]
+            if not seen or seen[-1] != now:
+                seen.append(now)
+            if now[0] == "measured" and now[2]:
+                break
+            time.sleep(0.2)
+        shot("%s-gain-%s" % (a.board, service))
+        say("INFO", "gain: %s: what the header went through" % name, seen)
+        check(seen[-1][0] == "measured" and seen[-1][2] and seen[-1][2][0][1].endswith(" dB"), "gain: %s: the header shows the gain of a streamed track" % name, seen[-1])
+        back_to_list()
+
+
+CASES = {"gain": case_gain, "rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins, "soak": case_soak}
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -674,7 +705,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or [n for n in CASES if n not in ("twins", "soak")]:
+        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain")]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])
