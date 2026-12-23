@@ -11,7 +11,7 @@
 # FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav, stick-b.wav and
 # "stick #2 ?take 100%.wav" (names /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
 # FXLED_CARD names the null sound card (default the board; PRIME 4 loads tracks only on "PRIME 4 Audio").
-# FXLED_BOARD (JP21 default; JP20, JP11, JC11, JC11S, NH08), FXLED_ROOTFS=<rootfs.ext2> and FXLED_PACKS=<build_packs
+# FXLED_BOARD (JP21 default; JP20, JC11S and all first-generation boards), FXLED_ROOTFS=<rootfs.ext2> and FXLED_PACKS=<build_packs
 # output> reuse earlier extractions, FXLED_SECONDS (default 150) caps each Engine run, FXLED_SETTINGS is extra
 # settings.conf text, FXLED_OFFONLOAD (1) and FXLED_LOADS (30) fill the probe's @OFFONLOAD@ / @LOADS@, CTLSEQ_* pass
 # through to the fixture. Run it under the build host's enginex-run sandbox slot.
@@ -27,8 +27,9 @@ image_of() {
         JP21) echo gen2 fw-5.4.0/SCLIVE4 ;;
         JP20) echo gen2 fw-5.4.0/SCLIVE2 ;;
         JC11S) echo gen2 fw-5.4.0-gen2/PRIME4PLUS ;;
-        JP11) echo gen1 fw-5.4.0/PRIMEGO ;;
-        JC11) echo gen1 fw-5.4.0/PRIME4 ;;
+        JP07|JP08|JP11) echo gen1 fw-5.4.0/SC5000 ;;
+        JP13|JP14) echo gen1 fw-5.4.0/SC6000 ;;
+        JC11|JC16) echo gen1 fw-5.4.0/PRIME4 ;;
         NH08) echo gen1 fw-5.4.0/MIXSTREAMPRO ;;
         *) echo "unsupported board $1" >&2; return 1 ;;
     esac
