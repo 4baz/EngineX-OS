@@ -130,6 +130,37 @@ static void record(const char *name, double lead) {
     scrub(&k, 3.0, 1.5, 2.1);
     turn(&k, 1.0, 0.05, 0.6);
     CHECK(k.st.needle_seq == seq + 1 && fabs(k.st.needle_skip_ms / 1000.0 + 1.8) < 0.05, "%s: skipped by -1.8 s in a scratch: %u times, by %.2f s", name, k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
+    static const struct { double held, by, on; } holds[] = {{0.5, -1.8, 0.15}, {0.3, 1.8, 0.05}, {4.0, -3.6, 0.3}, {1.0, 5.4, 0.08}};
+    for (unsigned i = 0; i < sizeof holds / sizeof *holds; i++) { /* a hand stops the record, and the needle jumps a groove under it */
+        turn(&k, 1.0, 0.05, 1.0);
+        turn(&k, 0.0, 0.06, holds[i].held);
+        seq = k.st.needle_seq;
+        k.at += holds[i].by;
+        turn(&k, 0.0, 0, 0.1);
+        turn(&k, 1.0, holds[i].on, 0.8);
+        CHECK(k.st.needle_seq == seq + 1 && fabs(k.st.needle_skip_ms / 1000.0 - holds[i].by) < 0.1, "%s: held for %.1f s and skipped by %.1f s: %u times, by %.2f s",
+              name, holds[i].held, holds[i].by, k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
+    }
+    turn(&k, 0.0, 0.06, 0.5); /* and lifted from the standing record, put down by hand somewhere else */
+    seq = k.st.needle_seq;
+    up(&k, 1.0);
+    k.at += 4.6;
+    turn(&k, 1.0, 0.4, 1.0);
+    CHECK(k.st.needle_seq == seq + 1 && k.st.needle_skip_ms == 0.0, "%s: put down 4.6 s further on the standing record: %u needle drops, skipped %.2f s", name, k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
+    static const double hops[] = {0.03, 0.1, 0.2, 0.3};
+    for (unsigned i = 0; i < sizeof hops / sizeof *hops; i++) { /* put down, and it hops: that is where it was put */
+        up(&k, 0.8);
+        down(&k, 60.0 + 10.0 * i);
+        turn(&k, 1.0, 0, hops[i]);
+        k.at -= 1.8;
+        turn(&k, 1.0, 0, 0.6);
+        CHECK(k.st.needle_skip_ms == 0.0 && fabs(k.st.needle_ms / 1000.0 - (k.at - 0.55)) < 0.12, "%s: hopped %.2f s after it was put down: at %.2f s, skipped %.2f s", name, hops[i], k.st.needle_ms / 1000.0, k.st.needle_skip_ms / 1000.0);
+        turn(&k, 1.0, 0, 0.5);
+        seq = k.st.needle_seq;
+        k.at += 1.8;
+        turn(&k, 1.0, 0, 0.6);
+        CHECK(k.st.needle_seq == seq + 1 && fabs(k.st.needle_skip_ms / 1000.0 - 1.8) < 0.05, "%s: and a skip a second later is one: %.2f s", name, k.st.needle_skip_ms / 1000.0);
+    }
     static const struct { double air, by; } puts[] = {{15, 0.6}, {25, 0.9}, {25, -0.8}, {0.3, -1.8}, {60, 0.4}};
     for (unsigned i = 0; i < sizeof puts / sizeof *puts; i++) { /* a sticker on the record: put down again right beside, while the platter turns */
         seq = k.st.needle_seq;

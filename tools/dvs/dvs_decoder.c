@@ -34,6 +34,9 @@
 #define DVS_NEEDLE_UNSEEN_MAX_MS 1000.0
 #define DVS_NEEDLE_LET_GO_MS 15.0       /* a record that a hand or a motor starts takes at least this long; one that turns under the needle is there at once */
 #define DVS_NEEDLE_AIR_MS 200.0         /* nobody lifts a needle and puts it down again faster than this: it skipped */
+#define DVS_NEEDLE_SETTLE_MS 400.0      /* after it was put down */
+#define DVS_GROOVE_MS 1800.0            /* one turn of the record, at any speed */
+#define DVS_GROOVE_TOL_MS 120.0
 #define DVS_CHUNK_MAX 512
 
 typedef struct {
@@ -118,6 +121,7 @@ struct dvs_decoder {
     uint32_t needle_seq;
     double needle_ms;
     double needle_skip_ms;
+    uint64_t needle_at;         /* dec->now then */
 
     dvs_state_t state;
 };
@@ -808,6 +812,19 @@ static void place_is(struct dvs_decoder *dec, double pos_ms)
     dec->needle_cand_hits = 0;
 }
 
+/* The needle is `by` ms from where the record should be. Was it on the record all the time? */
+static bool skipped(const struct dvs_decoder *dec, double by)
+{
+    /* It hops when it is put down: that is where it was put. */
+    if (dec->needle_seq > 1u && dec->needle_skip_ms == 0.0 && dec->now - dec->needle_at < dec->sample_rate * (uint64_t)DVS_NEEDLE_SETTLE_MS / 1000u)
+        return false;
+    if (dec->tempo.hums * 1000.0 < DVS_NEEDLE_AIR_MS)
+        return true;
+    /* A hand held the record still, and let it go: the needle jumped over whole grooves. Put down by a hand it is seldom right there. */
+    const double grooves = by / DVS_GROOVE_MS;
+    return dec->tempo.slow * 1000.0 >= DVS_NEEDLE_LET_GO_MS && fabs(grooves) > 0.5 && fabs(grooves - rint(grooves)) * DVS_GROOVE_MS < DVS_GROOVE_TOL_MS;
+}
+
 /* The first groove of a record is at its very edge, where nobody can put a needle down with care, and the first beat of a track has to be scrubbed (#506).
  * So a track begins this far into every vinyl. Position 0 is the first bit of the code (its seed), on all of them at the start of the
  * recorded groove: a PRIME 4 owner reads 1 s at the outermost place of a Serato record that a needle holds. Position 0 of a CD is reached with a button. */
@@ -945,7 +962,8 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                     if (dec->needle_cand_hits >= 2) {
                         dec->needle_seq++;
                         dec->needle_ms = pos_ms;
-                        dec->needle_skip_ms = dec->tempo.hums * 1000.0 < DVS_NEEDLE_AIR_MS ? went : 0.0;
+                        dec->needle_skip_ms = skipped(dec, went) ? went : 0.0;
+                        dec->needle_at = dec->now;
                         place_is(dec, pos_ms);
                     }
                 } else {

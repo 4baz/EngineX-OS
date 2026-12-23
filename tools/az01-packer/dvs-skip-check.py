@@ -3,8 +3,9 @@
     SBX_ASK=tools/az01-packer/dvs-skip-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
 A needle that skips some grooves moves the track by as much, however far the track is from its record at that moment: it started in the lead-in, or went to a
-hot cue. A needle that was lifted is a new place, 10 s behind the record, also right beside the old one after a long while. And while a record stands with the
-needle on it, the hum of a badly earthed deck is no needle drop. Track and record are read in the same moment.
+hot cue; also when a hand holds the record. A needle that was lifted is a new place, 10 s behind the record, also right beside the old one after a long while, and
+where it hops right after it came down. And while a record stands with the needle on it, the hum of a badly earthed deck is no needle drop. Track and record are
+read in the same moment.
 """
 import json
 import os
@@ -34,7 +35,7 @@ def hum(ask, start, end, size, hz, apart, name="/tmp/dvs-scenario.wav"):
 def takes(rows):
     """[needle drops so far, track - record in the middle of it, how much that moved] for every needle count, and for every jump of the track in between."""
     out = []
-    for track, rec, drops, speed in rows:
+    for track, rec, drops, speed, _ in rows:
         if rec is None or abs(speed) < 0.5:
             continue
         apart = track - rec
@@ -90,3 +91,12 @@ def run(ask):
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
     ask.check(len(got) >= 2 and got[-1][0] == got[-2][0] + 1 and abs(got[-1][1] - got[-2][1]) < NEAR and abs(got[-1][1] + 10) < NEAR,
               "up for 15 s and put down 0.6 s further on: seen, the track is where the record is (%.2f, before %.2f)" % (got[-1][1], got[-2][1] if len(got) > 1 else 0))
+
+    # A hand stops the record, the needle jumps a groove under it, and the hand lets go; then the needle is lifted, put down at 40 s and hops a groove back at once.
+    stops = 1.5 + 4 + 0.03
+    held = [(1.5, np.concatenate([steady(1, 4), ramp(1, 0, 0.06), steady(0, 0.5)])), (stops - GROOVE, np.concatenate([steady(0, 0.2), ramp(0, 1, 0.1), steady(1, 3)]))]
+    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6)] + held + [(UP, 0.8), (40.0, steady(1, 0.15)), (40.15 - GROOVE, steady(1, 4))], 14.6))
+    ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
+    first = [g[1] for g in got if g[1] > -5]
+    ask.check(len(first) >= 2 and max(first) - min(first) < NEAR, "a groove skipped under a hand that holds the record: the track stays as far from its record (%s)" % ", ".join("%.2f" % v for v in first))
+    ask.check(abs(got[-1][1] + 10) < NEAR, "put down at 40 s and hopped a groove back 0.15 s later: 10 s behind the record (%.2f)" % got[-1][1])

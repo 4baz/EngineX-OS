@@ -2029,7 +2029,9 @@ SERVICES_MAIN = """
 				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
 				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
 				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
-				if (lead > 0 && held && skip && Math.abs(skip) < 20000 && st.pos) goal = Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
+				// Nor is posMs known while Engine is still on its way after the last one.
+				if (lead > 0 && held && skip && Math.abs(skip) < 20000 && st.pos)
+					goal = now - st.seekAt < 500 || Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
 				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
 				st.needleApart = target - rec
 				st.seek.value = target / lenMs

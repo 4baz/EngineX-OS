@@ -30143,10 +30143,12 @@ scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4
         self.run_node(r"""
 const LEN = 600000, posP = props['/Engine/Deck1/Track/TrackPosition'], rate = 44.1;
 props['/Engine/Deck1/Track/TrackLength'].unnormalized = LEN * rate;
-let v = 0; Object.defineProperty(seek1, 'value', {get() { return v }, set(x) { v = x; posP.unnormalized = x * LEN * rate }}); // Engine goes there
+let v = 0, slow = 0, due = []; // Engine goes there, sometimes `slow` ms later
+Object.defineProperty(seek1, 'value', {get() { return v }, set(x) { v = x; if (slow) due.push([clock + slow, x]); else posP.unnormalized = x * LEN * rate }});
 let rec = 100000, seq = 0, needle = 0, skipped = 0, lead = 10000;
 const pos = () => posP.unnormalized / rate;
 function on(ms) { for (const end = clock + ms; clock < end; clock += 16) { rec += 16; posP.unnormalized += 16 * rate; // the hook moves the deck, sample by sample
+    for (; due.length && clock >= due[0][0]; due.shift()) posP.unnormalized = due[0][1] * LEN * rate;
     status(1, {signal: true, locked: true, stopped: false, pitch: 1, drive: true, heard: true, carrierHz: 1000, leadMs: lead, needleSeq: seq, needleMs: needle, needleSkipMs: skipped, positionMs: rec});
     for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock) } }
 function put(at) { rec = at; seq++; needle = at; skipped = 0; on(16) }
@@ -30161,7 +30163,8 @@ near(skip(2700, true), 0, 'a wild spin that was misread: the track is where it s
 posP.unnormalized = 200000 * rate; on(500); near(skip(-1800), -1800, 'after a hot cue'); near(skip(3600), 3600, 'and again');
 put(41500); near(pos(), 31516, 'lifted and put down: a new place, ten seconds behind the record'); on(1000);
 near(skip(-1800), -1800, 'from there'); near(pos(), rec - 10000, 'and still ten seconds behind');
-posP.unnormalized = 1000 * rate; near(skip(-1800), -1016, 'Engine takes no place before the start');
+slow = 200; put(80000); on(100); skip(-1800); on(600); assert.ok(Math.abs(pos() - rec + 10000) < 250, 'a hop before Engine has gone where the needle was put down: ' + (pos() - rec)); slow = 0;
+on(1000); posP.unnormalized = 1000 * rate; near(skip(-1800), -1016, 'Engine takes no place before the start');
 put(1500); on(60000); rec += 30000; seq++; skipped = 30000; needle = rec; on(16); near(pos(), rec - 10000, 'pushed across half a minute of the record: a new place');
 put(1500); on(20000); status(1, {needleSeq: seq, needleMs: needle}); run(2500); assert.equal(touch1.state, false, 'the jog has the deck');
 rec += 1800; seq++; skipped = 1800; needle = rec; on(16); near(pos(), rec - 10000, 'the record takes the deck back with a drop made meanwhile: where the needle is');
