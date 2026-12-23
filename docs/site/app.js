@@ -274,9 +274,10 @@
     }
     if (raw.startsWith("h-")) { // a part of the home page
       if (query) { query = ""; $("#q").value = ""; }
+      const here = document.body.dataset.view === "home"; // glide inside the page, jump when coming from elsewhere
       setView("home");
       const el = document.getElementById(raw);
-      if (el) el.scrollIntoView();
+      if (el) el.scrollIntoView({ behavior: here ? "auto" : "instant" });
       return;
     }
     if (raw === "mods" || raw.startsWith("mods/")) {

@@ -96,7 +96,7 @@
     const start = I.recordings.startup ? media({ video: "startup" }, "EngineX OS") : "";
     $("#home").innerHTML = `<div class="home">
       <section class="hero">
-        <div class="hero-a"><h1>EngineX OS <span class="h-ver">${D.version}</span></h1><p class="tagline">${T(I.tagline)}</p></div>
+        <div class="hero-a"><h1><img src="site/header-mark-96.png?v=48" width="48" height="48" alt="">EngineX OS <span class="h-ver">${D.version}</span></h1><p class="tagline">${T(I.tagline)}</p></div>
         <div class="hero-b"><p>${T(I.lead)}</p>
           <div class="ctas"><a class="btn pri" href="#h-install">${T(I.cta.download)}</a><a class="btn" href="#install">${T(I.cta.guide)}</a></div></div>
         <div class="hero-m">${media(I.hero, plain(I.hero.alt), true)}</div>
