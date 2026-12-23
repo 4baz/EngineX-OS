@@ -369,7 +369,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
 - **Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck.
 - **A full rekordbox stick** no longer collects hidden copies when your changes cannot be saved to it.
-- **Apple Lossless on rekordbox sticks**: the zoomed waveform of ALAC (.m4a) tracks is there; it stayed empty since 5.4.0.4 r4.
+- **Apple Lossless on rekordbox sticks**: ALAC (.m4a) tracks show rekordbox's own waveform too. Until now the deck calculated it anew at every load.
 - **Loading a song that is analysed again**: its small waveform is no longer drawn anew about a thousand times during the load.
 - **Smoother lists under your finger**: while you flick through a list on the touch screen, background work on the drive waits, as it already did for the knob.
 - **Less work for the screen** while decks play and while you move the pitch fader.

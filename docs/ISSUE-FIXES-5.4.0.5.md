@@ -52,7 +52,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **The lit pad mode button leaves the Beat Jump bank to its own mode** | `build_packs.py` | 1051 | `cd692f22f` | the pad mode buttons |
 | **A streaming search that got no answer says so** | `pkg/webui/tidal_gateway.go` | 1052 | `2de8d2520` | a search on a slow line |
 | **#508 A finger on the track list is browsing too** | `build_packs.py` | 1053 | `e815287f9` | flinging a long list during a loudness run |
-| **ALAC tracks on rekordbox sticks have their large waveform** | `pkg/compat` | 1054 | `786c5b325` | an ALAC track on a unit |
+| **ALAC tracks on rekordbox sticks use rekordbox's own large waveform, not calculated again at each load** | `pkg/compat` | 1054 | `786c5b325` | an ALAC track on a unit |
 | **A song analysed again draws its small waveform once, not a thousand times** | `engine_ui_hook.c` | 1055 | `fb3ba2967` | loading songs with an older analysis |
 | **A track of the DJ's own TIDAL account shows on the linked player** | `pkg/webui/shadow.go`, `shadow_display.go` | 1056 | `da889d7f3`, `8213db7e7`, `29edb36c6` | two linked players with a real TIDAL account |
 | **The names of our own streaming lists follow the language** | `pkg/webui/list_names.go`, `pkg/providers` | 1057 | `e1e462051`, `513ec6a92` | the names on the units |
