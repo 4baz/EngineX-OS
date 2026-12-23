@@ -6378,6 +6378,8 @@ SERVICES_MAIN = """
 	readonly property var scFineTempoConfigPropRef: Planck.createProperty("EngineXFineTempoConfig", 0.0, 0)
 	readonly property var scFineTempoConfigProp: scFineTempoConfigPropRef && Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")
 	readonly property var scFineTempoDeckPropRefs: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXFineTempoDeck" + n, 0.0, 0))
+	// #533: the controller engine says here which deck's pads are in Beat Jump (1 four jumps, 0.5 two, 0 no); Pads.qml reads it.
+	readonly property var scBeatJumpDeckPropRefs: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXBeatJumpDeck" + n, 0.0, 0))
 	function scSyncFineTempoConfig() {
 		const p = scFineTempoConfigProp && scFineTempoConfigProp.translator ? scFineTempoConfigProp : Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")
 		if (!p || !p.translator || !scUiLoaded) { scFineTempoSynced = false; return }
@@ -19875,9 +19877,57 @@ def edits(dev: bool):
             Layout.bottomMargin: pads.scMixstream ? 4 : 16
             spacing: pads.scBeatJumpBank ? 3 : 0
 
+            Loader {
+                objectName: "Deck_BeatJump_Tiles"
+                active: pads.scBeatJumpTiles > 0
+                visible: active
+                Layout.fillWidth: true
+                sourceComponent: GridLayout {
+                    columns: isWideLayout ? 8 : 4
+                    columnSpacing: 4
+                    rowSpacing: 4
+                    Repeater {
+                        model: pads.padViewDeckModeSelect.padViews.length
+                        delegate: Button {
+                            required property int index
+                            readonly property var jump: index < pads.scBeatJumpTiles ? [
+                                {label: "Jump −", action: "JumpBack", light: "#4b88e1"},
+                                {label: "Jump +", action: "JumpForward", light: "#47c957"},
+                                {label: "½", action: "BeatJumpHalve", light: "#ecc622"},
+                                {label: "×2", action: "BeatJumpDouble", light: "#ffffff"}
+                            ][index] : null
+                            objectName: "Deck_BeatJump_Tile"
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            implicitWidth: 160
+                            padding: 0
+                            font: Style.mainFont(16)
+                            enabled: jump !== null
+                            text: jump === null ? "" : typeof root !== "undefined" && root.scT ? root.scT(jump.label) : jump.label
+                            contentItem: Text {
+                                text: parent.text
+                                font: parent.font
+                                color: Style.font01Color
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideMiddle
+                            }
+                            background: Rectangle {
+                                color: parent.down ? Style.surface03Color : Style.surface02Color
+                                radius: 4
+                                border.width: 2
+                                border.color: parent.jump ? Style.alpha(parent.jump.light, 0.6) : Style.surface02Color
+                            }
+                            onClicked: pads.scJump(jump.action)
+                        }
+                    }
+                }
+            }
+
             GridLayout {
                 id: padsLayout
                 objectName: "Deck_Pads_Layout"
+                visible: pads.scBeatJumpTiles === 0
 
                 columns: isWideLayout ? 8 : 4
                 columnSpacing: 4
@@ -19909,7 +19959,7 @@ def edits(dev: bool):
 
             RowLayout {
                 objectName: "MixstreamBeatJumpBank" + pads.deckIndex
-                visible: pads.scBeatJumpBank
+                visible: pads.scBeatJumpBank && pads.scBeatJumpTiles < 4 // #533: the tiles above are these four
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 4
@@ -19942,8 +19992,19 @@ def edits(dev: bool):
         }
     }
 }'''
+    # #533: choosing a mode on the screen ends Beat Jump on that deck's pads, also the mode Engine already has.
+    scaled[ROOT + "Items/Pads/PadModeSelectDialogue.qml"] = scaled[ROOT + "Items/Pads/PadModeSelectDialogue.qml"] + [(
+        "                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n",
+        "                                    const scShown = Planck.getProperty(\"/GUI/Scripted/EngineXBeatJumpDeck\" + padModeSelect.deckIndex)\n"
+        "                                    if (scShown && scShown.translator && scShown.translator.value > 0.25) scShown.translator.value = 0\n"
+        "                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n",
+    )]
     scaled[ROOT + "Items/Pads/Pads.qml"].extend([
         ('    required property int deckIndex\n', '''    required property int deckIndex
+    // #533: 0, or how many of pads 1-4 are Beat Jump pads on this deck (the controller engine's mode, not Engine's pad mode).
+    readonly property var pScBeatJumpMode: deckIndex > 0 ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + deckIndex) : null
+    readonly property real scBeatJumpMode: pScBeatJumpMode && pScBeatJumpMode.translator ? pScBeatJumpMode.translator.value : 0
+    readonly property int scBeatJumpTiles: scBeatJumpMode > 0.75 ? 4 : scBeatJumpMode > 0.25 ? 2 : 0
     readonly property bool scMixstream: Config.audio.fx.hasNHFx
     readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && typeof root !== "undefined" && !!root.scBeatJumpPads
     function scJump(action) {
@@ -20199,6 +20260,38 @@ def edits(dev: bool):
         '        const next = on ? (scCustomBeatJumpDecks | bit) : (scCustomBeatJumpDecks & ~bit)\n'
         '        if (next !== scCustomBeatJumpDecks) scCustomBeatJumpDecks = next\n'
         '    }\n'
+        '    // #533: the on-screen pads show Engine\'s own pad mode, which Beat Jump does not change. Each deck\'s mode goes to the\n'
+        '    // screen (1: pads 1-4 jump, halve and double; 0.5: Shift + LOOP, pads 1 and 2 jump). A mode chosen on the screen\n'
+        '    // writes 0 there, also when it is the mode Engine already has, which changes no padsMode here.\n'
+        '    property var pBeatJumpShow: [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + n))\n'
+        '    property var scBeatJumpShown: [0, 0, 0, 0]\n'
+        '    function scBeatJumpShow() {\n'
+        '        for (let n = 1; n <= 4; n++) {\n'
+        '            const custom = (scCustomBeatJumpDecks & (1 << n)) !== 0\n'
+        '            const v = custom ? 1.0 : scBeatJumpPads && (scBeatJumpDecks & (1 << n)) !== 0 ? 0.5 : 0.0\n'
+        '            if (!scGlobalConfig.pBeatJumpShow[n - 1] || !scGlobalConfig.pBeatJumpShow[n - 1].translator) {\n'
+        '                const next = scGlobalConfig.pBeatJumpShow.slice()\n'
+        '                next[n - 1] = Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + n)\n'
+        '                scGlobalConfig.pBeatJumpShow = next\n'
+        '            }\n'
+        '            const t = scGlobalConfig.pBeatJumpShow[n - 1] && scGlobalConfig.pBeatJumpShow[n - 1].translator\n'
+        '            if (t) t.value = v\n'
+        '        }\n'
+        '    }\n'
+        '    readonly property string scBeatJumpSeen: pBeatJumpShow.map(p => p && p.translator && p.translator.value > 0.25 ? 1 : 0).join("")\n'
+        '    onScBeatJumpSeenChanged: {\n'
+        '        const seen = scBeatJumpSeen.split("").map(Number)\n'
+        '        for (let n = 1; n <= 4; n++) {\n'
+        '            if (scBeatJumpShown[n - 1] && !seen[n - 1]) {\n'
+        '                scCustomBeatJumpDecks &= ~(1 << n)\n'
+        '                scBeatJumpDecks &= ~(1 << n)\n'
+        '            }\n'
+        '        }\n'
+        '        scBeatJumpShown = seen\n'
+        '    }\n'
+        '    Component.onCompleted: scBeatJumpShow()\n'
+        '    onScBeatJumpDecksChanged: scBeatJumpShow()\n'
+        '    onScCustomBeatJumpDecksChanged: scBeatJumpShow()\n'
         '    function scSyncPadModeSlotsFromState() {\n'
         '        if (!scGlobalConfig.pPadModeSlots || scGlobalConfig.pPadModeSlots.length < 4)\n'
         '            scGlobalConfig.pPadModeSlots = [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXPadModeSlot" + i))\n'

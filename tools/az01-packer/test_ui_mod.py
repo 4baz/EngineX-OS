@@ -31568,5 +31568,111 @@ class EngineConnectChannelCountTest(unittest.TestCase):
             self.assertEqual(self.buttons(count), count)
 
 
+class Issue533BeatJumpOnScreenTest(unittest.TestCase):
+    """#533: Beat Jump is a mode of the pads in the controller engine only; the on-screen pads kept Engine's last mode.
+    The controller engine now says per deck what pads 1-4 do, and Pads.qml draws that until another mode is chosen."""
+
+    QRC = LAB / "5.4.0/qrc"
+    CS = "ControlSurfaceModules/ControlSurfaceModules/"
+    PADS = "Skins/Embedded/Items/Pads/"
+
+    @classmethod
+    def setUpClass(cls):
+        if not (cls.QRC / cls.CS / "ActionPads.qml").is_file():
+            raise unittest.SkipTest("requires the stock 5.4.0 QML (build host)")
+        cls._tmp = tempfile.mkdtemp(prefix="issue533-pack-")
+        cls.addClassCleanup(shutil.rmtree, cls._tmp, True)
+        out = Path(cls._tmp) / "packs"
+        packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
+                       stdout=subprocess.DEVNULL)
+        read = lambda rel: (out / "en" / rel).read_text(encoding="utf-8")
+        cls.gcfg = read(cls.CS + "GlobalAssignmentConfig.qml")
+        cls.pads = read(cls.PADS + "Pads.qml")
+        cls.dialogue = read(cls.PADS + "PadModeSelectDialogue.qml")
+        cls.main = read("Skins/Embedded/EmbeddedMain.qml")
+
+    def node(self, script):
+        self.assertIsNotNone(shutil.which("node"), "node required")
+        result = subprocess.run(["node", "-e", "const assert = require('node:assert/strict');\n" + script],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_controller_engine_tells_the_screen_and_lets_go_when_the_screen_chooses_a_mode(self):
+        for n in ("EngineXBeatJumpDeck",):
+            self.assertIn('Planck.createProperty("%s" + n, 0.0, 0)' % n, self.main)
+        show = PlayerBeatJumpPadModeTest.function(self.gcfg, "scBeatJumpShow")
+        seen = re.search(r"readonly property string scBeatJumpSeen: (.*)\n", self.gcfg).group(1)
+        handler = extract_qml_js_block(self.gcfg, "onScBeatJumpSeenChanged:")
+        self.assertIn("onScBeatJumpDecksChanged: scBeatJumpShow()", self.gcfg)
+        self.assertIn("Component.onCompleted: scBeatJumpShow()", self.gcfg)
+        self.assertIn("onScCustomBeatJumpDecksChanged: scBeatJumpShow()", self.gcfg)
+        self.node("""
+const values = {};
+let lastSeen = '0000';
+const g = { scBeatJumpPads: false, scBeatJumpShown: [0, 0, 0, 0], _custom: 0, _hard: 0 };
+const prop = path => ({ translator: { get value() { return values[path] || 0 }, set value(v) { values[path] = v; notify() } } });
+g.pBeatJumpShow = [1, 2, 3, 4].map(n => prop('/GUI/Scripted/EngineXBeatJumpDeck' + n));
+const Planck = { getProperty: prop };
+const scope = body => new Function('g', 'scGlobalConfig', 'Planck', 'with (g) { ' + body + ' }');
+const seenNow = () => scope('return ' + %s)(g, g, Planck);
+const onSeen = scope(%s);
+Object.defineProperty(g, 'scBeatJumpSeen', { get: seenNow });
+function notify() { const s = seenNow(); if (s !== lastSeen) { lastSeen = s; onSeen(g, g, Planck) } }
+g.scBeatJumpShow = scope('return (' + %s.replace(/^function \\w+/, 'function') + ')')(g, g, Planck);
+for (const [name, key] of [['scCustomBeatJumpDecks', '_custom'], ['scBeatJumpDecks', '_hard']])
+    Object.defineProperty(g, name, { get: () => g[key], set: v => { if (v !== g[key]) { g[key] = v; g.scBeatJumpShow() } } });
+const on = n => values['/GUI/Scripted/EngineXBeatJumpDeck' + n] || 0;
+
+g.scCustomBeatJumpDecks = 1 << 1;          // Pad Mode button set to Beat Jump, deck 1
+assert.deepEqual([on(1), on(2), on(3), on(4)], [1, 0, 0, 0]);
+assert.equal(g.scCustomBeatJumpDecks, 2, 'saying it must not end it');
+g.scCustomBeatJumpDecks |= 1 << 4;
+assert.equal(on(4), 1);
+g.pBeatJumpShow[0].translator.value = 0;   // the screen chose a mode on deck 1
+assert.equal(g.scCustomBeatJumpDecks, 1 << 4, 'deck 1 left, deck 4 stays');
+assert.equal(on(1), 0);
+g.scCustomBeatJumpDecks = 0;               // another pad mode button, or the setting changed
+assert.equal(on(4), 0);
+
+g.scBeatJumpPads = true;                   // Shift + LOOP, setting Beat Jump Pad Bank
+g.scBeatJumpDecks = 1 << 2;
+assert.equal(on(2), 0.5, 'two jump pads');
+g.pBeatJumpShow[1].translator.value = 0;
+assert.equal(g.scBeatJumpDecks, 0);
+""" % (json.dumps(seen), json.dumps(handler), json.dumps(show)))
+
+    def test_pads_view_shows_what_the_pads_do_and_a_tap_does_it(self):
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + deckIndex)', self.pads)
+        tiles = re.search(r"readonly property int scBeatJumpTiles: (.*)\n", self.pads).group(1)
+        at = self.pads.index('objectName: "Deck_BeatJump_Tiles"')
+        block = self.pads[at:self.pads.index('objectName: "Deck_Pads_Layout"')]
+        self.assertIn("active: pads.scBeatJumpTiles > 0", block)
+        self.assertIn("model: pads.padViewDeckModeSelect.padViews.length", block)
+        self.assertIn("onClicked: pads.scJump(jump.action)", block)
+        stock = self.pads[self.pads.index('objectName: "Deck_Pads_Layout"'):]
+        self.assertIn("visible: pads.scBeatJumpTiles === 0", stock[:200], "Engine's own tiles come back with the mode gone")
+        self.assertIn("visible: pads.scBeatJumpBank && pads.scBeatJumpTiles < 4", stock, "the four jumps are not shown twice")
+        jump = block[block.index("readonly property var jump: ") + len("readonly property var jump: "):block.index('objectName: "Deck_BeatJump_Tile"')]
+        self.node("""
+const tiles = v => new Function('scBeatJumpMode', 'return ' + %s)(v);
+assert.deepEqual([0, 0.5, 1].map(tiles), [0, 2, 4]);
+const jump = new Function('index', 'pads', 'return ' + %s);
+const row = n => Array.from({ length: 8 }, (_, i) => { const j = jump(i, { scBeatJumpTiles: n }); return j ? j.label + ' ' + j.action : '' });
+assert.deepEqual(row(4), ['Jump − JumpBack', 'Jump + JumpForward', '½ BeatJumpHalve', '×2 BeatJumpDouble', '', '', '', '']);
+assert.deepEqual(row(2), ['Jump − JumpBack', 'Jump + JumpForward', '', '', '', '', '', '']);
+""" % (json.dumps(tiles), json.dumps(jump.strip())))
+
+    def test_a_mode_chosen_on_the_screen_ends_beat_jump_also_when_engine_already_has_it(self):
+        clicked = extract_qml_js_block(self.dialogue, "onClicked:")
+        self.node("""
+const values = { '/GUI/Scripted/EngineXBeatJumpDeck2': 1 };
+const order = [];
+const Planck = { getProperty: path => ({ translator: { get value() { return values[path] || 0 }, set value(v) { values[path] = v; order.push('beat jump ' + v) } } }) };
+const view = { _m: 'CUES', get padViewMode() { return this._m }, set padViewMode(v) { order.push('mode ' + v); this._m = v }, hide() {} };
+new Function('Planck', 'padModeSelect', 'model', %s)(Planck, { deckIndex: 2, padViewDeckModeSelect: view }, { identifier: 'CUES' });
+assert.deepEqual(order, ['beat jump 0', 'mode CUES']);
+""" % json.dumps(clicked))
+
+
 if __name__ == "__main__":
     unittest.main()
