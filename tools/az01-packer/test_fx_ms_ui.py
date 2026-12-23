@@ -114,7 +114,7 @@ assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
         has_stems_m = re.search(r"onScHasStemsEqChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN)
         has_stems_handler = has_stems_m.group(1) if has_stems_m else ""
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -150,7 +150,7 @@ root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
     scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
-    scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
+    scStemsEqApplied: false, scStemsEqWatched: false, scStemsEqLooks: [0, 0, 0, 0], scStemsEqTimer: {{restart() {{}}, stop() {{}}}}, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
@@ -384,7 +384,7 @@ assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
             if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
                 props[m.group(1)] = m.group(2).strip()
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -436,7 +436,7 @@ root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
     scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
-    scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
+    scStemsEqApplied: false, scStemsEqWatched: false, scStemsEqLooks: [0, 0, 0, 0], scStemsEqTimer: {{restart() {{}}, stop() {{}}}}, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
