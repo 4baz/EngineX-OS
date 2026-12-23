@@ -214,7 +214,7 @@ def browse(page, jobs, parts=2):
     """Runs the jobs in the page, in several browsers at once, and returns their answers in the order of the jobs."""
     for i, j in enumerate(jobs):
         j["n"] = i
-    page = page.replace("location.href=", "window.__went=")
+    page = page.replace("location.href=", "window.__went=").replace("location.reload()", "window.__went='the page again'")
     page = page.replace("<title>", '<script id="parity">' + (HERE / "console_parity.js").read_text(encoding="utf-8").replace("%JOBS%", json.dumps(jobs).replace("</", "<\\/")) + "</script><title>", 1)
     parts = min(parts, len(jobs))
     files = {"/page.html": page, **{f"/run{k}.html": RUN % (json.dumps([{"n": j["n"], "w": j.get("w", 390)} for j in jobs[k::parts]]), k) for k in range(parts)}}
@@ -540,6 +540,108 @@ class Says(unittest.TestCase):
         (seen, _), = self.look(([], [["wait", 100]], shown))
         self.assertEqual(seen, ["Internal storage", "Internal storage", "Internal storage · History 4", "Internal storage: 3 missing, 0 can be fixed, 1 not found",
                                 "Internal storage · 16.0 GB free", "Internal storage · 16.0 GB free", "Internal storage"])
+
+
+@unittest.skipUnless(CHROMIUM, "chromium is not installed")
+class OnStage(unittest.TestCase):
+    """Fingers that tap twice, two phones, a phone that slept, answers that come late: the page never does what nobody asked for. Each of these was wrong once."""
+    AIR = {"enabled": True, "streaming": True}
+    MINE = {"serverUrl": "http://stream.example.com:8000", "mountpoint": "/live", "username": "source"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = PAGE.read_text(encoding="utf-8")
+
+    def look(self, *asked):
+        """[(state, answers that come late, steps, what to look at), ...] -> [(what was seen, what was sent), ...]"""
+        answers = browse(self.page, [{"what": "steps", "state": state, "late": late, "tasks": [{"steps": steps, "answer": "yes", "look": look}]} for state, late, steps, look in asked])
+        for a in answers:
+            self.assertNotIn("error", a)
+        return [(a["done"][0]["seen"], a["done"][0]["log"]) for a in answers]
+
+    @staticmethod
+    def sent(log, address):
+        return [json.loads(body or "{}") for method, path, body in log if method == "POST" and path == address]
+
+    def test_the_stream_button_does_what_it_says(self):
+        says, there = "[$('bcDo').textContent, $('st3').textContent]", ["go", "s-remote"]
+        (on, a), (off, b), (_, c), (_, d) = self.look(
+            ([], [], [["deck", "broadcast", self.AIR], there, ["click", "#bcToggle"]], says),
+            (["onair"], [], [there, ["deck", "broadcast", {"enabled": False, "streaming": False}], ["click", "#bcToggle"]], says),
+            ([], [], [there, ["tap", "#bcToggle", 2]], says),
+            ([], [], [there, ["click", "#bcToggle"]], says))
+        self.assertEqual((on, self.sent(a, "/api/broadcast")), (["Stop streaming", "On air"], []), "Start stopped the stream another phone had started")
+        self.assertEqual((off, self.sent(b, "/api/broadcast")), (["Start streaming", "Off air"], []), "Stop started a stream another phone had stopped")
+        for log in (c, d):
+            self.assertEqual(self.sent(log, "/api/broadcast"), [{**self.MINE, "enabled": True}], "two taps are one")
+
+    def test_the_stream_button_never_empties_the_saved_server(self):
+        # The settings of the stream have not arrived yet; or another phone has saved a new server; or this phone has typed one.
+        new, there = {"serverUrl": "https://new.example.com:8443", "mountpoint": "/club", "username": "dj"}, ["go", "s-remote"]
+        early, changed, typed = [self.sent(log, "/api/broadcast") for _, log in self.look(
+            ([], [["GET /api/applemusic$", 60_000]], [there, ["click", "#bcToggle"]], "0"),
+            ([], [], [["deck", "broadcast", new], there, ["click", "#bcToggle"]], "0"),
+            ([], [], [["put", "#bcUrl", "http://typed.example.com"], there, ["click", "#bcToggle"]], "0"))]
+        self.assertEqual(early, [{**self.MINE, "enabled": True}])
+        self.assertEqual(changed, [{**new, "enabled": True}])
+        self.assertEqual(typed, [{**self.MINE, "serverUrl": "http://typed.example.com", "enabled": True}])
+
+    def test_two_taps_on_one_spot_are_one(self):
+        (_, load), (asks, stems) = self.look(
+            ([], [], [["go", "s-files.prepare"], ["tap", "#prepareRows .btn.primary", 2]], "0"),
+            # The question comes up under the finger, here with its answer all over the screen: the second tap is not the answer.
+            ([], [], [["now:js", "document.head.append(Object.assign(document.createElement('style'), {textContent: '#askYes{position:fixed;top:0;left:0;width:100vw;height:100vh}'}))"],
+                      ["go", "s-files.stems"], ["click", "#stemsRefreshBtn"], ["nth", "#stemsRows input[type=checkbox]", 0], ["now:tap", "#stemsDelSelBtn", 2], ["now:wait", 300]], "$('askDlg').open"))
+        self.assertEqual(len(self.sent(load, "/api/prepare/p1/load")), 1)
+        self.assertEqual((asks, self.sent(stems, "/api/stems/requests")), (True, []), "deleted without having been asked")
+
+    def test_a_question_that_goes_away_means_no(self):
+        there, seen = [["now:go", "s-help"], ["now:wait", 60], ["now:click", '[data-toggle="verboseLog"]'], ["now:wait", 60]], "[$('askDlg').open, document.querySelector('[data-toggle=\"verboseLog\"]').checked]"
+        mode = [["now:go", "s-deck"], ["now:wait", 60], ["now:js", "[...$('performanceMode').chipBox.children][1].click()"], ["now:wait", 60], ["now:shut", "#perfDlg"], ["now:wait", 60]]
+        shut, back, perf = self.look(([], [], there + [["now:shut", "#askDlg"], ["now:wait", 60]], seen), ([], [], there + [["now:js", "location.hash = 's-deck'"], ["now:wait", 400]], seen),
+                                     ([], [], mode, "[$('perfDlg').open, $('performanceMode').value]"))
+        self.assertEqual((shut, back), (([False, False], []), ([False, False], [])))
+        self.assertEqual(perf, ([False, "standard"], []))
+
+    def test_late_answers_of_a_sign_in_stay_where_they_belong(self):
+        qr = [["now:deck", "sessions/net/poll", {"code": 803}], ["click", '[data-provider="netease"]'], ["now:click", "#check"], ["now:go", "s-music"], ["now:click", '[data-provider="onedrive"]'], ["wait", 4600]]
+        number = [["now:go", "s-music.deezer"], ["put", "#playlistID", "77"], ["now:click", "#open"], ["now:wait", 300], ["now:go", "s-music.spotify"], ["wait", 5000]]
+        end = [["click", '[data-provider="spotify"]'], ["now:click", "#logout"], ["now:wait", 300], ["now:go", "s-music.netease"], ["wait", 4600]]
+        (login, _), (songs, _), (place, _) = self.look(
+            (["signedout"], [["/poll$", 3000]], qr, "[svcOf(), sessions.find(s => s.id === loginSession).provider, getComputedStyle($('login')).display]"),
+            (["empty"], [["POST /api/sessions$", 3000]], number, "[location.hash, $('rows').children.length]"),
+            ([], [["DELETE", 3000]], end, "location.hash"))
+        self.assertEqual(login, ["onedrive", "onedrive", "block"], "NetEase's scan closed OneDrive's sign-in")
+        self.assertEqual(songs, ["#s-music.spotify", 0], "Deezer's songs under the title Spotify")
+        self.assertEqual(place, "#s-music.netease", "the end of Spotify's session threw its owner out of NetEase's page")
+
+    def test_the_list_that_was_opened_last_is_shown(self):
+        both = [["click", '[data-provider="spotify"]'], ["now:named", "#rows", "open", 0], ["now:wait", 100], ["now:named", "#rows", "open", 1], ["wait", 4000]]
+        (title, _), = self.look(([], [["playlist=p0", 2000]], both, "$('heading').textContent"))
+        self.assertTrue(title.startswith("<img"), title)
+
+    def test_a_new_code_is_a_new_picture(self):
+        # A browser does not fetch a picture again whose address it has already shown: the expired code would stay.
+        (seen, _), = self.look((["signedout"], [], [["click", '[data-provider="netease"]'], ["now:js", "window.first = $('qr').src"], ["now:wait", 9000], ["click", "#again"]], "[first, $('qr').src]"))
+        self.assertIn("/api/sessions/net/qr", seen[0])
+        self.assertNotEqual(*seen)
+
+    def test_what_is_no_longer_so_is_read_again(self):
+        # A phone that slept for an hour, and a deck that was away. What somebody has typed is still there.
+        change = [["deck", "broadcast", self.AIR], ["deck", "drives", []], ["deck", "ui", {"performanceMode": "club"}]]
+        hour, away = [["now:js", "$('bcUrl').value = 'typed'"], ["now:wait", 3_600_000], ["now:wake"], ["wait", 900]], [["now:js", "$('bcUrl').value = 'typed'"], ["now:away", False], ["now:js", "jobs()"], ["wait", 900]]
+        gone = [["now:away", True], ["now:js", "jobs().catch(() => 0)"], ["now:wait", 100]]
+        says = "[$('st1').textContent, $('st2').textContent, lastAir.streaming, $('bcUrl').value, document.body.classList.contains('offline')]"
+        (slept, _), (back, _), (short, log) = self.look(([], [], change + hour, says), ([], [], gone + change + away, says), ([], [], [["now:wait", 5000], ["now:wake"], ["wait", 900]], says))
+        self.assertEqual(slept, ["No writable drive", "Club", True, "typed", False])
+        self.assertEqual(back, slept)
+        self.assertEqual([r for r in log if r[1] not in ON_ITS_OWN], [], "a glance at another app costs the deck nothing")
+
+    def test_a_page_that_is_signed_out_leads_to_the_sign_in(self):
+        out = [["now:refuse", "/api/", 401, "console login required"], ["now:js", "jobs().catch(() => 0)"], ["now:wait", 100]]
+        (_, log), (_, other) = self.look(([], [], out, "0"), ([], [], [["now:refuse", "/api/", 401, "source is not logged in"], *out[1:]], "0"))
+        self.assertIn(["GO", "the page again", ""], log)
+        self.assertNotIn(["GO", "the page again", ""], other)
 
 
 @unittest.skipUnless(CHROMIUM, "chromium is not installed")

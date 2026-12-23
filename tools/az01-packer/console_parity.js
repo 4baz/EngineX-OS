@@ -50,6 +50,7 @@
     let x;
     if (path === '/boot-status') return {fallback: has('fallback'), driveAvailable: true, retryAvailable: true, retry: true, canRetry: true};
     const p = path.replace(/^\/?api\//, ''), b = typeof body === 'string' && /^[[{]/.test(body) ? JSON.parse(body) : {};
+    if (other[p] && (method === 'GET' || !answers[p])) return other[p]();
     if (method === 'POST' && p === 'ui') {
       for (const [k, v] of new URLSearchParams(query)) if (k !== 'restart') ui[k] = v === '1' && !/Eq(Low|Mid|High)/.test(k) ? true : v === '0' && !/Eq|trackGain/.test(k) ? false : v;
       return ui;
@@ -70,13 +71,19 @@
     if (method === 'POST' && p === 'broadcast') return Object.assign(answers.broadcast(), b);
     return answers[p] ? answers[p]() : {};
   };
+  // [what, ms]: answers that arrive late. [what, status, error]: requests the deck refuses. Both are matched against "METHOD address".
+  const late = job.late || [], refused = [], other = {};
+  let away = has('gone');
   const text = b => b === undefined || b === null ? '' : typeof b === 'string' ? b : b instanceof File ? 'file ' + b.name + ' ' + b.size : b instanceof FormData ? 'form ' + JSON.stringify([...b.entries()].map(([k, v]) => [k, v.name || v])) : String(b);
   window.fetch = async (u, o = {}) => {
     const url = new URL(String(u), 'http://deck.test/'), method = (o.method || 'GET').toUpperCase();
     log.push([method, url.pathname + url.search, text(o.body)]);
-    if (has('gone')) throw new TypeError('Failed to fetch');
+    if (away) throw new TypeError('Failed to fetch');
     if (has('slow') && /\/(login|playlists|tracks)(\?|$)/.test(url.pathname)) await new Promise(r => setTimeout(r, 2000));
-    return ok(answer(method, url.pathname, url.search, o.body));
+    const asked = method + ' ' + url.pathname + url.search, hit = list => list.find(([what]) => new RegExp(what).test(asked)), no = hit(refused);
+    const said = no ? Object.assign(ok({error: no[2]}), {ok: false, status: no[1]}) : ok(answer(method, url.pathname, url.search, o.body)), slow = hit(late);
+    if (slow) await new Promise(r => setTimeout(r, slow[1])); // the deck has answered; the answer is still on its way
+    return said;
   };
   window.XMLHttpRequest = class {
     constructor() { this.upload = {}; this.status = 200; this.responseText = '{}'; }
@@ -122,6 +129,12 @@
     choose: async (s, v) => { const e = all(s)[0]; e.value = v; e.dispatchEvent(new Event('change', {bubbles: true})); },
     pick: (s, i) => { const e = all(s)[0]; e.selectedIndex = i; e.dispatchEvent(new Event('change', {bubbles: true})); },
     slide: (s, v) => { const e = all(s)[0]; e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); },
+    // Something else happens at the deck: another phone changes an answer, or the deck starts to refuse.
+    deck: (p, v) => { other[p] = Array.isArray(v) || !answers[p] ? () => v : () => Object.assign({}, answers[p](), v); }, refuse: (...what) => { refused.push(what); }, away: v => { away = v; }, shut: s => new Promise(r => { const d = all(s)[0]; d.addEventListener('close', r, {once: true}); d.close(); }), back: () => history.back(), js: x => { (0, eval)(x); },
+    wake: () => document.dispatchEvent(new Event('visibilitychange')),
+    // A finger: n taps on the same spot, each on whatever is there by then.
+    tap: (s, n) => { const e = all(s).find(shown); e.scrollIntoView({block: 'center'}); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      for (let i = 0; i < (n || 1); i++) document.elementFromPoint(x, y).dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, detail: i + 1, clientX: x, clientY: y})); },
     go: h => go(h), wait: ms => sleep(ms), put: (s, v) => { all(s)[0].value = v; }, submit: s => all(s)[0].requestSubmit(),
     fill: () => { for (const e of all('input[id]')) if (['text', 'password', 'number', 'search', 'url'].includes(e.type) && e.id !== 'find') e.value = e.type === 'number' ? '7' : /Code$/.test(e.id) ? '123456' : 'v-' + e.id; },
     files: (s, names) => { const d = new DataTransfer(); for (const n of names) d.items.add(new File(['12345'], n)); const e = all(s)[0]; e.files = d.files; e.dispatchEvent(new Event('change', {bubbles: true})); },
