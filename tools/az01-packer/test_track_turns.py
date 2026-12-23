@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The places where the hook makes the two jobs that write a song's row take turns are right in every supported Engine.
+"""The places where the hook makes the job that saves a song's tempo wait for the one that saves the song are right in every supported Engine.
 
 Reads tt_* from engine_ui_hook.c and checks them in the official Engine files themselves (lab copies): the two table entries belong to
 UpdateTrackBPMJob and to Task and hold those functions; the code that makes a job called "Saving track" names the functions the hook
-looks for; and Task's run calls the function it finds at the place the hook reads. The turns themselves: tools/ui-mod/test_track_turns.c.
+looks for; and Task's run calls the function it finds at the place the hook reads. The wait itself: tools/ui-mod/test_track_turns.c.
 """
 import re
 import struct
@@ -131,7 +131,7 @@ class TrackTurnsSites(unittest.TestCase):
                 # The jobs' base class has the same entry for Task (run); the BPM job does its work in one further on.
                 self.assertNotEqual(e.pointer(bpm + task_slot), task_fn)
                 self.assertEqual(len(save), len(MADE[name]))
-                if not e.wide:  # no other place makes a job of that name; the one in 0xc... only shows the words while a song is moved
+                if not e.wide:  # no other place makes a job of that name; one more only shows the words while a song is moved
                     places = [pc for pc in e.naming(NAME) if not any(a <= pc < b for a, b in MADE[name])]
                     self.assertEqual(len(places), 1, [hex(pc) for pc in places])
                     self.assertFalse(e.named(places[0] - 0x60, places[0] + 0x100) & set(save))

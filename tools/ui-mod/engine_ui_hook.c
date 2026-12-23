@@ -15623,27 +15623,29 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: Database::resetUuid overview hook installed\n");
 }
 
-// Engine's two jobs that write a song's whole row take turns (track_turns.h).
+// Engine's job that saves a song's tempo waits for the one that saves the song (track_turns.h).
 typedef void (*tt_run_fn)(void *job);
 static tt_run_fn tt_bpm_orig, tt_task_orig;
 static uintptr_t tt_save[2];
 static size_t tt_invoker;
-static uint64_t tt_turn;
-static int tt_waiting;
+static struct sc_saves tt_saves;
 
-static void tt_in_turn(tt_run_fn run, void *job) {
-    const uint64_t mine = sc_turn_wait(&tt_turn, &tt_waiting);
-    run(job);
-    if (mine) sc_turn_give(&tt_turn, mine);
+static void tt_bpm_run(void *job) {
+    sc_save_wait(&tt_saves);
+    tt_bpm_orig(job);
 }
-
-static void tt_bpm_run(void *job) { tt_in_turn(tt_bpm_orig, job); }
 
 static void tt_task_run(void *job) {
     uintptr_t does;
     memcpy(&does, (uchar *)job + tt_invoker, sizeof does);
-    if (does && (does == tt_save[0] || does == tt_save[1])) tt_in_turn(tt_task_orig, job);
-    else tt_task_orig(job);
+    if (!does || (does != tt_save[0] && does != tt_save[1])) {
+        tt_task_orig(job);
+        return;
+    }
+    uint64_t mine;
+    const int place = sc_save_begin(&tt_saves, &mine);
+    tt_task_orig(job);
+    sc_save_end(&tt_saves, place, mine);
 }
 
 static void install_track_turns(uintptr_t base, size_t page) {
@@ -15656,7 +15658,7 @@ static void install_track_turns(uintptr_t base, size_t page) {
     for (int i = 0; i < 2; i++) tt_save[i] = build->tt_save[i] ? base + build->tt_save[i] : 0;
     patch_pointer(HF_SQLITE_TUNING, bpm, (uintptr_t)tt_bpm_run, page);
     patch_pointer(HF_SQLITE_TUNING, task, (uintptr_t)tt_task_run, page);
-    fprintf(stderr, "engine-ui-hook: the jobs that write a song's row take turns\n");
+    fprintf(stderr, "engine-ui-hook: a song's tempo waits until the song is saved\n");
 }
 
 typedef _Bool (*dp_eject_cb_fn)(void *capture, const uint32_t *deck_idx, const void *track_str);
