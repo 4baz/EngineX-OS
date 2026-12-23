@@ -1,12 +1,12 @@
 # EngineX OS 5.4.0.5 Release and Issue Fix Record
 
-- **Published**: not published yet.
+- **Published**: 2026-12-23 14:03:03 UTC on the maintainer's word ("before 10 p.m."), <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5>, titled "EngineX OS 5.4.0.5", Latest; tag `v5.4.0.5` = commit `06df8d741f4dfc5eb7c77a4b47d5a14db2689c4f`. Checked after the upload: 23 assets, every asset digest equal to `SHA256SUMS.txt` (and to the two signature files' own SHA-256); the downloaded `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` byte-identical to the build; `enginex-sign --verify --tag v5.4.0.5` exit 0, and the same list under the tag `v5.4.0.6` refused (exit 1).
 - **Release tag in the manifest**: `v5.4.0.5` (new version; `newerVersion` sees `5.4.0.5` as newer than `5.4.0.4` and every `v5.4.0.4-rN`).
 - **Scope**: `v5.4.0.4-r5` → `v5.4.0.5`. For decks on an earlier 5.4.0.4 build it also carries every r2 to r5 change (see `docs/ISSUE-FIXES-5.4.0.4.md`).
-- **Build commit**: pending.
+- **Build commit**: `06df8d741f4dfc5eb7c77a4b47d5a14db2689c4f`, a fresh worktree of the pushed branch `release/5405`, `RELEASE_TAG=v5.4.0.5` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`. Images, installers and tag are the same commit. It is the third build: the first (`b9a580ca3`, before the bug hunt) and the second (`f31c7fbac`, stopped for `#536` after two green gates) were never published. Between the tag and `main` lie only texts, films, test tools and tests.
 - **Rollback point**: tag `v5.4.0.4-r5` (`955aa9e09a8ce10644e9eb13054474c4fa839416`).
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.5-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files).
-- **Signature**: pending.
+- **Signature**: `SHA256SUMS.txt.sig` (Ed25519), made with the release key on the build host; verifies with the built-in key and under this tag only.
 
 ---
 
@@ -84,9 +84,10 @@ Found by the simulated DJ sets of 2026-12-23, none of it new in this version:
 - **Second-generation units start 2 to 4 s later than with the official software**: the official Engine starts first and takes its time to stop. A first version exists and was left out: an Engine that is ended too early may be writing.
 - **A rekordbox stick filled to its last megabytes shows no rekordbox tracks**, and **tracks without a beat grid get no hot cues and loops**.
 - **Songs of SoundCloud, Beatport, NetEase and the DJ's own server have to be here whole before they play**; a WebDAV server is read one folder deep; the lists saved on the deck are not found again after a restart.
-- **DVS: the BPM and speed numbers of the deck do not follow the record** (they show the song's tempo and the pitch fader).
+- **DVS: the BPM and speed numbers of the deck do not follow the record** (they show the song's tempo and the pitch fader, #537), and the song begins at the record's outermost groove: a lead-in of about 10 s is wanted (#506).
+- **The Stems Manager cannot delete a Stems file whose song the deck does not find** (#538).
 - **The echo of a Stems FX pad outlives a pause of less than half a second** on models with longer sound blocks.
-- **A steady track from an older rekordbox stick has a tempo that flickers** by some hundredths of a BPM (the smoothing of row 718 does not run when tracks are read on demand).
+- **A steady track from an older rekordbox stick has a tempo that flickers** by some hundredths of a BPM, since `v5.4.0.4` (`c7ec55a00`: the smoothing of row 718 does not run when tracks are read on demand). The same commit has a second effect, found on release day: a track of such a stick that the DJ had edited on a unit with 5.4.0.3 or older is taken for one with an unknown grid, and new cues are no longer written into rekordbox's own files (0 of 4 in the test); they stay in the stick's Engine library. Both are in the release notes under "Known open"; the fix is under test.
 - **A Mod that brings a screen file of its own hides our newer lines in it**; tiles of their own for Mods would end that (#534).
 
 ---
@@ -97,20 +98,54 @@ Found by the simulated DJ sets of 2026-12-23, none of it new in this version:
 
 | Suite | Result | Notes |
 | --- | --- | --- |
+| `tools/dev/suites.py`, everything (Go with race detection, Python, JavaScript, shell, C on 64-bit and 32-bit ARM) | 6,693 tests in 459 units passed, 315 skipped, 3 failed at first; the 142 Python, JavaScript and shell units again on the host with the official files: 2,000 passed, 6 skipped, 0 failed; the Go web and small packages once more there: 3,066 passed, 16 skipped, 0 failed | on `2eda67648` and `04de8b347`: the build commit plus texts, pictures and test tools, no file that goes into an image or an installer. The three: the live-tap test under the address checker and `TestTidalLoginSurvivesABusyRenewal` stumbled on a full host and pass alone (the second 10 of 10); `TestMainFailsOnceAtStartupWithSiblingWorkerAndBadPython` fails on one test host with every version, because a real Stems service lives there, and passes on the others |
+| GitHub's own run on x86 | pass (run 51350958677) | on `04de8b347`; tests that need the official firmware are skipped there |
+| Start-up tests on official 5.4.0 systems, `test_sclive4_bootstrap.sh` | pass on all three | SC LIVE 4 and PRIME 4+, and `AZ04=1` for PRIME 4 G2 |
+| Simulated DJ sets in the real Engine, ours beside the official software | 29 faults found and fixed (rows 1042 to 1070), the last sets without a difference | two linked SC5000: 58 minutes in runs of up to 7; PRIME 4: 18 minutes, 94 steps; PRIME 4 G2 and SYSTEM ONE: 9.5 minutes in each arm; SC5000 with 50,000 songs. Less than the hours that were planned; what was not reached is in 1b |
+| Memory guard in the real Engine (`heap-guard.c`) | nothing written past a block, nothing used after it was freed | songs loaded in every way, six minutes in lists |
+| `check_locked_deck.py`, PRIME 4 G2 | old page: the playing song is thrown out and the deck stops; new page: 5 of 5 steps right | `#536`, row 1071 |
+| Button sweep, `panel-sweep.sh` | pass on nine boards: JC11, JP21, NH08, JP24, RMZ2, JP07, JP11, JP20, JC16 | stock files against the pack |
+| Browsing a rekordbox stick, `check_rb_browse.py`, SC5000 | 6 loads, 0 failures | real Engine |
+| Changing layers, `layer-switch-sandbox.sh`, SC5000: four decks, first start, fast, while playing | every switch arrives; 12 ms of work per switch, the official screen 56 to 62 ms | on an overloaded host two of the four runs ended in the tool's own evaluation (no picture in the 0.9 s before a switch); the raw numbers were read by hand and the tool was repaired (`dba7f0567`) |
+| Long storm and evening | not repeated | last run for `v5.4.0.4-r4` and `-r5` |
 
 ### 2.2 Regression checklist walk
 
-Pending; per row in Appendix A.
+All 1062 rows, walked against the runs on the final tree (Appendix A):
+
+- **PASS 920**: every test the row names passed on the final tree.
+- **PASS\* 139**: every test that ran passed; the row also names something not run on the final tree.
+- **GATE 0**.
+- **NOT RUN 0**.
+- **STALE 0**.
+- **DECK ONLY 0**.
+- **CHECK 2**: names no test, gate or deck step the walk can resolve. (rows 929, 976)
+- **SUPERSEDED 1**: replaced by another row. (row 339)
+- **FAIL 0**.
+- Real-deck steps: 8 rows new or changed in 5.4.0.5 owe one (rows 1013, 1017, 1019, 1020, 1022, 1041, 1063, 1066); 411 older rows carry a deck step recorded when they shipped, not repeated here.
 
 ### 2.3 Upgrade gates (`v5.4.0.4-r5` → `v5.4.0.5`)
 
-| Gate | Model | Result | Notes |
-| --- | --- | --- | --- |
+`release-gate.sh` (JP07, JP13, JC11) and `release-gate-gen2.sh` (JP21, JC11S, JP24, RMZ2), each alone on the build host, `GATE_RELEASE_TAG=v5.4.0.5`, `GATE_DEEMIXD_LAZY=1`. Old images: the public `v5.4.0.4-r5` files. No patch place is on by default that r5 did not have, so the expected patch counts are r5's.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 353 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 351 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 31 / 21 | 5 / 5 | 440 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 460 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 33 / 21 | 5 / 5 | 456 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 476 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 397 s |
 
 ### 2.4 Final images and splash
 
 | Check | Result |
 | --- | --- |
+| Manifest | 21 lines, `sha256sum -c` OK; 16 images, 4 installers, `RELEASE-TAG.txt` = `v5.4.0.5`; one sha256 per first-generation group |
+| First generation (JP07, JP13, JC11 unpacked) | `"verified": true`, `/etc/enginex/version.txt` `5.4.0.5`, release tag `v5.4.0.5`, the committed UI hook, no SSH key |
+| Second generation (all eight packages) | header, payload sha256, version, tag, opening clip; the 32-bit hook is the committed one, the 64-bit one equals a fresh build of the same tree |
+| Start picture | upright, prints 5.4.0.5 on all three first-generation groups and in the second-generation packages |
 
 ---
 
@@ -118,6 +153,27 @@ Pending; per row in Appendix A.
 
 | File | SHA-256 |
 | --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `07894ad0468ee01a670d195e21368bcb6a82ea78097a04af747d94d1d02caad4` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `b5377b20ad3de794cb6764fd455fae3e1b56302f5226262b1603b5ba40741202` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `1174c0b4753f7442defe0f946bc740db25f6af2dbca0b872e2cc76fa7b0194f5` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `07894ad0468ee01a670d195e21368bcb6a82ea78097a04af747d94d1d02caad4` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `07894ad0468ee01a670d195e21368bcb6a82ea78097a04af747d94d1d02caad4` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `2704269d762296506e413aee747392c7de1fb2bf0099ea74eb21fa45441af7b5` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `46cecbefa65e35dcc2151c38be3c48b35fc65bcb1fbce88b164a6d79330cdce2` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `351e4552ae35cd2e555029c9e52e565124f02f5f423db507b3d969d9db725a65` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `4aafb19c633526338f14f70ad06a89bc2ff8cfe10026aa0986586c081727bc61` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `351e4552ae35cd2e555029c9e52e565124f02f5f423db507b3d969d9db725a65` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `351e4552ae35cd2e555029c9e52e565124f02f5f423db507b3d969d9db725a65` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `ef51518e5b516122b98635f6026a65d1e868bbd9ead678e5089c7c014a17fa84` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `ef51518e5b516122b98635f6026a65d1e868bbd9ead678e5089c7c014a17fa84` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `fbbe17ff790e337e74ce1b936a90de63786bd9e6fce999c497e85948d93b4e06` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `adc10da820da46e507f8b610d5dfaba396ae759b95b81283e791086c99b5988d` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `98cbd0e342654b2d7a93c3cf694a6a8f23368d4fb13ebf0846fe509d5ff26d39` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `c63e2609a24a12205488a7d4d9e887293720a44585e2bcd1a79b37ea7394269f` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `946127faa5b7b0cf3a40a7c071894f7ede30a7c1cdedf0dd70f0590019ef3c0d` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `a120a778c0a80d23d1edefe5ea1d72fc06dd2be5afdcf804e107ea3fc9b2a696` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `b9e5db855a08edfc3b56f01c0901c74c9730df2df4a202a39942b7c32e2c4ee6` |
+| `RELEASE-TAG.txt` | `168bd9b0b8d9aaa83605e7a2ccad653c3ffd32817eff404af003773e8256bde6` |
 
 ---
 
@@ -129,10 +185,19 @@ No real unit has run 5.4.0.5. Two turntables on CH3 and CH4 (row 1017) are confi
 
 | Issue | Action |
 | --- | --- |
+| `#333`, `#506`, `#464`, `#511`, `#513`, `#475`, `#466`, `#485`, `#390`, `#508` | commented after publication: what 5.4.0.5 brings, and what no real unit has shown yet (all closed before) |
+| `#345`, `#295`, `#324` | corrected answers to earlier questions (all closed before) |
+| `#533` | closed: Beat Jump shows on the screen |
+| `#536` | closed: the playing song stays on its deck |
+| `#537` | open: works on the reporter's PRIME 4 since 13:10Z; the BPM number does not follow the record (known, a later version) |
+| `#457` | theme 3.1.2 reviewed: not on the Mod Hub yet, because it brings the old Offline Library page back; the exact lines were sent to its author |
+| `#534` | open: tiles for Mods, planned |
+| `#517` Automix | left open, waits for its author |
+| `#530` Practice Mode | left open, handled by the maintainer |
 
 ## 6. Build-host cleanup
 
-Pending.
+Removed by name after publishing, on all three hosts: the second and the third build, their checkouts, logs and work folders of the gates, the comparison runs, the sandboxes of `#536`. The seven gate logs are kept with the release's working notes. The lab baseline for the next version's gates is `release-5.4.0.5`: seven images, each equal to the public file. `release-5.4.0.4` stays until the running work on the next version no longer compares with it.
 
 ---
 
@@ -140,3 +205,1065 @@ Pending.
 
 | Row | Status | Evidence in this run (final tree) | Notes |
 | --- | --- | --- | --- |
+| 1 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 2 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_master.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 3 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 4 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 5 | PASS\* | test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 6 | PASS | go:pkg/providers, go:pkg/webui, test_az04_hook.c, test_rootfs_overlay.sh, test_stems_feature.c | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 7 | PASS | test_rootfs_overlay.sh, upgrade gates (7 gates), test_stems_feature.c | gate (5.4.0.5) |
+| 8 | PASS | test_rootfs_overlay.sh | - |
+| 9 | PASS | test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 10 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 11 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 12 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 13 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 14 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 15 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 16 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 17 | PASS | test_rootfs_audit.py, upgrade gates (7 gates) | gate (5.4.0.5) |
+| 18 | PASS\* | go:pkg/webui, test_az01_packer.py, test_data_bundle.py, upgrade gates (7 gates) | gate (5.4.0.5); test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 19 | PASS | test_ui_mod.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | - |
+| 20 | PASS | test_ui_mod.py, upgrade gates (7 gates) | gate (5.4.0.5) |
+| 21 | PASS\* | go:pkg/webui, test_ui_mod.py, upgrade gates (7 gates) | gate (5.4.0.5); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 22 | PASS | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 23 | PASS\* | test_dsp_smooth.c, test_flanger_scope.c, test_ms_master_hook.c, test_pioneer_selector.c, release-workflow step 2 suites (all units) | test_fx_selector_native.c: driver of a real-Engine sandbox; not rerun on the final tree; validate_fx_selector.sh: not part of suites.py; not rerun on the final tree |
+| 24 | PASS\* | test_mixstream_hook.c, test_sclive4_bootstrap.sh, test_sclive_aux.c, release-workflow step 2 suites (all units) | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree; sclive-aux-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 25 | PASS | go:cmd/enginex-installer, test_data_bundle.py, test_az04_hook.c, test_sclive4_bootstrap.sh, test_stems_feature.c, release-workflow step 2 suites (all units) | - |
+| 26 | PASS | go:pkg/enginedb, go:pkg/prolink, go:pkg/rekordbox, test_rootfs_overlay.sh, upgrade gates (7 gates), test_edisksd_hook.c, release-workflow step 2 suites (all units) | gate (5.4.0.5) |
+| 27 | PASS | go:pkg/mods, go:pkg/webui, test_mods.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 28 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_fx_ms.c, test_ms_lazy.c, test_ms_master_hook.c, test_px_off_golden.c | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 29 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 30 | PASS | test_ui_mod.py, test_az04_hook.c, test_stems_feature.c | gate (5.4.0.5) |
+| 31 | PASS\* | go:internal/cli, go:pkg/webui, test_az01_packer.py, test_data_bundle.py, test_ui_mod.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | test_timesync_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 32 | PASS | go:internal/testlibrary, test_ui_mod.py, test_rootfs_overlay.sh, upgrade gates (7 gates) | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 33 | PASS | go:pkg/webui, test_ui_mod.py, test_boot_safety.sh, test_rootfs_overlay.sh | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 34 | PASS | go:internal/audioheader, go:pkg/compat, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 35 | PASS | test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 36 | PASS | test_rootfs_overlay.sh, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 37 | PASS\* | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 38 | PASS | test_ui_mod.py, test_sclive4_bootstrap.sh, test_az04_hook.c, test_stems_feature.c | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 39 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 40 | PASS | test_fx_ms_ui.py, test_ui_mod.py, test_ms_master_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 41 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 42 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 43 | PASS\* | go:docs/mods/src/dmx-studio, go:pkg/mods, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 44 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 45 | PASS | go:pkg/webui, test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 46 | PASS | go:pkg/bridge, go:pkg/webui, test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 47 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 48 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 49 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 50 | PASS | test_ui_mod.py, upgrade gates (7 gates), tools/az01-packer suite, release-workflow step 2 suites (all units) | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 51 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 52 | PASS | go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 53 | PASS | go:pkg/prolink, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 54 | PASS | go:pkg/prolink, go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 55 | PASS | go:pkg/webui, test_ui_mod.py | gate (5.4.0.5) |
+| 56 | PASS | go:pkg/providers, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 57 | PASS | go:cmd/enginex-installer, go:pkg/webui, test_sclive4_bootstrap.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 58 | PASS | test_splash_tool.py, tools/splash suite, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 59 | PASS | go:pkg/deemixclient, release-workflow step 2 suites (all units) | - |
+| 60 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 61 | PASS | go:cmd/enginex-relay, go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 62 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 63 | PASS | test_worker.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 64 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 65 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 66 | PASS | go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 67 | PASS | go:internal/stems, go:pkg/webui, test_worker.py, release-workflow step 2 suites (all units) | - |
+| 68 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 69 | PASS | test_ui_mod.py, upgrade gates (7 gates), test_stems_feature.c | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 70 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 71 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 72 | PASS | go:pkg/enginedb, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 73 | PASS | go:pkg/enginedb, go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 74 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 75 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 76 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 77 | PASS | go:pkg/webui, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 78 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 79 | PASS | go:pkg/webui, test_data_bundle.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 80 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 81 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 82 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 83 | PASS | test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | - |
+| 84 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 85 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 86 | PASS | test_data_bundle.py, test_gen2_img.c | gate (5.4.0.5) |
+| 87 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 88 | PASS | go:cmd/enginex-installer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 89 | PASS | test_data_bundle.py, test_sclive4_bootstrap.sh | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 90 | PASS | test_edisksd_hook.c | - |
+| 91 | PASS | test_az04_hook.c, test_mixstream_hook.c, test_stems_feature.c | - |
+| 92 | PASS | test_data_bundle.py | - |
+| 93 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 94 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 95 | PASS | test_gen2_img.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 96 | PASS | test_rootfs_overlay.sh | - |
+| 97 | PASS | test_data_bundle.py, test_sclive4_bootstrap.sh | - |
+| 98 | PASS | test_az04_hook.c | - |
+| 99 | PASS | go:pkg/broadcast | - |
+| 100 | PASS | go:pkg/broadcast, test_rootfs_overlay.sh | - |
+| 101 | PASS | go:pkg/dbhealer | - |
+| 102 | PASS | go:pkg/enginedb | - |
+| 103 | PASS | go:pkg/webui | - |
+| 104 | PASS | go:pkg/webui, test_rootfs_overlay.sh | - |
+| 105 | PASS | test_edisksd_hook.c | - |
+| 106 | PASS | test_edisksd_hook.c | - |
+| 107 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 108 | PASS | test_edisksd_hook.c | - |
+| 109 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 110 | PASS | test_edisksd_hook.c | - |
+| 111 | PASS | go:pkg/enginedb | - |
+| 112 | PASS | go:pkg/webui | - |
+| 113 | PASS | go:pkg/webui | - |
+| 114 | PASS | go:pkg/webui | - |
+| 115 | PASS | go:pkg/webui | - |
+| 116 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 117 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 118 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 119 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 120 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 121 | PASS | go:internal/stemsproc, release-workflow step 2 suites (all units) | - |
+| 122 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 123 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 124 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 125 | PASS | go:internal/stemsd, release-workflow step 2 suites (all units) | - |
+| 126 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 127 | PASS | go:internal/stemsproc, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 128 | PASS | test_bh2_a9.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 129 | PASS | test_bh2_a9.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 130 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 131 | PASS | go:cmd/enginex-relay, release-workflow step 2 suites (all units) | - |
+| 132 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 133 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 134 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 135 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 136 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 137 | PASS | go:internal/deezer, release-workflow step 2 suites (all units) | - |
+| 138 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 139 | PASS | go:pkg/bridge, go:pkg/enginedb, release-workflow step 2 suites (all units) | - |
+| 140 | PASS | go:pkg/enginedb, release-workflow step 2 suites (all units) | - |
+| 141 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 142 | PASS | go:internal/deemixd, release-workflow step 2 suites (all units) | - |
+| 143 | PASS | go:pkg/rekordbox, release-workflow step 2 suites (all units) | - |
+| 144 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 145 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 146 | PASS | test_ui_mod.py | - |
+| 147 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 148 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 149 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 150 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 151 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 152 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 153 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 154 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 155 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 156 | PASS | test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 157 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 158 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 159 | PASS | test_az01_packer.py, release-workflow step 2 suites (all units) | - |
+| 160 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | - |
+| 161 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | - |
+| 162 | PASS | go:cmd/enginex-installer, release-workflow step 2 suites (all units) | - |
+| 163 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 164 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 165 | PASS | test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 166 | PASS | go:pkg/rekordbox, release-workflow step 2 suites (all units) | - |
+| 167 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 168 | PASS | go:pkg/webui, test_edisksd_hook.c, test_ui_mod.py | - |
+| 169 | PASS | go:internal/testfixture, go:pkg/bridge, go:pkg/compat, go:pkg/enginedb | - |
+| 170 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 171 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 172 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 173 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 174 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 175 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 176 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 177 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 178 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 179 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 180 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 181 | PASS | test_fx_ms_ui.py, test_stems_feature.c, release-workflow step 2 suites (all units) | - |
+| 182 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 183 | PASS | go:pkg/webui, test_shadow_review.py, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 184 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 185 | PASS | test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 186 | PASS | test_ui_mod.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 187 | PASS | go:pkg/webui, test_bt_out.c, test_mixstream_hook.c, test_sclive_aux.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 188 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 189 | PASS | go:internal/cli, go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 190 | PASS | test_fx_ms_ui.py, test_rootfs_overlay.sh, test_ms_master_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 191 | PASS | go:pkg/bridge, go:pkg/compat, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 192 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 193 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 194 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 195 | PASS | go:pkg/enginedb, test_ui_mod.py, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 196 | PASS | go:pkg/enginedb, go:pkg/prolink | + deck step (recorded when the row shipped; not repeated in this release) |
+| 197 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 198 | PASS | go:pkg/webui, test_shadow_review.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 199 | PASS | test_shadow_review.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 200 | PASS | test_ui_mod.py | - |
+| 201 | PASS | test_data_bundle.py, test_ui_mod.py, test_rootfs_overlay.sh, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 202 | PASS | test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 203 | PASS | go:pkg/enginedb, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 204 | PASS\* | test_ui_mod.py, release-workflow step 2 suites (all units) | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 205 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 206 | PASS | go:pkg/webui, test_tracklist.js | - |
+| 207 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, test_data_bundle.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | gate (5.4.0.5) |
+| 208 | PASS | go:internal/stemsd, test_ui_mod.py, test_worker.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 209 | PASS | test_edisksd_hook.c | - |
+| 210 | PASS\* | go:pkg/webui, test_settings_copy_ui.py, test_settings_copy_profile.c | + deck step (recorded when the row shipped; not repeated in this release); settings-copy-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 211 | PASS | go:internal/cli | + deck step (recorded when the row shipped; not repeated in this release) |
+| 212 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 213 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 214 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 215 | PASS | go:cmd/enginex-installer, go:cmd/enginex-sign, go:internal/releasesig, go:pkg/webui, test_release_manifest.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 216 | PASS | go:cmd/enginex-installer, go:internal/installer/usb, go:pkg/analyzer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 217 | PASS | go:cmd/enginex-installer, test_data_bundle.py | - |
+| 218 | PASS | go:cmd/enginex-installer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 219 | PASS | go:pkg/bridge, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 220 | PASS | test_boot_safety.sh | - |
+| 221 | PASS | test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 222 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 223 | PASS | go:pkg/broadcast, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 224 | PASS | test_az01_packer.py, test_data_bundle.py, test_sclive4_bootstrap.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 225 | PASS | test_ui_mod_bh2.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 226 | PASS | go:cmd/enginex-relay, go:pkg/deemixclient, go:pkg/providers, go:pkg/webui | - |
+| 227 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 228 | PASS | go:pkg/broadcast | + deck step (recorded when the row shipped; not repeated in this release) |
+| 229 | PASS | test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 230 | PASS | test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 231 | PASS | test_az01_packer.py, test_data_bundle.py, test_rename234_names.py, test_upgrade_contract.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 232 | PASS | go:internal/leave, go:pkg/webui, test_data_bundle.py, test_gen2_img.c | - |
+| 233 | PASS | go:docs/mods/src/minimal-club-mode, release-workflow step 2 suites (all units) | - |
+| 234 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 235 | PASS | test_az01_packer.py, upgrade gates (7 gates) | gate (5.4.0.5) |
+| 236 | PASS | go:pkg/webui, test_upgrade_contract.py | - |
+| 237 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 238 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 239 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 240 | PASS | go:pkg/bridge, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 241 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 242 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 243 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 244 | PASS | go:internal/stems, go:internal/stemsproc, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 245 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 246 | PASS\* | test_ui_mod_bh2.py, test_fx_ms_ui.py, test_ui_perf.py, test_ui_mod.py | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 247 | PASS\* | test_ui_mod.py | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 248 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 249 | PASS\* | test_ui_mod.py | test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 250 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 251 | PASS\* | test_ui_mod.py | test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 252 | PASS | go:pkg/webui, test_data_bundle.py, test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 253 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 254 | PASS | go:pkg/webui | - |
+| 255 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 256 | PASS | test_az01_packer.py | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 257 | PASS | test_ui_mod.py | - |
+| 258 | PASS | test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 259 | PASS | go:pkg/deemixclient, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 260 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 261 | PASS | go:pkg/webui, test_ui_mod_shift_view.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 262 | PASS | go:pkg/bridge, go:pkg/webui | - |
+| 263 | PASS | test_ui_mod.py | - |
+| 264 | PASS | go:internal/cli, go:pkg/webui, test_ui_mod.py | - |
+| 265 | PASS | test_ui_mod.py | - |
+| 266 | PASS | go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui | - |
+| 267 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 268 | PASS\* | test_reverb_time.c, test_stems_feature.c, release-workflow step 2 suites (all units) | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release); test_reverb_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 269 | PASS\* | go:pkg/webui, test_ui_mod.py, test_fx_ms.c, test_pioneer_selector.c, test_rt_budget.c, test_rt_callback.c, test_jet_flanger.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 270 | PASS | test_ui_mod_shift_view.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 271 | PASS | go:docs/mods/src/minimal-club-mode, go:docs/mods/src/sampler-sequencer, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 272 | PASS | test_ui_mod.py, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 273 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 274 | PASS | test_spotify_review.py, test_ui_mod_bh2.py, test_ui_mod.py | - |
+| 275 | PASS | test_ui_mod.py | - |
+| 276 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 277 | PASS | test_shadow_review.py, test_ui_mod.py | - |
+| 278 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 279 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 280 | PASS | go:cmd/enginex-installer, test_data_bundle.py | - |
+| 281 | PASS\* | test_data_bundle.py, test_rootfs_overlay.sh, test_edisksd_hook.c | test_hfsplusx_qemu.sh: boots a kernel in an emulator; not rerun on the final tree |
+| 282 | PASS | go:pkg/webui | - |
+| 283 | PASS | go:pkg/webui | - |
+| 284 | PASS | go:pkg/webui | - |
+| 285 | PASS | test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 286 | PASS | go:pkg/webui, test_data_bundle.py, test_sclive4_bootstrap.sh | - |
+| 287 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 288 | PASS\* | test_data_bundle.py, test_edisksd_hook.c | test_lklfuse_qemu.sh: boots a kernel in an emulator; not rerun on the final tree |
+| 289 | PASS | test_ui_mod.py | - |
+| 290 | PASS | test_ui_mod.py | - |
+| 291 | PASS | test_ui_mod.py | - |
+| 292 | PASS | test_ui_mod.py | - |
+| 293 | PASS\* | test_ui_mod.py | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 294 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 295 | PASS | go:pkg/providers, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 296 | PASS | go:internal/cli, go:pkg/bridge, test_ui_mod.py, test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 297 | PASS | go:pkg/bridge, go:pkg/enginedb, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 298 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 299 | PASS | go:internal/cli, test_edisksd_hook.c, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 300 | PASS | go:pkg/mods, test_mods.py | - |
+| 301 | PASS | go:internal/cli, go:pkg/prolink, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 302 | PASS | go:pkg/prolink, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 303 | PASS\* | test_ui_mod.py | cc-fit-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 304 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_sclive4_bootstrap.sh, test_color_fx_hook.c, test_ms_master_hook.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 305 | PASS | go:cmd/enginex-installer, test_backend.sh | - |
+| 306 | PASS | go:pkg/prolink, go:pkg/webui, test_rekordbox_rows.py, test_rekordbox_unwind.sh | - |
+| 307 | PASS | test_ui_mod.py | - |
+| 308 | PASS | test_ui_mod.py | - |
+| 309 | PASS | test_pioneer_selector.c, test_rt_callback.c | - |
+| 310 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 311 | PASS | go:pkg/providers, go:pkg/webui | - |
+| 312 | PASS | go:pkg/dbhealer, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 313 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); cue-countdown-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 314 | PASS | go:internal/cli, go:pkg/prolink, go:pkg/webui, test_ui_mod.py | - |
+| 315 | PASS | test_settings_copy_ui.py | - |
+| 316 | PASS\* | test_ui_mod.py, layer-switch-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release); mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 317 | PASS | test_ui_mod.py | - |
+| 318 | PASS | go:pkg/dbhealer, go:pkg/webui, go:pkg/wifi, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 319 | PASS\* | go:pkg/webui, test_ui_mod.py | slot-icon-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 320 | PASS | test_profile_sso.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 321 | PASS | go:pkg/webui | - |
+| 322 | PASS | go:cmd/enginex-installer | - |
+| 323 | PASS | test_ui_mod.py | - |
+| 324 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); restore-bpm-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 325 | PASS | go:pkg/prolink, go:pkg/webui, test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 326 | PASS | test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 327 | PASS | go:pkg/webui, test_shadow_analysis.c, test_stems_feature.c | - |
+| 328 | PASS\* | test_ui_mod.py | cc-fit-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 329 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 330 | PASS | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 331 | PASS | test_boot_safety.sh | - |
+| 332 | PASS | test_hook_feature_coverage.py, test_hook_features.c, test_stems_feature.c | - |
+| 333 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 334 | PASS | go:pkg/prolink, go:pkg/webui | - |
+| 335 | PASS | go:pkg/webui | - |
+| 336 | PASS | test_rekordbox_analysis.py | - |
+| 337 | PASS | go:internal/audioheader, go:pkg/webui | - |
+| 338 | PASS\* | test_ui_mod.py, test_ui_perf.py | cue-countdown-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 339 | SUPERSEDED | - | superseded by row 509 |
+| 340 | PASS | go:pkg/webui | - |
+| 341 | PASS | go:pkg/webui | - |
+| 342 | PASS | test_rekordbox_analysis.py | - |
+| 343 | PASS | test_stems_feature.c, test_rekordbox_analysis.py | - |
+| 344 | PASS | test_shadow_analysis.c | - |
+| 345 | PASS | test_hook_features.c, test_shadow_position_follow.c, test_stems_feature.c | - |
+| 346 | PASS | go:internal/audioheader, go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 347 | PASS | go:pkg/enginedb, go:pkg/webui | - |
+| 348 | PASS | go:pkg/webui | - |
+| 349 | PASS | go:internal/installer/usb | - |
+| 350 | PASS | test_rt_callback.c | - |
+| 351 | PASS | test_edisksd_hook.c | - |
+| 352 | PASS | test_dsp_smooth.c | - |
+| 353 | PASS | go:pkg/bridge | - |
+| 354 | PASS | test_ui_mod.py | - |
+| 355 | PASS | go:pkg/webui, test_fx_ms_ui.py | - |
+| 356 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 357 | PASS | test_ui_mod.py | - |
+| 358 | PASS | go:pkg/webui | - |
+| 359 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 360 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 361 | PASS | go:pkg/analyzer, go:pkg/webui, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 362 | PASS | go:pkg/enginedb, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 363 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 364 | PASS | go:pkg/prolink, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 365 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 366 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 367 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 368 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 369 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 370 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 371 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | - |
+| 372 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 373 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/rekordbox, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 374 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 375 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 376 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | - |
+| 377 | PASS | go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 378 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 379 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 380 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 381 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 382 | PASS | go:pkg/bridge, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 383 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 384 | PASS | go:internal/stems, test_worker.py, test_backend.sh, release-workflow step 2 suites (all units) | - |
+| 385 | PASS | test_backend_private_flag.sh, release-workflow step 2 suites (all units) | - |
+| 386 | PASS | go:internal/cli, go:internal/stemsproc, go:pkg/bridge, go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 387 | PASS | go:internal/cli, release-workflow step 2 suites (all units) | - |
+| 388 | PASS | test_boot_safety.sh, release-workflow step 2 suites (all units) | - |
+| 389 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 390 | PASS | go:pkg/deemixclient, release-workflow step 2 suites (all units) | - |
+| 391 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | - |
+| 392 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 393 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 394 | PASS\* | test_color_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree; test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree; test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 395 | PASS\* | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 396 | PASS | test_data_bundle.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 397 | PASS | test_boot_safety.sh, release-workflow step 2 suites (all units) | - |
+| 398 | PASS | go:docs/mods/src/jog-logo-studio, go:docs/mods/src/midi-controller-mapper, go:docs/mods/src/minimal-club-mode, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 399 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_console_link_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 400 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_console_link_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 401 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); browse-icon-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 402 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 403 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 404 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 405 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 406 | PASS | go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 407 | PASS\* | go:pkg/webui, test_az01_packer.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | test_data_full_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 408 | PASS | test_ui_mod.py | - |
+| 409 | PASS\* | go:pkg/webui, test_ui_mod_shift_view.py, test_layout_notes.py, test_ui_mod.py | test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 410 | PASS | go:pkg/bridge | - |
+| 411 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 412 | PASS | go:pkg/bridge | - |
+| 413 | PASS | go:pkg/bridge | - |
+| 414 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui, test_ui_mod.py | - |
+| 415 | PASS\* | test_boot_safety.sh, test_rootfs_overlay.sh, test_sclive4_bootstrap.sh | test_issue311_firstboot.sh: needs the assets of an old release (ISSUE311_RELEASE_ASSETS); not rerun on the final tree |
+| 416 | PASS | go:pkg/rbstate, test_rekordbox_analysis.py, test_rekordbox_stage.py, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 417 | PASS\* | test_ui_mod_shift_view.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 418 | PASS | go:pkg/webui, test_integrate.sh, test_shadow_analysis.c | - |
+| 419 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_analysis.c, test_stems_feature.c | - |
+| 420 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); share-decks-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 421 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 422 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 423 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 424 | PASS\* | go:pkg/webui, test_ui_mod.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 425 | PASS | go:internal/cli, go:pkg/webui, go:pkg/wifi | + deck step (recorded when the row shipped; not repeated in this release) |
+| 426 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 427 | PASS | go:pkg/dbhealer, test_uuid_overview_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 428 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 429 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 430 | PASS | go:pkg/dbhealer, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 431 | PASS\* | test_rename234_names.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 432 | PASS | go:pkg/webui, test_hook_feature_coverage.py, test_ui_mod.py, test_rootfs_overlay.sh, test_sclive4_bootstrap.sh, test_az04_hook.c, test_hook_features.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 433 | PASS | test_az04_hook.c, test_hook_features.c, test_profile_sso.c, test_rt_callback.c, test_hide_title_stems.c | - |
+| 434 | PASS | test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rt_callback.c, test_s12_recorder_buffer.c | - |
+| 435 | PASS | test_az04_hook.c, test_hook_features.c, test_profile_sso.c, test_rt_callback.c, test_s9_autoloop_sync.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 436 | PASS | test_hook_features.c, test_waveform_guard.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 437 | PASS | test_dsp_smooth.c, test_rt_budget.c, test_rt_callback.c, test_s13_audio_guards.c | - |
+| 438 | PASS | test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rt_callback.c, test_s8_flac_guard.c | - |
+| 439 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | - |
+| 448 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 449 | PASS | go:pkg/compat, go:pkg/providers, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 450 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 451 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_settings_click_e4.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_settings_click_restart_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_settings_click_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 452 | PASS\* | go:pkg/webui, test_docs_audit.py, test_rename234_names.py, test_search_fields.py, test_settings_click_e4.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_search_fields_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 453 | PASS | go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 454 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate | + deck step (recorded when the row shipped; not repeated in this release) |
+| 455 | PASS\* | go:pkg/webui, test_ui_mod.py | test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 456 | PASS | go:pkg/webui, test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rootfs_overlay.sh, test_rt_callback.c, test_s13_audio_guards.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 457 | PASS | go:internal/cli, go:internal/deemixd, go:internal/stemsproc, go:pkg/resourceguard, go:pkg/webui, test_data_bundle.py, test_rootfs_overlay.sh | - |
+| 458 | PASS | go:pkg/webui, test_ui_mod.py, test_phase_meter.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 459 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 460 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 461 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 462 | PASS | go:internal/cli, go:pkg/dbhealer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 463 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 464 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 465 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate | - |
+| 466 | PASS | go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 467 | PASS | go:internal/stemsproc | - |
+| 468 | PASS\* | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 469 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 470 | PASS | go:internal/stems, go:internal/stemsproc, test_readahead.py | - |
+| 471 | PASS\* | go:internal/datagrow, go:internal/leave, go:pkg/webui, test_data_bundle_backstop.py, test_data_bundle.py | test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 472 | PASS | go:pkg/webui, test_boot_safety.sh | - |
+| 473 | PASS | go:cmd/enginex-installer, go:internal/installer/proto/azupdate | - |
+| 474 | PASS | go:pkg/bridge, go:pkg/prolink, go:pkg/rbstate, test_rekordbox_browse.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 475 | PASS | go:internal/cli, go:pkg/bridge, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 476 | PASS | go:pkg/deemixclient, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 477 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 478 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, go:pkg/rbstate, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 479 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 480 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 481 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 482 | PASS | go:pkg/bridge, test_eject_dialog.py, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 483 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 484 | PASS | go:pkg/bridge, go:pkg/dbhealer, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 485 | PASS | go:internal/stems, test_engine_aac.py, test_stems_encode.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 486 | PASS | go:internal/stems, go:internal/stemsd, test_engine_aac.py, test_worker.py, test_stems_encode.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 487 | PASS | go:internal/stems, test_engine_aac.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 488 | PASS | go:pkg/bridge, test_stems_folder_row.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 489 | PASS | go:pkg/webui, test_row_art.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 490 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 491 | PASS | test_dual_column.py, test_layout_notes.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 492 | PASS\* | test_layer_switch_sandbox.py, test_ui_perf.py, test_instant_double.py, test_layer_switch_fast.py, test_perf_telemetry.py, test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 493 | PASS\* | test_fx_assign_badge.py | + deck step (recorded when the row shipped; not repeated in this release); fx-assign-badge-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 494 | PASS\* | test_ui_mod.py | test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; stop-time-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 495 | PASS\* | go:pkg/broadcast, go:pkg/webui, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release); test_elf_loader_audit.sh: needs the unpacked stock rootfs of all three bases; not rerun on the final tree |
+| 496 | PASS | go:pkg/bridge, go:pkg/webui, test_ui_mod.py | - |
+| 497 | PASS | go:pkg/webui, test_ui_mod.py, test_show_linked_player.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 498 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 499 | PASS | go:internal/audioheader, go:pkg/bridge, go:pkg/compat, go:pkg/enginedb, test_rekordbox_stage.py, test_rootfs_overlay.sh | - |
+| 500 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 501 | PASS\* | test_az04_hook.c, test_dsp_smooth.c, test_flanger_scope.c, test_fx_ms.c, test_jet_flanger.c, test_ms_lazy.c, test_ms_master_hook.c, test_px_off_golden.c, test_rt_budget.c, test_rt_callback.c, test_sclive4_bootstrap.sh, test_stems_feature.c, test_rootfs_overlay.sh, test_color_fx_hook.c, test_pioneer_selector.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 502 | PASS\* | test_az01_packer.py, test_data_bundle.py, test_rootfs_audit.py, test_sclive4_bootstrap.sh, test_boot_safety.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 503 | PASS | go:pkg/dbhealer, go:pkg/prolink, go:pkg/webui, test_battery_power_opt.sh | - |
+| 504 | PASS\* | test_shadow_analysis.c, test_ui_perf.py, test_az04_hook.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c, test_perf_optimizations.c | + deck step (recorded when the row shipped; not repeated in this release); test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 505 | PASS\* | go:internal/cli, go:pkg/bridge, go:pkg/webui, test_data_bundle.py, upgrade gates (7 gates), test_sclive4_bootstrap.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); test_data_full_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 506 | PASS\* | go:pkg/webui, test_phono_response.py, test_ui_mod.py, test_rootfs_overlay.sh, test_rt_budget.c, test_rt_callback.c, test_phono_output.c | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 507 | PASS\* | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh, test_az04_hook.c, test_color_fx_hook.c, test_rt_budget.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 508 | PASS | tools/az01-packer suite | - |
+| 509 | PASS | go:pkg/webui, test_docs_audit.py | - |
+| 510 | PASS | test_color_fx_hook.c, test_pioneer_selector.c, test_rt_callback.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 511 | PASS | go:pkg/prolink, go:pkg/webui | - |
+| 512 | PASS | go:internal/cli, go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 513 | PASS | go:internal/stems, test_rootfs_overlay.sh, tools/stems suite | - |
+| 514 | PASS | test_sclive4_bootstrap.sh | - |
+| 515 | PASS | go:pkg/bridge, go:pkg/compat, go:pkg/rbstate | - |
+| 516 | PASS | go:pkg/webui, test_ui_mod.py, test_stems_import_only.c | - |
+| 517 | PASS | test_edisksd_hook.c | - |
+| 518 | PASS | test_ui_mod.py | - |
+| 519 | PASS | go:internal/cli | - |
+| 520 | PASS | go:pkg/webui | - |
+| 521 | PASS | go:pkg/bridge, test_ui_mod.py | - |
+| 522 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 523 | PASS | go:pkg/analyzer, go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 524 | PASS | go:pkg/webui, test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 525 | PASS | go:pkg/deemixclient, go:pkg/webui, test_ui_mod.py, test_shadow_analysis.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 526 | PASS | test_rt_budget.c, test_phono_output.c | - |
+| 527 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 528 | PASS | test_shadow_loops.py, test_ui_mod.py | - |
+| 529 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 530 | PASS | go:pkg/webui, test_ui_mod.py, test_mixstream_hook.c, test_roll_triplets.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 531 | PASS | go:pkg/webui, test_roll_triplets.c | - |
+| 532 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 533 | PASS | go:pkg/webui | - |
+| 534 | PASS | go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 535 | PASS | test_data_bundle.py | - |
+| 536 | PASS | go:internal/baseupgrade, test_data_bundle.py | - |
+| 537 | PASS | go:pkg/webui, test_ui_mod.py, test_color_fx_hook.c | - |
+| 538 | PASS | test_ui_mod.py | - |
+| 539 | PASS\* | test_az04_hook.c, test_px_off_golden.c, test_rt_callback.c, test_rootfs_overlay.sh, test_color_fx_hook.c | test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 541 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 542 | PASS | go:internal/cli, go:pkg/bridge | - |
+| 543 | PASS | go:pkg/webui | - |
+| 544 | PASS | go:pkg/webui | - |
+| 545 | PASS | go:pkg/providers | - |
+| 546 | PASS | go:pkg/lighting | + deck step (recorded when the row shipped; not repeated in this release) |
+| 547 | PASS | go:pkg/history | + deck step (recorded when the row shipped; not repeated in this release) |
+| 548 | PASS | go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 549 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 550 | PASS | go:pkg/webui, test_perf_telemetry.py | - |
+| 551 | PASS | go:pkg/enginedb | - |
+| 552 | PASS | go:pkg/bridge | - |
+| 553 | PASS | test_ui_mod.py | - |
+| 554 | PASS | go:pkg/mods, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 555 | PASS | go:pkg/bridge | - |
+| 556 | PASS | go:pkg/bridge | - |
+| 557 | PASS | go:pkg/webui | - |
+| 558 | PASS | go:pkg/mods | - |
+| 559 | PASS | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 560 | PASS | test_engine_choice.py, test_shift_windows.py | - |
+| 561 | PASS | go:internal/stemsproc, go:pkg/webui, test_mixstream_hook.c, test_stems_feature.c, test_az04_hook.c | - |
+| 562 | PASS | go:pkg/bridge, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 563 | PASS | go:pkg/mods, test_az01_packer.py, test_data_bundle.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 564 | PASS | go:pkg/webui | - |
+| 565 | PASS | go:pkg/rekordbox | - |
+| 566 | PASS | go:pkg/prolink | - |
+| 567 | PASS | go:pkg/mods, test_mods.py | - |
+| 568 | PASS | go:pkg/webui, test_ui_mod.py, test_dsp_smooth.c, test_rt_callback.c, test_color_fx_hook.c | - |
+| 569 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 570 | PASS | go:cmd/enginex-relay | - |
+| 571 | PASS | go:pkg/webui | - |
+| 572 | PASS | go:pkg/mods, go:pkg/webui, test_ui_mod.py | - |
+| 573 | PASS | test_rt_budget.c, test_rt_callback.c, test_bt_out.c | - |
+| 574 | PASS | go:pkg/webui | - |
+| 575 | PASS | test_rt_budget.c, test_rt_callback.c, test_mic_live.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 576 | PASS | tools/splash suite | - |
+| 577 | PASS | test_ui_mod.py | - |
+| 578 | PASS | go:pkg/webui, test_stagelinq_timeout_ui.py, test_stagelinq_wlan.c | - |
+| 579 | PASS | go:pkg/webui, test_remote_hint_ui.py | - |
+| 580 | PASS | test_data_bundle.py | - |
+| 581 | PASS | test_ui_mod.py | - |
+| 582 | PASS | test_sc6000_touch.py, upgrade gates (7 gates), test_rootfs_overlay.sh | - |
+| 583 | PASS | test_ui_mod.py, layer-switch-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 584 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 585 | PASS | go:docs/mods/src/cpu-ram-monitor, go:docs/mods/src/dmx-studio, go:docs/mods/src/dual-os-switch, go:docs/mods/src/helper, go:docs/mods/src/jog-logo-studio, go:docs/mods/src/midi-controller-mapper, go:docs/mods/src/minimal-club-mode, go:docs/mods/src/sampler-pad-studio, go:docs/mods/src/sampler-sequencer, go:docs/mods/src/splash-manager, go:docs/mods/src/usb-4ch-mixer, go:pkg/mods, go:pkg/webui, test_mods.py, test_rt_budget.c, test_rt_callback.c, test_rootfs_overlay.sh, test_tap4_hook.c | - |
+| 586 | PASS | go:internal/audioheader, go:pkg/analyzer, go:pkg/enginedb | - |
+| 587 | PASS | go:pkg/offsetengine, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 588 | PASS | go:pkg/offsetengine | - |
+| 589 | PASS | go:pkg/analyzer, go:pkg/offsetengine | + deck step (recorded when the row shipped; not repeated in this release) |
+| 590 | PASS | test_mixstream_fx_amount.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 591 | PASS | go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxfrontend, go:pkg/beatgrid/internal/bgxmodel, go:pkg/beatgrid/internal/bgxsolver, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 592 | PASS | go:pkg/bridge | - |
+| 593 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui | - |
+| 594 | PASS | go:pkg/analyzer, go:pkg/webui | - |
+| 595 | PASS | go:cmd/enginex-relay, go:docs/mods/src/dmx-studio, go:pkg/analyzer, go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxmodel, go:pkg/broadcast, go:pkg/providers, go:pkg/webui | - |
+| 596 | PASS | go:pkg/dbhealer, go:pkg/rekordbox, go:pkg/webui | - |
+| 597 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 598 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 599 | PASS\* | go:docs/mods/src/splash-manager, go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 600 | PASS | go:pkg/providers, go:pkg/webui, test_data_bundle.py, test_rootfs_overlay.sh | - |
+| 601 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui, test_wifi_suppression.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 602 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 603 | PASS | go:pkg/prolink, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 604 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui | - |
+| 605 | PASS | go:pkg/webui, test_ui_mod.py, test_show_linked_player.py, test_rootfs_overlay.sh, test_stems_feature.c | - |
+| 606 | PASS | go:pkg/webui, test_ui_mod.py, test_flanger_scope.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 607 | PASS | go:pkg/webui, test_link_socket.c | - |
+| 608 | PASS | go:pkg/analyzer, go:pkg/webui, test_ui_mod.py | - |
+| 609 | PASS | go:internal/cli, go:pkg/bridge, test_recording_ui_escape.py, test_battery_power_opt.sh, test_boot_safety.sh, test_rootfs_overlay.sh, test_edisksd_hook.c, test_recording_usb_guard.c, test_s12_recorder_buffer.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 610 | PASS | test_az01_packer.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 611 | PASS | test_ui_mod.py, test_ui_perf.py, test_rootfs_overlay.sh, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 612 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 613 | PASS | test_ui_mod.py | - |
+| 614 | PASS | test_rootfs_overlay.sh, test_battery_brightness.c | - |
+| 615 | PASS | test_ui_mod.py | - |
+| 616 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui, test_ui_mod.py | - |
+| 617 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 618 | PASS | go:pkg/webui, test_lc6000_usb_hub.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 619 | PASS | go:pkg/analyzer, go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxfrontend, go:pkg/beatgrid/internal/bgxmodel, go:pkg/beatgrid/internal/bgxsolver, go:pkg/webui, test_data_bundle.py, upgrade gates (7 gates) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 620 | PASS\* | test_az01_packer.py, test_data_bundle.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); build-release.sh: not part of suites.py; not rerun on the final tree; fetch-lab.sh: not part of suites.py; not rerun on the final tree |
+| 621 | PASS | go:cmd/enginex-relay, go:internal/stems, go:internal/stemsd, go:internal/stemsproc, go:pkg/webui, test_docs_audit.py, test_ui_mod.py, test_official_backend.py, tools/stems suite | + deck step (recorded when the row shipped; not repeated in this release) |
+| 622 | PASS | go:internal/stems, go:internal/stemsd, go:internal/stemsproc, go:pkg/webui, tools/stems suite | + deck step (recorded when the row shipped; not repeated in this release) |
+| 623 | PASS | test_splash_tool.py, tools/splash suite | - |
+| 624 | PASS | test_gen2_gate_guards.py, test_gen2_gate_tool.py, upgrade gates (7 gates), tools/az01-packer suite | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 625 | PASS | go:pkg/deemixclient, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 626 | PASS | test_stems_console_page.py | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 627 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 628 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 629 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 630 | PASS | go:internal/stems, go:pkg/webui, test_stems_console_page.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 631 | PASS | go:pkg/webui, test_stems_console_page.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 632 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py, test_stems_reanalyze_qml.py | gate (5.4.0.5) |
+| 633 | PASS | go:internal/stems | + deck step (recorded when the row shipped; not repeated in this release) |
+| 634 | PASS | go:internal/stems | + deck step (recorded when the row shipped; not repeated in this release) |
+| 635 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 636 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 637 | PASS | go:pkg/webui, test_ui_mod.py, test_cfx_454.c, test_color_fx_hook.c, test_color_fx_new.c, test_color_fx_rate.c, test_rt_budget.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 638 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py, test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 639 | PASS | test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 640 | PASS | go:internal/stems, go:pkg/webui, test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 641 | PASS | test_stems_identity_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 642 | PASS | go:pkg/webui, test_stems_identity_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 643 | PASS | go:pkg/webui, test_stems_console_page.py | gate (5.4.0.5) |
+| 644 | PASS\* | go:internal/audioheader, go:pkg/analyzer, go:pkg/rekordbox, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_analyzer_conformance.sh: run by hand; its Go half is pkg/webui TestHookClientConformance; not rerun on the final tree |
+| 645 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 646 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 647 | PASS | go:pkg/webui | - |
+| 648 | PASS | go:pkg/webui | - |
+| 649 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_identity_qml.py, test_stems_console_pin_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 650 | PASS | go:pkg/analyzer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 651 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 652 | PASS | test_ui_mod.py | - |
+| 653 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 654 | PASS | test_ui_mod.py | - |
+| 655 | PASS | go:pkg/webui, test_stems_console_page.py | - |
+| 656 | PASS | test_stems_deck_list_qml.py | - |
+| 657 | PASS | test_stems_deck_list_qml.py, test_ui_mod.py | - |
+| 658 | PASS | test_stems_reanalyze_qml.py | - |
+| 659 | PASS | go:pkg/webui, test_stems_manager_qml.py | - |
+| 660 | PASS | go:pkg/bridge | - |
+| 661 | PASS | go:pkg/bridge | - |
+| 662 | PASS | go:pkg/bridge | - |
+| 663 | PASS | test_ui_mod.py | - |
+| 664 | PASS | go:pkg/webui, test_mods.py | - |
+| 665 | PASS | go:pkg/analyzer, go:pkg/webui | - |
+| 666 | PASS | go:pkg/webui | - |
+| 667 | PASS | test_ui_mod.py, test_stems_feature.c | - |
+| 668 | PASS | layer-switch-sandbox.sh | - |
+| 669 | PASS | go:pkg/mods, test_mods.py | - |
+| 670 | PASS | go:pkg/webui, test_analysis_takeover.c, test_stems_feature.c | - |
+| 671 | PASS | test_ui_mod.py | - |
+| 672 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 673 | PASS | go:pkg/webui, test_edisksd_hook.c | - |
+| 674 | PASS | test_ui_mod.py | - |
+| 675 | PASS | go:pkg/bridge, go:pkg/prolink, test_edisksd_hook.c | - |
+| 676 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/offsetengine, test_rekordbox_stage.py | - |
+| 677 | PASS | go:pkg/analyzer, go:pkg/webui | - |
+| 678 | PASS | go:pkg/beatgrid, go:pkg/resourceguard, test_analysis_takeover.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 679 | PASS | test_live_stems.py, test_ui_mod.py, test_live_stems.c, test_live_stems_hook.c, test_rt_callback.c | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 680 | PASS | go:internal/stems, go:pkg/webui, test_stems_feature.c | - |
+| 681 | PASS | go:pkg/analyzer, test_avdec_stereo.py | - |
+| 682 | PASS | go:pkg/webui, test_ui_mod.py, test_az04_hook.c, test_rt_callback.c, test_trackgain.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 683 | PASS | test_ui_perf.py | - |
+| 684 | PASS | go:pkg/providers, test_ui_mod.py | - |
+| 685 | PASS | go:pkg/providers, go:pkg/webui, test_ui_mod.py | - |
+| 686 | PASS | test_ui_mod.py | - |
+| 687 | PASS\* | go:pkg/analyzer, go:pkg/webui, test_ui_mod.py, test_analysis_takeover.c, test_rt_budget.c, test_rt_callback.c | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 688 | PASS | test_ui_mod.py, test_az04_hook.c, test_stems_feature.c | - |
+| 689 | PASS\* | go:pkg/webui, test_ui_mod.py, test_edisksd_hook.c | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 690 | PASS\* | go:internal/apfsro, go:internal/shadowext4, go:internal/shadowmount, go:pkg/webui, test_data_bundle.py, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_mount.sh: needs the disk images made on a Mac; not rerun on the final tree |
+| 691 | PASS | test_ui_mod.py | - |
+| 692 | PASS | test_stems_deck_list_qml.py | - |
+| 693 | PASS | go:pkg/webui, test_az04_hook.c, test_lc6000_usb_hub.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 694 | PASS | test_engine_choice.py | - |
+| 695 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_phono_output.c | - |
+| 696 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_reverb_time.c | - |
+| 697 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_jog_nudge.c | - |
+| 698 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_src_mode.c | - |
+| 699 | PASS\* | go:internal/cli, go:pkg/webui, test_ui_mod.py, test_ui_perf.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 700 | PASS | go:pkg/webui, test_boot_safety.sh, test_rootfs_overlay.sh, test_hook_features.c, test_rt_budget.c, test_rt_callback.c | - |
+| 701 | PASS\* | test_gen1_turbo.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); turbo-stress.sh: not part of suites.py; not rerun on the final tree |
+| 702 | PASS\* | go:pkg/webui, test_rt_budget.c, test_dvs_decoder.c, test_dvsd.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 703 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 704 | PASS | go:pkg/mods, go:pkg/webui, test_mods.py, test_az01_packer.py, test_data_bundle.py, test_ui_mod.py, test_inspector_parity.cjs, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 705 | PASS | test_cfx_454.c, test_flanger_scope.c, test_jet_flanger.c, test_pioneer_selector.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 706 | PASS | test_mods.py, test_inspector_parity.cjs, test_rt_callback.c, test_enginex_rmxd.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 707 | PASS\* | go:pkg/stagelinq, go:pkg/tracklist, go:pkg/webui, test_ui_mod.py, test_tracklist.js, test_tracklist_enginex.js | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 708 | PASS | go:cmd/enginex-installer, go:internal/datagrow, go:internal/installer/azimg, go:internal/installer/ext4, go:internal/installer/proto, go:internal/installer/proto/azupdate, go:internal/installer/proto/fastboot, go:internal/installer/proto/rockchip, go:internal/installer/proto/sparse, go:internal/installer/usb, test_data_bundle.py | - |
+| 709 | PASS\* | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 710 | PASS | go:pkg/analyzer, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/webui, test_analysis_takeover.c, test_hook_features.c, test_overview_maxima.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c, test_stream_overview.c, test_trackgain.c, test_rootfs_overlay.sh, test_az04_hook.c, test_overview_rgb_3band.c | - |
+| 711 | PASS\* | go:docs/mods/src/dual-os-switch, go:pkg/mods, go:pkg/webui, test_mods.py, test_inspector_parity.cjs, test_rkb_switch.sh | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 712 | PASS\* | go:pkg/providers, go:pkg/webui, test_spotify_review.py, test_ui_mod_bh2.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 713 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 714 | PASS\* | go:pkg/enginedb, go:pkg/prolink, go:pkg/webui, test_ui_mod.py, test_ui_mod_issue485.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 715 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 716 | PASS\* | go:pkg/webui, test_ui_perf.py, test_settings_copy_ui.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 717 | PASS | test_boot_anim.py, test_data_bundle.py, test_site_redesign.py, test_ui_mod.py, test_splash_tool.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 718 | PASS | go:pkg/enginedb | - |
+| 719 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | - |
+| 720 | PASS | go:internal/cli, go:pkg/webui, test_ui_mod.py, test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 721 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 722 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 723 | PASS | go:pkg/webui, test_ui_mod.py | gate (5.4.0.5) |
+| 724 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 725 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 726 | PASS\* | test_color_fx_hook.c, test_color_fx_new.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 727 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_color_fx_new.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 728 | PASS | test_ui_perf.py, test_ui_mod.py | - |
+| 729 | PASS | test_ui_mod.py | - |
+| 730 | PASS | test_data_bundle.py, test_splash_tool.py, test_boot_anim.py, test_bootvid_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 731 | PASS | test_data_bundle.py | gate (5.4.0.5) |
+| 732 | PASS | go:internal/installer/ext4, test_data_bundle.py | - |
+| 733 | PASS | go:internal/installer/ext4 | - |
+| 734 | PASS | test_data_bundle.py | - |
+| 735 | PASS | test_data_bundle.py | - |
+| 736 | PASS | test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 737 | PASS | test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 738 | PASS | go:pkg/webui, test_data_bundle.py | - |
+| 739 | PASS | go:pkg/webui | - |
+| 740 | PASS | test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 741 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 742 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree; jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 743 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 744 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 745 | PASS | test_ui_mod.py | - |
+| 746 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 747 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 748 | PASS\* | go:pkg/webui, test_az01_packer.py | test_gen1_ssh_password.sh: needs an unpacked release image; not rerun on the final tree |
+| 749 | PASS\* | test_data_bundle.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); test_gen2_ssh_hostkey.sh: needs an unpacked stock image; not rerun on the final tree |
+| 750 | PASS | go:pkg/bridge, test_rekordbox_stage.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 751 | PASS | test_az01_packer.py, test_data_bundle.py | - |
+| 752 | PASS | test_gen2_img.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 753 | PASS | go:pkg/webui | - |
+| 754 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree; jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 755 | PASS\* | go:pkg/webui, test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release); crash-log-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 756 | PASS\* | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); log-copy-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 757 | PASS\* | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); pid1-stop-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 758 | PASS | test_64bit_board_lists.py, test_gen2_gate_guards.py, test_hook_feature_coverage.py, upgrade gates (7 gates), test_az04_hook.c | gate (5.4.0.5); + deck step (recorded when the row shipped; not repeated in this release) |
+| 759 | PASS\* | test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 760 | PASS\* | go:pkg/webui, test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 761 | PASS | test_hook_feature_coverage.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 762 | PASS | test_64bit_board_lists.py, test_az04_hook.c | - |
+| 763 | PASS | test_boot_anim.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 764 | PASS\* | go:internal/cli, go:pkg/webui, upgrade gates (7 gates) | + deck step (recorded when the row shipped; not repeated in this release); prolink-stop-replay.sh: not part of suites.py; not rerun on the final tree |
+| 765 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 766 | PASS | test_ui_mod.py | - |
+| 767 | PASS\* | test_lang_switch_compare.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 768 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 769 | PASS | test_rekordbox_stage.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 770 | PASS\* | test_flanger_scope.c, test_pioneer_selector.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 771 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 772 | PASS | go:docs/mods/src/usb-4ch-mixer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 773 | PASS | go:pkg/mods | + deck step (recorded when the row shipped; not repeated in this release) |
+| 774 | PASS | go:pkg/mods | + deck step (recorded when the row shipped; not repeated in this release) |
+| 775 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 776 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 777 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 778 | PASS | go:pkg/webui | - |
+| 779 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 780 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 781 | PASS\* | test_reverb_time.c, test_stems_feature.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); test_reverb_beatfx_540.c: driver of a real-Engine sandbox; not rerun on the final tree; test_reverb_beatfx_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 782 | PASS\* | test_flanger_scope.c, test_px_phase_bands.c | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 783 | PASS | go:pkg/offsetengine, go:pkg/prolink, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 784 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 785 | PASS | test_rt_budget.c, test_rt_callback.c, test_hook_features.c, test_mixstream_hook.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 786 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 787 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 788 | PASS | go:internal/cli, go:pkg/enginedb, go:pkg/offsetengine, go:pkg/providers, go:pkg/traktor, go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 789 | PASS | go:cmd/enginex-relay, go:internal/stems, go:internal/stemsproc, go:pkg/webui, test_stems_deck_list_qml.py, test_quality507.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 790 | PASS | test_stems_manager_qml.py, test_stems_prepare507_qml.py, test_stems_reanalyze_qml.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 791 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 792 | PASS | go:pkg/webui, test_ui_mod.py, test_rest_hidden_waveforms.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 793 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 794 | PASS | go:cmd/enginex-installer | - |
+| 795 | PASS | go:pkg/webui, test_ui_mod_issue513.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 796 | PASS | go:pkg/webui, test_mic_fx_hook.c, test_rt_budget.c, test_rt_callback.c, test_output_eq_mic_fx.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 797 | PASS | go:pkg/webui, test_output_eq_mic_fx.c, test_sclive_aux.c, test_mic_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 798 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 799 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 800 | PASS | test_ui_mod.py | - |
+| 801 | PASS | test_pioneer_selector.c, test_px_off_golden.c, test_px_phase_bands.c | - |
+| 802 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 803 | PASS | test_ui_mod_issue485.py, test_ui_mod_issue314.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 804 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 805 | PASS | test_ui_mod_issue513.py | - |
+| 806 | PASS | test_ui_mod_issue513.py | - |
+| 807 | PASS | test_ui_mod_issue513.py | - |
+| 808 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 809 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 810 | PASS | go:internal/stems, go:pkg/webui | - |
+| 811 | PASS | test_az01_packer.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 812 | PASS | test_az01_packer.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 813 | PASS | test_data_bundle.py | - |
+| 814 | PASS | test_az04_hook.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 815 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 816 | PASS | go:pkg/enginedb | - |
+| 817 | PASS | go:pkg/enginedb | - |
+| 818 | PASS | go:pkg/enginedb, go:pkg/webui | - |
+| 819 | PASS | go:pkg/webui | - |
+| 820 | PASS | go:pkg/enginedb | - |
+| 821 | PASS | go:pkg/providers | + deck step (recorded when the row shipped; not repeated in this release) |
+| 822 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 823 | PASS | go:pkg/webui | - |
+| 824 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 825 | PASS | go:pkg/deemixclient | - |
+| 826 | PASS | go:internal/cli, go:pkg/deemixclient | + deck step (recorded when the row shipped; not repeated in this release) |
+| 827 | PASS | go:pkg/deemixclient | + deck step (recorded when the row shipped; not repeated in this release) |
+| 828 | PASS | go:pkg/webui | - |
+| 829 | PASS | go:pkg/webui | - |
+| 830 | PASS | go:pkg/webui | - |
+| 831 | PASS | go:pkg/webui | - |
+| 832 | PASS | go:pkg/webui | - |
+| 833 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 834 | PASS | go:docs/mods/src/dmx-studio | - |
+| 835 | PASS | go:pkg/mods, test_mods.py | - |
+| 836 | PASS | go:pkg/webui | - |
+| 837 | PASS | go:pkg/webui | - |
+| 838 | PASS | go:docs/mods/src/dmx-studio | - |
+| 839 | PASS | go:docs/mods/src/dmx-studio, go:pkg/webui | - |
+| 840 | PASS | go:docs/mods/src/dmx-studio | - |
+| 841 | PASS | go:docs/mods/src/dmx-studio | - |
+| 842 | PASS | go:docs/mods/src/dmx-studio | - |
+| 843 | PASS | go:docs/mods/src/dmx-studio | - |
+| 844 | PASS | test_ui_mod.py | - |
+| 845 | PASS | test_az04_hook.c, test_hook_features.c, test_link_clock_start.c, test_stems_feature.c | - |
+| 846 | PASS | go:pkg/stagelinq | - |
+| 847 | PASS | test_checklist_citations.py | - |
+| 848 | PASS | go:pkg/bridge, test_twin_scoped_kill.py, test_data_bundle.py, test_gen2_gate_tool.py, test_rekordbox_analysis.py | - |
+| 849 | PASS | test_mic_fx_hook.c | - |
+| 850 | PASS | test_mic_fx_hook.c | - |
+| 851 | PASS | test_mic_fx_hook.c, test_rt_callback.c | - |
+| 852 | PASS | go:pkg/webui, test_ui_mod.py, test_az04_hook.c | - |
+| 853 | PASS\* | test_ui_mod.py | gate (5.4.0.5); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 854 | PASS | test_ui_mod.py | - |
+| 855 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 856 | PASS | test_boot_anim.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 857 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 858 | PASS | test_engine_choice.py, test_quality507.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 859 | PASS\* | test_ui_monkey.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 860 | PASS | test_ui_monkey.py | - |
+| 861 | PASS | test_ui_monkey.py | - |
+| 862 | PASS | test_ui_monkey.py | - |
+| 863 | PASS\* | test_ui_monkey.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 864 | PASS | test_deck_root.py, test_gen2_gate_guards.py, upgrade gates (7 gates) | - |
+| 865 | PASS\* | go:pkg/webui, test_auto_tracklist_qml.py | auto-tracklist-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 866 | PASS | go:pkg/dbhealer | - |
+| 867 | PASS | test_suites.py | - |
+| 868 | PASS | go:pkg/webui, test_ui_mod_issue513.py, tidal-stems-sandbox.sh | gate (5.4.0.5) |
+| 869 | PASS | tidal-stems-sandbox.sh | - |
+| 870 | PASS | go:pkg/webui, test_ui_mod_issue513.py | gate (5.4.0.5) |
+| 871 | PASS | test_ui_mod_issue513.py | gate (5.4.0.5) |
+| 872 | PASS | test_ui_mod_issue513.py, tidal-stems-sandbox.sh | gate (5.4.0.5) |
+| 873 | PASS | go:pkg/webui | - |
+| 874 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 875 | PASS | go:pkg/webui, test_ui_mod_issue513.py | - |
+| 876 | PASS | go:pkg/webui | - |
+| 877 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 878 | PASS | go:pkg/mods | - |
+| 879 | PASS | go:pkg/mods | - |
+| 880 | PASS\* | test_dvs_scratch_site.py, test_ui_mod.py, test_dvs_motion.c, test_dvs_route.c, test_rt_budget.c, test_rt_callback.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 881 | PASS\* | test_dvs_motion.c, test_dvs_route.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 882 | PASS | test_dvsd.c, test_dvs_route.c | - |
+| 883 | PASS\* | test_dvsd.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 884 | PASS | go:pkg/webui, test_ui_mod.py, tidal-stems-sandbox.sh | gate (5.4.0.5) |
+| 885 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 886 | PASS | go:pkg/webui, test_ui_mod.py, test_library_analyze.c | - |
+| 887 | PASS | go:pkg/webui | - |
+| 888 | PASS | go:pkg/dbhealer | - |
+| 889 | PASS | test_fx_ramp_layout.py, test_dsp_smooth.c, test_fx_ramp_owner.c, test_rt_callback.c | gate (5.4.0.5) |
+| 890 | PASS | go:pkg/webui | - |
+| 891 | PASS | test_ui_mod.py | - |
+| 892 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 893 | PASS | go:pkg/dbhealer | - |
+| 894 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 895 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 896 | PASS | go:pkg/analyzer, go:pkg/webui | - |
+| 897 | PASS | go:pkg/dbhealer | - |
+| 898 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 899 | PASS | go:pkg/analyzer, go:pkg/webui | - |
+| 900 | PASS | go:pkg/webui, test_shadow_analysis.c, test_stems_feature.c | - |
+| 901 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 902 | PASS | go:pkg/webui | - |
+| 903 | PASS | test_ui_mod.py | - |
+| 904 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_line.c, test_shadow_position_follow.c, test_stems_feature.c | - |
+| 905 | PASS | go:pkg/webui | - |
+| 906 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 907 | PASS | go:pkg/webui, test_ui_mod_issue514.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 908 | PASS | go:pkg/bridge, go:pkg/webui, test_az04_hook.c, test_stems_feature.c | - |
+| 909 | PASS | go:pkg/webui | - |
+| 910 | PASS | go:pkg/bridge, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 911 | PASS | test_check_link_ondemand.py, test_ui_mod.py | - |
+| 912 | PASS | test_ui_mod.py | - |
+| 913 | PASS | go:pkg/bridge, go:pkg/webui, test_az04_hook.c, test_stems_feature.c | - |
+| 914 | PASS | test_az04_hook.c | - |
+| 915 | PASS | test_integrate.sh | - |
+| 916 | PASS | go:pkg/bridge | - |
+| 917 | PASS | go:pkg/bridge | - |
+| 918 | PASS | go:pkg/bridge, go:pkg/webui | - |
+| 919 | PASS | go:pkg/bridge | - |
+| 920 | PASS | go:pkg/webui | - |
+| 921 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 922 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | gate (5.4.0.5) |
+| 923 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 924 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 925 | PASS | go:pkg/webui | gate (5.4.0.5) |
+| 926 | PASS | go:internal/cli, test_az04_hook.c, test_stems_folder_row.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 927 | PASS | test_az04_hook.c | - |
+| 928 | PASS | upgrade gates (7 gates) | - |
+| 929 | CHECK | - | - |
+| 930 | PASS | upgrade gates (7 gates), test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 931 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 932 | PASS | go:pkg/webui | - |
+| 933 | PASS\* | go:pkg/webui, test_preview_button.py | + deck step (recorded when the row shipped; not repeated in this release); preview-sound-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 934 | PASS | test_edisksd_hook.c | - |
+| 935 | PASS | go:pkg/bridge, go:pkg/rekordbox | + deck step (recorded when the row shipped; not repeated in this release) |
+| 936 | PASS | go:pkg/bridge | - |
+| 937 | PASS | go:pkg/bridge | - |
+| 938 | PASS | go:pkg/webui, test_az04_hook.c, test_stems_feature.c | - |
+| 939 | PASS | go:pkg/webui, test_az04_hook.c, test_stems_feature.c | - |
+| 940 | PASS | test_integrate.sh | - |
+| 941 | PASS | go:pkg/bridge | - |
+| 942 | PASS | go:pkg/bridge | - |
+| 943 | PASS | go:pkg/bridge | - |
+| 944 | PASS | go:pkg/bridge | - |
+| 945 | PASS | go:pkg/bridge | - |
+| 946 | PASS | go:pkg/bridge | - |
+| 947 | PASS | go:pkg/bridge | - |
+| 948 | PASS | go:pkg/bridge, go:pkg/webui | - |
+| 949 | PASS | go:pkg/webui | - |
+| 950 | PASS | test_preview_button.py | - |
+| 951 | PASS | go:pkg/webui, test_preview_button.py | - |
+| 952 | PASS | test_ui_mod.py | - |
+| 953 | PASS | go:internal/shadowmount, go:pkg/bridge, go:pkg/webui, test_ui_mod.py | - |
+| 954 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 955 | PASS | test_browser_lifetimes.py | - |
+| 956 | PASS | test_browser_lifetimes.py | - |
+| 957 | PASS | test_browser_lifetimes.py | - |
+| 958 | PASS | test_browser_lifetimes.py | - |
+| 959 | PASS | test_ui_mod.py | - |
+| 960 | PASS | test_settings_copy_ui.py | - |
+| 961 | PASS | test_ui_mod.py | - |
+| 962 | PASS | test_rekordbox_browse.c | - |
+| 963 | PASS | test_az04_hook.c | - |
+| 964 | PASS | test_stems_feature.c | - |
+| 965 | PASS | test_shadow_position_follow.c, test_tap4_hook.c | - |
+| 966 | PASS | test_shadow_position_follow.c, test_stems_feature.c, test_trackgain.c | - |
+| 967 | PASS | test_edisksd_hook.c | - |
+| 968 | PASS | test_ui_monkey.py | - |
+| 969 | PASS | test_ui_monkey.py | - |
+| 970 | PASS | test_ui_monkey.py | - |
+| 971 | PASS | test_ui_monkey.py | - |
+| 972 | PASS | go:pkg/webui, test_ui_mod_old_numbers.py, tidal-stems-sandbox.sh | - |
+| 973 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | - |
+| 974 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 975 | PASS\* | test_browse_storm.py | browse-storm-short.sh: not part of suites.py; not rerun on the final tree |
+| 976 | CHECK | - | - |
+| 977 | PASS | test_list_row_cost.py | - |
+| 978 | PASS | test_browser_lifetimes.py | - |
+| 979 | PASS | go:pkg/webui | - |
+| 980 | PASS\* | go:pkg/webui, test_ui_mod.py, test_rt_budget.c, test_rt_callback.c, test_stem_fx.c, test_stem_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 981 | PASS\* | test_stem_fx_hook.c | test_reader.py: needs the disk images made on a Mac; not rerun on the final tree; stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 982 | PASS\* | test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 983 | PASS\* | test_ui_mod.py, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 984 | PASS\* | test_px_stock_controls.c | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree; test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 985 | PASS\* | test_fx_ms.c, test_px_stock_controls.c | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 986 | PASS\* | test_fx_ms_ui.py | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 987 | PASS | test_list_row_cost.py | - |
+| 988 | PASS | test_ui_perf.py | - |
+| 989 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 990 | PASS\* | test_ui_perf.py | browse-storm.sh: not part of suites.py; not rerun on the final tree |
+| 991 | PASS\* | test_browser_lifetimes.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 992 | PASS | test_color_fx_new.c, test_color_fx_threads.c, test_hook_memory.c, test_ms_lazy.c, test_px_off_golden.c, test_rt_callback.c | - |
+| 993 | PASS | test_hook_memory.c | - |
+| 994 | PASS | hook-static-memory | - |
+| 995 | PASS\* | go:pkg/webui | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 996 | PASS\* | go:pkg/webui, test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 997 | PASS | go:pkg/webui | - |
+| 998 | PASS | go:pkg/webui | - |
+| 999 | PASS | go:pkg/providers | - |
+| 1000 | PASS\* | test_live_stems.c, test_live_stems_hook.c, test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1001 | PASS | go:pkg/webui | - |
+| 1002 | PASS | go:internal/deemixd, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1003 | PASS | go:pkg/webui, test_row_art.py | - |
+| 1004 | PASS | test_list_row_cost.py | - |
+| 1005 | PASS\* | test_bt_out.c, test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1006 | PASS | test_perf_optimizations.c | - |
+| 1007 | PASS | test_ui_mod.py | - |
+| 1008 | PASS\* | test_dvs_decoder.c, test_dvs_start.c, test_dvsd.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1009 | PASS | go:pkg/enginedb, go:pkg/traktor, go:pkg/webui | - |
+| 1010 | PASS | go:pkg/webui | - |
+| 1011 | PASS\* | test_panel_identity.py, test_ui_mod.py | fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1012 | PASS | panel-sweep.sh | - |
+| 1013 | PASS\* | test_live_stems_hook.c, test_stem_fx_hook.c | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1014 | PASS | go:pkg/deemixclient, tidal-stems-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1015 | PASS | go:pkg/webui, test_ui_mod_issue513.py, test_stems_deck_list_qml.py, tidal-stems-sandbox.sh | - |
+| 1016 | PASS | tidal-stems-sandbox.sh | - |
+| 1017 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_mixer_inputs.c | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1018 | PASS | test_launcher_certificates.py | - |
+| 1019 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_mixer_inputs.c | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1020 | PASS\* | go:pkg/webui, test_mixer_inputs.c, test_dvsd.c | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1021 | PASS | test_dsp_smooth.c, test_mixer_inputs.c | - |
+| 1022 | PASS\* | test_mixer_inputs.c | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1023 | PASS | test_mixer_inputs.c | - |
+| 1024 | PASS | go:pkg/webui, test_mixer_inputs.c, test_dvsd.c | - |
+| 1025 | PASS\* | test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1026 | PASS\* | test_stem_fx_hook.c, test_live_stems_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1027 | PASS | test_edisksd_hook.c | - |
+| 1028 | PASS | go:pkg/webui, test_ui_mod_issue485.py | - |
+| 1029 | PASS | go:pkg/webui, test_boot_anim.py, test_bootvid_hook.c | - |
+| 1030 | PASS | go:pkg/webui | - |
+| 1031 | PASS | go:pkg/webui | - |
+| 1032 | PASS | go:pkg/webui | - |
+| 1033 | PASS | test_source_bank_recall.py | - |
+| 1034 | PASS | test_comment_column.py, test_dual_column.py | - |
+| 1035 | PASS | go:pkg/webui, test_ui_mod.py, test_dsp_smooth.c, test_src_mode.c, test_stems_feature.c | - |
+| 1036 | PASS\* | go:pkg/webui, test_ui_mod.py, test_dvs_motion.c, test_dvs_route.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1037 | PASS | test_mic_live.c | - |
+| 1038 | PASS | test_mods_hide_screens.py | - |
+| 1039 | PASS\* | test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1040 | PASS | test_live_stems_hook.c, test_stem_fx_hook.c | - |
+| 1041 | PASS\* | go:pkg/webui | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release); power-off-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1042 | PASS | go:pkg/bridge | - |
+| 1043 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 1044 | PASS | go:pkg/webui | - |
+| 1045 | PASS | go:pkg/providers | - |
+| 1046 | PASS\* | test_ui_mod.py | fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1047 | PASS | go:pkg/deemixclient, go:pkg/providers | - |
+| 1048 | PASS | go:pkg/webui | - |
+| 1049 | PASS | test_ui_mod.py | - |
+| 1050 | PASS | go:pkg/webui, test_fx_ms_ui.py | - |
+| 1051 | PASS | test_ui_mod.py | - |
+| 1052 | PASS | go:pkg/webui | - |
+| 1053 | PASS | test_ui_perf.py | - |
+| 1054 | PASS | go:pkg/bridge, go:pkg/compat | - |
+| 1055 | PASS | test_stems_feature.c | - |
+| 1056 | PASS | go:pkg/webui | - |
+| 1057 | PASS | go:pkg/webui | - |
+| 1058 | PASS | test_analysis_takeover.c | - |
+| 1059 | PASS | test_ui_mod.py | - |
+| 1060 | PASS | test_ui_mod.py | - |
+| 1061 | PASS | test_ui_mod.py | - |
+| 1062 | PASS | test_ui_perf.py | - |
+| 1063 | PASS | go:pkg/bridge | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release) |
+| 1064 | PASS | go:pkg/webui | - |
+| 1065 | PASS | test_layout_notes.py | - |
+| 1066 | PASS | go:pkg/bridge | real-deck step OWED (row new or changed in 5.4.0.5; no deck run in this release) |
+| 1067 | PASS | go:pkg/providers | - |
+| 1068 | PASS | test_ui_mod.py | - |
+| 1069 | PASS | go:pkg/webui, test_ui_mod.py | - |
+| 1070 | PASS | go:pkg/webui | - |
+| 1071 | PASS | test_ui_mod.py | - |
