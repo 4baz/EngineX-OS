@@ -2090,7 +2090,8 @@ enum {
     SFX_REFILL_BEFORE = 512, // and how much of that lies before the place the deck jumps to
     SFX_SINGLE = 64,        // without key lock: frames of the track rendered at once
     SFX_STILL = 4096,       // and the output frames at one place that mean the deck was stopped, about 0.1 s
-    SFX_STOOD_STILL = 40
+    SFX_STOOD_STILL = 40,
+    SFX_TURN = 6, SFX_TURN_STEP = 40 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many output blocks, a good second
 };
 static void stem_fx_settings(int on);
 static unsigned stems_wanted; // #513: decks (bits) where a pad took a part out; the main thread sees to them (stems_ahead)
@@ -4504,6 +4505,7 @@ struct engine_build {
     // recognized: slots 12-18 are a press for Vocal, Bass, Drums, Melody, Acapella, Instrumental, and the parts' state.
     uint32_t sfx_pad_vtable, sfx_pad_fn[7];
     uint32_t sfx_tempo_vtable; // PositionModifierStack, which a deck points to at +0x48; it has the track's tempo (sfx_bpm)
+    uint32_t sfx_levels_fn; // StemAccessSource's slot 15: the levels of all four parts, in dB (hook_sfx_levels)
     uint32_t sfx_reader_vtable, sfx_reader_fn, sfx_attach_fn; // DirectAccessSource, what StemAccessSource reads the track and its Stems with; the functions are its slots 2 (read) and 11 (a load gives it its source)
     // HF_TRACK_GAIN (see the block before lim_poll_step). tg_bl_site: the BL in MixerChannelControl::initDsp that builds
     // the channel's TrimControl (tg_ctor_fn), with the instructions that must be around it: mov r3,#1 at -0x10
@@ -6986,6 +6988,9 @@ static void ls_take_single(size_t page) {
  * the setting is on, a deck's parts are read once more, always just where it plays, also while Engine plays the plain mix, and the last beat of
  * them stays on a tape: that beat is what the echo repeats.
  *
+ * EQ knobs. While a channel's knobs are on its Stems (high = Vocal, mid = Melody and Bass, low = Drums), a knob at its bottom takes its part out by
+ * the same switch as the pad, and leaves the same echo: hook_sfx_levels.
+ *
  * Until the setting is on for the first time, Engine's way to read a deck is not touched at all. */
 #if !defined(__aarch64__)
 struct sfx_source { /* where a deck's separated parts are */
@@ -6997,7 +7002,8 @@ struct sfx_source { /* where a deck's separated parts are */
     struct sfx_deck *deck;
 };
 struct sfx_deck {
-    unsigned want;      /* bit k: part k is about to go out and its echo is wanted (pad thread -> render thread) */
+    unsigned want;      /* bit k: part k is about to go out and its echo is wanted; bit k + 4 too: by an EQ knob (pad thread -> render thread) */
+    unsigned stood;     /* bit k: part k's EQ knob stood above SFX_KNOB_UP since it last took the part out (hook_sfx_levels) */
     unsigned want_tick; /* sfx_ticks at that press */
     unsigned cuts;      /* counts the requests to end every echo */
     unsigned loads;     /* goes up whenever Engine gives one of the deck's readers a source (hook_sfx_attach) */
@@ -7006,6 +7012,8 @@ struct sfx_deck {
     struct sc_sfx_part part[SC_SFX_PARTS];
     struct sc_sfx_tape tape;
     float level[SC_SFX_PARTS]; /* the last gain a part was heard at */
+    float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of time; `turn`: the step that runs */
+    unsigned turn;
     const void *track, *id;
     unsigned ticks, cuts_done, loads_seen;
     int backwards, taped;
@@ -7092,9 +7100,13 @@ static void sfx_block(struct sfx_deck *d, const void *sas) {
     const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
     if (ticks - d->ticks > SFX_STOOD_STILL) sfx_stopped(d);
     d->ticks = ticks;
+    const unsigned turn = ticks / SFX_TURN_STEP, gone = turn - d->turn;
+    for (unsigned i = 0; i < gone && i < SFX_TURN; i++) memset(d->most[(turn - i) % SFX_TURN], 0, sizeof d->most[0]);
+    d->turn = turn;
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
-        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float);
+        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float), *most = &d->most[turn % SFX_TURN][k];
         if (g > 0.0f) d->level[k] = g;
+        if (g > *most) *most = g;
     }
 }
 
@@ -7223,6 +7235,10 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
     d->taped = 0;
 }
 
+#define SFX_KNOB_OUT (-40.0f) // dB: Engine's own bottom of a part's level, where it takes the part out
+#define SFX_KNOB_UP (-28.0f)  // and where the part is back: some three steps of a knob further up, so that one that trembles at its end does not start and stop the echo
+#define SFX_BACK 0.0398f      // the same as a gain. A part that a pad brings back has 1
+
 // Adds what rings of the parts that are out to a block of the deck; `now`: its first frame, in heard frames. mixing: Engine plays the parts.
 static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now, float *l, float *r, uint32_t frames) {
     const unsigned cuts = __atomic_load_n(&d->cuts, __ATOMIC_ACQUIRE);
@@ -7233,11 +7249,14 @@ static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now
     }
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
         struct sc_sfx_part *p = &d->part[k];
-        const int is_out = !(SFX_FIELD(sas, build->ls_sas_gain_off[k], float) > 0.0f);
-        if (cuts != d->cuts_done || !is_out) sc_sfx_cut(p);
+        const float gain = SFX_FIELD(sas, build->ls_sas_gain_off[k], float);
+        const int by_knob = want >> k & 0x10u, is_out = !(gain > (by_knob ? SFX_BACK : 0.0f)); // a knob may tremble at its end
+        if (cuts != d->cuts_done || gain > SFX_BACK) sc_sfx_cut(p);
         if ((want >> k & 1u) && is_out && mixing && !p->beat) {
-            __atomic_fetch_and(&d->want, ~(1u << k), __ATOMIC_ACQ_REL);
-            sc_sfx_start(p, sfx_beat_frames(d, sas), d->level[k], now);
+            float level = d->level[k]; // next to nothing, where a knob took the part out: as loud as it was before the turn
+            for (unsigned i = 0; by_knob && i < SFX_TURN; i++) if (d->most[i][k] > level) level = d->most[i][k];
+            __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
+            sc_sfx_start(p, sfx_beat_frames(d, sas), level, now);
         }
         sc_sfx_add(p, &d->tape, k, now, l, r, frames);
     }
@@ -7407,7 +7426,7 @@ static void sfx_pad(unsigned k, void *pads, int with_fx) {
     }
     sfx_pad_original[k](pads, with_fx);
     const unsigned back = sfx_state(pads) >> (8 * k) & 0xffu;
-    if (d && back) __atomic_fetch_and(&d->want, ~(1u << k), __ATOMIC_ACQ_REL); // it is back, or never went
+    if (d && back) __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL); // it is back, or never went
     if (!back) stems_want(pads);
 }
 static void hook_sfx_vocal(void *pads, int with_fx) { sfx_pad(0, pads, with_fx); }
@@ -7425,6 +7444,28 @@ static void hook_sfx_end(void *pads, int with_fx) {
     else sfx_pad_original[5](pads, with_fx);
 }
 
+/* A channel's EQ knobs on its Stems. Engine has a function for the level of each part, and all of them go on through the one for the four levels as
+ * soon as slot 15 of StemAccessSource's vtable is not Engine's own. At SFX_KNOB_OUT it also turns off the part's switch, the one of its pad. The
+ * levels before this call are still in the object. A pad, and a load, change them another way. */
+enum { SFX_LEVELS = 0x18 };
+typedef void (*sfx_levels_fn)(void *sas, float vocal, float bass, float drums, float melody);
+static sfx_levels_fn sfx_levels_original; // NULL: not this Engine
+static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) {
+    struct sfx_deck *d = __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) ? sfx_deck_of(sas) : NULL;
+    const float to[SC_SFX_PARTS] = {vocal, bass, drums, melody};
+    for (unsigned k = 0; d && k < SC_SFX_PARTS; k++) {
+        const float was = SFX_FIELD(sas, SFX_LEVELS + 4 * k, float);
+        if (to[k] == was) continue; // another part's knob
+        if (was > SFX_KNOB_UP || to[k] > SFX_KNOB_UP) __atomic_fetch_or(&d->stood, 1u << k, __ATOMIC_RELAXED);
+        if (to[k] > SFX_KNOB_UP) __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
+        else if (!(to[k] > SFX_KNOB_OUT) && __atomic_fetch_and(&d->stood, ~(1u << k), __ATOMIC_RELAXED) >> k & 1u) { // it goes out now: as sfx_pad
+            __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+            __atomic_fetch_or(&d->want, 0x11u << k, __ATOMIC_ACQ_REL);
+        }
+    }
+    sfx_levels_original(sas, vocal, bass, drums, melody);
+}
+
 // Settings thread. The tapes (2 MB a deck) and the two reads are there from the first time the setting is on, and stay: a render thread
 // may be in them.
 static void stem_fx_settings(int on) {
@@ -7440,6 +7481,7 @@ static void stem_fx_settings(int on) {
         __atomic_store_n(&sfx_ready, 1, __ATOMIC_RELEASE);
         patch_pointer(HF_STEMS, (uintptr_t *)sfx_reader_vtable + 11, (uintptr_t)hook_sfx_attach, sfx_page);
         patch_pointer(HF_STEMS, sfx_sas_slots + 2, (uintptr_t)hook_sfx_read, sfx_page);
+        if (sfx_levels_original) patch_pointer(HF_STEMS, sfx_sas_slots + 15, (uintptr_t)hook_sfx_levels, sfx_page);
         ls_take_single(sfx_page);
         fprintf(stderr, "engine-ui-hook: Stems FX pads on\n");
     }
@@ -7475,8 +7517,9 @@ static void install_stem_fx(uintptr_t base, size_t page) {
     sfx_attach_original = (void *(*)(void *, void *))reader[11];
     sfx_page = page;
     if (build->ls_keep_fn && sas[21] == base + build->ls_keep_fn) stems_keep = (void (*)(void *, int32_t, int32_t))sas[21];
+    if (build->sfx_levels_fn && sas[15] == base + build->sfx_levels_fn) sfx_levels_original = (sfx_levels_fn)sas[15];
     for (unsigned i = 0; i < 6; i++) redirect_function(HF_STEMS, pads[i], hooks[i], page);
-    sfx_sas_slots = sas; // the reads: stem_fx_settings
+    sfx_sas_slots = sas; // the reads and the levels: stem_fx_settings
     fprintf(stderr, "engine-ui-hook: Stems FX pads installed\n");
 }
 #endif
@@ -8628,7 +8671,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_pad_vtable = 0x2ceb16c, .sfx_tempo_vtable = 0x2ca1d5c,
+     .sfx_pad_vtable = 0x2ceb16c, .sfx_tempo_vtable = 0x2ca1d5c, .sfx_levels_fn = 0xfe7ce0,
      .sfx_reader_vtable = 0x2c7a4c0, .sfx_reader_fn = 0xf078cc, .sfx_attach_fn = 0xf076a0,
      .sfx_pad_fn = {0xec201c, 0xec27e0, 0xec2fa4, 0xec3768, 0xeb5760, 0xec3f2c, 0xeaba78},
      // Track Gain on Load: Engine 5.4.0 Gen-1 (sha256 a7f9b5ce..., Build ID cc223c87...). Found like the sclive4 sites below, by
@@ -8696,7 +8739,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
-     .sfx_pad_vtable = 0x2d6d028, .sfx_tempo_vtable = 0x2d23440,
+     .sfx_pad_vtable = 0x2d6d028, .sfx_tempo_vtable = 0x2d23440, .sfx_levels_fn = 0xff9584,
      .sfx_reader_vtable = 0x2cfbb04, .sfx_reader_fn = 0xf17b10, .sfx_attach_fn = 0xf178e4,
      .sfx_pad_fn = {0xecf914, 0xed00d8, 0xed089c, 0xed1060, 0xec4b30, 0xed1824, 0xebc668},
      // Track Gain on Load: Engine 5.4.0 SC LIVE 4 (sha256 3e6342d9...), found by disassembly, not yet run on a deck.

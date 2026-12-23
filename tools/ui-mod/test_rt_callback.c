@@ -353,7 +353,7 @@ static void rt_sfx_press(void) { /* the pad thread's part, outside the callback 
     if (rt_sfx_blocks % 48 == 0)
         for (unsigned d = 0; d < 4; d++) {
             __atomic_store_n(&sfx_decks[d].want_tick, sfx_ticks, __ATOMIC_RELAXED);
-            __atomic_store_n(&sfx_decks[d].want, 15u, __ATOMIC_RELEASE);
+            __atomic_store_n(&sfx_decks[d].want, rt_sfx_blocks % 96 ? 15u : 0xffu, __ATOMIC_RELEASE); /* by the pads, by the EQ knobs */
         }
     if (rt_sfx_blocks % 48 == 40) for (unsigned d = 0; d < 4; d++) __atomic_fetch_add(&sfx_decks[d].cuts, 1, __ATOMIC_ACQ_REL);
 }
