@@ -14740,7 +14740,8 @@ STEMS_EQ_DECKS_ENTRY = """
 
 # Control Center: the tiles of the enabled Mods, after ours (#534; pkg/mods/tiles.go). A tile is a file of the Mod's own folder, drawn
 # in a place made here: the place has its size before the file is read, cuts off what is larger, and closes when the file cannot be
-# loaded, so a Mod can break only its own tile. The files are read when the page is on screen and dropped when it is not.
+# loaded, so a Mod can break only its own tile. The files are read when the page is on screen and dropped when it is not. `sum` is
+# another one each time a Mod is switched: Engine would never again read an address that failed while the Mod was off.
 MOD_TILES_PAGE = """    id: scControlPage
     // On once the Control Center is fully open, off when it is closed: no file is read, and none dropped, while it slides.
     readonly property real scDrag: PlanckGUI.views.controlCenter.dragPosition

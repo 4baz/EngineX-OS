@@ -40,13 +40,13 @@ func TestSettingsNameTheModTiles(t *testing.T) {
 		}
 	}
 	want("no Mod", "")
-	manifest, err := json.Marshal(mods.OverlayManifest{Tiles: []mods.Tile{{Mod: "a", File: "T.qml", Sum: "12"}, {Mod: "b", File: "U.qml", Sum: "34", Wide: true}}})
+	manifest, err := json.Marshal(mods.OverlayManifest{Generated: "T1", Tiles: []mods.Tile{{Mod: "a", File: "T.qml", Sum: "12"}, {Mod: "b", File: "U.qml", Sum: "34", Wide: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	put("mods-overlay/manifest.json", string(manifest))
 	put("mods-state.json", `{"mods":{"a":{"enabled":true},"b":{"enabled":true}}}`)
-	a, b := `{"mod":"a","file":"T.qml","sum":"12"}`, `{"mod":"b","file":"U.qml","sum":"34","wide":true}`
+	a, b := `{"mod":"a","file":"T.qml","sum":"12-T1"}`, `{"mod":"b","file":"U.qml","sum":"34-T1","wide":true}`
 	want("two Mods", "["+a+","+b+"]")
 	put("mods-state.json", `{"mods":{"a":{"enabled":true,"quarantined":true},"b":{"enabled":true}}}`)
 	want("one set aside", "["+b+"]")

@@ -220,3 +220,32 @@ func TestExampleTileMod(t *testing.T) {
 		t.Fatalf("tiles: %q", got)
 	}
 }
+
+// The interface asked for the tile while its Mod was off and keeps "no such file" for that address until it restarts
+// (real SC5000 Engine: mod-tiles-review-sandbox.sh). Switched on again, the same file has to have another address.
+func TestATileSwitchedOffAndOnHasAnotherAddress(t *testing.T) {
+	m := NewManager("", filepath.Join(t.TempDir(), "ui"))
+	tileMod(t, m, "one", "1.0.0", 1, map[string]string{"A.qml": "Item {}"})
+	seen := map[string]bool{}
+	for i := range 20 {
+		got := m.ControlCenterTiles()
+		if len(got) != 1 || seen[got[0].Sum] {
+			t.Fatalf("round %d: %v, addresses so far %v", i, got, seen)
+		}
+		seen[got[0].Sum] = true
+		if err := m.SetModEnabled("one", false); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.ControlCenterTiles(); got != nil {
+			t.Fatalf("switched off: %v", got)
+		}
+		if err := m.SetModEnabled("one", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on := m.ControlCenterTiles()
+	m.StartEnabled()
+	if got := m.ControlCenterTiles(); !slices.Equal(got, on) {
+		t.Fatalf("a start of the service with nothing changed: %v, then %v", on, got)
+	}
+}

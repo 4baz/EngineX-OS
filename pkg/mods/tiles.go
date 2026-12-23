@@ -30,7 +30,10 @@ type TileEntry struct {
 type Tile struct {
 	Mod  string `json:"mod"`
 	File string `json:"file"` // name in EngineXMods/<mod>/
-	Sum  string `json:"sum"`  // of its content: a changed file has another address in the running interface
+	// Sum makes the file's address in the running interface, which keeps what it has read, and also that an address could not be
+	// read, until it restarts. In the overlay's manifest it is the digest of the content; ControlCenterTiles adds when the overlay
+	// was made, so a tile that was asked for while its Mod was off is asked for anew once the Mod is on again.
+	Sum string `json:"sum"`
 	Wide bool   `json:"wide,omitempty"`
 }
 
@@ -235,6 +238,7 @@ func (m *Manager) ControlCenterTiles() []Tile {
 	var tiles []Tile
 	for _, t := range have.Tiles {
 		if ms := state.Mods[t.Mod]; ms.Enabled && !ms.Quarantined && len(tiles) < maxTiles {
+			t.Sum += "-" + have.Generated
 			tiles = append(tiles, t)
 		}
 	}

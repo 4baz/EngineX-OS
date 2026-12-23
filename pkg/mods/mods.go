@@ -1647,7 +1647,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	manifest := OverlayManifest{
-		Generated: time.Now().UTC().Format(time.RFC3339),
+		Generated: time.Now().UTC().Format(time.RFC3339Nano), // part of a tile's address: two overlays never have the same
 		Mods:      appliedMods,
 		Files:     appliedFiles,
 		Sources:   sources,
