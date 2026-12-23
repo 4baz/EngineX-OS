@@ -25,11 +25,47 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[2]
 SPLASH = REPO / "tools/ui-mod/icons/splash"
-FPS = 30
+FPS = 60  # the film's own pictures; which of them the clip has: pictures()
 END_S = 18.8  # title and version are in, the hazard lights are off
+# Every how manyth picture, from which second of the start on. Each picture costs a loading unit about 25 MB of its slow memory (#475: with thirty a second a
+# real SC LIVE 4 was ready 4 s later), so there are as many as the eye needs: 20 a second where the camera flies or turns, 15 where it hardly moves,
+# 10 in the field, where only the ears and the lines of the harvester do. Always every nth, so that they are evenly apart.
+FILM = ((5.0, 3), (7.5, 4), (8.7, 3), (9.5, 4), (10.0, 3), (11.0, 6), (14.5, 3), (17.0, 4))
+MOVES, STANDS = 3, 30  # before and after the film: while something moves, and while nothing does
 spec_ = importlib.util.spec_from_file_location("splash_anim", REPO / "tools/ui-mod/splash_anim.py")
 sa = importlib.util.module_from_spec(spec_)
 spec_.loader.exec_module(sa)
+
+
+def pictures(spec):
+    """Which of the sixty pictures a second the clip has, by number."""
+    video, fin = spec["video"], spec["finale"]
+    film = video["start_delay_ms"] / 1000, (video["start_delay_ms"] + video["duration_ms"]) / 1000
+    moves = [(film[1], film[1] + video["eos_fade_ms"] / 1000)] + [(fin[k]["start_s"], fin[k]["start_s"] + fin[k]["duration_s"]) for k in ("title", "version")]
+
+    def find(o):
+        if isinstance(o, dict):
+            if "from_s" in o and "to_s" in o and o.get("from_value") != o.get("to_value", 0):
+                moves.append((o["from_s"], o["to_s"]))
+            for v in o.values():
+                find(v)
+    find(spec["prologue"])
+    car = fin["car_on"]
+    edges = [car["first_on_s"], car["first_on_s"] + car["on_duration_s"], car["first_on_s"] + car["blink_period_s"]]
+    out, last, was = [], -FPS, None
+    for i in range(round(END_S * FPS)):
+        t = i / FPS
+        if film[0] <= t < film[1]:
+            part = next(p for p in reversed(FILM) if t >= p[0] - 1e-6)
+            every = part[1]
+        else:
+            part = every = MOVES if any(a - 1e-6 <= t <= b + 1.01 / FPS for a, b in moves) else STANDS
+        # The first picture of every part, the moment a part has come to rest, and each blink of the lights.
+        if part != was or i - last >= every or any(abs(t - e) < 0.5 / FPS for e in edges):
+            out.append(i)
+            last = i
+        was = part
+    return out
 
 
 def use(upright):
@@ -222,7 +258,7 @@ def main():
     ap.add_argument("--out", type=Path)
     ap.add_argument("--frame", type=float, action="append", default=[])
     ap.add_argument("--png", type=Path, help="with --frame: a folder")
-    ap.add_argument("--bitrate", default="2100k", help="two passes; it shares the bundle's room with the clip of the film")
+    ap.add_argument("--bitrate", default="1700k", help="two passes; it shares the bundle's room with the clip of the film")
     ap.add_argument("--jobs", type=int, default=3)
     a = ap.parse_args()
     use(a.upright)
@@ -237,29 +273,35 @@ def main():
         for t in a.frame:
             Image.fromarray(frame(t, film_at(t))).save(a.png / f"{t:06.3f}.png")
         return
-    n = round(END_S * FPS)
+    shown = pictures(SPEC)
+    n = len(shown)
     master = a.out.with_suffix(".master.mkv")
-    enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1280x800", "-r", str(FPS), "-i", "-",
+    enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1280x800", "-r", "1", "-i", "-",
                             "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "ffv1", str(master)], stdin=subprocess.PIPE)
     with ProcessPoolExecutor(a.jobs, initializer=use, initargs=(a.upright,)) as pool:
         for i in range(0, n, 24):
-            for raw in pool.map(work, [(j / FPS, film_at(j / FPS)) for j in range(i, min(n, i + 24))]):
+            for raw in pool.map(work, [(j / FPS, film_at(j / FPS)) for j in shown[i:i + 24]]):
                 enc.stdin.write(raw)
     enc.stdin.close()
     if enc.wait():
         sys.exit("ffmpeg failed")
     # No B-frames, few references and no CABAC, as in the clip of the film: the RK3288 decodes it beside a loading Engine. The first picture
     # is compared with the one on the screen, the last one stays: both nearly without loss.
-    x264 = f"aq-mode=2:aq-strength=0.9:threads=3:zones=0,65,q=14/{n - 6},{n - 1},q=14"
+    x264 = f"aq-mode=2:aq-strength=0.9:threads=3:zones=0,{sum(i < 2.2 * FPS for i in shown) - 1},q=14/{n - 4},{n - 1},q=14"
+
+    def when(a, b):
+        """setpts: picture N of the master goes to its own time. Halved again and again: ffmpeg reads no long sums."""
+        return str(shown[a]) if b - a == 1 else f"if(lt(N,{(a + b) // 2}),{when(a, (a + b) // 2)},{when((a + b) // 2, b)})"
     for step in (1, 2):
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(master), "-c:v", "libx264", "-preset", "veryslow", "-profile:v", "high", "-level", "3.2",
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(master), "-vf", f"settb=1/{FPS},setpts='{when(0, n)}'", "-fps_mode", "passthrough", "-enc_time_base", f"1/{FPS}",
+                        "-c:v", "libx264", "-preset", "veryslow", "-profile:v", "high", "-level", "3.2",
                         "-b:v", a.bitrate, "-maxrate", "5000k", "-bufsize", "6000k", "-bf", "0", "-refs", "2", "-coder", "0", "-weightp", "0",
                         "-g", "60", "-x264-params", x264, "-pass", str(step), "-passlogfile", str(master),
                         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-map_metadata", "-1",
                         "-fflags", "+bitexact", "-movflags", "+faststart", "-an", *(["-f", "null", "-"] if step == 1 else [str(a.out)])], check=True)
     for f in master.parent.glob(master.name + "*"):
         f.unlink()
-    print(f"{a.out}: {n} frames, {a.out.stat().st_size} bytes")
+    print(f"{a.out}: {n} pictures, {a.out.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
