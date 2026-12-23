@@ -15,7 +15,7 @@ small,.sub{display:block;font-size:14px;line-height:1.42;color:var(--dim)}.vh{po
 :focus:not(:focus-visible){outline:0}:focus-visible{outline:3px solid var(--tx);outline-offset:2px;border-radius:8px}h2:focus{outline:0}
 .i{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 /* head */
-header{position:relative;z-index:6;height:68px;display:flex;align-items:center;gap:10px;padding:0 44px 0 14px}.home header{padding-right:14px}
+header{position:relative;z-index:6;height:68px;display:flex;align-items:center;gap:10px;padding:0 44px 0 14px}.home header{padding-right:14px}#findBtn{display:none}@media(min-width:350px) and (max-width:999px){.home #findBtn,[data-area="5"] #findBtn{display:inline-flex}}@media(max-width:400px){.home header{padding-right:11px}.home header,[data-area="5"] header{gap:4px}.home .brand a,[data-area="5"] .brand a{gap:8px}}
 .brand{flex:1;min-width:0;display:flex}.brand a>span{min-width:0}.brand a{display:inline-flex;align-items:center;gap:11px;text-decoration:none;min-height:46px;max-width:100%}.brand img{width:46px;height:46px;border-radius:23%;flex:none}.brand b{display:block;font:700 15px/1.2 var(--u);font-size:min(15px,4.1vw);letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.brand small{color:var(--dim);font-size:12.5px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:50%;background:var(--c4)}.offline .dot{background:none;border:2px solid var(--tx)}.offline #model,.offline #version{display:none}
 .rd{flex:none;min-width:44px;height:44px;border-radius:22px;background:var(--s);display:inline-flex;align-items:center;justify-content:center;font:650 13px/1 var(--u);padding:0 9px}
@@ -92,7 +92,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 <template id="iconT"><svg class="i" aria-hidden="true"><use href='#i-r'/></svg></template>
 <header>
  <h1 class="brand"><a href="#"><img src="/icons/enginex" width="46" height="46" alt=""><span><b>EngineX OS</b><small><span class="dot"></span><span id="linkText" role="status"></span><span id="model"></span></small></span></a></h1>
- <button class="rd" id="langBtn" type="button" data-i18n-aria="nLanguage">EN</button><button class="rd" type="button" data-go="s-help" data-i18n-aria="nHelp">?</button>
+ <button class="rd" id="findBtn" type="button" data-i18n-aria="nFind"><svg class="i" aria-hidden="true"><use href='#i-find'/></svg></button><button class="rd" id="langBtn" type="button" data-i18n-aria="nLanguage">EN</button><button class="rd" type="button" data-go="s-help" data-i18n-aria="nHelp">?</button>
 </header>
 <div class="rib" aria-hidden="true"></div><div class="fan" aria-hidden="true"></div>
 <nav class="nav" data-i18n-aria="navAria"><a href="#s-music" style="--b:var(--c0)"><svg class="i" aria-hidden="true"><use href='#i-rec'/></svg><b data-i18n="navMusic"></b><span id="st0"></span><em id="n0" hidden></em></a><a href="#s-files" style="--b:var(--c1)"><svg class="i" aria-hidden="true"><use href='#i-lib'/></svg><b data-i18n="navFiles"></b><span id="st1"></span></a><a href="#s-deck" style="--b:var(--c2)"><svg class="i" aria-hidden="true"><use href='#i-deck'/></svg><b data-i18n="navDeck"></b><span id="st2"></span></a><a href="#s-remote" style="--b:var(--c3)"><svg class="i" aria-hidden="true"><use href='#i-live'/></svg><b data-i18n="nLive"></b><span id="st3"></span></a><a href="#s-more" style="--b:var(--c4)"><svg class="i" aria-hidden="true"><use href='#i-mods'/></svg><b data-i18n="nMods"></b><span id="st4"></span></a></nav>
@@ -1985,6 +1985,8 @@ function closeSheet(d){if(d.close)d.close();else d.removeAttribute('open')}
 // A question in the page's own sheet: true for the main button, false for the other one, for Escape and when the phone closes the sheet by itself.
 function askSheet(m,yes,no){return new Promise(done=>{const d=$('askDlg'),ps=String(m).split('\n\n'),q=ps.findIndex(p=>/[?？!！]/.test(p));if(q>0)ps.unshift(ps.splice(q,1)[0]);const x=/^([\s\S]*?[?？!！])\s*([\s\S]*)$/.exec(ps.join('\n\n'))||['',m,''];setText('askT',x[1]);setText('askP',x[2]);$('askP').hidden=!x[2];setText('askYes',t(yes||'nYes'));setText('askNo',t(no||'perfCancel'));const end=v=>{if(d.open)d.close();done(v)};$('askYes').onclick=()=>end(true);$('askNo').onclick=()=>end(false);d.oncancel=e=>{e.preventDefault();end(false)};d.onclose=()=>{if(!d.open)done(false)};d.showModal()})}
 for(const e of qs('[data-go]'))e.onclick=()=>go(e.dataset.go);
+// The search stands at the top of Deck and knows every area: from the first screen it is one tap away (#475).
+$('findBtn').onclick=()=>{go('s-deck');scrollTo(0,0);$('find').focus()};
 $('back').onclick=goUp;for(const e of qs('[data-up]'))e.onclick=goUp;
 $('restartNow').onclick=()=>action(async()=>{if(!await confirm(t('restartAsk'),'perfRestart','perfLater'))return;const v=await post('ui?restart=1');if(!v.settingsUnsaved)restarted(true);showUI(v)});$('stemsDone').onclick=()=>{showDone=!showDone;foldDone()};document.querySelector('#tlBox [onclick*=showTracklists]')?.addEventListener('click',()=>{tlSeen=true});
 // A file dropped beside the drop area must not take the browser away from the console.

@@ -599,6 +599,17 @@ class OnStage(unittest.TestCase):
         for log in (c, d):
             self.assertEqual(self.sent(log, "/api/broadcast"), [{**self.MINE, "enabled": True}], "two taps are one")
 
+    def test_the_search_is_one_tap_away_on_the_first_screen(self):
+        # The owner of a unit had looked for it on the first screen and behind "?", not at the top of Deck where it stands (#475).
+        (at, _), (help_, _), (hits, _), (inside, _) = self.look(
+            ([], [], [["go", ""], ["tap", "#findBtn"]], "[area, document.activeElement.id, $('find').value]"),
+            ([], [], [["go", "s-help"], ["tap", "#findBtn"]], "[area, document.activeElement.id, $('find').value]"),
+            ([], [], [["go", ""], ["click", "#findBtn"], ["slide", "#find", "traktor"]], "[...document.querySelectorAll('#elseBox .to b')].map(b => b.textContent)"),
+            ([], [], [["go", "s-music"]], "getComputedStyle($('findBtn')).display"))
+        self.assertEqual((at, help_), (["s-deck", "find", ""],) * 2, "from the first screen and from ?")
+        self.assertTrue(any("Traktor" in h for h in hits), hits)
+        self.assertEqual(inside, "none", "a page on a phone has no room for it")
+
     def test_a_stream_on_air_is_stopped_only_after_a_question(self):
         press = [["go", "s-remote"], ["click", "#bcToggle"]]
         (on, no), (_, waiting) = self.look((["onair"], [], press, "$('bcDo').textContent"), (["connecting"], [], press, "0"), answer="no")
