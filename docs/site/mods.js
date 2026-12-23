@@ -222,6 +222,55 @@
     return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
   }
 
+  // Control Center tiles of a Mod (#534): the same rules and words as pkg/mods/tiles.go, see testdata/tile-parity.json.
+  const MAX_TILES = 4, MAX_TILE_BYTES = 64 * 1024;
+  // QML of the same length with comments and what is in strings blanked, so that a search finds code only.
+  function blankQML(s) {
+    return s.replace(/\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|(["'`])((?:\\[^]|(?!\1)[^\\])*)(\1|$)/g, (all, q, inner, end) => {
+      const blank = (x) => x.replace(/[^\n]/g, " ");
+      return q ? q + blank(inner) + end : blank(all);
+    });
+  }
+  function checkTileQML(text) {
+    const code = blankQML(text);
+    for (const m of code.matchAll(/\bimport\s+(["'])/g)) {
+      const from = m.index + m[0].length, to = code.indexOf(m[1], from);
+      if (to < 0 || !text.slice(from, to).startsWith("qrc:/")) return "may import a path only from qrc:/";
+    }
+    if (/\bpragma\s+Singleton\b/.test(code)) return "cannot be a singleton";
+    if (/\b(?:Application)?Window\s*\{/.test(code)) return "cannot open a window: the screen has only one";
+    return "";
+  }
+  function validateTiles(m, qml, source, errors) {
+    const tiles = m.controlCenterTiles ?? [], say = (e) => errors.push("controlCenterTiles: " + e);
+    if (!Array.isArray(tiles)) return say("expected a list");
+    if (tiles.length > MAX_TILES) return say(`at most ${MAX_TILES} tiles`);
+    const seen = new Set(), own = `EngineXMods/${m.id}/`;
+    for (const t of tiles) {
+      if (!t || typeof t !== "object" || Array.isArray(t)) { say('expected { "file": "Tile.qml" }'); continue; }
+      const order = t.order ?? 50, file = t.file ?? "";
+      if (typeof file !== "string" || !Object.hasOwn(qml, file)) { say(`file "${file}" is not in qmlFiles`); continue; }
+      if (seen.has(file)) { say(`file "${file}" is listed twice`); continue; }
+      seen.add(file);
+      const dst = String(qml[file]);
+      if (!dst.startsWith(own) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}\.qml$/.test(dst.slice(own.length))) { say(`the target of "${file}" must be ${own}<Name>.qml`); continue; }
+      if (!Number.isInteger(order) || order < 0 || order > 99) say(`order of "${file}" must be 0 to 99`);
+      if (typeof (t.wide ?? false) !== "boolean") say(`wide of "${file}" must be true or false`);
+      const data = source(file)?.data;
+      if (!data) continue; // reported with qmlFiles
+      if (data.length > MAX_TILE_BYTES) { say(`"${file}" exceeds 64 KiB limit`); continue; }
+      const text = dec.decode(data), bad = checkTileQML(text);
+      if (bad) { say(`"${file}" ${bad}`); continue; }
+      const code = blankQML(text);
+      for (const [src, to] of Object.entries(qml)) {
+        if (src === file) continue;
+        const other = cleanMember(String(to)), base = other.startsWith(own) ? other.slice(own.length).replace(/\.[^.]*$/, "") : "";
+        if (other === dst) say(`"${file}" and "${src}" have the same target`);
+        else if (/^[A-Z][A-Za-z0-9_]*$/.test(base) && new RegExp("(?:^|[^\\w.])" + base + "\\b").test(code)) say(`"${file}" uses ${base} of the file "${src}": a tile is one file (use an inline component)`);
+      }
+    }
+  }
+
   // Canonical codes from internal/installer/proto/boards.go (covered by the parity test).
   const BOARD_CODES = Object.freeze(["jp07", "jp08", "jp11", "jp13", "jp14", "jc11", "jc16", "nh08",
     "jp21", "jp20", "jc11s", "jp11s", "nh08s", "nh10", "jp24", "rmz2"]);
@@ -324,6 +373,7 @@
           }
         }
       }
+      validateTiles(m, qml, (src) => (safeRel(src) ? byName.get(root + cleanMember(src)) : null), errors);
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
         else if (!byName.has(root + cleanMember(m.script))) errors.push(`script missing from package: ${m.script}`);

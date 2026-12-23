@@ -45,6 +45,7 @@ type Manifest struct {
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"` // mod relative path -> qrc target relative path
 	Assets      map[string]string `json:"assets,omitempty"`   // mod relative path -> safe data target relative path
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
+	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
 }
 
 // Mod represents a discovered mod along with its runtime and validation status.
@@ -67,6 +68,7 @@ type Mod struct {
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"`
 	Assets      map[string]string `json:"assets,omitempty"`
 	Script      string            `json:"script,omitempty"`
+	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
 	Dir         string            `json:"-"`
 	Quarantined bool              `json:"quarantined,omitempty"`
 }
@@ -94,6 +96,7 @@ type OverlayManifest struct {
 	Mods      []string          `json:"mods"`
 	Files     []string          `json:"files"`
 	Sources   map[string]string `json:"sources,omitempty"` // target file -> mod ID
+	Tiles     []Tile            `json:"tiles,omitempty"`   // for the Control Center, in its order
 }
 
 // Manager coordinates discovery, validation, state, and overlay generation.
@@ -443,6 +446,9 @@ func ValidateMod(modDir string, m *Manifest) error {
 			return err
 		}
 	}
+	if err := validateTiles(modDir, m); err != nil {
+		return err
+	}
 	for src, dst := range m.Assets {
 		if err := validateAssetMapping(modDir, evalModDir, src, dst); err != nil {
 			return err
@@ -786,6 +792,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					QMLFiles:    manifest.QMLFiles,
 					Assets:      manifest.Assets,
 					Script:      manifest.Script,
+					Tiles:       manifest.Tiles,
 					Dir:         modDir,
 					QMLCount:    len(manifest.QMLFiles),
 				}
@@ -1492,6 +1499,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 
 	var appliedFiles []string
 	var appliedMods []string
+	var applied []Mod
 	sources := make(map[string]string)
 
 	stateDirty := false
@@ -1548,6 +1556,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			sources[dst] = mod.ID
 		}
 		appliedMods = append(appliedMods, mod.ID)
+		applied = append(applied, mod)
 	}
 	if stateDirty {
 		if err := m.saveStateLocked(state); err != nil {
@@ -1568,6 +1577,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		Mods:      appliedMods,
 		Files:     appliedFiles,
 		Sources:   sources,
+		Tiles:     overlayTiles(applied, sources),
 	}
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -1626,7 +1636,8 @@ func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
 	}
 	var have OverlayManifest
 	data, err := os.ReadFile(filepath.Join(overlayDir, "manifest.json"))
-	if err != nil || json.Unmarshal(data, &have) != nil || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) {
+	if err != nil || json.Unmarshal(data, &have) != nil || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) ||
+		!slices.Equal(have.Tiles, overlayTiles(active, owner)) {
 		return false
 	}
 	for dst := range want {

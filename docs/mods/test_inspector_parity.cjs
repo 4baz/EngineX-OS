@@ -74,8 +74,25 @@ async function sharedCorpus() {
   assert.deepEqual([...BOARD_CODES].sort(), codes.sort(), 'board allowlist differs from Go');
 }
 
+// Shared with pkg/mods.TestTileEntryParity (#534).
+async function tileCorpus() {
+  const { cases } = require('./testdata/tile-parity.json');
+  const failed = [];
+  for (const tc of cases) {
+    const files = Object.entries(tc.files).map(([name, text]) => ({ name, data: enc.encode(name === 'Tile.qml' ? text.padEnd(tc.pad || 0) : text) }));
+    const r = (await build(tc.manifest, files)).report;
+    const why = r.errors.join('; ');
+    if (r.ok === tc.accept && (!tc.reason || why.includes(tc.reason))) continue;
+    failed.push(tc.case);
+    console.error(`FAIL: ${tc.case}: ${why || 'accepted'}`);
+  }
+  console.log(`Tile corpus: ${cases.length - failed.length}/${cases.length}`);
+  assert.deepEqual(failed, [], 'tile mismatches');
+}
+
 (async () => {
   await sharedCorpus();
+  await tileCorpus();
   let report = await checked(manifest(), [qml('Item { width: 1 }')]);
   assert.equal(report.ok, true, report.errors.join('; '));
 

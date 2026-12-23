@@ -3430,6 +3430,7 @@ SERVICES_MAIN = """
 	// PlayState/SongLoading wake immediately so background imports never hit a 3 s blind spot.
 	property bool scDeckClock: false
 	property string scMaestroMod: "" // the enabled MaestroDMX Mod's id: the Control Center shows its tab (#361)
+	property var scModTiles: [] // the enabled Mods' Control Center tiles, in order (#534)
 	property bool scDeckClockWatched: false
 	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
@@ -8869,6 +8870,7 @@ SERVICES_MAIN = """
 		scPlayer = !!v.player
 		scDeckClock = !!v.deckClock
 		scMaestroMod = v.maestroMod || ""
+		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
@@ -9069,6 +9071,10 @@ SERVICES_MAIN = """
 		}
 		scProbeCueClocks()
 		scMediaRoSync()
+	}
+	function scModTilesApply(tiles) { // a new list makes every tile anew, so an equal one keeps them
+		if (!Array.isArray(tiles)) tiles = []
+		if (JSON.stringify(tiles) !== JSON.stringify(scModTiles)) scModTiles = tiles
 	}
 	function scSameItems(a, b) {
 		if (a === b) return true
@@ -14732,6 +14738,46 @@ STEMS_EQ_DECKS_ENTRY = """
 		},
 """
 
+# Control Center: the tiles of the enabled Mods, after ours (#534; pkg/mods/tiles.go). A tile is a file of the Mod's own folder, drawn
+# in a place made here: the place has its size before the file is read, cuts off what is larger, and closes when the file cannot be
+# loaded, so a Mod can break only its own tile. The files are read when the page is on screen and dropped when it is not.
+MOD_TILES_PAGE = """    id: scControlPage
+    // On once the Control Center is fully open, off when it is closed: no file is read, and none dropped, while it slides.
+    readonly property real scDrag: PlanckGUI.views.controlCenter.dragPosition
+    property bool scOpen: false
+    onScDragChanged: if (scDrag >= 1) scOpen = true; else if (scDrag <= 0) scOpen = false
+"""
+MOD_TILES = """
+		Repeater {
+			objectName: "ControlCenter_ModTiles"
+			visible: false // the places are the grid's own; scFit must not count this item as one more
+			model: typeof root !== "undefined" && root && root.scModTiles ? root.scModTiles : []
+			Rectangle {
+				id: scModTile
+				objectName: "ControlCenter_ModTile_" + modelData.mod
+				property bool broken: false
+				function leaveOut(why) {
+					console.warn("EngineX: Control Center tile " + modelData.file + " of the Mod " + modelData.mod + " left out: " + why)
+					broken = true
+				}
+				visible: !broken
+				width: modelData.wide ? 256 * 2 + 24 : 256
+				height: 104
+				radius: 16
+				color: Style.surface03Color
+				clip: true
+				Loader {
+					anchors.fill: parent
+					asynchronous: true
+					active: scControlPage.scOpen && scControlPage.visible && !scModTile.broken
+					source: "file:///data/enginex/ui/mods-overlay/EngineXMods/" + modelData.mod + "/" + modelData.file + "?v=" + modelData.sum
+					onStatusChanged: if (status === Loader.Error) scModTile.leaveOut("it cannot be loaded")
+					onLoaded: if (!(item instanceof Item)) scModTile.leaveOut("it is not an item")
+				}
+			}
+		}
+"""
+
 # Control Center: the tab does not scroll, and the Source / Wi-Fi / Bluetooth row is anchored at its bottom. The grid is
 # 256 x 104 px tiles from y = 64 down, so a model that shows more than three rows of tiles (stock's own plus ours) ran under that
 # row and its last tiles could not be reached. When the grid would reach the row, shrink it, tiles and spacing together (the
@@ -18723,7 +18769,8 @@ def edits(dev: bool):
         ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
-            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE),
+            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
+            ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [
             ("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)"),
