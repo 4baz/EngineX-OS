@@ -54,7 +54,8 @@ class ModTilesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.page = page()
-        cls.row = block(cls.page, "\t\tRepeater {")
+        head = '\n\t\tRepeater {\n\t\t\tobjectName: "ControlCenter_ModTiles"\n'
+        cls.row = block(cls.page[cls.page.index(head):], "\n\t\tRepeater {")
 
     def test_the_tiles_of_mods_are_the_last_of_the_grid(self):
         grid = block(self.page, "    Flow {")
@@ -128,7 +129,7 @@ p.drag(0); p.drag(1); out.push(t.visible(), t.active());""")
         self.assertEqual(out, ["file:///data/enginex/ui/mods-overlay/EngineXMods/m/T.qml?v=" + s for s in ("ab", "cd")])
 
     def test_the_place_has_its_size_before_the_file_is_read(self):
-        place = block(self.row, "\t\t\tRectangle {")
+        place = block(self.row, "\n\t\t\tRectangle {")
         self.assertIn("width: modelData.wide ? 256 * 2 + 24 : 256\n", place)
         self.assertIn("clip: true\n", place)
         loader = block(place, "Loader {")

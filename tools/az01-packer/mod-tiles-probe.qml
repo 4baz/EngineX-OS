@@ -39,12 +39,13 @@ Item {
         if (o.children) for (let i = 0; i < o.children.length; i++) walk(o.children[i], f, seen)
         if (o.contentItem) walk(o.contentItem, f, seen)
     }
-    // The drawer's page is not in the window's tree before it opens, but the tab view keeps it.
+    // Every page of the Control Center has this name; the one with the grid of tiles is ours.
     function findPage() {
-        if (!page) walk(win(), function (o) { if (o.objectName === "ControlCenter_TabContent") probe.page = o })
+        if (!page) walk(win(), function (o) { if (o.objectName === "ControlCenter_TabContent" && gridOf(o)) probe.page = o })
         return page
     }
-    function grid() { for (let i = 0; i < page.children.length; i++) if (page.children[i].numColumns !== undefined) return page.children[i]; return null }
+    function gridOf(o) { for (let i = 0; i < o.children.length; i++) if (o.children[i].numColumns !== undefined) return o.children[i]; return null }
+    function grid() { return gridOf(page) }
     function place(mod) {
         const c = grid().children
         for (let i = 0; i < c.length; i++) if (c[i].objectName === "ControlCenter_ModTile_" + mod) return c[i]
