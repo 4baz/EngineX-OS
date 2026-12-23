@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import json
 import os
 import random
@@ -1003,7 +1004,7 @@ class Dj:
             return self.r.choice(STREAMED), "STICKA"
         src = self.r.choices([VOL[s], VOL[OTHER[s]], "local"], [4, 4, 1.5])[0]
         lst = STICK_A if src == "STICKA" else STICK_B if src == "RBSTICKB" else LOCAL[s]
-        weight = [(0.6 if "--long" in sys.argv else 0) if t.seconds > 1000 else 0.6 if t.seconds < 60 or not t.grid else 1.0 for t in lst]
+        weight = [0 if t is STICK_A[-1] and src == "STICKA" else (0.6 if "--long" in sys.argv else 0) if t.seconds > 1000 else 0.6 if t.seconds < 60 or not t.grid else 1.0 for t in lst]
         return self.r.choices(lst, weight)[0], src
 
     def master(self, n: int) -> None:
@@ -1031,7 +1032,7 @@ class Dj:
     def cable(self, mode: str, seconds: float) -> None:
         self.count["cable"] += 1
         say("DO", what="cable out", mode=mode, seconds=seconds)
-        before = {n: (U[SIDE_OF[n]].get(n, "fn"), self.playing(n)) for n in (1, 2, 3, 4)}
+        before = self.now()
         self.w.quiet_until = time.time() + 600
         cld.link(mode, up=False)
         t = time.time()
@@ -1039,11 +1040,31 @@ class Dj:
         while time.time() < t + seconds:
             time.sleep(0.2)
             for n in (1, 2, 3, 4):
-                if not STOCK and before[n][0] and not U[OTHER[SIDE_OF[n]]].get(n, "ready") and n not in gone:
+                if not STOCK and before[n][0] and n not in gone and n in self.missing():
                     gone[n] = round(time.time() - t, 1)
         cld.link(mode, up=True)
         back = time.time()
         self.recover("cable", back, before, gone=gone, out_s=seconds, mode=mode)
+
+    def missing(self) -> list:
+        """The decks with a track whose lane is not there on the other player: a copy, or drawn for Engine's own streamed tracks."""
+        out = []
+        for n in (1, 2, 3, 4):
+            a, b = U[SIDE_OF[n]], U[OTHER[SIDE_OF[n]]]
+            drawn = any(a.holds(n, t) for t in STREAMED) and b.get(n, "dsp") and b.get(n, "hT", "") == "~" + (a.get(n, "title") or "?")
+            if not STOCK and a.get(n, "L") and not b.get(n, "ready") and not drawn:
+                out.append(n)
+        return out
+
+    def now(self) -> dict:
+        """What each deck holds, whether it plays, and when its track ends."""
+        out = {}
+        for n in (1, 2, 3, 4):
+            u = U[SIDE_OF[n]]
+            t = next((t for t in [*ALL.values(), *STREAMED] if u.holds(n, t)), None)
+            pos = float(u.js(f"return String(W.P('/Engine/Deck{at(n)}/Track/TrackPosition').unnormalized/44100)")) if t and self.playing(n) else 0
+            out[n] = (u.get(n, "fn"), self.playing(n), time.time() + (t.seconds / max(0.5, (u.get(n, "bpm", 0) or t.bpm or 1) / (t.bpm or 1)) - pos if t else 1e9))
+        return out
 
     def recover(self, what: str, back: float, before: dict, **info) -> None:
         """Until every deck that has a track has its lane again, and both players list each other."""
@@ -1052,21 +1073,21 @@ class Dj:
             time.sleep(0.2)
             if t_hosts is None and all((U[s].get(0, "hosts") or 0) >= 1 for s in SIDES):
                 t_hosts = round(time.time() - back, 1)
-            miss = [n for n in (1, 2, 3, 4) if not STOCK and U[SIDE_OF[n]].get(n, "L") and not U[OTHER[SIDE_OF[n]]].get(n, "ready")]
+            miss = self.missing()
             if t_hosts is not None and not miss and time.time() - back > 1:
                 t_copies = round(time.time() - back, 1)
                 break
-        stopped = [n for n, (fn, ps) in before.items() if ps and not self.playing(n) and SIDE_OF[n] != info.get("side")]
+        stopped = [n for n, (fn, ps, ends) in before.items() if ps and not self.playing(n) and SIDE_OF[n] != info.get("side") and time.time() < ends - 8]
         say("BACK", what=what, hosts_s=t_hosts, copies_s=t_copies, stopped=stopped, **info)
         if t_copies is None or t_copies > 8:
-            self.w.lead(f"{what}: slow or no recovery", hosts_s=t_hosts, copies_s=t_copies, missing=[n for n in (1, 2, 3, 4) if not STOCK and U[SIDE_OF[n]].get(n, "L") and not U[OTHER[SIDE_OF[n]]].get(n, "ready")], **info)
+            self.w.lead(f"{what}: slow or no recovery", hosts_s=t_hosts, copies_s=t_copies, missing=self.missing(), **info)
         if stopped:
             self.w.lead(f"{what}: a deck stopped", decks=stopped, tracks=[before[n][0] for n in stopped], **info)
         self.w.quiet_until = time.time() + 3
 
     def reboot(self, s: str) -> None:
         self.count["restart"] += 1
-        before = {n: (U[SIDE_OF[n]].get(n, "fn"), self.playing(n)) for n in (1, 2, 3, 4)}
+        before = self.now()
         say("DO", what="restart", side=s)
         self.w.quiet_until = time.time() + 900
         U[s].up = False
@@ -1245,12 +1266,18 @@ def only_stream_lane(dj: Dj, w: Watch) -> None:
             rows.append(round(b[1] - a[1] - (b[0] - a[0])))
         time.sleep(0.2)
     say("ONLY", name="stream-lane", lane_minus_deck_ms=rows)
-    # The other way round: B plays it from A's stick, so only A's library has the row of the track that A shows.
-    dj.load(2, STREAMED[0], "STICKA", "browse")
-    for u in U.values():
-        u.js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
-    dj.play(2)
-    time.sleep(6)
+    only_stream_other(dj, w)
+
+
+def only_stream_other(dj: Dj, w: Watch) -> None:
+    """The other way round: B plays it from A's stick, so only A's library has the row of the track that A shows."""
+    with ThreadPoolExecutor(1) as pool:
+        count = pool.submit(lambda: [asked("B", 30) for _ in range(3)])
+        dj.load(2, STREAMED[0], "STICKA", "browse")
+        for u in U.values():
+            u.js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+        dj.play(2)
+        say("ONLY", name="stream-lane", way="B plays from A's stick", asked_each_30_s=count.result())
     say("ONLY", name="stream-lane", way="B plays from A's stick", lane=U["A"].j("var d=root.scShadowDisplay[2];return JSON.stringify(d?{title:d.title,cur:d.currentBpm,pos:Math.round(root.scShadowPosition(d,Date.now())),playing:d.playing,"
                                                                                 "loading:d.loading,error:d.error,meta:d.meta?{title:d.meta.title,beats:(d.meta.beats||[]).length}:null}:null)"),
         deck_ms=U["B"].j(f"return Math.round(W.P('/Engine/Deck{at(2)}/Track/TrackPosition').unnormalized/44.1)"), service=ask_deck("A", 2))
@@ -1376,12 +1403,15 @@ def only_rush(dj: Dj, w: Watch) -> None:
     say("ONLY", name="rush", rounds=5, stuck=stuck)
 
 
-ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "mixed": only_mixed}
+ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed}
 
 
 # ------------------------------------------------------------------------------------------------------------------ main
 
 SRC: list = []
+
+
+STARTING = threading.Lock()
 
 
 def suite_of(s: str) -> Path:
@@ -1399,15 +1429,17 @@ def start(s: str) -> None:
         packs, ours, kept = twin.WORK / s / "data/enginex/ui/packs/en", twin.WORK / "bin/enginex-suite", twin.WORK / "bin/enginex-suite.this"
         shutil.rmtree(packs, ignore_errors=True)
         shutil.copytree(Path(other) / "packs/en", packs)
-        ours.rename(kept)
-        try:
-            shutil.copy2(suite_of(s), ours)
-            clo.start_side_custom(s, Path(other), extra_args=f"-extraDriveDir=/media/{VOL[s]}")
-        finally:
-            kept.replace(ours)
+        with STARTING:  # both players start at once, and both take their service from this one place
+            ours.rename(kept)
+            try:
+                shutil.copy2(suite_of(s), ours)
+                clo.start_side_custom(s, Path(other), extra_args=f"-extraDriveDir=/media/{VOL[s]}")
+            finally:
+                kept.replace(ours)
         clo.wait_ui_pack_ready(s, max_wait=300)
     else:
-        clo.start_side_custom(s, SRC[0], extra_args=f"-extraDriveDir=/media/{VOL[s]}")
+        with STARTING if os.environ.get("DJ_OTHER_" + OTHER[s]) else contextlib.nullcontext():
+            clo.start_side_custom(s, SRC[0], extra_args=f"-extraDriveDir=/media/{VOL[s]}")
         clo.wait_ui_pack_ready(s, max_wait=300)
     U[s].start_watch()
     time.sleep(1.0)
