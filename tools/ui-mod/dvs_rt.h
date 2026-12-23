@@ -130,11 +130,13 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
 
 /* The physical pair a deck starts on. JC11 / JC11S (PRIME 4 / 4+) capture eight channels that the mixer hardware fills;
  * Engine itself plays none of them (SBX_TONES=1 dvs-sandbox.sh: a tone on every channel, no output has one, whichever
- * strip is on LINE). A PRIME 4 owner's logs (#506) show the unit's own mix on pair 1, silent whenever no deck moves, and
- * CH4 on pair 3 (channels 5/6). That is the order VirtualDJ's manual gives for the same unit under a computer (LINE 3,
- * LINE 4, mix) with the mix first, so CH3 is taken to be pair 2; CH1 and CH2 send no input there. Reading or muting pair
- * 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4 to
- * Deck 3 and gave Deck 4 nothing. The other listed all-in-one profiles construct one stereo input path; Engine presents
+ * strip is on LINE). A PRIME 4 owner's logs (#506) and a PRIME 4+ owner's (#333) show the unit's own mix on pair 1, silent
+ * whenever no deck moves, CH4 on pair 3 (channels 5/6), and digital silence on the pairs 2 and 4 with a record on CH3. That
+ * is all there is: in the mode Engine's own mixer needs, the mixer hardware sends the mix and CH4, whatever it is told. It can
+ * send LINE 3 as well only as a computer's sound card (VirtualDJ's manual: LINE 3, LINE 4, mix) or where it mixes by itself.
+ * So DVS has one turntable on these units; pair 2 stays Deck 3's place, and a deck finds CH4's record by itself. Reading or
+ * muting pair 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4
+ * to Deck 3 and gave Deck 4 nothing. The other listed all-in-one profiles construct one stereo input path; Engine presents
  * it to the first logical mixer channel, so only Deck 1 can bind pair 0 there. Relevant constructors: FUN_016694c0
  * (JP11/Prime Go), FUN_016707f8/FUN_01670d58 (NH08/NH08S), and FUN_01806f6c (JP24/RMZ2).
  * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared deinterleave path. */
