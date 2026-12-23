@@ -449,16 +449,36 @@ func tidalListRequest(method, clean string) bool {
 // noteTidalList reads along as a list of TIDAL's passes to Engine, and marks the numbers in it that the gateway gave out too as TIDAL's
 // (ownRow), until a list of the gateway's shows them again (rowJSON). The list itself is neither held back nor changed.
 func (g *tidalGateway) noteTidalList(resp *http.Response) {
-	encoding := resp.Header.Get("Content-Encoding")
-	if resp.StatusCode != http.StatusOK || resp.Body == nil || !strings.Contains(resp.Header.Get("Content-Type"), "json") || encoding != "" && encoding != "gzip" {
-		return
-	}
 	g.mu.Lock()
 	none := len(g.tracks) == 0
 	g.mu.Unlock()
 	if !none {
-		resp.Body = &listReader{ReadCloser: resp.Body, done: func(b []byte) { g.markTidalRows(b, encoding == "gzip") }}
+		readAlong(resp, g.markTidalRows)
 	}
+}
+
+// readAlong gives read an answer of TIDAL's once all of it has passed to Engine, and whether it is packed (unpacked opens it). An answer
+// that is cut short, longer than maxListBytes, no JSON or packed in another way than gzip is not read.
+func readAlong(resp *http.Response, read func(b []byte, zipped bool)) {
+	encoding := resp.Header.Get("Content-Encoding")
+	if resp.StatusCode != http.StatusOK || resp.Body == nil || !strings.Contains(resp.Header.Get("Content-Type"), "json") || encoding != "" && encoding != "gzip" {
+		return
+	}
+	resp.Body = &listReader{ReadCloser: resp.Body, done: func(b []byte) { read(b, encoding == "gzip") }}
+}
+
+func unpacked(b []byte, zipped bool) []byte {
+	if !zipped {
+		return b
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil
+	}
+	if b, err = io.ReadAll(io.LimitReader(z, maxListBytes)); err != nil {
+		return nil
+	}
+	return b
 }
 
 type listReader struct {
@@ -491,14 +511,8 @@ type tidalListItem struct {
 }
 
 func (g *tidalGateway) markTidalRows(b []byte, zipped bool) {
-	if zipped {
-		z, err := gzip.NewReader(bytes.NewReader(b))
-		if err != nil {
-			return
-		}
-		if b, err = io.ReadAll(io.LimitReader(z, maxListBytes)); err != nil {
-			return
-		}
+	if b = unpacked(b, zipped); b == nil {
+		return
 	}
 	var list struct {
 		Items  []tidalListItem

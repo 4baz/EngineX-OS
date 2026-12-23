@@ -1,8 +1,11 @@
 package webui
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -27,10 +30,10 @@ type streamedGainFix struct {
 	t0   time.Time
 }
 
-func newStreamedGainFix(t *testing.T) *streamedGainFix {
+func newStreamedGainFix(t *testing.T, with ...func(*Config)) *streamedGainFix {
 	t.Helper()
 	noOtherTestsDecks(t)
-	f := &streamedGainFix{streamGainRig: newStreamGainRig(t), t0: time.Now()}
+	f := &streamedGainFix{streamGainRig: newStreamGainRig(t, with...), t0: time.Now()}
 	tgResetState()
 	t.Cleanup(tgResetState)
 	tgAppliedFile(t)
@@ -232,5 +235,97 @@ func TestTrackGainOfAStreamedTrackAfterARestart(t *testing.T) {
 	// Another service's number in another slot is another track.
 	if code, r := tgPost(t, f.base, "deck=2&line=0&play=0&uri="+url.QueryEscape("streaming://SoundCloud/Track/531")); code != 200 || r.Known {
 		t.Fatalf("another slot: %d %+v", code, r)
+	}
+}
+
+// One of TIDAL's own tracks: its audio is never in a file here, but TIDAL's answer to the load says how loud it is. The answer reaches
+// Engine as it came, packed or not, with TIDAL open or another service.
+func TestTrackGainOfTidalsOwnTrack(t *testing.T) {
+	for _, tc := range []struct {
+		name, open, accept, answer string
+		status                     int
+		lufs, peak                 float64 // 0: no reading
+	}{
+		{"packed", "tidal", "gzip, deflate, br", `{"trackId":77640617,"trackReplayGain":-10.5,"trackPeakAmplitude":0.5,"albumReplayGain":-7,"albumPeakAmplitude":1}`, 200, -7.5, -6.02},
+		{"as it is", "tidal", "", `{"trackReplayGain":2.25,"trackPeakAmplitude":0.891}`, 200, -20.25, -1},
+		{"Deezer is open", "deezer", "gzip", `{"trackReplayGain":-9,"trackPeakAmplitude":0.999969}`, 200, -9, 0},
+		{"no peak", "tidal", "", `{"trackReplayGain":4}`, 200, -22, 0},
+		{"a peak above full scale", "tidal", "", `{"trackReplayGain":-10,"trackPeakAmplitude":1.3}`, 200, -8, 0},
+		{"not measured by TIDAL", "tidal", "", `{"trackReplayGain":0,"trackPeakAmplitude":1}`, 200, 0, 0},
+		{"no value", "tidal", "", `{"trackId":77640617,"trackPeakAmplitude":0.9}`, 200, 0, 0},
+		{"a value no music has", "tidal", "", `{"trackReplayGain":-31,"trackPeakAmplitude":0.9}`, 200, 0, 0},
+		{"not a number", "tidal", "", `{"trackReplayGain":"-9","trackPeakAmplitude":0.9}`, 200, 0, 0},
+		{"cut short", "tidal", "", `{"trackReplayGain":-9,`, 200, 0, 0},
+		{"refused", "tidal", "", `{"status":403,"trackReplayGain":-9}`, 403, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json;charset=UTF-8")
+				if got := r.Header.Get("Accept-Encoding"); got != "gzip" { // what Engine offers, cut down to what is read here; Go's client asks by itself when Engine offers nothing
+					t.Errorf("TIDAL is asked for %q", got)
+				}
+				if tc.accept == "" {
+					w.WriteHeader(tc.status)
+					io.WriteString(w, tc.answer)
+					return
+				}
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(tc.status)
+				z := gzip.NewWriter(w)
+				io.WriteString(z, tc.answer)
+				z.Close()
+			}))
+			t.Cleanup(up.Close)
+			uiDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("lang=en\nsources=tidal,deezer\nscope="+tc.open+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f := newStreamedGainFix(t, func(cfg *Config) { cfg.TidalAPIURL, cfg.TidalAuthURL, cfg.UIDir = up.URL, up.URL, uiDir })
+			if err := f.s.tidal.saveRealAuth(tidalAuth{AccessToken: "good", RefreshToken: "grant"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, deck := range []int{1, 2} { // the deck says that it loads before TIDAL has answered
+				f.load(t, deck, 77640617)
+				f.play(t, deck, trackGainStopped)
+			}
+			f.add(3 * time.Second)
+			f.play(t, 1, trackGainStopped)
+			f.play(t, 2, trackGainPlaying)
+
+			w := asEngine(f.s, "/v1/tracks/77640617/playbackinfopostpaywall?playbackmode=STREAM", tc.accept)
+			body := w.Body.Bytes()
+			if tc.accept != "" {
+				z, err := gzip.NewReader(w.Body)
+				if err != nil {
+					t.Fatalf("%d %q: %v", w.Code, body, err)
+				}
+				body, _ = io.ReadAll(z)
+			}
+			if w.Code != tc.status || string(body) != tc.answer {
+				t.Fatalf("Engine got %d %s", w.Code, body)
+			}
+			f.s.streamOvWG.Wait()
+
+			got, ok := trackGainReading(trackGainKey{"streamed-tidal", 77640617}, "")
+			flags, _, lufs, peak := tgFeed(t, 0)
+			if tc.lufs == 0 {
+				if ok || flags&trackGainValid != 0 {
+					t.Fatalf("a level is kept (%t, %+v) or applied (flags %d)", ok, got, flags)
+				}
+				return
+			}
+			if !ok || math.Abs(got.LUFS-tc.lufs) > 0.011 || math.Abs(got.PeakDB-tc.peak) > 0.011 {
+				t.Fatalf("kept %t %+v, want %.2f LUFS, peak %.2f", ok, got, tc.lufs, tc.peak)
+			}
+			if flags&(trackGainValid|trackGainPeakKnown) != trackGainValid|trackGainPeakKnown || math.Abs(float64(lufs)-tc.lufs) > 0.011 || math.Abs(float64(peak)-tc.peak) > 0.011 {
+				t.Fatalf("the deck that stands still: flags %d, %.2f LUFS, peak %.2f", flags, lufs, peak)
+			}
+			if flags, _, _, _ := tgFeed(t, 1); flags&trackGainValid != 0 {
+				t.Error("the gain of a deck that plays changed")
+			}
+			if r := f.load(t, 3, 77640617); !r.Known || math.Abs(r.LUFS-tc.lufs) > 0.011 {
+				t.Errorf("the next load: %+v", r)
+			}
+		})
 	}
 }

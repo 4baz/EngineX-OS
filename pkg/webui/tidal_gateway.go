@@ -1005,6 +1005,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 	}
 	transport := &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff}
 	listing := tidalListRequest(r.Method, clean)
+	number, loading := trackRequest(r.Method, clean)
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(out *httputil.ProxyRequest) {
@@ -1013,8 +1014,8 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			out.Out.Host = base.Host
 			if isDeviceAuth {
 				out.Out.Header.Set("Accept-Encoding", "identity")
-			} else if listing && strings.Contains(out.Out.Header.Get("Accept-Encoding"), "gzip") {
-				out.Out.Header.Set("Accept-Encoding", "gzip") // what noteTidalList reads
+			} else if (listing || loading) && strings.Contains(out.Out.Header.Get("Accept-Encoding"), "gzip") {
+				out.Out.Header.Set("Accept-Encoding", "gzip") // what readAlong reads
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -1184,6 +1185,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			}
 		} else if listing {
 			g.noteTidalList(resp)
+		}
+		if loading {
+			g.noteTidalLevel(number, resp)
 		}
 		return nil
 	}

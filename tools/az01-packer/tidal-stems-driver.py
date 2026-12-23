@@ -668,7 +668,7 @@ def gain(n):
 def case_gain():
     """#470: Track Gain on Load of a streamed track (needs TIDAL_SETTINGS='track_gain=-3'). The header flashes while the track is measured, then
     shows the gain; the next load has it at once. The songs here are short, so the flashing can be over between two looks: INFO, not a check."""
-    for service, title, name in (("deezer", "Mock Chart", "Deezer Song"), ("tidal", "Mock Set", "Plain Track")):
+    for service, title, name in (("deezer", "Mock Chart", "Charted Track"), ("tidal", "Mock Set", "Plain Track")):
         open_service(service)
         if not check(open_list(title, name), "gain: %s's list opens" % service):
             continue

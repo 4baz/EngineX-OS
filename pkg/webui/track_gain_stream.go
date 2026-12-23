@@ -2,8 +2,10 @@ package webui
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"math"
+	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -123,6 +125,39 @@ func (s *Server) streamedGainMeasured(uri, audioPath string, fl analyzer.FileLou
 		}
 	}
 	s.trackGainJobDone(&trackGainJob{key: key}, reading)
+}
+
+// tidalGainReference is the level TIDAL's ReplayGain values refer to, in LUFS: that of ReplayGain 2.0. TIDAL's own players add 4 dB to
+// the value to play a track at their -14 LUFS.
+const tidalGainReference = -18.0
+
+// noteTidalLevel reads the level of one of TIDAL's own tracks from the answer to its load. No file of such a track can be
+// measured here, and TIDAL measured it already: trackReplayGain in dB, trackPeakAmplitude with 1 as full scale.
+func (g *tidalGateway) noteTidalLevel(id int64, resp *http.Response) {
+	readAlong(resp, func(b []byte, zipped bool) {
+		var v struct{ TrackReplayGain, TrackPeakAmplitude *float64 }
+		if json.Unmarshal(unpacked(b, zipped), &v) != nil || v.TrackReplayGain == nil {
+			return
+		}
+		peak := 1.0 // not given: a track that is never made louder
+		if p := v.TrackPeakAmplitude; p != nil && *p > 0 && *p < 1 {
+			peak = *p
+		}
+		level := tidalGainReference - *v.TrackReplayGain
+		if *v.TrackReplayGain == 0 && peak == 1 || level < -60 || level > 0 {
+			return // 0 and 1 stand for "not measured"
+		}
+		s := g.s
+		s.streamOvMu.Lock()
+		defer s.streamOvMu.Unlock()
+		select {
+		case <-s.closed:
+		default:
+			s.streamOvWG.Go(func() { // the last bytes of the answer still wait for this read: Engine does not wait for a write to the disk
+				s.streamedGainMeasured("streaming://TIDAL/Track/"+strconv.FormatInt(id, 10), "", analyzer.FileLoudness{LUFS: level, PeakDB: 20 * math.Log10(peak)})
+			})
+		}
+	})
 }
 
 // streamedGainEnded: the pass of a streamed track is over. Decks that still wait for its reading get none.
