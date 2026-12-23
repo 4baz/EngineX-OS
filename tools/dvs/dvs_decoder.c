@@ -33,10 +33,12 @@
 #define DVS_NEEDLE_UNSEEN 0.04          /* a hand may push a record along this fast without anybody hearing it move */
 #define DVS_NEEDLE_UNSEEN_MAX_MS 1000.0
 #define DVS_NEEDLE_LET_GO_MS 15.0       /* a record that a hand or a motor starts takes at least this long; one that turns under the needle is there at once */
+#define DVS_NEEDLE_FLICK_MS 3.5         /* the fastest hand: a held record that is thrown into a scratch. Under a needle that comes down on a turning one it takes 1.5 ms at most */
 #define DVS_NEEDLE_AIR_MS 200.0         /* nobody lifts a needle and puts it down again faster than this: it skipped */
 #define DVS_NEEDLE_SETTLE_MS 400.0      /* after it was put down */
 #define DVS_GROOVE_MS 1800.0            /* one turn of the record, at any speed */
 #define DVS_GROOVE_TOL_MS 120.0
+#define DVS_GROOVES_MAX 5.5             /* further off it was lifted */
 #define DVS_CHUNK_MAX 512
 
 typedef struct {
@@ -820,9 +822,9 @@ static bool skipped(const struct dvs_decoder *dec, double by)
         return false;
     if (dec->tempo.hums * 1000.0 < DVS_NEEDLE_AIR_MS)
         return true;
-    /* A hand held the record still, and let it go: the needle jumped over whole grooves. Put down by a hand it is seldom right there. */
+    /* A hand held the record still, and let it go or threw it into the next scratch: the needle jumped over whole grooves. Put down by a hand it is seldom right there. */
     const double grooves = by / DVS_GROOVE_MS;
-    return dec->tempo.slow * 1000.0 >= DVS_NEEDLE_LET_GO_MS && fabs(grooves) > 0.5 && fabs(grooves - rint(grooves)) * DVS_GROOVE_MS < DVS_GROOVE_TOL_MS;
+    return dec->tempo.slow * 1000.0 >= DVS_NEEDLE_FLICK_MS && fabs(grooves) > 0.5 && fabs(grooves) < DVS_GROOVES_MAX && fabs(grooves - rint(grooves)) * DVS_GROOVE_MS < DVS_GROOVE_TOL_MS;
 }
 
 /* The first groove of a record is at its very edge, where nobody can put a needle down with care, and the first beat of a track has to be scrubbed (#506).

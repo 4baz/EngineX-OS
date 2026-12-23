@@ -141,6 +141,17 @@ static void record(const char *name, double lead) {
         CHECK(k.st.needle_seq == seq + 1 && fabs(k.st.needle_skip_ms / 1000.0 - holds[i].by) < 0.1, "%s: held for %.1f s and skipped by %.1f s: %u times, by %.2f s",
               name, holds[i].held, holds[i].by, k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
     }
+    static const struct { double hz, size, by; } throws[] = {{3.0, 3.0, -1.8}, {2.5, 4.0, 1.8}, {4.0, 4.0, -1.8}, {2.0, -3.0, 1.8}, {1.5, 6.0, -3.6}};
+    for (unsigned i = 0; i < sizeof throws / sizeof *throws; i++) { /* the same between two scratches: a hand holds it, and throws it on faster than any platter starts */
+        turn(&k, 1.0, 0.05, 1.0);
+        turn(&k, 0.0, 0.06, 0.35);
+        seq = k.st.needle_seq;
+        k.at += throws[i].by;
+        scrub(&k, throws[i].hz, throws[i].size, 1.0 / throws[i].hz);
+        turn(&k, 1.0, 0.05, 0.6);
+        CHECK(k.st.needle_seq == seq + 1 && fabs(k.st.needle_skip_ms / 1000.0 - throws[i].by) < 0.1, "%s: held, skipped by %.1f s and thrown at up to %.0f times the speed: %u times, by %.2f s",
+              name, throws[i].by, fabs(throws[i].size), k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
+    }
     turn(&k, 0.0, 0.06, 0.5); /* and lifted from the standing record, put down by hand somewhere else */
     seq = k.st.needle_seq;
     up(&k, 1.0);
