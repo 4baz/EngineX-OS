@@ -145,9 +145,9 @@
             "Decks that already show 5.4.0.5 update in **Settings → About / Update → Update**, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench; the new start has also run on a real SC LIVE 4.") },
         { k: "ul", x: [
           /* NEW-IN-5.4.0.5-r2: written by one list for the guide and the READMEs */
-          L("**新的网页控制台**：分为音乐、曲库、碟机、直播和 Mod 五个区域，首页上每个区域都写着当前状态；**查找设置** 可以按名称找到设置。Traktor 导入与曲目分析在 **曲库**，SSH 与私有网络在 **直播**，日志、EngineX 功能开关与 **卸载恢复原厂** 在右上角的 **?** 里。地址和访问码不变。",
-            "**新的網頁主控台**：分為音樂、曲庫、碟機、直播和 Mod 五個區域，首頁上每個區域都寫著目前狀態；**尋找設定** 可以按名稱找到設定。Traktor 匯入與曲目分析在 **曲庫**，SSH 與私有網路在 **直播**，日誌、EngineX 功能開關與 **解除安裝恢復原廠** 在右上角的 **?** 裡。位址和存取碼不變。",
-            "**A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. **Find a setting** looks one up by its name. The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same."),
+          L("**新的网页控制台**：分为音乐、曲库、碟机、直播和 Mod 五个区域，首页上每个区域都写着当前状态；首页上的放大镜可以按名称找到设置（**查找设置**）。Traktor 导入与曲目分析在 **曲库**，SSH 与私有网络在 **直播**，日志、EngineX 功能开关与 **卸载恢复原厂** 在右上角的 **?** 里。地址和访问码不变。",
+            "**新的網頁主控台**：分為音樂、曲庫、碟機、直播和 Mod 五個區域，首頁上每個區域都寫著目前狀態；首頁上的放大鏡可以按名稱找到設定（**尋找設定**）。Traktor 匯入與曲目分析在 **曲庫**，SSH 與私有網路在 **直播**，日誌、EngineX 功能開關與 **解除安裝恢復原廠** 在右上角的 **?** 裡。位址和存取碼不變。",
+            "**A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. The magnifier on the first screen finds a setting by its name (**Find a setting**). The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same."),
           L("**二代机型的开机动画在加载时播放**：在 SC LIVE 2、SC LIVE 4、PRIME 4+、PRIME GO+、Mixstream Pro+、Mixstream Pro GO、PRIME 4 G2 与 SYSTEM ONE 上，EngineX 一接手就显示自己的画面，动画在加载时播放，准备好就结束；以前它在加载之后才播放，让等待更久。EngineX 也会立即接手，不再等官方软件用两到四秒关闭。画面消失后第一次点击就有效。在一台真实的 SC LIVE 4 上，从按下电源算起：以前 36.5 秒出现我们的画面、41 秒准备好，现在是 14.5 秒与 34 秒（关闭动画）。",
             "**二代機型的開機動畫在載入時播放**：在 SC LIVE 2、SC LIVE 4、PRIME 4+、PRIME GO+、Mixstream Pro+、Mixstream Pro GO、PRIME 4 G2 與 SYSTEM ONE 上，EngineX 一接手就顯示自己的畫面，動畫在載入時播放，準備好就結束；以前它在載入之後才播放，讓等待更久。EngineX 也會立即接手，不再等官方軟體用兩到四秒關閉。畫面消失後第一次點擊就有效。在一台真實的 SC LIVE 4 上，從按下電源算起：以前 36.5 秒出現我們的畫面、41 秒準備好，現在是 14.5 秒與 34 秒（關閉動畫）。",
             "**On the newer units the film plays while the unit loads**: on SC LIVE 2, SC LIVE 4, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro GO, PRIME 4 G2 and SYSTEM ONE our picture is there as soon as EngineX gets control, and the film ends when the unit is ready. It used to come after the loading and made the wait longer. EngineX also takes over at once instead of waiting two to four seconds for the official software to close, and the first tap on the decks works. On a real SC LIVE 4, from the power button: our picture came after 36.5 seconds and the unit was ready after 41; now it is 14.5 and 34 (film switched off)."),
@@ -1000,9 +1000,9 @@
             "**Mod**：安裝、啟用和解除安裝 Mod。",
             "**Mods**: install, switch on and remove Mods."),
         ] },
-        { k: "p", x: L("不知道设置在哪里？在 **碟机** 上方的 **查找设置** 输入名称的一部分。设置只显示名称和当前值，点名称可看说明；本机型没有的设置列在每组末尾。右上角的 **简** 切换语言和日间 / 夜间显示，**?** 里有下载日志等帮助。",
-            "不知道設定在哪裡？在 **碟機** 上方的 **尋找設定** 輸入名稱的一部分。設定只顯示名稱和目前值，點名稱可看說明；本機型沒有的設定列在每組末尾。右上角的 **繁** 切換語言和日間 / 夜間顯示，**?** 裡有下載日誌等說明。",
-            "Not sure where a setting is? Type a part of its name into **Find a setting** at the top of **Deck**. A row shows the name and the value; tap the name for the explanation. Settings your model lacks are named at the end of a group. At the top right, **EN** changes the language and day or night, and **?** has the logs and other help.") },
+        { k: "p", x: L("不知道设置在哪里？点首页上的放大镜，或在 **碟机** 上方的 **查找设置** 输入名称的一部分。设置只显示名称和当前值，点名称可看说明；本机型没有的设置列在每组末尾。右上角的 **简** 切换语言和日间 / 夜间显示，**?** 里有下载日志等帮助。",
+            "不知道設定在哪裡？點首頁上的放大鏡，或在 **碟機** 上方的 **尋找設定** 輸入名稱的一部分。設定只顯示名稱和目前值，點名稱可看說明；本機型沒有的設定列在每組末尾。右上角的 **繁** 切換語言和日間 / 夜間顯示，**?** 裡有下載日誌等說明。",
+            "Not sure where a setting is? Tap the magnifier on the first screen, or type a part of its name into **Find a setting** at the top of **Deck**. A row shows the name and the value; tap the name for the explanation. Settings your model lacks are named at the end of a group. At the top right, **EN** changes the language and day or night, and **?** has the logs and other help.") },
         { k: "shots", items: [
           { name: "14-webui-console-phone.png", cap: L("手机上的首页", "手機上的首頁", "The first screen on a phone") },
           { name: "42-webui-deck-settings-phone.png", cap: L("碟机：性能模式、查找设置与分组", "碟機：效能模式、尋找設定與分組", "Deck: Performance Mode, Find a setting and the groups") },
