@@ -161,6 +161,8 @@ stream-overview arm gcc -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_strea
 uuid-overview-hook arm gcc -O2 -Wall -Wextra -Werror -funwind-tables -o $O tools/ui-mod/test_uuid_overview_hook.c -ldl -lpthread && $O
 uuid-overview-hook-asan arm gcc $ASAN -Wall -Wextra -Werror -funwind-tables -fno-sanitize-recover=undefined -o $O tools/ui-mod/test_uuid_overview_hook.c -ldl -lpthread && $O
 uuid-overview-hook-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -funwind-tables -o $O tools/ui-mod/test_uuid_overview_hook.c -ldl -lpthread && $O
+track-turns arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_track_turns.c $LIBS -o $O && $O
+track-turns-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_track_turns.c $LIBS -o $O && $O
 waveform-guard arm gcc -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 waveform-guard-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 rekordbox-browse any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_rekordbox_browse.c -lpthread -o $O && $O
@@ -191,6 +193,9 @@ hide-title-stems-armhf arm32 $A32 -O2 tools/ui-mod/test_hide_title_stems.c $LIBS
 # --- DVS
 dvs-decoder any gcc -std=c11 -O2 $DVS_INC tools/dvs/test_dvs_decoder.c $DVS_SRC -lm -lpthread -o $O && $O
 dvs-start any gcc -std=c11 -O2 -DNDEBUG -Wall -Wextra $DVS_INC tools/dvs/test_dvs_start.c $DVS_SRC -lm -o $O && $O
+dvs-tempo any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_tempo.c $DVS_SRC -lm -o $O && $O
+dvs-tempo-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_tempo.c $DVS_SRC -lm -o $O && $O
+dvs-needle any gcc -std=c11 -O2 -DNDEBUG -Wall -Wextra $DVS_INC tools/dvs/test_dvs_needle.c $DVS_SRC -lm -o $O && $O
 dvs-rt any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-rt-tsan any gcc -std=c11 $TSAN -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-motion any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
@@ -206,6 +211,7 @@ dvsd any CROSS= OUT=$W/enginex-dvsd sh tools/dvs/build.sh && gcc -std=c11 -O2 -p
 # test host an open file on the read-only view does not keep the drive busy, which the test wants)
 edisksd-hook any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && $O
 edisksd-hook-mounts arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && unshare -m --propagation private $O --mounts
+edisksd-hook-media-ro arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && unshare -m --propagation private $O --media-ro
 # the sandbox tools: what the evening's census of live objects may read
 census-stands any gcc -O2 -Wall -Wextra tools/az01-packer/test_census_stands.c -ldl -lpthread -o $O && $O
 cache-budget any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_cache_budget.c -ldl -pthread -o $O && $O

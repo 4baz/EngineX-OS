@@ -36,22 +36,30 @@ func TestReadOnlyMediaMigrationAndThreeValues(t *testing.T) {
 			absentKey: false,
 		},
 		{
-			name:      "legacy_0_becomes_ask",
+			name:      "legacy_0_becomes_normal",
 			initial:   "lang=es\nread_only_media=0\n",
-			wantMode:  "ask",
+			wantMode:  "normal",
 			absentKey: true,
 		},
 		{
-			name:      "legacy_false_becomes_ask",
+			name:      "legacy_false_becomes_normal",
 			initial:   "read_only_media=false\n",
-			wantMode:  "ask",
+			wantMode:  "normal",
 			absentKey: true,
 		},
 		{
-			name:      "absent_defaults_to_ask",
+			// The question holds the drive back until it is answered, 10 s at most: only for a DJ who chose it (#466).
+			name:      "absent_defaults_to_normal",
 			initial:   "lang=en\n",
-			wantMode:  "ask",
+			wantMode:  "normal",
 			absentKey: true,
+		},
+		{
+			name:      "ask_preserved",
+			initial:   "read_only_media=ask\n",
+			wantMode:  "ask",
+			wantConf:  "read_only_media=ask",
+			absentKey: false,
 		},
 		{
 			name:      "normal_preserved",
@@ -103,6 +111,11 @@ func TestReadOnlyMediaMigrationAndThreeValues(t *testing.T) {
 		if code, v := uiPost(t, srv.URL, "readOnlyMedia="+mode); code != 200 || v.ReadOnlyMedia != mode {
 			t.Fatalf("POST mode=%s -> code=%d got=%q", mode, code, v.ReadOnlyMedia)
 		}
+		// The mount hook reads the file, not the service: what is not the default stands there.
+		conf, _ := os.ReadFile(filepath.Join(dir, "settings.conf"))
+		if stands := strings.Contains(string(conf), "read_only_media="+mode+"\n"); stands != (mode != "normal") {
+			t.Fatalf("settings.conf after %s: %q", mode, conf)
+		}
 		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
 		if err != nil {
 			t.Fatal(err)
@@ -126,6 +139,9 @@ func TestMediaPromptBrokerFlows(t *testing.T) {
 	s.mediaPrompt.grace = 80 * time.Millisecond
 	srv := httptest.NewServer(s)
 	defer srv.Close()
+	if code, _ := uiPost(t, srv.URL, "readOnlyMedia=ask"); code != 200 {
+		t.Fatalf("set ask: %d", code)
+	}
 
 	postPrompt := func(ctx context.Context, drive string) (int, map[string]any) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/enginex/media/prompt?drive="+drive, nil)
@@ -278,5 +294,57 @@ func TestMediaPromptBrokerFlows(t *testing.T) {
 	code, _ = postPrompt(context.Background(), "../escape")
 	if code != http.StatusBadRequest {
 		t.Fatalf("bad drive status=%d, want 400", code)
+	}
+}
+
+// #466: a drive that is in at power-on is mounted before the deck's page is up, so nobody can be asked about it. What the DJ answered the last time
+// stands then, and also when he does not answer: the mount hook sends it along.
+func TestMediaPromptWithoutAnAnswerIsAsTheLastTime(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.mediaPrompt.timeout = 150 * time.Millisecond
+	s.mediaPrompt.waitHold = 2 * time.Second
+	s.mediaPrompt.grace = 50 * time.Millisecond
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	if code, _ := uiPost(t, srv.URL, "readOnlyMedia=ask"); code != 200 {
+		t.Fatalf("set ask: %d", code)
+	}
+	get := func(url string, post bool) map[string]any {
+		do := http.Get
+		if post {
+			do = func(u string) (*http.Response, error) { return http.Post(u, "", nil) }
+		}
+		resp, err := do(srv.URL + url)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	for last, want := range map[string]string{"ro": "ro", "normal": "normal", "": "normal", "x": "normal"} {
+		if out := get("/v1/enginex/media/prompt?drive=USB&last="+last, true); out["choice"] != want || out["reason"] != "no-ui" {
+			t.Errorf("no page yet, last %q: %v", last, out)
+		}
+	}
+	// The page is there, the DJ does not touch the question: it says what will happen, and that happens.
+	seen := make(chan map[string]any, 1)
+	go func() { seen <- get("/v1/enginex/media/prompt/wait", false) }()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		s.mediaPrompt.mu.Lock()
+		n := s.mediaPrompt.waiters
+		s.mediaPrompt.mu.Unlock()
+		if n > 0 {
+			break
+		}
+	}
+	if out := get("/v1/enginex/media/prompt?drive=USB&last=ro", true); out["choice"] != "ro" || out["reason"] != "timeout" {
+		t.Errorf("no answer in time: %v", out)
+	}
+	if view, _ := (<-seen)["prompt"].(map[string]any); view["last"] != "ro" || view["drive"] != "USB" {
+		t.Errorf("the question does not say what happens without an answer: %v", view)
 	}
 }

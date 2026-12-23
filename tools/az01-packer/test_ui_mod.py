@@ -9933,10 +9933,23 @@ class StockJogControlsTest(unittest.TestCase):
     def test_jog_and_vinyl_keep_stock_grid_edit_behavior(self):
         # #157 stays closed with stock behavior, including during playback; JogWheel.qml (#213) only
         # adds invert + Shift+Jog track-search target swap on 5.3.0+ and keeps Jog Touch & BeatGrid Edit stock.
+        path = '            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'
+        stock_touch = '        output: ActionOutput {\n' + path
+        touch_line = ('        output: module.scRecordHolds ? scNoTouch : scTouch\n'
+                      '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) { if (!value) module.scLetOtherGo() } }\n'
+                      '        readonly property QtObject scTouch: ActionOutput {\n') + path
         expected_jog_patches = [
             ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
              '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
-             '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'),
+             '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
+             '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'
+             '    // The hand went down on the deck of the other layer and comes off here, where a record holds the deck: that other deck is let go.\n'
+             '    function scLetOtherGo() {\n'
+             '        const other = deckConfig.passiveDeckIndex, p = other ? Planck.getProperty("/Engine/Deck%1/ExternalScratchWheelTouch".arg(other)) : null\n'
+             '        if (p && p.translator && p.translator.state && !globalConfig.scRecordHolds(other)) p.translator.state = false\n'
+             '    }\n'),
+            # #506: a hand on the platter of a deck that a control record holds.
+            (stock_touch, touch_line),
             ('        master: device\n',
              '        master: device\n        invert: module.scReverseJogActive\n'),
             ('                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekBackward"\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekForward"\n                }\n',
@@ -9962,13 +9975,16 @@ class StockJogControlsTest(unittest.TestCase):
                 patched = stock
                 for old, new in bp.edits(False)[rel]:
                     patched = bp.patch(patched, old, new, rel)
-                # ValueNoteAssignment ("Jog Touch") and HighSpeedJogWheelAssignment enabled/propertyPath/target stay byte-identical.
+                # ValueNoteAssignment ("Jog Touch") and HighSpeedJogWheelAssignment enabled/propertyPath/target stay byte-identical, but for the
+                # output that takes the touch while a control record holds the deck (#506).
+                touch = patched.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0]
+                self.assertEqual(touch.count(touch_line), 1)
                 self.assertEqual(
-                    patched.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0],
+                    touch.replace(touch_line, stock_touch),
                     stock.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0],
                 )
                 self.assertEqual(
-                    patched.split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
+                    patched.replace(touch_line, stock_touch).split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
                     stock.split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
                 )
                 self.assertEqual(
@@ -13725,11 +13741,13 @@ function scParseSettingsConf(text) """ + parse_fn + """
 scParseSettingsConf("read_only_media=1\\n"); assert.equal(root.scReadOnlyMedia, "always");
 scParseSettingsConf("read_only_media=true\\n"); assert.equal(root.scReadOnlyMedia, "always");
 scParseSettingsConf("read_only_media=always\\n"); assert.equal(root.scReadOnlyMedia, "always");
-scParseSettingsConf("read_only_media=0\\n"); assert.equal(root.scReadOnlyMedia, "ask");
-scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=0\\n"); assert.equal(root.scReadOnlyMedia, "normal");
+scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMedia, "normal");
 scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
 scParseSettingsConf("read_only_media=normal\\n"); assert.equal(root.scReadOnlyMedia, "normal");
-scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "normal", "nothing chosen: nobody waits for a question");
 assert.equal(root.scApfsShadow, false);
 scParseSettingsConf("apfs_shadow=1\\n"); assert.equal(root.scApfsShadow, true);
 scParseSettingsConf("apfs_shadow=0\\n"); assert.equal(root.scApfsShadow, false);
@@ -13741,6 +13759,30 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         self.assertIn('visible: root.scIsAZ04', bp.APFS_SHADOW_ENTRY)
         self.assertIn('"APFS drives (read-only, experimental)"', bp.APFS_SHADOW_ENTRY)
         self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)\t[^\t]+\t[^\t]+\t[^\t]+$")
+
+    def test_everything_of_ours_lies_in_the_picture_on_a_turned_panel_466(self):
+        """Every model but SYSTEM ONE has its panel standing on its side: Engine's window `root` is 800x1280 there, and the picture, uiContainer, is
+        1280x800 around the same middle. What is placed from root's corner lies 240 px above the picture; what is centred in root is right."""
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        code = re.sub(r"(?m)(?<!:)//.*$|^\s*#.*$", "", source)
+        self.assertEqual(re.findall(r".*\broot\.(?:width|height)\b.*", code), [], "the panel's own size: take uiContainer's (root.transformed)")
+        for at in re.finditer(r"parent: root\n(.*\n)", code):
+            self.assertIn("anchors.centerIn: parent", at[1], code[max(0, at.start() - 160):at.end() + 80])
+        popup = re.search(r"objectName: \"EngineX_ReadOnlyPrompt\"\n(?:\s*//.*\n)*((?:.*\n){4})", bp.USB_PREPARING_BANNER)[1]
+        rows = dict(re.findall(r"(?m)^\s*(\w+): (.*)$", popup))
+        self.assertEqual(sorted(rows), ["parent", "width", "x", "y"])
+        script = """
+const assert = require("node:assert/strict");
+for (const scale of [75, 100, 110]) for (const turned of [true, false]) {
+    const uiContainer = {width: 128000 / scale, height: 80000 / scale}, root = turned ? {width: 800, height: 1280} : {width: 1280, height: 800};
+    const width = %s, x = %s, y = %s;
+    assert.equal(%s, uiContainer);
+    assert.equal(width, 540);
+    assert.ok(Math.abs(x + width / 2 - uiContainer.width / 2) <= 1 && y >= 0 && y < 100, [scale, turned, x, y].join(" "));
+}
+""" % (rows["width"], rows["x"], rows["y"], rows["parent"])
+        if shutil.which("node"):
+            subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
     def test_read_only_insert_popup_poll_reply_and_timeout_466(self):
@@ -13758,13 +13800,25 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         ro_block = bp.USB_PREPARING_BANNER[ro_idx:norm_idx]
         norm_block = bp.USB_PREPARING_BANNER[norm_idx:bar_idx]
         bar_block = bp.USB_PREPARING_BANNER[bar_idx:bp.USB_PREPARING_BANNER.index('objectName: "EngineX_UsbPreparingBanner"')]
-        self.assertNotIn("Style.active01Color", ro_block)
-        self.assertIn("Style.surface03Color", ro_block)
-        self.assertIn("Style.active01Color", norm_block)
+        # The lit button is the one that happens without an answer: Normal, or Read-only for a drive the DJ used read-only the last time (#466).
+        colors = lambda block: re.findall(r"(?m)^\s*color: (sc\w+[^\n]*)$", block)  # noqa: E731
+        (ro_back, ro_text), (norm_back, norm_text) = colors(ro_block), colors(norm_block)
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+const Style = {surface01Color: "dark", surface03Color: "grey", active01Color: "lit", font02Color: "white"};
+const look = (last, held) => {
+    const scMediaRoPopup = {scRo: last}, scRoBtnMa = {pressed: held}, scNormBtnMa = {pressed: held};
+    return [[%s, %s], [%s, %s]];
+};
+assert.deepEqual(look(false, false), [["grey", "white"], ["lit", "dark"]], "Normal is what happens");
+assert.deepEqual(look(true, false), [["lit", "dark"], ["grey", "white"]], "Read-only is what happens");
+for (const last of [false, true]) for (const [back, text] of look(last, true)) assert.equal(text, "white", "a held button: " + back);
+""" % (ro_back, ro_text, norm_back, norm_text)], check=True)
         self.assertIn("NumberAnimation on width", bar_block)
         self.assertIn("running: scMediaRoPopup.visible", bar_block)
         self.assertIn("from: Math.max(0, scMediaRoPopup.width - 24)", bar_block)
         self.assertNotIn("width: scMediaRoPopup.visible ? 0", bar_block)
+        self.assertIn("readonly property bool scRo: root.scMediaRoLast", bp.USB_PREPARING_BANNER)
         close_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoClose(")
         stop_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoStop(")
         sync_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoSync(")
@@ -13783,7 +13837,7 @@ class FakeXHR {
 global.XMLHttpRequest = FakeXHR;
 const scMediaRoTimer = {interval: 10000, stop() { timerStops++; }, restart() { timerRestarts++; }};
 const scMediaRoRetry = {stop() { retryStops++; }, restart() { retryRestarts++; }};
-let scReadOnlyMedia = "always", scMediaRoId = "", scMediaRoDrive = "", scMediaRoTimeoutMs = 10000, scMediaRoReq = null;
+let scReadOnlyMedia = "always", scMediaRoId = "", scMediaRoDrive = "", scMediaRoTimeoutMs = 10000, scMediaRoReq = null, scMediaRoLast = true;
 const root = {
     isQuitting: false,
     get scReadOnlyMedia() { return scReadOnlyMedia; }, set scReadOnlyMedia(v) { scReadOnlyMedia = v; },
@@ -13791,6 +13845,7 @@ const root = {
     get scMediaRoDrive() { return scMediaRoDrive; }, set scMediaRoDrive(v) { scMediaRoDrive = v; },
     get scMediaRoTimeoutMs() { return scMediaRoTimeoutMs; }, set scMediaRoTimeoutMs(v) { scMediaRoTimeoutMs = v; },
     get scMediaRoReq() { return scMediaRoReq; }, set scMediaRoReq(v) { scMediaRoReq = v; },
+    get scMediaRoLast() { return scMediaRoLast; }, set scMediaRoLast(v) { scMediaRoLast = v; },
 };
 function scMediaRoClose() """ + close_fn + """
 function scMediaRoStop() """ + stop_fn + """
@@ -13814,6 +13869,7 @@ assert.equal(reqs[0].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?se
 reqs[0].deliver(200, JSON.stringify({prompt: {id: "mp-1", drive: "CLUB USB", timeoutMs: 10000}}));
 assert.equal(scMediaRoId, "mp-1");
 assert.equal(scMediaRoDrive, "CLUB USB");
+assert.equal(scMediaRoLast, false, "a drive the DJ was never asked about");
 assert.equal(timerRestarts, 1);
 assert.equal(reqs.length, 2);
 assert.equal(reqs[1].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?seen=mp-1");
@@ -13833,12 +13889,82 @@ assert.equal(retryRestarts, 1);
 scMediaRoPoll();
 assert.equal(reqs.length, 4);
 
+// A drive the DJ used read-only the last time: the question says what happens without an answer.
+reqs[3].deliver(200, JSON.stringify({prompt: {id: "mp-2", drive: "CLUB USB", last: "ro", timeoutMs: 10000}}));
+assert.equal(scMediaRoLast, true);
+assert.equal(reqs.length, 5);
+scMediaRoClose();
+
 // 4. Switching away from ask aborts the active long-poll cleanly.
-const activeWait = reqs[3];
+const activeWait = reqs[4];
 scReadOnlyMedia = "always"; scMediaRoSync();
 assert.equal(activeWait.aborted, true);
 """
         subprocess.run(["node", "-e", script], check=True)
+
+    @needs_stock_qml
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
+    def test_the_player_that_holds_a_read_only_drive_says_so_466(self):
+        """The library of a rekordbox drive that is used read-only lies on the deck, so Engine can save to it and wrote nothing under the drive;
+        the linked player, which goes by the drive, said "Read-only"."""
+        rel = "Skins/Embedded/Views/BrowserSource/ConnectedSourceDelegate.qml"
+        qml, old_root = (LAB / "5.4.0/qrc" / rel).read_text(), bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False).get(rel, []):
+                qml = bp.patch(qml, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        self.assertNotIn("text: model.iconText", qml)
+        self.assertIn("Component.onCompleted: root.scReadOnlyLook()", qml)
+        text = re.search(r"readonly property string scIconText: (.*)", qml)[1]
+        shown = re.search(r"text: connectedSourceDelegate\.scIconText\n(?:.*\n){1,4}?\s*visible: (.*)", qml)[1]
+        fn = lambda name: extract_qml_js_block(bp.SERVICES_MAIN, "function " + name + "(")  # noqa: E731
+        subprocess.run(["node", "-e", r"""
+const assert = require("node:assert/strict");
+const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
+31 22 179:9 / /data rw,nosuid - ext4 /dev/mmcblk1p9 rw
+40 22 8:1 / /media/LOCKED ro,nosuid,nodev shared:7 - vfat /dev/sda1 ro,utf8
+41 40 179:9 /enginex/hfs-libraries/x /media/LOCKED/Engine\\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
+42 22 8:17 / /media/MY\\040USB\\0402 rw,nosuid master:3 - exfat /dev/sdb1 ro
+43 22 8:33 / /media/NORMAL rw,nosuid - vfat /dev/sdc1 rw
+44 22 8:49 / /media/TWICE ro - vfat /dev/sdd1 ro
+45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
+46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
+short line`;
+const files = {"file:///proc/self/mountinfo": mounts};
+let looks = 0;
+class XMLHttpRequest {
+    open(m, u) { this.readyState = 1; this.url = u; }
+    send() { looks++; this.readyState = 4; this.responseText = files[this.url]; this.onreadystatechange(); }
+}
+let scReadOnlyDrives = [];
+const scT = t => "<" + t + ">";
+function scReadOnlyMounts(text) """ + fn("scReadOnlyMounts") + r"""
+function scReadOnlyLook() """ + fn("scReadOnlyLook") + r"""
+function scReadOnlyText(text, id) """ + fn("scReadOnlyText") + r"""
+const root = {scSourceNameRole: 257, scReadOnlyMounts, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
+const row = (id, iconText, more) => {
+    const model = {iconText, isDemoDevice: false, isSamplerDemoDevice: false, ...more}, modelIndex = 0, progressBar = {visible: false};
+    const ListView = {view: {model: {data: (i, role) => role === 257 ? id : undefined}}};
+    const connectedSourceDelegate = {scIconText: """ + text + r"""};
+    return (""" + shown + r""") ? connectedSourceDelegate.scIconText : "";
+};
+assert.equal(row("/media/LOCKED", ""), "", "before the first look");
+scReadOnlyLook();
+assert.deepEqual(scReadOnlyDrives, ["/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス"]);
+assert.equal(row("/media/LOCKED", ""), "<Read-only>", "its library is on the deck: Engine says nothing");
+assert.equal(row("/media/LOCKED/", undefined), "<Read-only>");
+assert.equal(row("/media/MY USB 2", ""), "<Read-only>");
+assert.equal(row("net://1234/media/USB", "Read-only"), "<Read-only>", "a linked player's");
+assert.equal(row("/media/LOCKED", "Read-only"), "<Read-only>");
+for (const id of ["/media/NORMAL", "/media/TWICE", "TIDAL", "net://1234/media/LOCKED", "/data/enginex/stream-save", undefined]) assert.equal(row(id, ""), "", String(id));
+assert.equal(row("/media/LOCKED", "", {isDemoDevice: true}), "");
+const kept = scReadOnlyDrives;
+scReadOnlyLook();
+assert.equal(scReadOnlyDrives, kept, "nothing new: no line of the list is drawn again");
+assert.equal(looks, 2);
+"""], check=True)
 
     def test_fx_only_for_loaded_channel(self):
         fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
@@ -29945,7 +30071,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     so the platter could never let go of the deck. The record holds a deck only while its timecode is heard; the #333
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
-    NAMES = ("scDvsModeFor", "scDvsDeckProps", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
+    NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -29982,9 +30108,12 @@ function watched(path) {
     return t;
 }
 var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
+var scDvsStart1 = 10, scDvsStart2 = 10, scDvsStart3 = 10, scDvsStart4 = 10;
 var scDvsAt = {}, scDvsSnap = {};
-const root = { scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null };
+const root = { get scDvsOn() { return [false, scDvsDeck1, scDvsDeck2, scDvsDeck3, scDvsDeck4].map(m => m !== false && m !== 'off') }, scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
+    scDvsHoldRefs: [1, 2, 3, 4], scDvsTellHold: (d, on) => scDvsTellHold(d, on) };
 deck(1, 60000); deck(2, 60000);
+for (let d = 1; d <= 4; d++) props['/GUI/Scripted/EngineXRecordHolds' + d] = tr();
 const touch1 = watched('/Engine/Deck1/ExternalScratchWheelTouch'), vinyl1 = watched('/Engine/Deck1/ExternalScratchWheelScratchEnable');
 const move1 = props['/Engine/Deck1/ExternalScratchWheelMove'], seek1 = props['/Engine/Deck1/Track/SetSongPosition'];
 const touch2 = watched('/Engine/Deck2/ExternalScratchWheelTouch');
@@ -30042,6 +30171,261 @@ status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 2,
 run(200);
 assert.equal(touch1.state, true, 'the timecode is back: the record has the deck again');
 assert.ok(Math.abs(seek1.value - 40000 / 60000) < 1e-9, 'a needle drop made while the deck was the jog\'s still seeks (' + seek1.value + ')');
+""")
+
+    def test_a_vinyl_has_a_lead_in(self):
+        """#506 (PRIME 4, two 1200s): the track began in the very first groove, where no needle can be put down with care, and its first beat could not
+        be scrubbed. The first 10 s of a vinyl are the start of the track; further in the track is 10 s behind the record. A control CD has none."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000}, s);
+let seq = 1;
+function drop(ms, more) { seek1.value = -1; status(1, on(Object.assign({needleSeq: ++seq, needleMs: ms}, more))); run(50); return seek1.value * 60000 }
+status(1, on({needleSeq: seq, needleMs: 6000})); seek1.value = -1; run(100);
+assert.equal(seek1.value, -1, 'the first record starts where the deck stands');
+assert.equal(drop(1000), 0, 'the outermost groove: the start of the track');
+assert.equal(drop(9900), 0, 'anywhere in the lead-in');
+assert.ok(Math.abs(drop(10500) - 500) < 1e-6);
+assert.ok(Math.abs(drop(40000) - 30000) < 1e-6, 'ten seconds behind the record');
+assert.ok(Math.abs(drop(500000) - 59900) < 1e-6, 'past the end of the track: its last moment');
+assert.ok(Math.abs(drop(40000, {leadMs: 0}) - 40000) < 1e-6, 'a CD: as before');
+assert.ok(Math.abs(drop(40000, {positionMs: 40450}) - 30450) < 1e-6, 'a busy unit is late: the record went on meanwhile (real Engine: 0.45 s)');
+assert.ok(Math.abs(drop(6000, {positionMs: 6200}) - 200) < 1e-6, 'from the start of the track as well');
+assert.equal(drop(6000, {positionMs: 5900}), 0, 'turned back meanwhile: Engine takes no position before the start');
+assert.ok(Math.abs(drop(40000, {positionMs: -1}) - 30000) < 1e-6, 'no position at this moment');
+seek1.value = -1; run(3000);
+assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
+""")
+
+    def test_a_hand_that_brushes_the_platter_does_not_let_go_of_the_record(self):
+        """#506 (PRIME 4 owner, one hour with DVS only): the top of the deck's own platter is touched by accident, or by a hand that passes over it, and the
+        track stands still for a moment. Touch and record hold the deck by the same property, so letting go of the platter let go of the record.
+        Runs the page's own follower and the assignment of the platter's touch as the pack has it."""
+        jog = bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"]
+        touch = next((new for old, new in jog if 'Path + "Touch"' in old), "        output: scTouch\n")
+        holds = re.search(r"readonly property bool scRecordHolds: (.*)", "".join(new for _, new in jog))
+        config = "".join(new for old, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        functions = "\n".join(m.group(0) for m in re.finditer(r"    function (?:scFindRecordHolds|scRecordHolds)\([^\n]*\n(?:        [^\n]*\n)*    \}", config))
+        self.run_node(functions + r"""
+let made = false;
+const Planck = {getProperty: p => ({translator: made ? props[p] : null})}, scGlobalConfig = {pRecordHolds: []}, deckConfig = {inDJMode: true, activeDeckIndex: '1'};
+const globalConfig = {scRecordHolds: typeof scRecordHolds === 'function' ? scRecordHolds : null};
+const module = {scratchWheelPath: '/Engine/Deck1/ExternalScratchWheel', get scRecordHolds() { return """ + (holds.group(1) if holds else "false") + r""" }};
+// "Jog Touch". Engine's ActionOutput gives every release to the property of its last touch, whatever its path or the assignment say by then.
+let last = null; const scTouch = {setValue(c, on) { if (on) last = touch1; if (last) last.state = !!on }}, scNoTouch = {setValue() {}};
+const output = () => (""" + touch.split("output: ", 1)[1].split("\n", 1)[0] + r""");
+function platter(on) { output().setValue(4, on ? 127 : 0, true) }
+if (typeof scFindRecordHolds === 'function') scFindRecordHolds(); // before the page is there
+made = true; if (typeof scFindRecordHolds === 'function') scFindRecordHolds();
+platter(true); assert.equal(touch1.state, true, 'no record: the platter works as ever'); platter(false); assert.equal(touch1.state, false);
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000});
+run(500); assert.equal(touch1.state, true, 'the record holds the deck');
+const from = clock;
+platter(true); run(200); platter(false);
+assert.equal(touch1.state, true, 'the hand is off the platter and the record still holds the deck');
+run(200);
+assert.deepEqual(touch1.writes.filter(w => w[0] >= from), [], 'Engine hears nothing of it');
+deckConfig.activeDeckIndex = '2'; assert.equal(module.scRecordHolds, false, 'the deck on the other layer has no record');
+deckConfig.activeDeckIndex = '1';
+platter(true); // the hand rests there while the record stops
+status(1, {}); run(2500);
+assert.equal(touch1.state, false, 'the record lets go after two seconds');
+platter(false); platter(true); assert.equal(touch1.state, true, 'and the platter works again'); platter(false); assert.equal(touch1.state, false);
+platter(true); status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}); run(100); platter(false);
+assert.equal(touch1.state, true, 'a hand that was there before the record starts and leaves after it');
+scDvsDeck1 = 'off'; run(50); platter(true); platter(false); assert.equal(touch1.state, false, 'DVS off: as ever');
+""")
+
+    def test_a_hand_that_comes_off_on_the_other_layer_lets_that_deck_go(self):
+        """#506: the hand holds Deck 3, the layer is changed to Deck 1, which a record holds, and the hand comes off. Nothing of that reached Engine, and Deck 3 stood
+        still until its platter was touched again (real JC11 Engine)."""
+        jog = "".join(new for _, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"])
+        off = re.search(r"scNoTouch: QtObject \{ (function setValue\(.*\}) \}\n", jog).group(1)
+        other = re.search(r"    function scLetOtherGo\(\) \{\n(?:        .*\n)*    \}", jog)
+        self.run_node((other.group(0) if other else "function scLetOtherGo() {}") + "\nconst scNoTouch = {" + off.replace("function ", "", 1) + r"""};
+String.prototype.arg = function (v) { return this.replace('%1', v) };
+deck(3, 60000); deck(4, 60000);
+const Planck = {getProperty: p => props[p] ? {translator: props[p]} : null}, deckConfig = {passiveDeckIndex: '3'}, module = {scLetOtherGo};
+let held = ['1']; const globalConfig = {scRecordHolds: d => held.includes(d)};
+const touch3 = props['/Engine/Deck3/ExternalScratchWheelTouch'];
+touch1.state = true; touch3.state = true;
+scNoTouch.setValue(4, 127, true); assert.equal(touch3.state, true, 'only a hand that comes off');
+scNoTouch.setValue(4, 0, true); assert.equal(touch3.state, false, 'Deck 3 is let go');
+assert.equal(touch1.state, true, 'and the record still holds Deck 1');
+held = ['1', '3']; touch3.state = true; scNoTouch.setValue(4, 0, true); assert.equal(touch3.state, true, 'a record holds Deck 3 as well');
+deckConfig.passiveDeckIndex = ''; scNoTouch.setValue(4, 0, true);
+""")
+
+    def test_a_service_that_is_gone_gives_the_platter_back(self):
+        """#506: stream-sync died while a record held the deck. Its last answer said for ever that the record turns, and the platter, which reaches Engine only when no
+        record holds the deck, stayed dead (real JC11 Engine). A service that starts again within a few seconds, or answers late, changes nothing."""
+        self.run_node(r"""
+const on = {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, hold1 = props['/GUI/Scripted/EngineXRecordHolds1'];
+status(1, on); run(500); assert.equal(hold1.state, true, 'the record holds the deck');
+root.scDvsLostAt = 0; run(20000); assert.equal(hold1.state, true, 'no news is no reason to let go');
+root.scDvsLostAt = clock; run(4000); assert.equal(hold1.state, true, 'the service starts anew');
+root.scDvsLostAt = 0; run(1000); assert.equal(hold1.state, true);
+root.scDvsLostAt = clock; run(6000);
+assert.equal(hold1.state, false, 'the platter is the DJ\'s again'); assert.equal(touch1.state, false, 'and nothing holds the deck');
+root.scDvsLostAt = 0; run(100); assert.equal(hold1.state, true, 'the service is back, and so is the record');
+""")
+
+    def test_the_status_is_asked_for_with_what_the_page_knows_already(self):
+        """#506 ("every once in a while the waveforms freeze"): with DVS on, the page asked for the status up to sixty times a second. Each answer was thrown away,
+        and Engine clears its memory with every waveform standing still. The service holds an answer back while `last` still says it all."""
+        poll = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons"), "scDvsPollStatus")
+        self.run_node(poll + r"""
+const asked = []; let open = null;
+class XMLHttpRequest { open(m, url) { this.url = url } send() { asked.push(this.url); open = this } getResponseHeader(n) { return n === 'X-DVS-Last' ? this.last : null }
+    get responseText() { copies++; return this.text }
+    answer(status, text, last) { Object.assign(this, {status, text, last, readyState: 4}); open = null; copies = 0; this.onreadystatechange(); assert.equal(copies, 1, 'each look at the text is a copy to throw away') } }
+let copies = 0;
+XMLHttpRequest.DONE = 4;
+globalThis.XMLHttpRequest = XMLHttpRequest;
+Object.assign(root, {scDvsStatusUrl: 'http://x/s', scDvsLast: ''});
+Object.defineProperty(root, 'scDvsReq', {get() { return globalThis.scDvsReq }, set(v) { globalThis.scDvsReq = v }}); globalThis.scDvsReq = null;
+scDvsPollStatus(); scDvsPollStatus();
+assert.deepEqual(asked, ['http://x/s'], 'one question at a time');
+open.answer(200, '{"decks":[{"deck":3,"needleSeq":7}]}', '3.1000.true.true.7.true.1.04000_');
+assert.equal(root.scDvsSnap[3].needleSeq, 7);
+scDvsPollStatus(); assert.equal(asked[1], 'http://x/s?last=3.1000.true.true.7.true.1.04000_', 'and then only for news');
+open.answer(0, '', ''); // the service starts anew
+assert.equal(root.scDvsSnap[3].needleSeq, 7, 'the last answer stays');
+const lost = root.scDvsLostAt; assert.ok(lost > 0 && lost <= Date.now(), 'and since when there is none');
+scDvsPollStatus(); assert.equal(asked[2], 'http://x/s', 'asked for everything again');
+open.answer(0, '', ''); assert.equal(root.scDvsLostAt, lost, 'since then'); scDvsPollStatus();
+asked.pop();
+open.answer(200, '{"decks":[]}', null);
+assert.equal(root.scDvsLostAt, 0, 'it answers again');
+scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4.0.5 r2: as ever');
+""")
+
+    def test_nothing_is_read_as_text_with_every_picture(self):
+        """#506: a text that QML hands to a script is a copy, thrown away afterwards. The follower read the mode of all four decks with every picture, 240 texts a
+        second on a unit; whether a deck uses DVS is one list that stands until a mode changes."""
+        self.run_node(r"""
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, needleSeq: 1, needleMs: 15000});
+Object.defineProperty(root, 'scDvsOn', {value: [false, true, false, false, false]}); scDvsDeck1 = 'off'; // the list decides, not the text
+run(1000);
+assert.equal(touch1.state, true, 'the record drives the deck');
+""")
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        for name in ("scDvsDriveDeck", "scDvsShowSpeed"):
+            self.assertNotRegex(PrimeGoTidalQRTest.function(main, name), r"scDvsDeck[1-4]|scDvsModeFor", name)
+        self.assertIn('readonly property var scDvsOn: [false, scDvsDeck1 !== "off", scDvsDeck2 !== "off", scDvsDeck3 !== "off", scDvsDeck4 !== "off"]', main)
+
+    def test_track_start_is_each_decks_own_choice(self):
+        """#333, #506: "Track start", 0 to 30 s: the first N seconds of a control vinyl are the start of the track, further in the track is N seconds behind the
+        record. 0 is what 5.4.0.5 did. A CD has no such part. Another choice while a record plays counts from the next needle that is put down."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000}, s);
+const seek = [null, seek1, props['/Engine/Deck2/Track/SetSongPosition']], seq = [0, 1, 1];
+scDvsDeck2 = 'auto';
+for (const d of [1, 2]) { props['/Engine/Deck' + d + '/Track/TrackLength'].unnormalized = 600 * 44100; status(d, on({needleSeq: 1, needleMs: 6000})) }
+run(100);
+function drop(d, ms, more) { seek[d].value = -1; status(d, on(Object.assign({needleSeq: ++seq[d], needleMs: ms, positionMs: ms}, more))); run(50); return Math.round(seek[d].value * 600000) }
+for (const n of [0, 5, 10, 30]) {
+    scDvsStart1 = n;
+    for (const at of [0, 400, 4900, 5100, 9900, 12000, 29000, 31000, 120000]) assert.equal(drop(1, at), Math.max(0, at - n * 1000), n + ' s, needle at ' + at);
+    assert.equal(drop(1, 40000, {positionMs: 40200}), 40200 - n * 1000, n + ' s on a busy unit');
+    for (const at of [400, 12000, 120000]) assert.equal(drop(1, at, {leadMs: 0}), at, n + ' s: a control CD goes where it says');
+}
+scDvsStart1 = 5; scDvsStart2 = 20;
+assert.equal(drop(1, 60000), 55000); assert.equal(drop(2, 60000), 40000, 'each deck has its own');
+seek[1].value = -1; scDvsStart1 = 30; status(1, on({needleSeq: seq[1], needleMs: 60000, positionMs: 65000})); run(3000);
+assert.equal(seek[1].value, -1, 'chosen while the record plays: the track does not jump');
+assert.equal(drop(1, 61000), 31000, 'it counts from the next needle that is put down');
+scDvsStart1 = 0; const posP = props['/Engine/Deck1/Track/TrackPosition'];
+drop(1, 3000); posP.unnormalized = 200 * 44100; run(1000); // a hot cue
+seek[1].value = -1; status(1, on({needleSeq: ++seq[1], needleMs: 9000, positionMs: 9000, needleSkipMs: -1800})); run(50);
+assert.equal(Math.round(seek[1].value * 600000), 198200, 'at 0 as well a skipped groove takes the track along by as much');
+""")
+
+    def test_track_start_reads_only_whole_seconds_from_0_to_30(self):
+        main = bp.SERVICES_MAIN
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in ("scDvsStartNormalize", "scDvsStartValues"))
+        usual = re.search(r"property var scDvsStartUsual: (.*)", main).group(1)
+        result = subprocess.run(["node", "-e", "const assert = require('node:assert/strict'), scDvsStartUsual = " + usual + ";\n" + code + r"""
+for (const [v, want] of [[0, 0], ['0', 0], [' 7 ', 7], [30, 30], ['30', 30], ['31', 10], ['-1', 10], ['5.5', 10], ['', 10], ['ten', 10], [undefined, 10], [null, 10], ['100', 10]])
+    assert.equal(scDvsStartNormalize(v), want, String(v));
+for (const n of [0, 5, 10, 15, 20, 30]) assert.equal(scDvsStartValues(n), scDvsStartUsual, 'the same buttons, not new ones, under the finger');
+assert.deepEqual(scDvsStartValues(7), ['0 s', '5 s', '7 s', '10 s', '15 s', '20 s', '30 s'], 'a value of the Web Console has a button of its own');
+assert.deepEqual(scDvsStartValues(29).slice(-2), ['29 s', '30 s']);
+"""], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Read when Engine starts (settings.conf), when the console has it (JSON) and at once when the row is pressed.
+        for d in "1234":
+            for line in (f'key === "dvs_start{d}") root.scDvsStart{d} = root.scDvsStartNormalize(val)', f"if (v.dvsStart{d} !== undefined) scDvsStart{d} = scDvsStartNormalize(v.dvsStart{d})",
+                         f'key === "dvsStart{d}") scDvsStart{d} = scDvsStartNormalize(val)'):
+                self.assertEqual(main.count(line), 1, line)
+        self.assertIn("root.scDvsStart1 = root.scDvsStart2 = root.scDvsStart3 = root.scDvsStart4 = 10\n", main)
+
+    def test_each_deck_has_a_row_of_buttons_for_the_track_start(self):
+        src = (REPO / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = re.findall(r'\t\tEntryBase\.ListEntry \{\n((?:\t\t\t[^\n]*\n)+)\t\t\},\n', src)
+        for d in "1234":
+            at = next(i for i, row in enumerate(rows) if f'text: "DVS Deck {d}"' in row)
+            row = rows[at + 1]
+            self.assertIn('text: "Track start"', row, "right under the deck's DVS row")
+            self.assertIn(f'visible: root.scDvsDecks >= {d} && root.scDvsDeck{d} !== "off"', row)
+            self.assertIn(f"values: root.scDvsStartValues(root.scDvsStart{d})", row)
+            self.assertIn(f'currentValue: root.scDvsStart{d} + " s"', row)
+            self.assertIn(f'root.scCall("dvsStart{d}=" + parseInt(values[index]))', row)
+        # ListEntry makes a stepper of more than eight values: the six usual ones and one of the Web Console stay buttons.
+        self.assertEqual(len(json.loads(re.search(r"property var scDvsStartUsual: (.*)", src).group(1))), 6)
+        tsv = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()]
+        hint = next(l for l in tsv if l[0].startswith("Track start: "))
+        self.assertIn('text: "' + hint[0] + '"', src)
+        for line in (hint, next(l for l in tsv if l[0] == "Track start")):
+            self.assertEqual(len(line), 4)
+            self.assertEqual(len({*line}), 4, "a text of its own in each language")
+
+    def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
+        """Review of #506 (real PRIME 4 Engine): put down at 1.5 s the track starts at 0, so it runs 1.5 s behind the record and not 10. One groove skipped
+        (1.8 s) counted as a new place and threw it back by 10.2 s; while the first beats were scratched, to its start. A needle that was lifted is a new place."""
+        self.run_node(r"""
+const LEN = 600000, posP = props['/Engine/Deck1/Track/TrackPosition'], rate = 44.1;
+props['/Engine/Deck1/Track/TrackLength'].unnormalized = LEN * rate;
+let v = 0, slow = 0, due = []; // Engine goes there, sometimes `slow` ms later
+Object.defineProperty(seek1, 'value', {get() { return v }, set(x) { v = x; if (slow) due.push([clock + slow, x]); else posP.unnormalized = x * LEN * rate }});
+let rec = 100000, seq = 0, needle = 0, skipped = 0, lead = 10000;
+const pos = () => posP.unnormalized / rate;
+function on(ms) { for (const end = clock + ms; clock < end; clock += 16) { rec += 16; posP.unnormalized += 16 * rate; // the hook moves the deck, sample by sample
+    for (; due.length && clock >= due[0][0]; due.shift()) posP.unnormalized = due[0][1] * LEN * rate;
+    status(1, {signal: true, locked: true, stopped: false, pitch: 1, drive: true, heard: true, carrierHz: 1000, leadMs: lead, needleSeq: seq, needleMs: needle, needleSkipMs: skipped, positionMs: rec});
+    for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock) } }
+function put(at) { rec = at; seq++; needle = at; skipped = 0; on(16) }
+function skip(by, misread) { const was = pos(); seq++; skipped = by; if (!misread) rec += by; needle = rec; on(16); return pos() - 16 - was }
+const near = (a, b, what) => assert.ok(Math.abs(a - b) < 40, what + ': ' + a.toFixed(0) + ', should be ' + b);
+on(500); near(skip(-1800), -1800, 'the first record, which started where the deck stood');
+put(1500); near(pos(), 16, 'put down in the lead-in: the start of the track'); on(5000);
+near(skip(-1800), -1800, 'the first beats, one groove back');
+near(skip(1800), 1800, 'one groove on'); on(60000);
+for (const by of [-1800, 1800, -5400, 9000, -9000, 16200]) near(skip(by), by, 'after a minute');
+near(skip(2700, true), 0, 'a wild spin that was misread: the track is where it should be');
+posP.unnormalized = 200000 * rate; on(500); near(skip(-1800), -1800, 'after a hot cue'); near(skip(3600), 3600, 'and again');
+put(41500); near(pos(), 31516, 'lifted and put down: a new place, ten seconds behind the record'); on(1000);
+near(skip(-1800), -1800, 'from there'); near(pos(), rec - 10000, 'and still ten seconds behind');
+slow = 200; put(80000); on(100); skip(-1800); on(600); assert.ok(Math.abs(pos() - rec + 10000) < 250, 'a hop before Engine has gone where the needle was put down: ' + (pos() - rec)); slow = 0;
+on(1000); posP.unnormalized = 1000 * rate; near(skip(-1800), -1016, 'Engine takes no place before the start');
+put(1500); on(60000); rec += 30000; seq++; skipped = 30000; needle = rec; on(16); near(pos(), rec - 10000, 'pushed across half a minute of the record: a new place');
+put(1500); on(20000); status(1, {needleSeq: seq, needleMs: needle}); run(2500); assert.equal(touch1.state, false, 'the jog has the deck');
+rec += 1800; seq++; skipped = 1800; needle = rec; on(16); near(pos(), rec - 10000, 'the record takes the deck back with a drop made meanwhile: where the needle is');
+lead = 0; put(30000); on(1000); posP.unnormalized = 200000 * rate; seq++; skipped = -5000; rec = needle = 26000; on(16);
+near(pos(), 26016, 'a CD is searched with buttons: where it says');
+""")
+
+    def test_needle_drops_count_after_dvs_was_off_and_on(self):
+        """#506 (real Engine, all three units): DVS off and on again starts a new decoder, which counts its needle drops from 0. The follower still had the
+        old number, so after one drop before, the first one of the new decoder did nothing: the needle went to the start of the record and the track played on."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, needleMs: 0}, s);
+status(1, on({needleSeq: 0})); run(100);
+status(1, on({needleSeq: 1, needleMs: 30000})); run(100);
+scDvsDeck1 = 'off'; status(1, {active: false}); run(500);
+scDvsDeck1 = 'auto'; seek1.value = -1; status(1, on({needleSeq: 0})); run(300);
+assert.equal(seek1.value, -1, 'the first record starts where the deck stands');
+status(1, on({needleSeq: 1, needleMs: 12000})); run(100);
+assert.ok(Math.abs(seek1.value * 60000 - 12000) < 1e-6, 'the first needle drop after that moves the track (' + seek1.value * 60000 + ')');
 """)
 
     def test_a_lost_daemon_hands_the_deck_back(self):
@@ -30102,6 +30486,113 @@ assert.equal(move1.incs + move1.decs, 0);
         # The follower still writes the jog's own properties, nothing else (#333 sandbox paths).
         for path in ("ExternalScratchWheelScratchEnable", "ExternalScratchWheelTouch", "ExternalScratchWheelMove", "Track/SetSongPosition"):
             self.assertIn(path, PrimeGoTidalQRTest.function(main, "scDvsDeckProps"))
+
+
+class DvsRecordSpeedOnScreenTest(unittest.TestCase):
+    """#537 (PRIME 4): the header of a deck that follows a control record showed the song's tempo and the deck's own fader (real JC11 Engine,
+    record at +4 %: the deck ran 1.040 times as fast, the header said 120.00 and 0.00%). It shows song tempo x speed of the record, and the
+    record's %, while the record holds the deck, and Engine's own numbers in the same moment it lets go. Nothing is written into Engine."""
+
+    def follower(self, script):
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        names = DvsJogHandBackTest.NAMES + ("scDvsSpeedOf", "scDvsShowSpeed")
+        for n in names[-2:]:
+            self.assertIn("function " + n + "(", main, "the header has nothing to read the record's speed from")
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names)
+        prelude = DvsJogHandBackTest.PRELUDE + """
+Object.assign(root, {scDvsSpeed1: 0, scDvsSpeed2: 0, scDvsSpeed3: 0, scDvsSpeed4: 0});
+for (const d of [1, 2, 3, 4]) Object.defineProperty(globalThis, 'scDvsSpeed' + d, {get() { return root['scDvsSpeed' + d] }});
+// as the timer does it
+function turn(ms) { for (const end = clock + ms; clock < end; clock += 16) for (let d = 1; d <= 4; d++) { scDvsDriveDeck(d, clock); scDvsShowSpeed(d) } }
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, s);
+"""
+        result = subprocess.run(["node", "-e", prelude + code + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_speed_is_shown_while_the_record_holds_the_deck(self):
+        self.follower(r"""
+turn(100); assert.equal(scDvsSpeedOf(1), 0, 'no record: Engine own numbers');
+status(1, on({speed: 0})); turn(100);
+assert.equal(scDvsSpeedOf(1), 0, 'the record has just begun to turn: no number yet');
+status(1, on({speed: 1.04})); turn(50);
+assert.equal(scDvsSpeedOf(1), 1.04);
+assert.equal(scDvsSpeedOf(2), 0, 'the other deck keeps its own');
+status(1, on({speed: 1.04, heard: false, stopped: true, pitch: 0})); turn(1500);
+assert.equal(scDvsSpeedOf(1), 1.04, 'a hand on the record: the number stays');
+turn(700);
+assert.equal(scDvsSpeedOf(1), 0, 'the deck is the DJ again: at once Engine own number');
+status(1, on({speed: 1.02})); turn(50);
+assert.equal(scDvsSpeedOf(1), 1.02);
+scDvsDeck1 = 'off'; turn(16);
+assert.equal(scDvsSpeedOf(1), 0, 'DVS off for this deck');
+scDvsDeck1 = 'auto'; turn(50); assert.equal(scDvsSpeedOf(1), 1.02);
+props['/Engine/Deck1/Track/SongLoaded'].state = false; turn(16);
+assert.equal(scDvsSpeedOf(1), 0, 'no song');
+""")
+
+    def test_all_decks_off_takes_the_numbers_back(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn("scDvsShowSpeed(d)", PrimeGoTidalQRTest.function(main, "scDvsReleaseAll"), "the timer stands when the last DVS row goes off")
+        self.assertIn("scDvsDriveDeck(d, now); root.scDvsShowSpeed(d)", main)
+
+    def _edit(self, rel, part):
+        return next(new for _, new in bp.edits(False)[rel] if part in new)
+
+    def test_the_header_says_what_is_heard(self):
+        info = self._edit("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml", "readonly property var scBpm2: {")
+        body = re.search(r"readonly property var scBpm2: \{(.*?)\n    \}", info, re.S).group(1)
+        small = self._edit("Skins/Embedded/Items/Bpm.qml", "return peer.liveBpm.toFixed(bpm.decimalPlaces)")
+        speed = "".join(new for _, new in bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"])
+        percent = re.search(r"\$\{(\w+)\.toFixed\(Math\.abs\((\w+)\) === 100 \? 0 : 2\)\}%`", speed)
+        self.assertIsNotNone(percent, "the % is still the fader's")
+        prop = lambda n: re.search(r"readonly property \w+ " + n + r": (.*)\n", speed).group(1)
+        script = r"""
+const assert = require('node:assert/strict');
+const tr = v => ({translator: typeof v === 'boolean' ? {state: v} : typeof v === 'string' ? {string: v} : {unnormalized: v}});
+function big(turns, fader, digits, analysed = true, other = null) {
+    const deckIndex = 3, root = {scBpmDecimals: digits, scShadowHeadOf: () => other, scDvsSpeedOf: d => d === 3 ? turns : 9};
+    const bpmInfoView = {bpmText: '120', bpmFractionalText: '.0'}, scDeckData = {songLoaded: true, speedState: fader};
+    const scLoaded = tr(true), scLoading = tr(false), scOrigBpm = tr(120), scBpm = tr(120 * (1 + fader / 100)), scAnalyzed = tr(analysed), scSpeed = tr(fader), scMetaBpm = tr('');
+    @BIG@
+}
+assert.deepEqual(big(1.04, 0, 2), ['124', '80'], 'song tempo x speed of the record');
+assert.deepEqual(big(1.04, 6, 2), ['124', '80'], 'the fader of the deck does not count: the deck does not run by it');
+assert.deepEqual(big(1.04, 0, 1), ['124', '8']);
+assert.deepEqual(big(0, 6, 2), ['127', '20'], 'no record: Engine own number');
+assert.deepEqual(big(1.04, 0, 2, true, {liveBpm: 99.5}), ['99', '50'], 'a deck of another unit is that unit');
+function small(turns, externalBpm = false, bpmPropertyName = 'CurrentBPM') {
+    const deckIndex = 3, root = {scDvsSpeedOf: () => turns}, bpm = {decimalPlaces: 2}, bpmValue = 120, songAnalyzed = true, scOrigBpm = tr(120);
+    @SMALL@
+    return bpmValue.toFixed(2).split('.');
+}
+assert.deepEqual(small(1.04), ['124', '80']);
+assert.deepEqual(small(1.04, false, 'OriginalBPM'), ['120', '00'], 'the beat grid editor shows the grid');
+assert.deepEqual(small(1.04, true), ['120', '00']);
+function percent(record, speedState, scDeckIdx = 3, deckSharedItems = undefined, control = undefined) {
+    const scRecordDeck = @DECK@, root = {scDvsSpeedOf: d => d === 3 ? record : 9};
+    const scRecord = @RECORD@;
+    const scShownSpeed = @SHOWN@;
+    const isPositiveSpeed = @POSITIVE@;
+    return `${isPositiveSpeed ? "+" : ""}${@NAME@.toFixed(Math.abs(@NAME@) === 100 ? 0 : 2)}%`;
+}
+assert.equal(percent(1.04, 0), '+4.00%');
+assert.equal(percent(0.975, 6), '-2.50%');
+assert.equal(percent(0, 6), '+6.00%');
+assert.equal(percent(1.04, 0, 0, {deckData: {deckIndex: 3}}), '+4.00%', 'the layouts of DeckSharedItems');
+assert.equal(percent(1.04, 0, 0, undefined, {deckData: {deckIndex: 3}}), '+4.00%', 'DeckOverview');
+"""
+        lines = [l.strip() for l in small.splitlines() if "const record" in l or "if (record > 0" in l]
+        self.assertEqual(len(lines), 2, small)
+        for k, v in {"BIG": body, "SMALL": "\n".join(lines), "DECK": prop("scRecordDeck"), "RECORD": prop("scRecord"), "SHOWN": prop("scShownSpeed"), "POSITIVE": prop("isPositiveSpeed"), "NAME": percent.group(1)}.items():
+            script = script.replace("@" + k + "@", v)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nothing_is_written_into_engine(self):
+        """The deck's own tempo is Engine's (SYNC, its fader, soft takeover): the record's speed is for the eye."""
+        show = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsShowSpeed")
+        self.assertNotIn("scTr(", show)
+        self.assertNotIn(".value =", show)
 
 
 class LineKeepAcrossLineSwitchTest(unittest.TestCase):
@@ -31400,6 +31891,71 @@ class HiddenSpinnersRestTest(unittest.TestCase):
         for rel in self.USERS:
             with self.subTest(rel=rel):
                 self.assertIn("running: true", (LAB / "5.4.0/qrc" / rel).read_text())
+
+
+class DvsRecordWaveformTest(unittest.TestCase):
+    """#506 (PRIME 4): Engine draws the beats of a deck as far apart as its fader says. A deck that follows a control record plays at the record's speed,
+    so two decks in step did not show their beats equally far apart (real JC11 Engine: 275 points a bar at 0 %, 255 at +8 %, whatever the record did).
+    Engine writes the deck's own tempo into the waveform's `zoom`; while a record holds the deck it is the record's speed, then Engine's own again."""
+
+    # The stock lines of SlipWaveform.qml: the deck waveform and its slip copy.
+    ROOT_FIXTURE = ("import Planck 1.0\nItem {\n    id: slipWaveform\n    property int deckIndex: 1\n    readonly property bool isRemoteDeck: false\n" +
+                    "".join("            Waveform {\n                id: " + name + "\n                zoomItem: slipWaveform.zoomItem\n            }\n"
+                            for name in ("originalWaveView", "slipModeWaveView")) + "}\n")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the record's waveform")
+    def test_the_picture_goes_by_the_record_while_it_holds_the_deck(self):
+        text = bp.record_zoom(self.ROOT_FIXTURE)
+        speed = re.search(r"readonly property real scRecordSpeed: (.*)", text).group(1)
+        function = re.search(r"    function scBeatWidth\(wave\) \{.*?\n    \}\n", text, re.S).group(0)
+        changed = re.search(r"onScRecordSpeedChanged: (\{.*\})", text).group(1)
+        moved = [re.search(r"id: " + w + r"\n\s*onZoomChanged: (.*?) //", text).group(1) for w in ("originalWaveView", "slipModeWaveView")]
+        r = subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+const fader = {1: 4, 2: 0}, record = {1: 0, 2: 0}, slipWaveform = globalThis;
+let deckIndex = 1, isRemoteDeck = false, writes = 0, held = 0;
+String.prototype.arg = function (v) { return this.replace('%1', v) };
+const Planck = {getProperty: p => ({translator: {unnormalized: fader[+p.match(/^.Engine.Deck(.).SpeedState$/)[1]]}})};
+let root = {scDvsSpeedOf: d => record[d]};
+const wave = handler => { let v = 1.04; return {get zoom() { return v }, set zoom(x) { x = Math.fround(x); if (x === v) return; v = x; writes++; handler() }} };
+const originalWaveView = wave(() => { """ + moved[0] + """ }), slipModeWaveView = wave(() => { """ + moved[1] + """ });
+""" + function + """
+Object.defineProperty(globalThis, 'scRecordSpeed', {get() { return """ + speed + """ }});
+Object.assign(globalThis, {scBeatWidth});
+function look() { const v = scRecordSpeed; if (v !== held) { held = v; """ + changed + """ } } // QML's change signal
+const both = v => { for (const w of [originalWaveView, slipModeWaveView]) assert.ok(Math.abs(w.zoom - v) < 1e-4, w.zoom + ' is not ' + v) };
+const engine = (d, percent) => { fader[d] = percent; if (d === deckIndex) for (const w of [originalWaveView, slipModeWaveView]) w.zoom = 1 + percent / 100 };
+look(); assert.equal(writes, 0, 'no record: nothing of ours');
+engine(1, -2); both(0.98);
+record[1] = 1.08; look(); both(1.08);
+engine(1, -4); both(1.08);              // the fader is moved while the record plays
+record[1] = 1.35; look(); both(1.35);   // a 33 record at 45
+engine(1, 6); both(1.35);
+record[1] = 0; look(); both(1.06);      // it lets go: what the fader says now
+engine(1, 3); both(1.03);
+record[1] = 0.95; look(); both(0.95);
+engine(2, 5); deckIndex = 2; look(); both(1.05);  // the other layer is shown: no record there
+deckIndex = 1; look(); both(0.95);
+isRemoteDeck = true; look(); both(1.03); // the other player's deck
+isRemoteDeck = false; root = {}; look(); both(1.03);
+"""], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_both_waveforms_of_a_deck_have_it_and_nothing_else_changes(self):
+        text = bp.record_zoom(self.ROOT_FIXTURE)
+        parts = text.split("Waveform {")[1:]
+        for part, wave in zip(parts, ("originalWaveView", "slipModeWaveView")):
+            lines = [l.strip() for l in part.split("\n            }")[0].splitlines()]
+            self.assertEqual(sum("scBeatWidth(" + wave + ")" in l for l in lines), 1)
+            self.assertIn("zoomItem: slipWaveform.zoomItem", lines)
+        self.assertEqual(re.sub(r"                onZoomChanged: .*\n", "", text).replace(bp.RECORD_ZOOM.lstrip("\n"), ""), self.ROOT_FIXTURE)
+        for old, new in (("zoomItem: slipWaveform.zoomItem\n            }\n}", "zoomItem: other\n            }\n}"), ("id: slipWaveform\n", "id: other\n"),
+                         ("id: slipModeWaveView\n", "id: slipModeWaveView\n                zoom: 2\n"), ("property bool isRemoteDeck", "property bool isOther")):
+            with self.assertRaises(ValueError, msg=new):
+                bp.record_zoom(self.ROOT_FIXTURE.replace(old, new, 1))
+
+    def test_the_packs_have_it(self):
+        self.assertIn("record_zoom(rest_hidden_waveforms(hint_layer(text)))", (REPO / "tools/ui-mod/build_packs.py").read_text())
 
 
 class PerfWave2RestHiddenTest(unittest.TestCase):

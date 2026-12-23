@@ -337,6 +337,22 @@ int main(void)
         }
         report("mixer-inputs-8ch", 512, 5, budget, best, best > budget);
         failures += best > budget;
+        best = UINT64_MAX;
+        for (int pass = 0; pass < PASSES; pass++) { /* and Engine's way again, coming up slowly on all eight channels */
+            uint64_t peak = 0;
+            m.want = m.now = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                m.rise = MI_LOW; m.rising = 1;
+                uint64_t t0 = now_ns();
+                mi_play(&m, made, sent, 512, 48000);
+                uint64_t dt = now_ns() - t0;
+                assert(m.rising && m.rise > MI_LOW);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        report("mixer-inputs-rise", 512, 5, budget, best, best > budget);
+        failures += best > budget;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

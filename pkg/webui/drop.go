@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -201,6 +202,42 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
+// dropPart is the name of a file while it arrives.
+const dropPart = ".wifi-drop-*.part"
+
+// dropRunning are the parts of this program's own uploads.
+var dropRunning sync.Map
+
+// sweepDropParts removes the parts of uploads that a power cut or a pulled drive has ended: hidden files that nobody else removes, as
+// large as the song was so far. Ten minutes old at least, for a program that is just being replaced. A drive is looked through once in ten
+// minutes at most: a phone sends many songs one after the other.
+func (s *Server) sweepDropParts(drive string, now time.Time) {
+	if last, ok := s.dropSwept.Load(drive); ok && now.Sub(last.(time.Time)) < 10*time.Minute {
+		return
+	}
+	s.dropSwept.Store(drive, now)
+	folders, _ := os.ReadDir(filepath.Join(drive, dropDir))
+	for _, folder := range folders {
+		if !folder.IsDir() {
+			continue
+		}
+		dir := filepath.Join(drive, dropDir, folder.Name())
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			if part, _ := filepath.Match(dropPart, f.Name()); !part || !f.Type().IsRegular() {
+				continue
+			}
+			path := filepath.Join(dir, f.Name())
+			if _, mine := dropRunning.Load(path); mine {
+				continue
+			}
+			if st, err := f.Info(); err == nil && now.Sub(st.ModTime()) > 10*time.Minute {
+				os.Remove(path)
+			}
+		}
+	}
+}
+
 var (
 	errDropFull  = errors.New("not enough free space on the drive (256 MiB stays free)")
 	errDropLarge = errors.New("file larger than 4 GiB")
@@ -209,10 +246,12 @@ var (
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
 // name is taken. Nothing is left behind on failure.
 func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
-	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
+	tmp, err := os.CreateTemp(dir, dropPart)
 	if err != nil {
 		return "", dropStorageError(err)
 	}
+	dropRunning.Store(tmp.Name(), true)
+	defer dropRunning.Delete(tmp.Name())
 	defer os.Remove(tmp.Name())
 	volume, release, err := retainDropVolume(tmp)
 	if err != nil {
@@ -317,6 +356,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	s.sweepDropParts(d.Path, time.Now())
 	res := dropResult{Saved: []string{}}
 	status := 200
 	for {

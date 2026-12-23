@@ -202,7 +202,7 @@ func TestConsoleListNamesFollowThePage(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	script := `let lang='en',current='a',redrawList=null,rows=[];const t=k=>k,refreshSessions=async()=>{},tracks=()=>{},el={style:{},replaceChildren(){rows=[]},append(r){rows.push(r)}},$=()=>el,row=x=>x;
+	script := `let lang='en',current='a',redrawList=null,rows=[];const t=k=>k,svcOf=()=>'',refreshSessions=async()=>{},tracks=()=>{},el={style:{},replaceChildren(){rows=[]},append(r){rows.push(r)}},$=()=>el,row=x=>x;
 const api=async u=>[{id:'likes',title:u,count:1}];` + string(fn) + `
 (async()=>{await playlists();const out=[rows[0]];lang='es';redrawList();await new Promise(r=>setTimeout(r,20));out.push(rows[0]);lang='en';redrawList();lang='es';redrawList();await new Promise(r=>setTimeout(r,20));out.push(rows[0]);process.stdout.write(out.join(' '))})()`
 	out, err := exec.Command(node, "-e", script).CombinedOutput()

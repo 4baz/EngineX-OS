@@ -9,7 +9,7 @@ def lab_engine(build, lab=LAB):
     """The lab's stock 5.4.0 Engine of a build ('gen1', 'sclive4', 'az04') in any of its layouts, or None."""
     tree = '5.4.0' if build == 'gen1' else '5.4.0-' + build
     for rel in (tree + '/tree/usr/Engine/Engine', 're-library/inputs/engine-5.4.0-' + build,
-                '5.4.0/engine-5.4.0-' + build):
+                '5.4.0/engine-5.4.0-' + build, *(['systemone-stock/rootfs/usr/Engine/Engine'] if build == 'az04' else [])):
         if (Path(lab) / rel).is_file():
             return Path(lab) / rel
     return None

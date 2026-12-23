@@ -167,8 +167,8 @@ static void publish_status(const char *status_path,
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
-                "\"needleSeq\":%u,\"needleMs\":%.2f}",
+                "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.5f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"needleSeq\":%u,\"needleMs\":%.2f,\"needleSkipMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
                 d + 1,
                 mode_name_u8(modes[d]),
@@ -182,9 +182,12 @@ static void publish_status(const char *status_path,
                 drive ? "true" : "false",
                 (tel && (tel->heard & (1u << d))) ? "true" : "false",
                 active ? st->carrier_hz : 0,
+                active ? st->speed : 0.0, /* the calm one, for the screen; 0 = no number yet */
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
-                nms);
+                nms,
+                active ? st->needle_skip_ms : 0.0,
+                active ? st->lead_ms : 0.0);
     }
     fprintf(fp, "]}\n");
     if (fclose(fp) == 0) {
@@ -274,6 +277,7 @@ struct dvsd_ctx {
     uint16_t pair_peaks[4];
     struct dvs_capture_tel tel;
     uint64_t last_pub_ms;
+    uint64_t tell_from;              /* tell_record(): the journal lines up to now are paid from here */
     uint32_t next_at;                /* dvs_ipc_hdr.at of the block that should come next */
     int at_known;
     int any_luts_used;
@@ -306,6 +310,22 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
 }
 
 enum { DVSD_PUBLISH_MS = 16 };
+
+/* The journal has every needle drop and every time a deck lost or found its record: what a deck that stopped or jumped for a moment was told (#506). At most
+ * 40 lines, and one more every 15 s. */
+static void tell_record(struct dvsd_ctx *ctx, int d, int32_t carrier_before, uint32_t seq_before) {
+    const dvs_state_t *st = &ctx->states[d];
+    const int drop = st->needle_seq != seq_before, record = (st->carrier_hz != 0) != (carrier_before != 0);
+    if (!drop && !record) return;
+    const uint64_t now = mono_ms();
+    if (ctx->tell_from == 0u || now - ctx->tell_from > 40u * 15000u) ctx->tell_from = now - 40u * 15000u;
+    if (now - ctx->tell_from < 15000u) return;
+    ctx->tell_from += 15000u;
+    if (record) fprintf(stderr, "enginex-dvsd: Deck %d: %s%s\n", d + 1, st->carrier_hz ? "reads " : "the record is not known any more", st->carrier_hz ? st->profile : "");
+    if (!drop) return;
+    if (st->needle_skip_ms != 0.0) fprintf(stderr, "enginex-dvsd: Deck %d: the needle skipped by %+.1f s, to %.1f s\n", d + 1, st->needle_skip_ms / 1000.0, st->needle_ms / 1000.0);
+    else fprintf(stderr, "enginex-dvsd: Deck %d: the needle was put down at %.1f s\n", d + 1, st->needle_ms / 1000.0);
+}
 
 /* Tells the hook which record each deck reads, when that changed. */
 static void ctx_answer(struct dvsd_ctx *ctx) {
@@ -412,6 +432,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             bool prev_lock = ctx->states[d].locked;
             bool prev_stop = ctx->states[d].stopped;
             uint32_t prev_seq = ctx->states[d].needle_seq;
+            int32_t prev_carrier = ctx->states[d].carrier_hz;
             dvs_decoder_process(ctx->dec[d], pcm + (size_t)d * hdr->frames * 2u,
                                 hdr->frames, &ctx->states[d]);
             if (ctx->states[d].locked != prev_lock ||
@@ -419,6 +440,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
                 ctx->states[d].needle_seq != prev_seq) {
                 urgent = 1;
             }
+            tell_record(ctx, d, prev_carrier, prev_seq);
         }
     }
 

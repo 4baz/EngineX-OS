@@ -4,6 +4,7 @@
  */
 
 #include "dvs_decoder.h"
+#include "dvs_tempo.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@
 #define DVS_MK2_STREAK_MIN 110          /* a whole register of bits that each came as predicted */
 #define DVS_LISTEN_AFTER_MS 25.0        /* a signal but no position for this long: listen for a record again */
 #define DVS_MK2_LISTEN_AFTER_MS 60.0    /* the second generation costs more: after the others had their chance */
+#define DVS_LISTEN_SPEED 0.2            /* of the known record's speed: below, a hand moves it. Another record is faster: 1000 Hz against 3000 at the most */
 #define DVS_ASK_AGAIN_MS 500.0          /* a known sequence, but outside of the record: ask again after this */
 #define DVS_FORWARDS_MS 500.0           /* a platter that turns steadily for this long turns forwards, */
 #define DVS_BACKWARDS_MS 2200.0         /* and one that seems to turn backwards for this long as well */
@@ -28,6 +30,15 @@
 #define DVS_MIN_ACTIVE_PITCH 0.015
 #define DVS_NEEDLE_JUMP_MS 150.0
 #define DVS_NEEDLE_CONFIRM_TOL_MS 45.0
+#define DVS_NEEDLE_UNSEEN 0.04          /* a hand may push a record along this fast without anybody hearing it move */
+#define DVS_NEEDLE_UNSEEN_MAX_MS 1000.0
+#define DVS_NEEDLE_LET_GO_MS 15.0       /* a record that a hand or a motor starts takes at least this long; one that turns under the needle is there at once */
+#define DVS_NEEDLE_FLICK_MS 3.5         /* the fastest hand: a held record that is thrown into a scratch. Under a needle that comes down on a turning one it takes 1.5 ms at most */
+#define DVS_NEEDLE_AIR_MS 200.0         /* nobody lifts a needle and puts it down again faster than this: it skipped */
+#define DVS_NEEDLE_SETTLE_MS 400.0      /* after it was put down */
+#define DVS_GROOVE_MS 1800.0            /* one turn of the record, at any speed */
+#define DVS_GROOVE_TOL_MS 120.0
+#define DVS_GROOVES_MAX 5.5             /* further off it was lifted */
 #define DVS_CHUNK_MAX 512
 
 typedef struct {
@@ -102,13 +113,17 @@ struct dvs_decoder {
     /* Stop & needle-drop tracking. */
     unsigned int silent_samples;
     bool had_lock;
+    struct dvs_tempo tempo;     /* how far the record really moved, and its speed for the screen */
     unsigned int resync_samples; /* after a gap: take the position as it comes */
     double expected_pos_ms;
+    double last_pos_ms;         /* the last position that was right */
     bool needle_pending;
     double needle_cand_ms;
     unsigned int needle_cand_hits;
     uint32_t needle_seq;
     double needle_ms;
+    double needle_skip_ms;
+    uint64_t needle_at;         /* dec->now then */
 
     dvs_state_t state;
 };
@@ -720,9 +735,10 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->same_again = 0;
     dec->cable = 0;
     dec->steady_samples = 0.0;
+    dvs_tempo_forget(&dec->tempo);
     dec->had_lock = false;
     dec->resync_samples = 0;
-    dec->expected_pos_ms = 0.0;
+    dec->expected_pos_ms = dec->last_pos_ms = 0.0;
     dec->needle_pending = false;
     dec->needle_cand_ms = 0.0;
     dec->needle_cand_hits = 0;
@@ -734,6 +750,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->state.signal_dbfs = -120.0;
     dec->state.needle_seq = dec->needle_seq;
     dec->state.needle_ms = dec->needle_ms;
+    dec->state.needle_skip_ms = dec->needle_skip_ms;
 
     /* For explicit Traktor MK2 profile in tests, activate immediately (no 20-bit LFSR). */
     if (dec->mode == DVS_MODE_EXACT && dec->exact_profile[0]) {
@@ -788,10 +805,44 @@ static int carrier_hz(const struct dvs_decoder *dec)
     return back ? -dec->active_def->resolution : dec->active_def->resolution;
 }
 
+/* The record stands where it should. */
+static void place_is(struct dvs_decoder *dec, double pos_ms)
+{
+    dec->expected_pos_ms = dec->last_pos_ms = pos_ms;
+    dec->tempo.rest = dec->tempo.sure = dec->tempo.hums = 0.0;
+    dec->needle_pending = false;
+    dec->needle_cand_hits = 0;
+}
+
+/* The needle is `by` ms from where the record should be. Was it on the record all the time? */
+static bool skipped(const struct dvs_decoder *dec, double by)
+{
+    /* It hops when it is put down: that is where it was put. */
+    if (dec->needle_seq > 1u && dec->needle_skip_ms == 0.0 && dec->now - dec->needle_at < dec->sample_rate * (uint64_t)DVS_NEEDLE_SETTLE_MS / 1000u)
+        return false;
+    if (dec->tempo.hums * 1000.0 < DVS_NEEDLE_AIR_MS)
+        return true;
+    /* A hand held the record still, and let it go or threw it into the next scratch: the needle jumped over whole grooves. Put down by a hand it is seldom right there. */
+    const double grooves = by / DVS_GROOVE_MS;
+    return dec->tempo.slow * 1000.0 >= DVS_NEEDLE_FLICK_MS && fabs(grooves) > 0.5 && fabs(grooves) < DVS_GROOVES_MAX && fabs(grooves - rint(grooves)) * DVS_GROOVE_MS < DVS_GROOVE_TOL_MS;
+}
+
+/* The first groove of a record is at its very edge, where nobody can put a needle down with care, and the first beat of a track has to be scrubbed (#506).
+ * So a track begins this far into every vinyl. Position 0 is the first bit of the code (its seed), on all of them at the start of the
+ * recorded groove: a PRIME 4 owner reads 1 s at the outermost place of a Serato record that a needle holds. Position 0 of a CD is reached with a button. */
+#define DVS_LEAD_IN_MS 10000.0
+static double lead_ms(const struct timecode_def *def)
+{
+    const size_t n = def ? strlen(def->name) : 0;
+    return n < 3 || strcmp(def->name + n - 3, "_cd") == 0 ? 0.0 : DVS_LEAD_IN_MS;
+}
+
 void dvs_decoder_gap(struct dvs_decoder *dec)
 {
-    if (dec)
-        dec->resync_samples = dec->sample_rate / 4; /* the old position can still be read for a few blocks */
+    if (!dec)
+        return;
+    dec->resync_samples = dec->sample_rate / 4; /* the old position can still be read for a few blocks */
+    dvs_tempo_gap(&dec->tempo);
 }
 
 void dvs_decoder_process(struct dvs_decoder *dec,
@@ -833,8 +884,11 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     if (dec->tc_active)
         submit_frames_to_tc(dec, stereo_pcm, nframes);
 
-    /* No position for the signal (zero LUT RAM until a record is recognised). */
-    if (is_silent || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
+    /* No position for the signal (zero LUT RAM until a record is recognised). A record that is known and creeps under a hand has none either, and its bits,
+     * read at a tenth of their speed, look like any other maker's: the deck lost its record at a cue and stood still until it was recognised again.
+     * Another record is put on with the platter turning. */
+    const bool creeps = dec->had_lock && fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms; /* the block before this one */
+    if (is_silent || creeps || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
         if (dec->unlocked_signal_samples)
             sniffer_reset(dec);
         dec->same_again = 0;
@@ -844,6 +898,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
             dec->unlocked_signal_samples >= (unsigned int)(DVS_LISTEN_AFTER_MS * dec->sample_rate / 1000.0))
             listen_for_record(dec, stereo_pcm, nframes);
     }
+    dec->state.speed = dvs_tempo_feed(&dec->tempo, stereo_pcm, (uint32_t)nframes, dec->sample_rate, dec->had_lock ? carrier_hz(dec) : 0);
     if (!dec->tc_active) {
         dec->state.locked = false;
         dec->state.stopped = true;
@@ -876,7 +931,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
 
     /* Extrapolate absolute position and detect confirmed needle drops. */
     if (dec->had_lock) {
-        dec->expected_pos_ms += dt_ms * pitch;
+        dec->expected_pos_ms += dec->tempo.block * 1000.0; /* exact, where the estimated pitch is far off in a spin back or a slow push */
         if (dec->expected_pos_ms < 0.0)
             dec->expected_pos_ms = 0.0;
     }
@@ -891,22 +946,27 @@ void dvs_decoder_process(struct dvs_decoder *dec,
 
         if (!dec->had_lock || dec->resync_samples) {
             dec->had_lock = true;
-            dec->expected_pos_ms = pos_ms;
-            dec->needle_pending = false;
-            dec->needle_cand_hits = 0;
+            place_is(dec, pos_ms);
         } else {
-            double err = fabs(pos_ms - dec->expected_pos_ms);
-            if (err > DVS_NEEDLE_JUMP_MS) {
-                if (dec->needle_pending &&
+            /* Three things are no needle drop: a record that went on as measured; one that stood while its lead hummed; and one that crept
+             * along unheard until it was let go. A needle put down on a turning platter is at full speed at once: that one may be close by. */
+            const double went = pos_ms - dec->expected_pos_ms, stood = pos_ms - dec->last_pos_ms - dec->tempo.sure * 1000.0;
+            const double crept = dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS ? 0.0 : dec->tempo.rest * 1000.0 * DVS_NEEDLE_UNSEEN;
+            if (fmin(fabs(went), fabs(stood)) > DVS_NEEDLE_JUMP_MS + (crept < DVS_NEEDLE_UNSEEN_MAX_MS ? crept : DVS_NEEDLE_UNSEEN_MAX_MS)) {
+                /* Three readings in a row are one and the same bit while the record creeps: they prove nothing. */
+                if (fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms) {
+                    dec->needle_pending = false;
+                    dec->needle_cand_hits = 0;
+                } else if (dec->needle_pending &&
                     fabs(pos_ms - (dec->needle_cand_ms + dt_ms * pitch)) < DVS_NEEDLE_CONFIRM_TOL_MS) {
                     dec->needle_cand_hits++;
                     dec->needle_cand_ms = pos_ms;
                     if (dec->needle_cand_hits >= 2) {
                         dec->needle_seq++;
                         dec->needle_ms = pos_ms;
-                        dec->expected_pos_ms = pos_ms;
-                        dec->needle_pending = false;
-                        dec->needle_cand_hits = 0;
+                        dec->needle_skip_ms = skipped(dec, went) ? went : 0.0;
+                        dec->needle_at = dec->now;
+                        place_is(dec, pos_ms);
                     }
                 } else {
                     dec->needle_pending = true;
@@ -914,9 +974,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                     dec->needle_cand_hits = 1;
                 }
             } else {
-                dec->expected_pos_ms = pos_ms;
-                dec->needle_pending = false;
-                dec->needle_cand_hits = 0;
+                place_is(dec, pos_ms);
             }
         }
     } else {
@@ -933,7 +991,9 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     dec->state.swapped_lr = dec->swapped_lr;
     dec->state.needle_seq = dec->needle_seq;
     dec->state.needle_ms = dec->needle_ms;
+    dec->state.needle_skip_ms = dec->needle_skip_ms;
     dec->state.carrier_hz = dec->had_lock ? carrier_hz(dec) : 0;
+    dec->state.lead_ms = lead_ms(dec->active_def);
 
     if (out_state)
         *out_state = dec->state;

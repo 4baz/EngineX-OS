@@ -12,7 +12,8 @@
  *      decodes from scratch when a deck changes its input;
  *   6. the status file is written about every 16 ms, not once per packet;
  *   7. blocks lost on the way are not taken for a needle drop, a real jump is;
- *   8. a Traktor MK2 table is built once, also across a reconnect of the hook.
+ *   8. the speed for the screen and the record's lead-in are in the file (#537, #506);
+ *   9. a Traktor MK2 table is built once, also across a reconnect of the hook.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -399,7 +400,9 @@ int main(int argc, char **argv) {
         !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
         !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||
         !strstr(json, "\"pair\":3,\"pairPeak\":333,\"drive\":false,\"heard\":false,\"carrierHz\":0") ||
-        fabs(parse_pitch(json) - 1.0) > 0.02) {
+        fabs(parse_pitch(json) - 1.0) > 0.02 ||
+        !strstr(json, "\"speed\":") || fabs(strtod(strstr(json, "\"speed\":") + 8, NULL) - 1.0) > 0.005 ||
+        !strstr(json, "\"leadMs\":0}")) { /* a control CD has none */
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return test_finish(1);
     }
@@ -419,6 +422,26 @@ int main(int argc, char **argv) {
         unsigned after = (unsigned)strtoul(strstr(json, "\"needleSeq\":") + 12, NULL, 10);
         if (after - before != (unsigned)real || !strstr(json, "\"locked\":true")) {
             fprintf(stderr, "FAIL: %s: %u needle drops\n", real ? "a real needle drop" : "lost blocks", after - before);
+            return test_finish(1);
+        }
+        const char *skip = strstr(json, "\"needleSkipMs\":"); /* 70 blocks further on, without a moment in the air: it skipped */
+        if (real && (!skip || fabs(strtod(skip + 15, NULL) - 70.0 * 256.0 / sr * 1000.0) > 10.0)) {
+            fprintf(stderr, "FAIL: how far the needle skipped: %s\n", skip ? skip : json);
+            return test_finish(1);
+        }
+    }
+
+    /* The journal says so, and does not fill up: 40 lines, then one more every 15 s. */
+    for (int i = 0; i < 60; i++)
+        if (send_pcm(fd, pcm + (i % 2) * 256 * 170 * 2, 256 * 60, sr, 2) != 0) return test_finish(1);
+    sleep_us(50000);
+    {
+        static char said_so[65536];
+        read_file(test_log, said_so, sizeof said_so);
+        int lines = 0;
+        for (const char *at = said_so; (at = strstr(at, ": the needle skipped by ")) != NULL; at++) lines++;
+        if (!strstr(said_so, "Deck 1: reads serato_cd\n") || !strstr(said_so, "Deck 1: the needle skipped by +0.4 s, to ") || lines < 30 || lines > 40) {
+            fprintf(stderr, "FAIL: the journal has %d needle drops:\n%s\n", lines, said_so);
             return test_finish(1);
         }
     }

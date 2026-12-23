@@ -250,6 +250,7 @@ func loadPath(id int64) string {
 // where it comes from. TIDAL is never asked for it by its number.
 func TestAnotherPlayersRowPlaysItsSongOrSaysSo_513(t *testing.T) {
 	const theirs, unknown, elsewhere = int64(idFirst + 77), int64(idFirst + 78), int64(idFirst + 79)
+	setRandom(t, func(n int64) int64 { return n / 3 }) // a start just above theirs would make them rows of ours that are gone
 	for _, open := range []string{"tidal", "deezer"} {
 		for _, login := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s open, login %t", open, login), func(t *testing.T) {
@@ -357,6 +358,7 @@ func TestOldNumbersOfTwoPlayersAreToldApart_513(t *testing.T) {
 // over the DJ's row. No refusal of the gateway's or of TIDAL's may reach it there; the next request carries it.
 func TestARefusedLoadNeverAnswersTheTrackInfoWithAnError_513(t *testing.T) {
 	const theirs, linked, refused = int64(idFirst + 78), int64(idFirst + 79), int64(77640617)
+	setRandom(t, func(n int64) int64 { return n / 3 }) // a start just above theirs would make them rows of ours that are gone
 	for _, open := range []string{"tidal", "deezer"} {
 		for _, c := range []struct {
 			name  string
