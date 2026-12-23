@@ -49,7 +49,7 @@ Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or S
 
 <a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems in four parts"></a>
 
-<sub>PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Turn the sound on. A computer had separated the parts beforehand.</sub>
+<sub>PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Best with the sound on. A computer had separated the parts beforehand.</sub>
 
 ### Stems in four parts
 
