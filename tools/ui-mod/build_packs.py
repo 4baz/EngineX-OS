@@ -8233,7 +8233,7 @@ SERVICES_MAIN = """
 			else if (key === "reverbOffTail" || key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) scReverbOffTail = val }
 			else if (key === "jogNudgeCurve" || key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) scNudgeCurve = scIsPlayerBoard ? val : "stock" }
 			else if (key === "jogNudgeMax" || key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) scNudgeMax = scIsPlayerBoard ? val : "100" }
-			else if (key === "srcMode" || key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) scSrcMode = scIsPlayerBoard ? val : "sinc" }
+			else if (key === "srcMode" || key === "src_mode") { if (["sinc", "cubic", "direct"].indexOf(val) >= 0) scSrcMode = scIsPlayerBoard ? val : "sinc" }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
@@ -8956,8 +8956,8 @@ SERVICES_MAIN = """
 			else if (v.jog_nudge_curve !== undefined) { if (["stock", "cdj"].indexOf(v.jog_nudge_curve) >= 0) scNudgeCurve = scIsPlayerBoard ? v.jog_nudge_curve : "stock" }
 			if (v.jogNudgeMax !== undefined) { if (["100", "150", "200"].indexOf(String(v.jogNudgeMax)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jogNudgeMax) : "100" }
 			else if (v.jog_nudge_max !== undefined) { if (["100", "150", "200"].indexOf(String(v.jog_nudge_max)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jog_nudge_max) : "100" }
-			if (v.srcMode !== undefined) { if (["sinc", "cubic"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
-			else if (v.src_mode !== undefined) { if (["sinc", "cubic"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
+			if (v.srcMode !== undefined) { if (["sinc", "cubic", "direct"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
+			else if (v.src_mode !== undefined) { if (["sinc", "cubic", "direct"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
@@ -9145,7 +9145,7 @@ SERVICES_MAIN = """
 			else if (key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) root.scReverbOffTail = val }
 			else if (key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) root.scNudgeCurve = root.scIsPlayerBoard ? val : "stock" }
 			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scNudgeMax = root.scIsPlayerBoard ? val : "100" }
-			else if (key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
+			else if (key === "src_mode") { if (["sinc", "cubic", "direct"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "auto_tracklist") root.scAutoTracklist = val === "1" || val === "true"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
@@ -12782,10 +12782,19 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Output Resampler"
 			visible: root.scIsPlayerBoard && !root.scOff("src-mode")
 			entryWidth: 180
-			readonly property var ids: ["sinc", "cubic"]
-			values: ["5.4 Sinc", "5.3 Cubic"]
+			readonly property var ids: ["sinc", "cubic", "direct"]
+			values: ["5.4 Sinc", "5.3 Cubic", "48 kHz Direct"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scSrcMode))]
 			onSelected: function(index) { if (ids[index] !== root.scSrcMode) root.scRestartCall("srcMode=" + ids[index]) }
+		},
+		Text {
+			visible: root.scIsPlayerBoard && root.scSrcMode === "direct" && !root.scOff("src-mode")
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#f0a030"
+			font.pixelSize: 16
+			text: "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 1"

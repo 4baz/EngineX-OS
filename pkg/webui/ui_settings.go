@@ -258,7 +258,7 @@ var (
 	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
-	uiSrcModes            = []string{"sinc", "cubic"}
+	uiSrcModes            = []string{"sinc", "cubic", "direct"}
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
@@ -676,7 +676,8 @@ type uiSettings struct {
 	JogNudgeCurve string `json:"jogNudgeCurve"`
 	JogNudgeMax   string `json:"jogNudgeMax"`
 	// SrcMode (#464): 48->96 kHz ALSA output resampler on standalone players
-	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom;
+	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom,
+	// "direct" = none, the outputs run at Engine's own 48 kHz;
 	// read at Engine startup so changing requires an Engine restart).
 	SrcMode string `json:"srcMode"`
 

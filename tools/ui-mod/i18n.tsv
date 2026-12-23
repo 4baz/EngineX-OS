@@ -1039,6 +1039,8 @@ CDJ	CDJ	CDJ	CDJ
 Output Resampler	输出重采样器	輸出重取樣器	Remuestreador de salida
 5.4 Sinc	5.4 Sinc	5.4 Sinc	5.4 Sinc
 5.3 Cubic	5.3 Cubic	5.3 Cubic	5.3 Cúbico
+48 kHz Direct	48 kHz 直出	48 kHz 直出	48 kHz directo
+48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc.	48 kHz 直出尚未在真机上试过。如果没有声音、变慢或有杂音，请改选 5.4 Sinc。	48 kHz 直出尚未在實機上試過。如果沒有聲音、變慢或有雜音，請改選 5.4 Sinc。	48 kHz directo aún no se ha probado en un reproductor real. Si no hay sonido, va lento o hay ruido, elige 5.4 Sinc.
 Performance Mode	性能模式	效能模式	Modo de rendimiento
 Club	俱乐部	俱樂部	Club
 Minimal	精简	精簡	Mínimo
