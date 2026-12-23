@@ -51,7 +51,7 @@ Take the vocals, the melody, the bass or the drums out of a track and bring them
 
 - Swipe a track to the left in any list and tap `Stems`: local files, rekordbox tracks and streaming tracks. Protected streams are left alone.
 - The unit separates them itself, or a computer in your network or your own server does it in higher quality.
-- `Stems FX Pads` take a part out and leave its echo on the beat (off by default; PRIME 4 G2 and SYSTEM ONE have Engine's own Stems FX).
+- `Stems FX Pads` take a part out and leave its echo on the beat (off by default; on PRIME 4 G2 and SYSTEM ONE Stems FX is a function of the official system, which EngineX leaves alone).
 
 **Works on**: All 16 models; on the EQ knobs on every all-in-one · [Read the guide](https://enginexdj.com/?lang=e#stems)
 
@@ -173,7 +173,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 | In our tests | Official Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
 | :--- | :--- | :--- |
 | A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench) | 56 s | **5 s** |
-| Waveform zoomed out all the way on an all-in-one | 10 s | **30 s** |
+| Music in view with the waveform zoomed out all the way (all-in-ones) | 10 s | **30 s** |
 
 ## Everything at a glance
 
@@ -311,16 +311,16 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 | Model | DVS turntables | Decks | Linked View | Stems on EQ knobs | Stems FX | Color FX | PX Beat FX | Output EQ | Mic FX |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **PRIME 4<br>PRIME 4+** | **2** | **4** | On LINE | ● | ● | ● | ● | ● | – |
-| **PRIME 4 G2** | **2** | **4** | On LINE | ● | Engine's own | ● | – | ● | – |
-| **SC LIVE 4** | **1** | **4** | On LINE | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | **2** | – | ● | Engine's own | ● | – | ● | – |
-| **SC LIVE 2** | – | **2** | – | ● | ● | ● | ● | ● | ● |
-| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | **2** | – | ● | ● | ● | ● | ● | – |
-| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | **2** | – | ● | ● | ● | – | ● | – |
+| **PRIME 4<br>PRIME 4+** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | – |
+| **PRIME 4 G2** | **2** | 4 | On LINE | ● | Official | ● | – | ● | – |
+| **SC LIVE 4** | **1** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **1** | 2 | – | ● | Official | ● | – | ● | – |
+| **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
+| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
+| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
 
-<sub>2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. On models without DVS no turntable signal reaches the software, so the setting is not there.</sub>
+<sub>2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.</sub>
 
 <a id="whats-new"></a>
 

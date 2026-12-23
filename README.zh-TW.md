@@ -51,7 +51,7 @@
 
 - 在清單裡把曲目向左滑，點 `Stems`。本機檔案、rekordbox 曲目和串流曲目都可以；受保護的音訊串流除外。
 - 可以在設備上直接分軌，也可以交給同一網路裡的電腦或你自己的伺服器，音質更高。
-- `分軌效果打擊墊` 拿掉一個分軌，並留下按拍重複的回聲（預設關閉；PRIME 4 G2 與 SYSTEM ONE 用 Engine 內建的 Stems FX）。
+- `分軌效果打擊墊` 拿掉一個分軌，並留下按拍重複的回聲（預設關閉；在 PRIME 4 G2 與 SYSTEM ONE 上，Stems FX 是官方系統自己的功能，EngineX 不更動它）。
 
 **適用機型**：全部 16 款；EQ 旋鈕控制適用於所有一體機 · [在指南中查看](https://enginexdj.com/?lang=t#stems)
 
@@ -173,7 +173,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 | 測試項目 | 官方 Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
 | :--- | :--- | :--- |
 | 開機後第一次開啟有 632 首曲目的資料夾（PRIME 4+ 軟體，測試台） | 56 秒 | **5 秒** |
-| 一體機波形最多能縮小到 | 10 秒 | **30 秒** |
+| 一體機波形縮到最小時，螢幕上能看到 | 10 秒 | **30 秒** |
 
 ## 全部功能一覽
 
@@ -311,16 +311,16 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 
 | 機型 | DVS 唱盤 | 碟軌 | 聯機視圖 | EQ 旋鈕控制 Stems | Stems 效果 | Color FX | PX Beat FX | 輸出 EQ | 麥克風效果 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **PRIME 4<br>PRIME 4+** | **2** | **4** | LINE 通道 | ● | ● | ● | ● | ● | – |
-| **PRIME 4 G2** | **2** | **4** | LINE 通道 | ● | Engine 內建 | ● | – | ● | – |
-| **SC LIVE 4** | **1** | **4** | LINE 通道 | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | **2** | – | ● | Engine 內建 | ● | – | ● | – |
-| **SC LIVE 2** | – | **2** | – | ● | ● | ● | ● | ● | ● |
-| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | **2** | – | ● | ● | ● | ● | ● | – |
-| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | **2** | – | ● | ● | ● | – | ● | – |
+| **PRIME 4<br>PRIME 4+** | **2** | 4 | LINE 通道 | ● | ● | ● | ● | ● | – |
+| **PRIME 4 G2** | **2** | 4 | LINE 通道 | ● | 官方功能 | ● | – | ● | – |
+| **SC LIVE 4** | **1** | 4 | LINE 通道 | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **1** | 2 | – | ● | 官方功能 | ● | – | ● | – |
+| **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
+| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
+| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 兩軌或四軌 | – | ● | – | – | – | – |
 
-<sub>2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。</sub>
+<sub>2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。「官方功能」：由官方系統提供，EngineX 不更動。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。</sub>
 
 <a id="whats-new"></a>
 

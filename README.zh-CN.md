@@ -51,7 +51,7 @@
 
 - 在列表里把曲目向左滑，点 `Stems`。本地文件、rekordbox 曲目和流媒体曲目都可以；受保护的音频流除外。
 - 可以在设备上直接分轨，也可以交给同一网络里的电脑或你自己的服务器，音质更高。
-- `分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；PRIME 4 G2 与 SYSTEM ONE 用 Engine 自带的 Stems FX）。
+- `分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；在 PRIME 4 G2 与 SYSTEM ONE 上，Stems FX 是官方系统自己的功能，EngineX 不改动它）。
 
 **适用机型**：全部 16 款；EQ 旋钮控制适用于所有一体机 · [在指南中查看](https://enginexdj.com/?lang=s#stems)
 
@@ -173,7 +173,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 | 测试项目 | 官方 Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
 | :--- | :--- | :--- |
 | 开机后第一次打开有 632 首曲目的文件夹（PRIME 4+ 软件，测试台） | 56 秒 | **5 秒** |
-| 一体机波形最多能缩小到 | 10 秒 | **30 秒** |
+| 一体机波形缩到最小时，屏幕上能看到 | 10 秒 | **30 秒** |
 
 ## 全部功能一览
 
@@ -311,16 +311,16 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 | 机型 | DVS 唱机 | 碟轨 | 联机视图 | EQ 旋钮控制 Stems | Stems 效果 | Color FX | PX Beat FX | 输出 EQ | 麦克风效果 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **PRIME 4<br>PRIME 4+** | **2** | **4** | LINE 通道 | ● | ● | ● | ● | ● | – |
-| **PRIME 4 G2** | **2** | **4** | LINE 通道 | ● | Engine 自带 | ● | – | ● | – |
-| **SC LIVE 4** | **1** | **4** | LINE 通道 | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | **2** | – | ● | Engine 自带 | ● | – | ● | – |
-| **SC LIVE 2** | – | **2** | – | ● | ● | ● | ● | ● | ● |
-| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | **2** | – | ● | ● | ● | ● | ● | – |
-| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | **2** | – | ● | ● | ● | – | ● | – |
+| **PRIME 4<br>PRIME 4+** | **2** | 4 | LINE 通道 | ● | ● | ● | ● | ● | – |
+| **PRIME 4 G2** | **2** | 4 | LINE 通道 | ● | 官方功能 | ● | – | ● | – |
+| **SC LIVE 4** | **1** | 4 | LINE 通道 | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **1** | 2 | – | ● | 官方功能 | ● | – | ● | – |
+| **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
+| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
+| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 两轨或四轨 | – | ● | – | – | – | – |
 
-<sub>2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。</sub>
+<sub>2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。</sub>
 
 <a id="whats-new"></a>
 
