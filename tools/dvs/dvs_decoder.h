@@ -47,6 +47,7 @@ typedef struct {
     double signal_dbfs;   /* RMS level of incoming stereo block in dBFS */
     uint32_t needle_seq;  /* increments on each confirmed needle-drop jump */
     double needle_ms;     /* target absolute position in ms of last needle drop */
+    double needle_skip_ms; /* 0: it was lifted and put down there. Else it never left the record: it skipped, this far (a groove is 1.8 s) */
     double lead_ms;       /* lead-in of the record that is on: its first milliseconds, before the track begins; 0 on a CD */
     int carrier_hz;       /* the record's carrier at playing speed once it has locked, negative when the angle of
                            * (left, right) turns backwards on it (dvs_motion.h); 0 = not known */

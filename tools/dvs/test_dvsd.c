@@ -424,6 +424,11 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL: %s: %u needle drops\n", real ? "a real needle drop" : "lost blocks", after - before);
             return test_finish(1);
         }
+        const char *skip = strstr(json, "\"needleSkipMs\":"); /* 70 blocks further on, without a moment in the air: it skipped */
+        if (real && (!skip || fabs(strtod(skip + 15, NULL) - 70.0 * 256.0 / sr * 1000.0) > 10.0)) {
+            fprintf(stderr, "FAIL: how far the needle skipped: %s\n", skip ? skip : json);
+            return test_finish(1);
+        }
     }
 
     /* 2. Reverse playback */

@@ -1980,6 +1980,7 @@ SERVICES_MAIN = """
 		}
 		const srVal = st.sr ? st.sr.value : 0
 		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
+		const held = st.engaged
 		if (!st.engaged) {
 			st.prevEnable = st.en ? !!st.en.state : false
 			if (st.en && !st.en.state) st.en.state = true
@@ -2009,7 +2010,14 @@ SERVICES_MAIN = """
 				// first beat can be scrubbed there; further in, the track is that much behind the record. Engine takes no position before the start,
 				// but the record can be turned back past it. since: how far the record went on until this line had its turn; a busy unit was late by that much.
 				const since = ds.positionMs >= 0 && Math.abs(ds.positionMs - ds.needleMs) < 2000 ? ds.positionMs - ds.needleMs : 0
-				const target = Math.max(0, Math.min(Math.max(0, ds.needleMs - (ds.leadMs || 0)) + since, Math.max(0, lenMs - 100)))
+				const lead = ds.leadMs || 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
+				let goal = Math.max(0, ds.needleMs - lead) + since
+				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
+				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
+				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
+				if (lead > 0 && held && skip && Math.abs(skip) < 20000 && st.pos) goal = Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
+				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
+				st.needleApart = target - rec
 				st.seek.value = target / lenMs
 				st.seekAt = now
 				st.frameAt = now

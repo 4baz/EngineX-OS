@@ -32,12 +32,23 @@
 #define DVS_TEMPO_STILL 0.0003       /* the last digit stands still */
 #define DVS_TEMPO_FINE 3.0           /* turns: then the number is set right once, to the last digit */
 #define DVS_TEMPO_EVERY 0.1          /* s between two numbers */
+#define DVS_TEMPO_BIT 64u            /* samples: the speed of a record that is just being let go */
+#define DVS_TEMPO_STANDS 0.05
+#define DVS_TEMPO_HUM 0.2            /* slower than this it may as well be the mains (50 to 150 Hz) in the lead of a record that stands, */
+#define DVS_TEMPO_MAINS 0.04         /* s: over two of its cycles; within one it turns by fits and starts */
 
 struct dvs_tempo {
     struct dvs_motion motion;
     struct dvs_motion_coef coef;
     double block;                    /* how far the last block moved the record, in seconds of it */
-    double rest;                     /* s without a movement that could be measured, since dvs_tempo_seen() */
+    double rest;                     /* s without a movement that could be measured; the reader sets it back */
+    double slow;                     /* s on the way from standing to turning, the last time: a needle put down on a turning platter has none */
+    double sure;                     /* how far it moved in all, without what may be hum; the reader sets it back, */
+    double hums;                     /* and the seconds of that */
+    double bit, part;                /* the movement in the DVS_TEMPO_BIT samples and in the DVS_TEMPO_MAINS under way */
+    double alone;                    /* one DVS_TEMPO_MAINS at a record's speed: noise can do that; counts once the next is as fast */
+    unsigned bits, parts;
+    int going;                       /* its direction */
     double way, time;                /* of the point under way: seconds of the record, seconds */
     double ways[DVS_TEMPO_POINTS], times[DVS_TEMPO_POINTS]; /* sums since the start, at every point */
     unsigned n;                      /* points so far */
@@ -50,14 +61,41 @@ struct dvs_tempo {
 };
 
 static inline void dvs_tempo_forget(struct dvs_tempo *t) {
-    t->block = t->rest = t->way = t->time = t->since = t->steady = t->told = t->speed = t->moved = 0.0;
-    t->fine = 0;
-    t->n = 0u;
+    t->block = t->sure = t->hums = t->rest = t->slow = t->bit = t->part = t->alone = t->way = t->time = t->since = t->steady = t->told = t->speed = t->moved = 0.0;
+    t->fine = t->going = 0;
+    t->n = t->bits = t->parts = 0u;
     dvs_motion_stand(&t->motion);
 }
 
 /* Blocks are missing here: what comes next owes nothing to what was before. The number stays. */
 static inline void dvs_tempo_gap(struct dvs_tempo *t) { t->steady = 0.0; }
+
+static inline void dvs_tempo_moved(struct dvs_tempo *t, double way, unsigned rate) {
+    t->bit += way;
+    if (++t->bits == DVS_TEMPO_BIT) {
+        const double v = fabs(t->bit) * (double)rate / (double)DVS_TEMPO_BIT;
+        if (v < DVS_TEMPO_STANDS) t->slow = 0.0;
+        else if (v >= 2.0 * DVS_TEMPO_STANDS && v < 0.75) t->slow += (double)DVS_TEMPO_BIT / (double)rate;
+        t->bit = 0.0;
+        t->bits = 0u;
+    }
+    t->part += way;
+    if ((double)++t->parts >= DVS_TEMPO_MAINS * (double)rate) {
+        if (fabs(t->part) < DVS_TEMPO_HUM * DVS_TEMPO_MAINS) {
+            t->hums += DVS_TEMPO_MAINS;
+            t->alone = 0.0;
+            t->going = 0;
+        } else if (t->going && t->part * t->going > 0.0) {
+            t->sure += t->alone + t->part;
+            t->alone = 0.0;
+        } else {
+            t->alone = t->part;
+            t->going = t->part > 0.0 ? 1 : -1;
+        }
+        t->part = 0.0;
+        t->parts = 0u;
+    }
+}
 
 static inline const double *dvs_tempo_at(const double *v, const struct dvs_tempo *t, unsigned back) {
     return &v[(t->n - 1u - back) % DVS_TEMPO_POINTS];
@@ -144,6 +182,7 @@ static inline double dvs_tempo_feed(struct dvs_tempo *t, const int16_t *pcm, uin
         const double way = (double)dvs_motion_sample(&t->motion, &t->coef, (float)pcm[i * 2u], (float)pcm[i * 2u + 1u]) / (double)carrier;
         t->way += way;
         t->block += way;
+        dvs_tempo_moved(t, way, rate);
         if (!t->motion.moving) t->rest += 1.0 / (double)rate;
         t->time += 1.0 / (double)rate;
         if (t->time < DVS_TEMPO_POINT) continue;

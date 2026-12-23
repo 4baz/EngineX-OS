@@ -30061,6 +30061,35 @@ seek1.value = -1; run(3000);
 assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
 """)
 
+    def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
+        """Review of #506 (real PRIME 4 Engine): put down at 1.5 s the track starts at 0, so it runs 1.5 s behind the record and not 10. One groove skipped
+        (1.8 s) counted as a new place and threw it back by 10.2 s; while the first beats were scratched, to its start. A needle that was lifted is a new place."""
+        self.run_node(r"""
+const LEN = 600000, posP = props['/Engine/Deck1/Track/TrackPosition'], rate = 44.1;
+props['/Engine/Deck1/Track/TrackLength'].unnormalized = LEN * rate;
+let v = 0; Object.defineProperty(seek1, 'value', {get() { return v }, set(x) { v = x; posP.unnormalized = x * LEN * rate }}); // Engine goes there
+let rec = 100000, seq = 0, needle = 0, skipped = 0, lead = 10000;
+const pos = () => posP.unnormalized / rate;
+function on(ms) { for (const end = clock + ms; clock < end; clock += 16) { rec += 16; posP.unnormalized += 16 * rate; // the hook moves the deck, sample by sample
+    status(1, {signal: true, locked: true, stopped: false, pitch: 1, drive: true, heard: true, carrierHz: 1000, leadMs: lead, needleSeq: seq, needleMs: needle, needleSkipMs: skipped, positionMs: rec});
+    for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock) } }
+function put(at) { rec = at; seq++; needle = at; skipped = 0; on(16) }
+function skip(by, misread) { const was = pos(); seq++; skipped = by; if (!misread) rec += by; needle = rec; on(16); return pos() - 16 - was }
+const near = (a, b, what) => assert.ok(Math.abs(a - b) < 40, what + ': ' + a.toFixed(0) + ', should be ' + b);
+on(500); near(skip(-1800), -1800, 'the first record, which started where the deck stood');
+put(1500); near(pos(), 16, 'put down in the lead-in: the start of the track'); on(5000);
+near(skip(-1800), -1800, 'the first beats, one groove back');
+near(skip(1800), 1800, 'one groove on'); on(60000);
+for (const by of [-1800, 1800, -5400, 9000, -9000, 16200]) near(skip(by), by, 'after a minute');
+near(skip(2700, true), 0, 'a wild spin that was misread: the track is where it should be');
+posP.unnormalized = 200000 * rate; on(500); near(skip(-1800), -1800, 'after a hot cue'); near(skip(3600), 3600, 'and again');
+put(41500); near(pos(), 31516, 'lifted and put down: a new place, ten seconds behind the record'); on(1000);
+near(skip(-1800), -1800, 'from there'); near(pos(), rec - 10000, 'and still ten seconds behind');
+posP.unnormalized = 1000 * rate; near(skip(-1800), -1016, 'Engine takes no place before the start');
+lead = 0; put(30000); on(1000); posP.unnormalized = 200000 * rate; seq++; skipped = -5000; rec = needle = 26000; on(16);
+near(pos(), 26016, 'a CD is searched with buttons: where it says');
+""")
+
     def test_needle_drops_count_after_dvs_was_off_and_on(self):
         """#506 (real Engine, all three units): DVS off and on again starts a new decoder, which counts its needle drops from 0. The follower still had the
         old number, so after one drop before, the first one of the new decoder did nothing: the needle went to the start of the record and the track played on."""
