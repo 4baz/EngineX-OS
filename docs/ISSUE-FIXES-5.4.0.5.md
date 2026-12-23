@@ -16,6 +16,22 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 
 | Topic / Issue | Scope | Regression row | Commit | Real-deck status |
 | --- | --- | --- | --- | --- |
+| **#333, #506 PRIME 4 / PRIME 4+ CH3: the raised level only while the mixer hardware is known to need it** | `mixer_inputs.h`, `engine_ui_hook.c` | 1019 | `977cb4bc5`, `1fa5e0752`, `8eb7d0f40`, `9b6da5d7d` | levels while CH3 comes and goes on a unit |
+| **#333, #506 Zone on: Deck 4 stays on the Zone output, CH3 waits** | `mixer_inputs.h`, DVS status (`pkg/webui`, `tools/dvs`) | 1020 | `665b1a9e0` (real-Engine case `61546b28d`) | Zone and master sockets of a PRIME 4 / PRIME 4+ |
+| **#333, #64 Auto-Gain rests while DVS uses CH3** | `mixer_inputs.h`, `engine_ui_hook.c` | 1021 | `2430eb54c` | the sound with Auto-Gain on |
+| **#333, #506 A deck playing from its record goes on when DVS is switched for another deck** | `mixer_inputs.h`, `engine_ui_hook.c` | 1022 | `724ec0ebf` (real-Engine case `02fae62c2`) | two turntables: Deck 4 keeps its place |
+| **#333 The light of the chosen effect survives DVS going off** | `engine_ui_hook.c` | 1023 | `b7182028b` | the button light on the unit |
+| **#333, #506 The Web Console and the journal say why CH3 is not used** | `engine_ui_hook.c`, `pkg/webui`, `tools/dvs` | 1024 | `17816d219`, `b332436d0` | nothing beyond the text on a unit |
+| **#513, #511 An EQ knob on Stems leaves the pad's echo** | `engine_ui_hook.c` (32-bit mixers) | 1025 | `f6f99b665`; at a load `616114591` | the echo by ear with real knobs |
+| **#513 A Stems pad takes its part out in time on PRIME 4 G2 and SYSTEM ONE** | `engine_ui_hook.c` (64-bit) | 1026 | `a70d15292` | slow real storage; SYSTEM ONE not run |
+| **#466 A Mac (APFS) rekordbox drive has its tracks with Always read-only** | `edisksd_hook.c` | 1027 | `99768ab33` | a real Mac drive on a deck |
+| **#485 Hot Cue comments are saved on a write-protected rekordbox drive** | `pkg/webui/hotcues.go`, `build_packs.py` | 1028 | `11e50c653` | editing in Track Info on a deck |
+| **#475 The start-up film can be switched off** | `pkg/webui`, `bootvid_hook.h`, `splash_anim.py`, `enginex-bootvid.service` | 1029 | `eec73ea24`, `bba793c1c`, `0227ac355`, `1105b761c` | time saved and the still picture on real panels |
+| **Tests: Pro DJ Link and DBServer port tests use loopback addresses of their own** | `pkg/webui` tests only | 1030 | `37076db99` | none (tests only) |
+| **Tests: the server-close test counts only its own server's goroutines** | `pkg/webui` tests only | 1031 | `37076db99` | none (tests only) |
+| **Tests: the SMB copy test waits for the copy instead of a fixed 10 s** | `pkg/webui` tests only | 1032 | `c29a92238` | none (tests only) |
+| **Stock fault: a Playlist Bank button with a drive on it leaves the Prepare list** (Engine forum 72007) | `build_packs.py` | 1033 | `404397a7c` | the bank buttons on a deck |
+| **Stock fault: a list sorted by Comment shows the comment** (Engine forum 72065) | `build_packs.py` | 1034 | `eb1aa8db2` | readability on a deck screen |
 
 ## 1b. Deferred to the next update
 
@@ -55,7 +71,7 @@ Pending; per row in Appendix A.
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows of section 1 that need a real deck stay open.
+No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1034 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 91 of the checklist's list of open deck checks. Rows 1030 to 1032 are tests only.
 
 ## 5. Issues commented or closed
 
