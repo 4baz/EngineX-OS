@@ -131,6 +131,34 @@ def cmd_check_data(a):
     sys.exit(1 if bad else 0)
 
 
+def cmd_panel(a):
+    """Which way round the film is in what the panel got (screen-watch's pictures of a boot): the turn of the clip, 270: its right edge is on
+    top. The start film on the panel and the film in Engine's splash must have the same one, and Engine's decks stand the same way."""
+    import numpy as np
+    W, H, w, h = 1280, 800, 320, 200  # the clip; the small pictures
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", a.clip, "-r", "10", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, check=True).stdout
+    film = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
+    side, up = (int(x) for x in a.mode.split("x"))
+    ys, xs = np.arange(h) * up // h, np.arange(w) * side // w  # as screen-watch picks its points
+    turns = (270, 90) if side < up else (0, 180)
+    want = {t: np.stack([np.rot90(f, {0: 0, 90: -1, 180: 2, 270: 1}[t])[ys][:, xs][::4, ::4] for f in film]).astype(np.int16) for t in turns}
+    seen = {}
+    for line in (Path(a.boot) / "screen.txt").read_text().splitlines():
+        at, fb, _, name = line.split()
+        data = (Path(a.boot) / "screen" / name).read_bytes()
+        px = np.frombuffer(data[-w * h * 3:], np.uint8).reshape(h, w, 3)[::4, ::4].astype(np.int16)
+        far = {t: np.abs(want[t] - px).mean(axis=(1, 2, 3)) for t in turns}
+        best = min(turns, key=lambda t: far[t].min())
+        other = turns[1 - turns.index(best)]
+        if far[best].min() < 4 and far[other].min() > 2 * far[best].min() + 2:  # a picture of the film, and one that shows its turn
+            seen.setdefault((fb, best), []).append((float(at), int(far[best].argmin()) / 10, float(far[best].min())))
+    for (fb, turn), hits in seen.items():
+        print(f"{fb}: {len(hits)} pictures of the film, turned by {turn}: {hits[0][1]:.1f} to {hits[-1][1]:.1f} s of it, {max(d for _, _, d in hits):.1f} away at most")
+    found = {turn for _, turn in seen}
+    if len(seen) < a.buffers or len(found) != 1 or (a.turn is not None and found != {a.turn}):
+        sys.exit(f"FAIL: turned by {sorted(found)}, {len(seen)} frame buffers with the film (wanted: {a.turn}, {a.buffers})")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(required=True)
@@ -138,6 +166,9 @@ def main(argv=None):
     p = sub.add_parser("rootfs"); p.add_argument("img"); p.add_argument("out"); p.set_defaults(fn=cmd_rootfs)
     p = sub.add_parser("events"); p.add_argument("journal"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_events)
     p = sub.add_parser("check-data"); p.add_argument("data"); p.set_defaults(fn=cmd_check_data)
+    p = sub.add_parser("panel", help="which way round the film is on the panel"); p.add_argument("boot"); p.add_argument("clip")
+    p.add_argument("--mode", default="800x1280"); p.add_argument("--turn", type=int); p.add_argument("--buffers", type=int, default=1, help="frame buffers that must show it (Engine has two or three)")
+    p.set_defaults(fn=cmd_panel)
     a = ap.parse_args(argv)
     a.fn(a)
 
