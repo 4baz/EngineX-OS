@@ -2782,7 +2782,7 @@ func TestPlayerLoadPolicies(t *testing.T) {
 	dir := t.TempDir()
 	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
 	defer srv.Close()
-	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia != "ask" {
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia != "normal" {
 		t.Fatalf("unexpected defaults: code=%d fx=%v ro=%q", code, v.FxOffOnLoad, v.ReadOnlyMedia)
 	}
 	for _, q := range []string{"fxOffOnLoad=invalid", "readOnlyMedia=invalid"} {
@@ -2804,11 +2804,11 @@ func TestPlayerLoadPolicies(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "readOnlyMedia=ask"); code != 200 || v.ReadOnlyMedia != "ask" || !v.FxOffOnLoad {
 		t.Fatalf("ask failed or clobbered fx: code=%d ro=%q fx=%v", code, v.ReadOnlyMedia, v.FxOffOnLoad)
 	}
-	// Legacy boolean API values still map cleanly (1 -> always, 0 -> ask).
+	// Legacy boolean API values still map cleanly (1 -> always, 0 -> normal).
 	if code, v := uiPost(t, srv.URL, "readOnlyMedia=1"); code != 200 || v.ReadOnlyMedia != "always" {
 		t.Fatalf("legacy 1 failed: code=%d ro=%q", code, v.ReadOnlyMedia)
 	}
-	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia != "ask" || !v.FxOffOnLoad {
+	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia != "normal" || !v.FxOffOnLoad {
 		t.Fatalf("legacy 0 failed: code=%d ro=%q fx=%v", code, v.ReadOnlyMedia, v.FxOffOnLoad)
 	}
 }

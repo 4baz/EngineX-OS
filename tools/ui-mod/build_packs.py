@@ -2550,18 +2550,18 @@ SERVICES_MAIN = """
 	}
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
-	property string scReadOnlyMedia: "ask" // ask, always, normal (#466, #477)
+	property string scReadOnlyMedia: "normal" // ask, always, normal (#466, #477). A drive goes in at once, as with the official software; the question holds it back
 	property string scProfileLoadMode: "ask" // ask, always_yes, always_no (#487)
 	property bool scApfsShadow: false // PR #444: opt-in read-only APFS on AZ04 (off by default)
 	property string scMediaRoId: ""
 	property string scMediaRoDrive: ""
+	property bool scMediaRoLast: false // the DJ used this drive read-only the last time: that is what happens when he does not answer
 	property int scMediaRoTimeoutMs: 10000
 	property var scMediaRoReq: null
 	function scNormalizeReadOnlyMedia(val) {
 		const s = String(val === undefined || val === null ? "" : val).trim().toLowerCase()
 		if (s === "always" || s === "1" || s === "true") return "always"
-		if (s === "normal") return "normal"
-		return "ask"
+		return s === "ask" ? "ask" : "normal"
 	}
 	function scMediaRoClose() {
 		scMediaRoTimer.stop()
@@ -2598,6 +2598,7 @@ SERVICES_MAIN = """
 						const p = data.prompt
 						if (p && p.id && p.drive) {
 							root.scMediaRoTimeoutMs = (p.timeoutMs && p.timeoutMs > 0) ? p.timeoutMs : 10000
+							root.scMediaRoLast = p.last === "ro"
 							root.scMediaRoId = String(p.id)
 							root.scMediaRoDrive = String(p.drive)
 							scMediaRoTimer.interval = root.scMediaRoTimeoutMs
@@ -2623,6 +2624,32 @@ SERVICES_MAIN = """
 		} catch (e) {}
 	}
 	onScReadOnlyMediaChanged: scMediaRoSync()
+	// #466: Engine writes "Read-only" under a drive it cannot save to. The library of a rekordbox drive that is used read-only lies on the deck, so
+	// Engine can save, and the player that holds the drive did not say it, while the linked player did. It is said of the drive: nothing goes there.
+	property var scReadOnlyDrives: []
+	function scReadOnlyMounts(text) { // a line: "36 25 8:1 / /media/MY\\040USB ro,nosuid shared:1 - vfat /dev/sda1 ro,utf8". Of two at one place the last lies on top
+		const on = {}
+		for (const line of text.split("\\n")) {
+			const f = line.split(" "), dash = f.indexOf("-")
+			if (dash < 6 || !/^\\/media\\/[^\\/]+$/.test(f[4])) continue
+			const drive = f[4].replace(/\\\\([0-7]{3})/g, (m, o) => String.fromCharCode(parseInt(o, 8)))
+			on[drive] = f[5].split(",")[0] === "ro" || String(f[dash + 3] || "").split(",")[0] === "ro"
+		}
+		return Object.keys(on).filter(d => on[d])
+	}
+	function scReadOnlyLook() {
+		const x = new XMLHttpRequest()
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			const now = root.scReadOnlyMounts(String(x.responseText || ""))
+			if (now.join("\\n") !== root.scReadOnlyDrives.join("\\n")) root.scReadOnlyDrives = now
+		}
+		x.open("GET", "file:///proc/self/mountinfo")
+		x.send()
+	}
+	function scReadOnlyText(text, id) {
+		return text === "Read-only" || (!text && scReadOnlyDrives.indexOf(String(id || "").replace(/\\/+$/, "")) >= 0) ? scT("Read-only") : text
+	}
 	Timer { id: scMediaRoRetry; interval: 5000; onTriggered: root.scMediaRoPoll() }
 	Timer { id: scMediaRoTimer; interval: 10000; repeat: false; onTriggered: root.scMediaRoClose() }
 	property bool scAnalyzeButtons: false // Settings > Library > Analyze Playlist; off: the browser has no analyze button
@@ -9135,7 +9162,7 @@ SERVICES_MAIN = """
 		root.scSoundSwitchQuickAccess = false
 		root.scEqModeBadges = false
 		root.scRbLibraryView = "folders"
-		root.scReadOnlyMedia = "ask"
+		root.scReadOnlyMedia = "normal"
 		root.scProfileLoadMode = "ask"
 		root.scApfsShadow = false
 		root.scAnalyzer = "engine" // default: only analysis_engine=beatgridx selects BeatGridX; 5.4.0.2's ai_beatgrid is ignored, as in the hook (#10)
@@ -11576,10 +11603,12 @@ USB_PREPARING_BANNER = """
 		Popup {
 			id: scMediaRoPopup
 			objectName: "EngineX_ReadOnlyPrompt"
-			parent: root
-			x: Math.round(((root.width || 1280) - width) / 2)
+			// Not `root`: that is the panel, which nearly every model has standing on its side (800x1280). Measured from its corner
+			// the question lay above the picture, and nobody ever saw it (#466).
+			parent: uiContainer
+			x: Math.round((uiContainer.width - width) / 2)
 			y: 56
-			width: Math.min(540, (root.width || 1280) - 48)
+			width: Math.min(540, uiContainer.width - 48)
 			height: scMediaRoCol.implicitHeight + 36
 			padding: 0
 			z: ZValues.Modal
@@ -11588,6 +11617,7 @@ USB_PREPARING_BANNER = """
 			focus: false
 			closePolicy: Popup.NoAutoClose
 			visible: root.scMediaRoDrive !== ""
+			readonly property bool scRo: root.scMediaRoLast // the lit button is what happens when nobody answers
 			Component.onDestruction: root.scMediaRoStop()
 			Connections {
 				target: root
@@ -11628,7 +11658,7 @@ USB_PREPARING_BANNER = """
 						Rectangle {
 							objectName: "EngineX_ReadOnlyPrompt_RO"
 							width: parent.btnW; height: 52; radius: 10
-							color: scRoBtnMa.pressed ? Style.surface01Color : Style.surface03Color
+							color: scRoBtnMa.pressed ? Style.surface01Color : scMediaRoPopup.scRo ? Style.active01Color : Style.surface03Color
 							border.width: 1; border.color: Style.disabled01Color
 							Text {
 								anchors.centerIn: parent
@@ -11636,7 +11666,7 @@ USB_PREPARING_BANNER = """
 								horizontalAlignment: Text.AlignHCenter
 								elide: Text.ElideRight
 								text: root.scT("Read-only")
-								color: Style.font02Color
+								color: scMediaRoPopup.scRo && !scRoBtnMa.pressed ? Style.surface01Color : Style.font02Color
 								font.pixelSize: 20
 								font.family: root.robotoMediumFontLoader.name
 							}
@@ -11645,14 +11675,14 @@ USB_PREPARING_BANNER = """
 						Rectangle {
 							objectName: "EngineX_ReadOnlyPrompt_Normal"
 							width: parent.btnW; height: 52; radius: 10
-							color: scNormBtnMa.pressed ? Style.surface03Color : Style.active01Color
+							color: scNormBtnMa.pressed || scMediaRoPopup.scRo ? Style.surface03Color : Style.active01Color
 							Text {
 								anchors.centerIn: parent
 								width: parent.width - 16
 								horizontalAlignment: Text.AlignHCenter
 								elide: Text.ElideRight
 								text: root.scT("Normal")
-								color: scNormBtnMa.pressed ? Style.font02Color : Style.surface01Color
+								color: scNormBtnMa.pressed || scMediaRoPopup.scRo ? Style.font02Color : Style.surface01Color
 								font.pixelSize: 20
 								font.family: root.robotoMediumFontLoader.name
 							}
@@ -18888,8 +18918,12 @@ def edits(dev: bool):
         ],
         v + "BrowserSource/ConnectedSourceDelegate.qml": [(
             "	readonly property bool isSelected: ListView.isCurrentItem || pressed\n",
-            '	readonly property bool isSelected: (ListView.view.scFocusKind ? (ListView.view.scFocusKind === "conn" && ListView.view.scFocusRow === model.index) : ListView.isCurrentItem) || pressed\n',
-        )],
+            '	readonly property bool isSelected: (ListView.view.scFocusKind ? (ListView.view.scFocusKind === "conn" && ListView.view.scFocusRow === model.index) : ListView.isCurrentItem) || pressed\n'
+            # #466: "Read-only" is what the drive is, not whether Engine finds a place to save to (scReadOnlyLook).
+            '	readonly property string scIconText: root.scReadOnlyText(model.iconText || "", ListView.view.model.data(modelIndex, root.scSourceNameRole))\n'
+            '	Component.onCompleted: root.scReadOnlyLook()\n',
+        ), ("text: model.iconText\n", "text: connectedSourceDelegate.scIconText\n"),
+            ("visible: model.iconText && ", 'visible: connectedSourceDelegate.scIconText !== "" && ')],
         # Services switched off in Settings > Streaming stay hidden here, as stock ones do.
         v + "BrowserSource/AvailableSource.qml": AVAILABLE_SOURCE,
         v + "BrowserSource/AvailableSourceDelegate.qml": [

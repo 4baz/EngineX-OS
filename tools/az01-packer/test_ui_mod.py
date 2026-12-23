@@ -13725,11 +13725,13 @@ function scParseSettingsConf(text) """ + parse_fn + """
 scParseSettingsConf("read_only_media=1\\n"); assert.equal(root.scReadOnlyMedia, "always");
 scParseSettingsConf("read_only_media=true\\n"); assert.equal(root.scReadOnlyMedia, "always");
 scParseSettingsConf("read_only_media=always\\n"); assert.equal(root.scReadOnlyMedia, "always");
-scParseSettingsConf("read_only_media=0\\n"); assert.equal(root.scReadOnlyMedia, "ask");
-scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=0\\n"); assert.equal(root.scReadOnlyMedia, "normal");
+scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMedia, "normal");
 scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
 scParseSettingsConf("read_only_media=normal\\n"); assert.equal(root.scReadOnlyMedia, "normal");
-scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "normal", "nothing chosen: nobody waits for a question");
 assert.equal(root.scApfsShadow, false);
 scParseSettingsConf("apfs_shadow=1\\n"); assert.equal(root.scApfsShadow, true);
 scParseSettingsConf("apfs_shadow=0\\n"); assert.equal(root.scApfsShadow, false);
@@ -13741,6 +13743,30 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         self.assertIn('visible: root.scIsAZ04', bp.APFS_SHADOW_ENTRY)
         self.assertIn('"APFS drives (read-only, experimental)"', bp.APFS_SHADOW_ENTRY)
         self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)\t[^\t]+\t[^\t]+\t[^\t]+$")
+
+    def test_everything_of_ours_lies_in_the_picture_on_a_turned_panel_466(self):
+        """Every model but SYSTEM ONE has its panel standing on its side: Engine's window `root` is 800x1280 there, and the picture, uiContainer, is
+        1280x800 around the same middle. What is placed from root's corner lies 240 px above the picture; what is centred in root is right."""
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        code = re.sub(r"(?m)(?<!:)//.*$|^\s*#.*$", "", source)
+        self.assertEqual(re.findall(r".*\broot\.(?:width|height)\b.*", code), [], "the panel's own size: take uiContainer's (root.transformed)")
+        for at in re.finditer(r"parent: root\n(.*\n)", code):
+            self.assertIn("anchors.centerIn: parent", at[1], code[max(0, at.start() - 160):at.end() + 80])
+        popup = re.search(r"objectName: \"EngineX_ReadOnlyPrompt\"\n(?:\s*//.*\n)*((?:.*\n){4})", bp.USB_PREPARING_BANNER)[1]
+        rows = dict(re.findall(r"(?m)^\s*(\w+): (.*)$", popup))
+        self.assertEqual(sorted(rows), ["parent", "width", "x", "y"])
+        script = """
+const assert = require("node:assert/strict");
+for (const scale of [75, 100, 110]) for (const turned of [true, false]) {
+    const uiContainer = {width: 128000 / scale, height: 80000 / scale}, root = turned ? {width: 800, height: 1280} : {width: 1280, height: 800};
+    const width = %s, x = %s, y = %s;
+    assert.equal(%s, uiContainer);
+    assert.equal(width, 540);
+    assert.ok(Math.abs(x + width / 2 - uiContainer.width / 2) <= 1 && y >= 0 && y < 100, [scale, turned, x, y].join(" "));
+}
+""" % (rows["width"], rows["x"], rows["y"], rows["parent"])
+        if shutil.which("node"):
+            subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
     def test_read_only_insert_popup_poll_reply_and_timeout_466(self):
@@ -13758,13 +13784,25 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         ro_block = bp.USB_PREPARING_BANNER[ro_idx:norm_idx]
         norm_block = bp.USB_PREPARING_BANNER[norm_idx:bar_idx]
         bar_block = bp.USB_PREPARING_BANNER[bar_idx:bp.USB_PREPARING_BANNER.index('objectName: "EngineX_UsbPreparingBanner"')]
-        self.assertNotIn("Style.active01Color", ro_block)
-        self.assertIn("Style.surface03Color", ro_block)
-        self.assertIn("Style.active01Color", norm_block)
+        # The lit button is the one that happens without an answer: Normal, or Read-only for a drive the DJ used read-only the last time (#466).
+        colors = lambda block: re.findall(r"(?m)^\s*color: (sc\w+[^\n]*)$", block)  # noqa: E731
+        (ro_back, ro_text), (norm_back, norm_text) = colors(ro_block), colors(norm_block)
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+const Style = {surface01Color: "dark", surface03Color: "grey", active01Color: "lit", font02Color: "white"};
+const look = (last, held) => {
+    const scMediaRoPopup = {scRo: last}, scRoBtnMa = {pressed: held}, scNormBtnMa = {pressed: held};
+    return [[%s, %s], [%s, %s]];
+};
+assert.deepEqual(look(false, false), [["grey", "white"], ["lit", "dark"]], "Normal is what happens");
+assert.deepEqual(look(true, false), [["lit", "dark"], ["grey", "white"]], "Read-only is what happens");
+for (const last of [false, true]) for (const [back, text] of look(last, true)) assert.equal(text, "white", "a held button: " + back);
+""" % (ro_back, ro_text, norm_back, norm_text)], check=True)
         self.assertIn("NumberAnimation on width", bar_block)
         self.assertIn("running: scMediaRoPopup.visible", bar_block)
         self.assertIn("from: Math.max(0, scMediaRoPopup.width - 24)", bar_block)
         self.assertNotIn("width: scMediaRoPopup.visible ? 0", bar_block)
+        self.assertIn("readonly property bool scRo: root.scMediaRoLast", bp.USB_PREPARING_BANNER)
         close_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoClose(")
         stop_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoStop(")
         sync_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoSync(")
@@ -13783,7 +13821,7 @@ class FakeXHR {
 global.XMLHttpRequest = FakeXHR;
 const scMediaRoTimer = {interval: 10000, stop() { timerStops++; }, restart() { timerRestarts++; }};
 const scMediaRoRetry = {stop() { retryStops++; }, restart() { retryRestarts++; }};
-let scReadOnlyMedia = "always", scMediaRoId = "", scMediaRoDrive = "", scMediaRoTimeoutMs = 10000, scMediaRoReq = null;
+let scReadOnlyMedia = "always", scMediaRoId = "", scMediaRoDrive = "", scMediaRoTimeoutMs = 10000, scMediaRoReq = null, scMediaRoLast = true;
 const root = {
     isQuitting: false,
     get scReadOnlyMedia() { return scReadOnlyMedia; }, set scReadOnlyMedia(v) { scReadOnlyMedia = v; },
@@ -13791,6 +13829,7 @@ const root = {
     get scMediaRoDrive() { return scMediaRoDrive; }, set scMediaRoDrive(v) { scMediaRoDrive = v; },
     get scMediaRoTimeoutMs() { return scMediaRoTimeoutMs; }, set scMediaRoTimeoutMs(v) { scMediaRoTimeoutMs = v; },
     get scMediaRoReq() { return scMediaRoReq; }, set scMediaRoReq(v) { scMediaRoReq = v; },
+    get scMediaRoLast() { return scMediaRoLast; }, set scMediaRoLast(v) { scMediaRoLast = v; },
 };
 function scMediaRoClose() """ + close_fn + """
 function scMediaRoStop() """ + stop_fn + """
@@ -13814,6 +13853,7 @@ assert.equal(reqs[0].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?se
 reqs[0].deliver(200, JSON.stringify({prompt: {id: "mp-1", drive: "CLUB USB", timeoutMs: 10000}}));
 assert.equal(scMediaRoId, "mp-1");
 assert.equal(scMediaRoDrive, "CLUB USB");
+assert.equal(scMediaRoLast, false, "a drive the DJ was never asked about");
 assert.equal(timerRestarts, 1);
 assert.equal(reqs.length, 2);
 assert.equal(reqs[1].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?seen=mp-1");
@@ -13833,12 +13873,82 @@ assert.equal(retryRestarts, 1);
 scMediaRoPoll();
 assert.equal(reqs.length, 4);
 
+// A drive the DJ used read-only the last time: the question says what happens without an answer.
+reqs[3].deliver(200, JSON.stringify({prompt: {id: "mp-2", drive: "CLUB USB", last: "ro", timeoutMs: 10000}}));
+assert.equal(scMediaRoLast, true);
+assert.equal(reqs.length, 5);
+scMediaRoClose();
+
 // 4. Switching away from ask aborts the active long-poll cleanly.
-const activeWait = reqs[3];
+const activeWait = reqs[4];
 scReadOnlyMedia = "always"; scMediaRoSync();
 assert.equal(activeWait.aborted, true);
 """
         subprocess.run(["node", "-e", script], check=True)
+
+    @needs_stock_qml
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
+    def test_the_player_that_holds_a_read_only_drive_says_so_466(self):
+        """The library of a rekordbox drive that is used read-only lies on the deck, so Engine can save to it and wrote nothing under the drive;
+        the linked player, which goes by the drive, said "Read-only"."""
+        rel = "Skins/Embedded/Views/BrowserSource/ConnectedSourceDelegate.qml"
+        qml, old_root = (LAB / "5.4.0/qrc" / rel).read_text(), bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False).get(rel, []):
+                qml = bp.patch(qml, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        self.assertNotIn("text: model.iconText", qml)
+        self.assertIn("Component.onCompleted: root.scReadOnlyLook()", qml)
+        text = re.search(r"readonly property string scIconText: (.*)", qml)[1]
+        shown = re.search(r"text: connectedSourceDelegate\.scIconText\n(?:.*\n){1,4}?\s*visible: (.*)", qml)[1]
+        fn = lambda name: extract_qml_js_block(bp.SERVICES_MAIN, "function " + name + "(")  # noqa: E731
+        subprocess.run(["node", "-e", r"""
+const assert = require("node:assert/strict");
+const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
+31 22 179:9 / /data rw,nosuid - ext4 /dev/mmcblk1p9 rw
+40 22 8:1 / /media/LOCKED ro,nosuid,nodev shared:7 - vfat /dev/sda1 ro,utf8
+41 40 179:9 /enginex/hfs-libraries/x /media/LOCKED/Engine\\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
+42 22 8:17 / /media/MY\\040USB\\0402 rw,nosuid master:3 - exfat /dev/sdb1 ro
+43 22 8:33 / /media/NORMAL rw,nosuid - vfat /dev/sdc1 rw
+44 22 8:49 / /media/TWICE ro - vfat /dev/sdd1 ro
+45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
+46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
+short line`;
+const files = {"file:///proc/self/mountinfo": mounts};
+let looks = 0;
+class XMLHttpRequest {
+    open(m, u) { this.readyState = 1; this.url = u; }
+    send() { looks++; this.readyState = 4; this.responseText = files[this.url]; this.onreadystatechange(); }
+}
+let scReadOnlyDrives = [];
+const scT = t => "<" + t + ">";
+function scReadOnlyMounts(text) """ + fn("scReadOnlyMounts") + r"""
+function scReadOnlyLook() """ + fn("scReadOnlyLook") + r"""
+function scReadOnlyText(text, id) """ + fn("scReadOnlyText") + r"""
+const root = {scSourceNameRole: 257, scReadOnlyMounts, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
+const row = (id, iconText, more) => {
+    const model = {iconText, isDemoDevice: false, isSamplerDemoDevice: false, ...more}, modelIndex = 0, progressBar = {visible: false};
+    const ListView = {view: {model: {data: (i, role) => role === 257 ? id : undefined}}};
+    const connectedSourceDelegate = {scIconText: """ + text + r"""};
+    return (""" + shown + r""") ? connectedSourceDelegate.scIconText : "";
+};
+assert.equal(row("/media/LOCKED", ""), "", "before the first look");
+scReadOnlyLook();
+assert.deepEqual(scReadOnlyDrives, ["/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス"]);
+assert.equal(row("/media/LOCKED", ""), "<Read-only>", "its library is on the deck: Engine says nothing");
+assert.equal(row("/media/LOCKED/", undefined), "<Read-only>");
+assert.equal(row("/media/MY USB 2", ""), "<Read-only>");
+assert.equal(row("net://1234/media/USB", "Read-only"), "<Read-only>", "a linked player's");
+assert.equal(row("/media/LOCKED", "Read-only"), "<Read-only>");
+for (const id of ["/media/NORMAL", "/media/TWICE", "TIDAL", "net://1234/media/LOCKED", "/data/enginex/stream-save", undefined]) assert.equal(row(id, ""), "", String(id));
+assert.equal(row("/media/LOCKED", "", {isDemoDevice: true}), "");
+const kept = scReadOnlyDrives;
+scReadOnlyLook();
+assert.equal(scReadOnlyDrives, kept, "nothing new: no line of the list is drawn again");
+assert.equal(looks, 2);
+"""], check=True)
 
     def test_fx_only_for_loaded_channel(self):
         fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")

@@ -21,12 +21,15 @@ const (
 type mediaPromptView struct {
 	ID        string `json:"id"`
 	Drive     string `json:"drive"`
+	Last      string `json:"last"` // what the DJ answered for this drive before, and what it gets when nobody answers now
 	TimeoutMs int    `json:"timeoutMs"`
 }
 
 type mediaPromptEntry struct {
 	id     string
 	drive  string
+	last   string
+	until  time.Time   // when the drive goes in without an answer; set once the question is up
 	choice chan string // buffered 1: "ro" or "normal"
 }
 
@@ -115,18 +118,20 @@ func (b *mediaPromptBroker) removeLocked(e *mediaPromptEntry) {
 }
 
 // ask blocks until the deck UI replies, the 10 s timeout elapses, ctx cancels,
-// or closed fires. When no deck UI waiter is active it returns "normal" at once
-// so early boot mounts are never delayed.
-func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, drive string) (choice, reason string) {
+// or closed fires. Without an answer the drive gets last, what the DJ answered for
+// it before (edisksd-hook keeps that, #466): at once when no deck UI waiter is
+// active, so early boot mounts are never delayed.
+func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, drive, last string) (choice, reason string) {
 	b.mu.Lock()
 	if !b.waiterAliveLocked(time.Now()) {
 		b.mu.Unlock()
-		return "normal", "no-ui"
+		return last, "no-ui"
 	}
 	b.seq++
 	e := &mediaPromptEntry{
 		id:     "mp-" + strconv.FormatUint(b.seq, 10),
 		drive:  drive,
+		last:   last,
 		choice: make(chan string, 1),
 	}
 	if b.active == nil {
@@ -142,6 +147,9 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 	for {
 		b.mu.Lock()
 		isActive := b.active == e
+		if isActive {
+			e.until = time.Now().Add(b.promptTimeout())
+		}
 		ch := b.notifyChLocked()
 		b.mu.Unlock()
 		if isActive {
@@ -158,12 +166,12 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 			b.mu.Lock()
 			b.removeLocked(e)
 			b.mu.Unlock()
-			return "normal", "canceled"
+			return last, "canceled"
 		case <-closed:
 			b.mu.Lock()
 			b.removeLocked(e)
 			b.mu.Unlock()
-			return "normal", "closed"
+			return last, "closed"
 		}
 	}
 
@@ -179,17 +187,17 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 		b.mu.Lock()
 		b.removeLocked(e)
 		b.mu.Unlock()
-		return "normal", "timeout"
+		return last, "timeout"
 	case <-ctx.Done():
 		b.mu.Lock()
 		b.removeLocked(e)
 		b.mu.Unlock()
-		return "normal", "canceled"
+		return last, "canceled"
 	case <-closed:
 		b.mu.Lock()
 		b.removeLocked(e)
 		b.mu.Unlock()
-		return "normal", "closed"
+		return last, "closed"
 	}
 }
 
@@ -197,11 +205,11 @@ func (b *mediaPromptBroker) currentViewLocked() *mediaPromptView {
 	if b.active == nil {
 		return nil
 	}
-	return &mediaPromptView{
-		ID:        b.active.id,
-		Drive:     b.active.drive,
-		TimeoutMs: int(b.promptTimeout().Milliseconds()),
+	left := b.promptTimeout() // a page that asks late has only the rest of the time
+	if !b.active.until.IsZero() {
+		left = max(time.Until(b.active.until), time.Millisecond)
 	}
+	return &mediaPromptView{ID: b.active.id, Drive: b.active.drive, Last: b.active.last, TimeoutMs: int(left.Milliseconds())}
 }
 
 func (b *mediaPromptBroker) wait(ctx context.Context, closed <-chan struct{}, seen string) *mediaPromptView {
@@ -296,7 +304,11 @@ func (s *Server) handleMediaPrompt(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"choice": "normal", "reason": "setting"})
 		return
 	}
-	choice, reason := s.mediaPrompt.ask(r.Context(), s.closed, drive)
+	last := "normal"
+	if r.URL.Query().Get("last") == "ro" {
+		last = "ro"
+	}
+	choice, reason := s.mediaPrompt.ask(r.Context(), s.closed, drive, last)
 	respond(w, map[string]any{"choice": choice, "reason": reason})
 }
 

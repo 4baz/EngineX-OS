@@ -290,11 +290,12 @@ var (
 	uiDVSModes         = []string{"off", "auto", "serato", "traktor", "pioneer"}
 	uiDVSDefault       = "off"
 	// readOnlyMedia (#466, #477): how removable USB/SD drives mount.
-	// ask (default): prompt on the deck on insert (10 s timeout -> normal);
-	// always: mount every USB/SD read-only without prompting;
-	// normal: mount every USB/SD normally without prompting.
+	// normal (default): mount every USB/SD at once, as the official software does;
+	// ask: prompt on the deck on insert (10 s, then as the DJ answered for this drive before);
+	// always: mount every USB/SD read-only without prompting.
+	// Until 5.4.0.5 the default was ask, and the question lay outside the picture on every model but one: each drive came 10 s late.
 	uiReadOnlyMediaModes   = []string{"ask", "always", "normal"}
-	uiReadOnlyMediaDefault = "ask"
+	uiReadOnlyMediaDefault = "normal"
 	// profileLoadMode controls the stock drive-profile prompt. Ask is the
 	// default; the automated paths still use LoadApplicationProfile.
 	uiProfileLoadModes   = []string{"ask", "always_yes", "always_no"}
@@ -310,11 +311,11 @@ var (
 
 func parseReadOnlyMedia(val string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(val)) {
-	case "ask", "0", "false":
+	case "ask":
 		return "ask", true
 	case "always", "1", "true":
 		return "always", true
-	case "normal":
+	case "normal", "0", "false":
 		return "normal", true
 	default:
 		return "", false
@@ -322,7 +323,7 @@ func parseReadOnlyMedia(val string) (string, bool) {
 }
 
 // migrateReadOnlyMediaLocked rewrites legacy boolean read_only_media values
-// (1/true -> always, 0/false -> default ask/omitted) in settings.conf without
+// (1/true -> always, 0/false -> the default normal, omitted) in settings.conf without
 // disturbing any other line. Must be called with uiMu held.
 func (s *Server) migrateReadOnlyMediaLocked() {
 	confPath := filepath.Join(s.uiDir(), "settings.conf")

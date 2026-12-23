@@ -3508,17 +3508,17 @@ static enum media_ro_mode media_ro_policy(const char *source) {
     char disk[64];
     if(!media_disk(source,disk))return MEDIA_RO_NONE;
     FILE *f=fopen(MEDIA_SETTINGS,"re");
-    if(!f)return errno==ENOENT?MEDIA_RO_ASK:MEDIA_RO_ALWAYS;
+    if(!f)return errno==ENOENT?MEDIA_RO_NORMAL:MEDIA_RO_ALWAYS;
     char *line=NULL;
     size_t cap=0;
-    enum media_ro_mode mode=MEDIA_RO_ASK;
+    enum media_ro_mode mode=MEDIA_RO_NORMAL; // only a DJ who wants the question waits for it (#466)
     while(getline(&line,&cap,f)>=0) {
         line[strcspn(line,"\r\n")]=0;
         if(strncmp(line,"read_only_media=",16))continue;
         const char *val=line+16;
         if(!strcmp(val,"1")||!strcasecmp(val,"true")||!strcasecmp(val,"always"))mode=MEDIA_RO_ALWAYS;
-        else if(!strcasecmp(val,"normal"))mode=MEDIA_RO_NORMAL;
-        else if(!strcmp(val,"0")||!strcasecmp(val,"false")||!strcasecmp(val,"ask"))mode=MEDIA_RO_ASK;
+        else if(!strcasecmp(val,"ask"))mode=MEDIA_RO_ASK;
+        else if(!strcmp(val,"0")||!strcasecmp(val,"false")||!strcasecmp(val,"normal"))mode=MEDIA_RO_NORMAL;
     }
     if(!feof(f))mode=MEDIA_RO_ALWAYS;
     free(line);
@@ -3528,28 +3528,55 @@ static enum media_ro_mode media_ro_policy(const char *source) {
 __attribute__((unused)) static int media_read_only(const char *source) {
     return media_ro_policy(source)==MEDIA_RO_ALWAYS;
 }
+// #466: what the DJ answered for this drive the last time. Engine asks for the mount of a drive that is in at power-on before the deck's page is up,
+// so nobody can be asked about it, and it was used as normal, and written to, without a word. A file named after the drive: "Read-only".
+#ifndef MEDIA_RO_DIR
+#define MEDIA_RO_DIR "/data/enginex/media-ro"
+#endif
+// The volume's own number and its size: cards come formatted from the factory with the same number.
+static int media_ro_file(const char *source,char out[PATH_MAX]) {
+    char id[80];off64_t size=0;
+    if(!MEDIA_RO_DIR[0]||VOLUME_IDENTITY(source,id))return -1;
+    int fd=open(source,O_RDONLY|O_CLOEXEC);
+    if(fd>=0){size=lseek64(fd,0,SEEK_END);close(fd);}
+    return snprintf(out,PATH_MAX,"%s/%s-%llx",MEDIA_RO_DIR,id,size>0?(unsigned long long)size:0ULL)<PATH_MAX?0:-1;
+}
+static int media_ro_answered(const char *source) {
+    char p[PATH_MAX];struct stat st;
+    return !media_ro_file(source,p)&&!lstat(p,&st)&&S_ISREG(st.st_mode);
+}
+static void media_ro_keep(const char *source,int ro) {
+    char p[PATH_MAX];
+    if(media_ro_file(source,p))return;
+    if(!ro){if(unlink(p)&&errno!=ENOENT)note("the answer for the drive is not forgotten:",p,errno);return;}
+    int fd=make_dirs(MEDIA_RO_DIR)?-1:open(p,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0){note("the answer for the drive is not kept:",p,errno);return;}
+    fsync(fd);close(fd);
+}
 // #466 follow-up: in "ask" mode, ask the deck UI (via stream-sync's loopback gateway)
 // before the filesystem is mounted or opened by Engine. Returns 1 for read-only, 0 for normal.
+// Nobody answers (no page yet, no service, the time is up): as the DJ answered for this drive the last time.
 static int prompt_media_ro(const char *target,const char *source) {
     const char *name=volume(target);int port=MEDIA_PROMPT_PORT;
-    if(!name||port<=0||port>65535)return 0;
+    const int last=media_ro_answered(source);
+    if(!name||port<=0||port>65535)return last;
     char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/media/prompt?drive=");
     for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
-        if(len+4>=sizeof req)return 0;
+        if(len+4>=sizeof req)return last;
         if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
         else len+=(size_t)snprintf(req+len,sizeof req-len,"%%%02X",*c);
     }
-    int w=snprintf(req+len,sizeof req-len," HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
-                   "Content-Length: 0\r\nConnection: close\r\n\r\n",port);
-    if(w<0||(size_t)w>=sizeof req-len)return 0;
+    int w=snprintf(req+len,sizeof req-len,"%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",last?"&last=ro":"",port);
+    if(w<0||(size_t)w>=sizeof req-len)return last;
     len+=(size_t)w;
     int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
-    if(fd<0)return 0;
+    if(fd<0)return last;
     struct sockaddr_in a;memset(&a,0,sizeof a);
     a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     int64_t deadline=now_ms()+MEDIA_PROMPT_TIMEOUT_MS,sent_by=now_ms()+1000;
     if(sent_by>deadline)sent_by=deadline;
-    int soerr=0,ro=0;socklen_t sl=sizeof soerr;
+    int soerr=0,ro=last;socklen_t sl=sizeof soerr;
     if((connect(fd,(struct sockaddr *)&a,sizeof a)&&errno!=EINPROGRESS)||wait_fd(fd,POLLOUT,sent_by)||
        getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)||soerr)goto out;
     for(size_t off=0;off<len;) {
@@ -3585,6 +3612,8 @@ static int prompt_media_ro(const char *target,const char *source) {
     if(sscanf(resp,"HTTP/1.%*d %d",&code)==1&&code==200) {
         const char *body=strstr(resp,"\r\n\r\n");
         if(body&&strstr(body+4,"\"choice\":\"ro\""))ro=1;
+        else if(body&&strstr(body+4,"\"choice\":\"normal\""))ro=0;
+        if(body&&ro!=last&&strstr(body+4,"\"reason\":\"reply\""))media_ro_keep(source,ro);
     }
 out:
     close(fd);return ro;

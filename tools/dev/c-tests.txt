@@ -206,6 +206,7 @@ dvsd any CROSS= OUT=$W/enginex-dvsd sh tools/dvs/build.sh && gcc -std=c11 -O2 -p
 # test host an open file on the read-only view does not keep the drive busy, which the test wants)
 edisksd-hook any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && $O
 edisksd-hook-mounts arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && unshare -m --propagation private $O --mounts
+edisksd-hook-media-ro arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && unshare -m --propagation private $O --media-ro
 # the sandbox tools: what the evening's census of live objects may read
 census-stands any gcc -O2 -Wall -Wextra tools/az01-packer/test_census_stands.c -ldl -lpthread -o $O && $O
 cache-budget any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_cache_budget.c -ldl -pthread -o $O && $O
