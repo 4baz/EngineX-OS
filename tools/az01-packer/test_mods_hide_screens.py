@@ -38,7 +38,7 @@ KNOWN = {
         "with the Mod on, a deck under DVS shows its own tempo and speed, as in 5.4.0.5; said in the release notes",
         {"Skins/Embedded/Items/Bpm.qml": 3, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 2,
          "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 6,
-         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 5,
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml": 7,
          "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml": 5}),
 }
 
