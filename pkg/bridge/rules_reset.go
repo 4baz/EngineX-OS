@@ -456,7 +456,10 @@ func (c rulesCandidate) oldCoordinates() bool {
 // .DAT/.EXT/.2EX in order, with the same OneLibrary-only cue fallback.
 // Transient I/O / partial-mount failures return migrateRetry so a later clean
 // mount retries instead of permanently deferring write-back.
-func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next enginedb.Performance, outcome migrateOutcome) {
+//
+// exact renders the grid as 5.4.0.4 and 5.4.0.5 did, every beat at its whole millisecond: a row they filled is known by
+// that alone.
+func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack, exact bool) (old, next enginedb.Performance, outcome migrateOutcome) {
 	if w.partial || w.ctx.Err() != nil {
 		return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
 	}
@@ -563,6 +566,9 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 	if len(t.FastCues) != 0 || len(t.FastLoops) != 0 {
 		mergeFastCues(a, t, rt.SampleRate, rt.SampleCount, rt.Duration)
 	}
+	if exact && len(a.BeatSubUS) == 0 {
+		a.BeatSubUS = make([]uint16, len(a.Beats))
+	}
 	// The legacy trim is only a hypothesis. migrateKept must verify the
 	// old render against the recorded digest AND the grid in SQLite.
 	rt.StartOffsetSamples = info.RekordboxOffset()
@@ -594,17 +600,25 @@ func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack,
 	if c.fill != nil && c.fill.W != "" && c.fill.W != t.Row {
 		return migrateDeferred, nil
 	}
-	old, next, outcome := w.renderRulePair(t, vt)
+	old, next, outcome := w.renderRulePair(t, vt, false)
 	if outcome != migrateDone {
 		return outcome, w.ctx.Err()
+	}
+	wrote := func(p enginedb.Performance) bool {
+		return bridgeWroteRow(c, enginedb.ImportRow{Beats: p.Beats, QuickCues: p.QuickCues, Loops: p.Loops, ActiveLoops: int64(p.ActiveLoops)})
 	}
 	synced := enginedb.SyncedDigest(nil, row.QuickCues, row.Loops, row.ActiveLoops, row.Genre, row.Comment, row.Label)
 	// A previous write-back may have added pads absent from the original
 	// hook fill. Only a fully settled, unchanged row earns the ms tolerance.
 	settled := t.ANLZDeckOwned && t.WriteBackPending == 0 && bytes.Equal(t.Synced, synced) &&
 		bytes.Equal(t.Written, enginedb.WrittenDigest(row.Beats, row.QuickCues, row.Loops))
-	if !settled && !bridgeWroteRow(c, enginedb.ImportRow{Beats: old.Beats, QuickCues: old.QuickCues, Loops: old.Loops, ActiveLoops: int64(old.ActiveLoops)}) {
-		return migrateDeferred, nil
+	if !settled && !wrote(old) {
+		if old, next, outcome = w.renderRulePair(t, vt, true); outcome != migrateDone {
+			return outcome, w.ctx.Err()
+		}
+		if !wrote(old) {
+			return migrateDeferred, nil
+		}
 	}
 	ok, err := b.RealignImport(w.ctx, t.EngineID, row, old, next, locked, settled)
 	if err != nil {
