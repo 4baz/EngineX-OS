@@ -21,7 +21,7 @@ import (
 
 // Stems Manager. The Web Console lists the .stems files on every drive and the
 // deck's internal library, and posts Recalculate / Delete requests for single
-// tracks. The server never touches a stem file: the requests sit in a small
+// tracks. The server never touches the stem file of a track (a left-over file without one: stems_manager_leftover.go): the requests sit in a small
 // in-memory list that the deck UI polls, and the deck runs each one through
 // Engine's own removal and render calls. Nothing is durable: a restart drops
 // the list. The list carries an epoch that names this server process, so a page
@@ -117,6 +117,8 @@ type stemsManagerState struct {
 	epoch string
 	// deckPolled is when the deck UI last asked for a request (GET /v1/enginex/stems/requests/next); zero until it has.
 	deckPolled time.Time
+	// leftoverMu lets one delete of left-over files run at a time.
+	leftoverMu sync.Mutex
 
 	// readOnly is a test hook: when set, it says whether a drive root is mounted read-only instead of statfs.
 	readOnly func(driveRoot string) bool
@@ -480,6 +482,7 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 	blockReadOnlyStems(all, libs)
 	blockSharedOriginStems(all)
 	s.stampStemRows(all, libs)
+	s.stampLeftoverRows(r.Context(), all, libs)
 	var drives, engines []string
 	for _, lib := range libs {
 		if !slices.Contains(drives, lib.DriveName) {
