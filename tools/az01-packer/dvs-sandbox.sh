@@ -19,6 +19,7 @@
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
 #       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
 #   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
+#   SBX_KEEP=1 ... Deck 4 plays from the record on CH4 while DVS goes on and off for Deck 3: dvs-keep-check.py listens whether it goes on
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
 #       dvs-feel.py prints the deck's latency and speed ripple against it.
 #   SBX_TONES=1 ...: a different tone on every capture channel; prints which of them each mixer channel's LINE plays.
@@ -50,7 +51,9 @@ SWITCH="${SBX_SWITCH:-0}"
 MIXER="${SBX_MIXER:-1}"
 [ "$BOARD" != JP24 ] && [ "$TONES" = 0 ] || MIXER=0
 ZONE="${SBX_ZONE:-0}"
-[ "$ZONE" = 0 ] || [ "$MIXER" = 1 ] || { echo "SBX_ZONE needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }
+KEEP="${SBX_KEEP:-0}"
+[ "$ZONE$KEEP" = 00 ] || [ "$MIXER" = 1 ] || { echo "SBX_ZONE and SBX_KEEP need the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }
+[ "$KEEP" = 0 ] || export SBX_MULTI=1
 [ "$SWITCH" = 0 ] || { export SBX_MULTI=1; [ "$MIXER" = 1 ] || { echo "SBX_SWITCH needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }; }
 
 case "$SCENARIO" in
@@ -327,7 +330,7 @@ PY
         cp "$W/pair3-tc.wav" "$W/dvs-pair3.wav"
     fi
     # Here the decks are looked at when DVS goes off, which on a busy host is anywhere in the scenario: a record that turns all the time, not one that stops.
-    if [ "$SWITCH" = 1 ]; then cp "$W/src-tc.wav" "$W/dvs-scenario.wav"; fi
+    if [ "$SWITCH$KEEP" != 00 ]; then cp "$W/src-tc.wav" "$W/dvs-scenario.wav"; fi
 
     export ENGINEX_OUTER_MNTNS ENGINEX_OUTER_NETNS
     ENGINEX_OUTER_MNTNS=$(readlink /proc/self/ns/mnt)
@@ -352,6 +355,10 @@ PY
     fi
     if [ "$ZONE" = 1 ]; then
         python3 -I "$HERE/dvs-zone-check.py" "$W"
+        exit
+    fi
+    if [ "$KEEP" = 1 ]; then
+        python3 -I "$HERE/dvs-keep-check.py" "$W"
         exit
     fi
     if [ "$FEEL" = 1 ]; then
@@ -562,9 +569,12 @@ PROBE="$HERE/dvs-sandbox-probe.qml"
 [ "$TONES" = 1 ] && PROBE="$HERE/dvs-tones-probe.qml"
 [ "$SWITCH" = 1 ] && PROBE="$HERE/dvs-mixer-probe.qml"
 [ "$ZONE" = 1 ] && PROBE="$HERE/dvs-zone-probe.qml"
+[ "$KEEP" = 1 ] && PROBE="$HERE/dvs-keep-probe.qml"
 sed "s/@DECK@/$DECK/g" "$PROBE" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 if [ "$SWITCH" = 1 ] || [ "$ZONE" = 1 ]; then
     printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+elif [ "$KEEP" = 1 ]; then
+    printf 'lang=en\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "${SBX_MULTI:-0}" = 1 ]; then
     printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "$TONES" = 1 ]; then
