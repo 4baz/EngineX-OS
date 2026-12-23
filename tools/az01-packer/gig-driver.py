@@ -892,20 +892,22 @@ def play_set(seed, steps, only=None):
             js("(t => { t.index = t.maximum === undefined ? 5 : t.maximum; return get('/Engine/Deck%d/SpeedRange') })(tr('/Engine/Deck%d/SpeedRange'))" % (d, d))
         say("INFO", "tempo range", js("get('/Engine/Deck1/SpeedRange')"))
     synced[0] = seed.startswith("sync")
-    if synced[0]:
+    for d in SONGS:
+        home(d)
+    if synced[0]:  # with Quantise, so that a jump comes back on the beat of the others
+        js("(tr('/Engine/Master/QuantizeEnabled').state = true, 1)")
+        wait(1)
         for d in SONGS:
             press(side(d), 8)
             wait(0.4)
     names = [n for n in ACTIONS if (n in only if only else (n not in OURS or seed.startswith("x")) and (n not in STEMS or seed.startswith("stems")))]
     weights = [ACTIONS[n][1] for n in names]
     log = open(a.out + "/steps.jsonl", "a")
-    for d in SONGS:
-        home(d)
     neutral()
     wait(4)
     base_state, base = state(), listen()
     log.write(json.dumps({"step": -1, "seed": seed, "heard": base, "state": base_state}) + "\n")
-    say("INFO", "baseline", json.dumps({k: base[k] for k in (1, 2, 3, 4, "rest", "click", "dead", "peak")}))
+    say("INFO", "baseline", json.dumps({k: base[k] for k in (*SONGS, "rest", "click", "dead", "peak")}))
     bad = 0
     for step in range(steps) if isinstance(steps, int) else steps:
         r = random.Random("%s-%d" % (seed, step))
