@@ -36,8 +36,10 @@ static void observe_prepare_view(void);
 static char test_fat_device[PATH_MAX];
 static int test_fat_serial(const char *device,char out[80]);
 static int test_view_too_slow; // the library did not get to /data in time
+static char test_identity[80]; // what the drive is taken for, when a test says so
 static int test_volume_identity(const char *source,char out[80]){
     observe_prepare_view();
+    if(*test_identity){snprintf(out,80,"%s",test_identity);return 0;}
     if(test_view_too_slow){errno=ETIMEDOUT;return -1;}
     if(source&&!strncmp(source,"/dev/loop",9))return test_fat_serial(source,out);
     if(*test_fat_device)return test_fat_serial(test_fat_device,out);
@@ -4439,10 +4441,52 @@ static void test_read_only_answer_is_kept(void) {
     join(other,test_runtime,"media-ro-file");write_file(other,"in the way");join(test_media_ro_dir,other,"x");
     mock.reason=NULL;assert(media_ro_insert(target)&&!media_ro_answered("/dev/sda1"));
     join(test_media_ro_dir,test_runtime,"media-ro");assert(media_ro_insert(target)&&!access(kept,F_OK));
+    // A card formatted without a number: what stands in for one changes with every song that is put on it at home, and the answer was gone.
+    strcpy(test_identity,"signature-0123456789abcdef");media_ro_keep(a,1);
+    strcpy(test_identity,"signature-fedcba9876543210");assert(media_ro_answered(a)&&!media_ro_answered(b));
+    media_ro_keep(a,0);assert(!media_ro_answered(a));test_identity[0]=0;
     stop_ro_prompt_mock(&mock,tid);assert(media_ro_insert(target)); // the service is not there yet: refused
     test_gateway_port=0;test_media_prompt_timeout_ms=12000;test_media_ro_dir[0]=0;assert(!unlink(kept));
     assert(!unlink(a)&&!unlink(b)&&!unlink(other)&&!unlink(media_settings));
     puts("#466: the DJ's last answer for a drive stands at power-on and when he does not answer: PASS");
+}
+static int media_broken(struct libmnt_context *c) { c->mount_calls++;errno=EIO;return -EIO; }
+static void disk_number_is(const char *text) { char p[PATH_MAX];join(p,test_sys_block,"sda/diskseq");write_file(p,text); }
+// #466: a large rekordbox library is made in the background, and rb-bridge then takes the drive out and puts it in again itself. That is not the DJ
+// putting a drive in: he was asked once more, in the middle of the set, and the drive was away until he answered.
+static void test_read_only_one_question_for_one_plug(void) {
+    char target[PATH_MAX],kept[PATH_MAX],p[PATH_MAX];
+    join(target,test_media,"ONCE");assert(!make_dirs(target));
+    join(test_media_ro_dir,test_runtime,"media-ro");write_file(media_settings,"read_only_media=ask\n");
+    struct ro_prompt_mock mock={.choice="ro"};pthread_t tid;int port=start_ro_prompt_mock(&mock,&tid);
+    test_media_prompt_timeout_ms=2000;test_gateway_port=port;
+    assert(!media_ro_file("/dev/sda1",kept));
+    disk_number_is("41\n");assert(media_ro_insert(target)&&mock.hits==1);
+    mock.choice="normal"; // what he would answer now, if he were asked
+    assert(media_ro_insert(target)&&mock.hits==1&&!access(kept,F_OK)); // put in again by ourselves
+    test_gateway_port=0;assert(media_ro_insert(target));test_gateway_port=port;
+    disk_number_is("42\n");assert(!media_ro_insert(target)&&mock.hits==2); // he pulled it and put it in again
+    mock.choice="ro";assert(!media_ro_insert(target)&&mock.hits==2&&access(kept,F_OK));
+    // A mount that fails is asked for again: his answer stands.
+    disk_number_is("43\n");
+    struct libmnt_context broken={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+    assert(hooked_mount(&broken,media_broken)&&mock.hits==3&&media_ro_insert(target)&&mock.hits==3);
+    // In at power-on with nobody to ask: as the last time, and no question comes up later for a drive that is in use.
+    disk_number_is("44\n");test_gateway_port=0;assert(media_ro_insert(target));
+    test_gateway_port=port;mock.choice="normal";assert(media_ro_insert(target)&&mock.hits==3);
+    // The setting goes before what he answered.
+    write_file(media_settings,"read_only_media=normal\n");assert(!media_ro_insert(target));
+    write_file(media_settings,"read_only_media=always\n");disk_number_is("45\n");assert(media_ro_insert(target)&&mock.hits==3);
+    // Another partition of the same disk is another drive; more disks than places: the oldest is asked about again, nothing worse.
+    write_file(media_settings,"read_only_media=ask\n");
+    assert(ask_media_ro(target,"/dev/sda2")==0&&mock.hits==4&&ask_media_ro(target,"/dev/sda1")==0&&mock.hits==5);
+    for(int i=3;i<30;i++){char source[32];snprintf(source,sizeof source,"/dev/sda%d",i);assert(!ask_media_ro(target,source)&&!ask_media_ro(target,source)&&mock.hits==3+i);}
+    // No number to go by: asked each time, as before.
+    join(p,test_sys_block,"sda/diskseq");assert(!unlink(p));
+    int before=mock.hits;assert(!media_ro_insert(target)&&!media_ro_insert(target)&&mock.hits==before+2);
+    stop_ro_prompt_mock(&mock,tid);
+    test_gateway_port=0;test_media_prompt_timeout_ms=12000;test_media_ro_dir[0]=0;unlink(kept);assert(!unlink(media_settings));
+    puts("#466: one question for one plug, whoever puts the drive in again: PASS");
 }
 static void test_removable_bdi_tuning(const char *root) {
     char p[PATH_MAX];
@@ -4675,7 +4719,7 @@ int main(int argc,char **argv) {
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_fat_flush_error_on_eject();test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
-    if(argc>1&&!strcmp(argv[1],"--media-ro")){test_read_only_mount();test_read_only_answer_is_kept();}
+    if(argc>1&&!strcmp(argv[1],"--media-ro")){test_read_only_mount();test_read_only_answer_is_kept();test_read_only_one_question_for_one_plug();}
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_apfs_shadow_real(root);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}

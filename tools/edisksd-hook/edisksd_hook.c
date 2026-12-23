@@ -3537,6 +3537,7 @@ __attribute__((unused)) static int media_read_only(const char *source) {
 static int media_ro_file(const char *source,char out[PATH_MAX]) {
     char id[80];off64_t size=0;
     if(!MEDIA_RO_DIR[0]||VOLUME_IDENTITY(source,id))return -1;
+    if(!strncmp(id,"signature-",10))strcpy(id,"no-number"); // that is made of sectors which change with every song put on the drive: its size alone
     int fd=open(source,O_RDONLY|O_CLOEXEC);
     if(fd>=0){size=lseek64(fd,0,SEEK_END);close(fd);}
     return snprintf(out,PATH_MAX,"%s/%s-%llx",MEDIA_RO_DIR,id,size>0?(unsigned long long)size:0ULL)<PATH_MAX?0:-1;
@@ -3618,6 +3619,41 @@ static int prompt_media_ro(const char *target,const char *source) {
 out:
     close(fd);return ro;
 }
+// One plug-in, one question (#466). The library of a large rekordbox drive is made in the background, and then the drive is taken out and put in again by
+// rb-bridge --remount: that asked the DJ once more, in the middle of the set, and held the drive back for it. A mount that failed is asked for again too.
+// As the drive went in the first time, so it stays until it is pulled. The kernel numbers every disk it finds; one that is plugged in again has a new number.
+static pthread_mutex_t plugged_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct { char source[64]; unsigned long long number; int ro; } plugged[16];
+static unsigned long long disk_number(const char *source) {
+    char disk[64],p[PATH_MAX],buf[32];
+    if(!media_disk(source,disk)||strlen(source)>=sizeof plugged->source||snprintf(p,sizeof p,"%s/%s/diskseq",SYS_BLOCK_DIR,disk)>=(int)sizeof p)return 0;
+    int fd=open(p,O_RDONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    ssize_t n=read(fd,buf,sizeof buf-1);
+    close(fd);
+    buf[n>0?n:0]=0;
+    return strtoull(buf,NULL,10);
+}
+static int ask_media_ro(const char *target,const char *source) {
+    unsigned long long number=disk_number(source);
+    int at=0,ro=-1;
+    pthread_mutex_lock(&plugged_lock);
+    for(int i=0;number&&i<(int)(sizeof plugged/sizeof *plugged);i++)
+        if(plugged[i].number==number&&!strcmp(plugged[i].source,source))ro=plugged[i].ro;
+    pthread_mutex_unlock(&plugged_lock);
+    if(ro>=0)return ro;
+    ro=prompt_media_ro(target,source);
+    if(!number||disk_number(source)!=number)return ro; // no number, or pulled meanwhile
+    pthread_mutex_lock(&plugged_lock);
+    for(int i=0;i<(int)(sizeof plugged/sizeof *plugged);i++) { // its own place from before, or the oldest
+        if(!strcmp(plugged[i].source,source)){at=i;break;}
+        if(plugged[i].number<plugged[at].number)at=i;
+    }
+    snprintf(plugged[at].source,sizeof plugged[at].source,"%s",source);
+    plugged[at].number=number;plugged[at].ro=ro;
+    pthread_mutex_unlock(&plugged_lock);
+    return ro;
+}
 static int force_media_ro(struct libmnt_context *ctx) {
     int (*get)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
     int (*set)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
@@ -3648,7 +3684,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     if(vt&&volume(vt)) {
         enum media_ro_mode pol=media_ro_policy(src);
         if(pol==MEDIA_RO_ALWAYS)want_ro=1;
-        else if(pol==MEDIA_RO_ASK)want_ro=prompt_media_ro(vt,src);
+        else if(pol==MEDIA_RO_ASK)want_ro=ask_media_ro(vt,src);
     }
     int64_t start=now_ms(),deadline=deadline_from(start);
     pthread_mutex_lock(&view_lock);
