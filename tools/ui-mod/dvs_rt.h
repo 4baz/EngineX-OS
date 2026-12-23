@@ -566,7 +566,8 @@ static inline void dvs_pairs_keep(const uint8_t home[4], uint32_t active, uint32
 #define DVS_IPC_SOCK_PATH          "/run/enginex-dvs.sock"
 #define DVS_IPC_MAX_FRAMES         512u
 
-enum { DVS_CH3_USED = 0 /* or nobody needs it */, DVS_CH3_ZONE, DVS_CH3_REFUSED };
+enum { DVS_CH3_USED = 0 /* or nobody needs it */, DVS_CH3_ZONE, DVS_CH3_REFUSED,
+       DVS_CH3_SETUP /* Engine has not set the mixer hardware up, or its sound streams are not open */, DVS_CH3_FORMAT /* they are, in a form nobody knows here */ };
 
 struct dvs_ipc_hdr {
     uint32_t magic;

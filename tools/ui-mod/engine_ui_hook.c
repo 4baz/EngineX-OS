@@ -1078,6 +1078,7 @@ static struct mi_change mi_change; /* the DVS worker's */
 static int mi_wanted;              /* a deck other than Deck 4 uses DVS, on one of these units */
 static int mi_zone;                /* Zone is on: Engine plays Deck 4 on its Zone channels only, and way 1 has no place for them */
 static uint8_t mi_ch3;             /* DVS_CH3_*: why CH3 is not used although it is wanted */
+static int mi_other;               /* the last output Engine opened on the card of the mixer hardware has another form than mi_out needs: channels << 8 | format */
 static int mi_card;                /* the mixer hardware works as a computer's sound card now, and the decks read their inputs there */
 static uintptr_t mi_out;           /* Engine's output stream to it, eight interleaved channels of 32 bits, */
 static unsigned mi_out_rate;       /* and its rate */
@@ -1598,8 +1599,10 @@ static int mi_block(const struct alsa_pcm_info *info) {
 /* Engine sets a stream up. The PRIME 4s' own output is a USB sound card there ("hw:0", id "Audio"), which alsa_pcm_is_dac_name does not take for a built-in one. */
 static void mi_note_output(void *pcm, const char *name, unsigned rate, unsigned channels, int format, int access, int is_playback) {
     char board[32] = "";
-    if (is_playback && channels == MI_CH && format == DVS_ALSA_FMT_S32_LE && access == 3 && sc_phono_rate_supported(rate) &&
-        alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4_capture_name(board, name)) {
+    const int form = channels == MI_CH && format == DVS_ALSA_FMT_S32_LE && access == 3 && sc_phono_rate_supported(rate);
+    const int ours = is_playback && alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4_capture_name(board, name);
+    if (ours) MI_SET(mi_other, form ? 0 : (int)(channels << 8 | ((unsigned)format & 0xffu)));
+    if (ours && form) {
         mi_opened(&mi);
         MI_SET(mi_out_rate, rate);
         MI_SET(mi_out, (uintptr_t)pcm);
@@ -4232,9 +4235,23 @@ static void mi_tick(uint64_t now_ms) {
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
-    const uint8_t ch3 = !wanted ? DVS_CH3_USED : zone ? DVS_CH3_ZONE : mi_change.state == MI_REFUSED ? DVS_CH3_REFUSED : DVS_CH3_USED;
-    if (ch3 == DVS_CH3_ZONE && mi_ch3 != ch3)
-        fprintf(stderr, "engine-ui-hook: DVS: Zone is on, so CH3 is not used: CH4 is the only input\n");
+    const int other = MI_GET(mi_other), taken = in && !(alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take));
+    const uint8_t ch3 = !wanted ? DVS_CH3_USED : zone ? DVS_CH3_ZONE : mi_change.state == MI_REFUSED ? DVS_CH3_REFUSED
+                      : mi_change.state != MI_FIRST || (streams && set_up) ? DVS_CH3_USED : other || taken ? DVS_CH3_FORMAT : DVS_CH3_SETUP;
+    /* The page has it at once. The journal gets one line, and not while Engine starts: that has no sound yet, and sets the hardware up some seconds later. */
+    static uint64_t since;
+    static uint8_t said;
+    if (ch3 != mi_ch3 || (ch3 == DVS_CH3_SETUP && !rate && !in)) since = now_ms;
+    if (ch3 == DVS_CH3_USED || ch3 == DVS_CH3_REFUSED) said = ch3; /* that one is said above, with the reason */
+    else if (ch3 != said && now_ms - since >= (ch3 == DVS_CH3_ZONE ? 0u : 15000u)) {
+        said = ch3;
+        if (ch3 == DVS_CH3_ZONE) fprintf(stderr, "engine-ui-hook: DVS: Zone is on, so CH3 is not used: CH4 is the only input\n");
+        else if (ch3 == DVS_CH3_SETUP)
+            fprintf(stderr, "engine-ui-hook: DVS: CH3 is not asked for: Engine has not set the mixer hardware up (known %d, streams %d): CH4 is the only input\n", mi_engine.known, streams);
+        else
+            fprintf(stderr, "engine-ui-hook: DVS: CH3 is not asked for: a sound stream has another form (output %d channels, format %d; capture %s): CH4 is the only input\n",
+                    other >> 8, other & 0xff, taken ? "as well" : "as expected");
+    }
     __atomic_store_n(&mi_ch3, ch3, __ATOMIC_RELAXED);
 }
 

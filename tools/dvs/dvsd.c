@@ -146,7 +146,7 @@ static void publish_status(const char *status_path,
     fputs(",\"captureChannels\":[", fp);
     for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++)
         fprintf(fp, "%s%u", c ? "," : "", tel ? (unsigned)tel->chan_peaks[c] : 0u);
-    static const char *const ch3[] = {[DVS_CH3_ZONE] = "zone", [DVS_CH3_REFUSED] = "refused"};
+    static const char *const ch3[] = {[DVS_CH3_ZONE] = "zone", [DVS_CH3_REFUSED] = "refused", [DVS_CH3_SETUP] = "setup", [DVS_CH3_FORMAT] = "format"};
     fputc(']', fp);
     if (tel && tel->ch3 && tel->ch3 < sizeof ch3 / sizeof *ch3) fprintf(fp, ",\"ch3\":\"%s\"", ch3[tel->ch3]);
     fprintf(fp, ",\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",

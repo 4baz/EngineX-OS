@@ -30,7 +30,7 @@ func TestConsoleDVSStatusNamesTheRecord(t *testing.T) {
 			t.Errorf("%s has no place for its value in every language: %s", k, row)
 		}
 	}
-	for _, k := range []string{"dvsCh3zone", "dvsCh3refused"} {
+	for _, k := range []string{"dvsCh3zone", "dvsCh3refused", "dvsCh3setup", "dvsCh3format"} {
 		if row := regexp.MustCompile(`(?m)^` + k + `:\[.*$`).Find(page); strings.Count(string(row), "','") != 3 {
 			t.Errorf("%s is not there in four languages: %s", k, row)
 		}

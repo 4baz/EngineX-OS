@@ -20,6 +20,7 @@
  *  9. While Engine has Zone on, CH3 is not asked for, and given back; and the status says so.
  * 10. Auto-Gain does not press the raised master into the limiter.
  * 11. A deck keeps its record when CH3 comes for another deck, and when it goes.
+ * 12. When CH3 is wanted and cannot be asked for, the status and the journal say why.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -629,6 +630,48 @@ static void test_a_playing_deck_goes_on(const char *dir) {
     stop();
 }
 
+/* CH3 is wanted and cannot be asked for: the page and the journal say why, once. */
+static void test_says_why(const char *dir) {
+    char path[300], text[4096];
+    snprintf(path, sizeof path, "%s/journal", dir);
+    const int err = dup(2);
+    assert(err >= 0 && freopen(path, "w", stderr));
+    start(dir, "JC11"); /* Engine has not said anything to the hardware, */
+    stop();
+    dvs_on(1);
+    for (int i = 0; i < 7500; i++) mi_tick(clock_ms += 4); /* and for half a minute it has no sound: it starts */
+    fflush(stderr);
+    struct stat journal;
+    const int quiet = stat(path, &journal) == 0 && journal.st_size == 0;
+    dvs_pcm_record_capture(&in_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    run(2000);
+    const int early = mi_ch3;
+    run(18000);
+    engine_sets_up();
+    run(4000);
+    const int then = mi_ch3, state = mi_change.state;
+    stop();
+    start(dir, "JC11");
+    engine_sets_up();
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, 32 /* S24_3LE */, 3, 1);
+    dvs_on(1);
+    run(20000);
+    const int form = mi_ch3;
+    dvs_on(8); run(100);
+    const int alone = mi_ch3;
+    stop();
+    fflush(stderr);
+    assert(dup2(err, 2) == 2 && !close(err));
+    FILE *f = fopen(path, "r");
+    assert(f);
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    assert(quiet && early == DVS_CH3_SETUP && then == DVS_CH3_USED && state == MI_SECOND && form == DVS_CH3_FORMAT && alone == DVS_CH3_USED);
+    const char *a = strstr(text, "has not set the mixer hardware up"), *b = strstr(text, "another form (output 8 channels, format 32");
+    assert(a && !strstr(a + 1, "has not set the mixer hardware up") && b && !strstr(b + 1, "another form"));
+}
+
 /* Engine sets the hardware up at the very moment the hook asks for CH3: its own words count, and they are never cut in half. */
 static void test_engine_and_hook_at_once(const char *dir) {
     start(dir, "JC11");
@@ -785,6 +828,7 @@ int main(void) {
     test_engine_and_hook_at_once(dir);
     test_zone(dir);
     test_a_playing_deck_goes_on(dir);
+    test_says_why(dir);
     test_auto_gain(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
