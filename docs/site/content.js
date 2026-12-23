@@ -2,8 +2,8 @@
  * Keep copy short, picture-first, and plain for DJs. */
 (function () {
   const L = (s, t, e) => ({ s, t, e });
-  const V = "5.4.0.4";
-  const TAG = "v5.4.0.4";
+  const V = "5.4.0.5";
+  const TAG = "v5.4.0.5";
   const BASE = "https://github.com/Cd1s/EngineX-OS/releases/latest/download/";
 
   const MODELS = [
@@ -253,10 +253,44 @@
       nav: L("更新内容", "更新內容", "What's New"),
       blocks: [
         { k: "p", x: L(
-          "本次更新基于官方 Engine OS 5.4.0，带来点击波形预览、SoundSwitch 快速访问、性能模式切换确认与更稳的 rekordbox 拍线，并修复了多项碟机问题。修复版 5.4.0.4 r2 至 r5 在此基础上修复了社区反馈的问题，r3 与 r4 还加入了几项新功能；已装 5.4.0.4 的碟机同样在 **设置 → 关于 / 更新 → 更新** 升级，版本号仍显示 5.4.0.4，音乐、曲库与设置都会保留。",
-          "本次更新基於官方 Engine OS 5.4.0，帶來點擊波形預覽、SoundSwitch 快速存取、效能模式切換確認與更穩的 rekordbox 拍線，並修復了多項播放機問題。修復版 5.4.0.4 r2 至 r5 在此基礎上修復了社群回報的問題，r3 與 r4 還加入了幾項新功能；已安裝 5.4.0.4 的播放機同樣在 **設定 → 關於 / 更新 → 更新** 升級，版本號仍顯示 5.4.0.4，音樂、曲庫與設定都會保留。",
-          "Built on official Engine OS 5.4.0, this update adds tap-to-preview on waveforms, SoundSwitch quick access, a confirm step for Performance Mode and steadier rekordbox grids, plus a set of deck fixes. The fix releases 5.4.0.4 r2 to r5 fix the problems the community reported since, and r3 and r4 add a few features; decks already on 5.4.0.4 update the same way in **Settings → About / Update → Update**, the version still reads 5.4.0.4, and your music, library and settings are kept."
+          "EngineX OS 5.4.0.5 基于官方 Engine OS 5.4.0，把修复版 5.4.0.4 r2 至 r5 的全部内容归入新的版本号。已装 5.4.0.4 或更早版本的碟机在 **设置 → 关于 / 更新 → 更新** 升级，音乐、曲库与设置都会保留。联机碟机请一起升级。",
+          "EngineX OS 5.4.0.5 基於官方 Engine OS 5.4.0，把修復版 5.4.0.4 r2 至 r5 的全部內容歸入新的版本號。已安裝 5.4.0.4 或更早版本的播放機在 **設定 → 關於 / 更新 → 更新** 升級，音樂、曲庫與設定都會保留。連線播放機請一起升級。",
+          "EngineX OS 5.4.0.5, built on official Engine OS 5.4.0, puts everything of the fix releases 5.4.0.4 r2 to r5 under a new version number. Decks on 5.4.0.4 or older update in **Settings → About / Update → Update**; your music, library and settings are kept. Update linked players together."
         ) },
+        { k: "h", id: "v5405", x: L("5.4.0.5 新增与修复", "5.4.0.5 新增與修復", "New in 5.4.0.5") },
+        { k: "ul", x: [
+          /* NEW-IN-5.4.0.5: add one L(zh-CN, zh-TW, en), per new fix directly below this comment */
+          L("**文件夹打开快得多**：在我们的测试中，632 首曲目的文件夹开机后第一次打开只需 5 秒，官方版需要 56 秒。",
+            "**資料夾開啟快得多**：在我們的測試中，632 首曲目的資料夾開機後第一次開啟只需 5 秒，官方版需要 56 秒。",
+            "**Folders open much faster**: in our tests a folder of 632 tracks needs 5 seconds the first time after a start; the official version needs 56."),
+          L("**切换 U 盘不再重启**：在搜索中用过筛选后，或文件夹打开时拔出 U 盘，也不会再重启。",
+            "**切換隨身碟不再重新啟動**：在搜尋中用過篩選後，或資料夾開啟時拔出隨身碟，也不會再重新啟動。",
+            "**No more restart when you switch USB drives**, also after a filter in Search or when a drive is pulled while its folder is open."),
+          L("**rekordbox U 盘原样可用**：波形、网格、Cue 与 Hot Cue 第一次载入就在，不再重新分析，联机碟机和写保护的存储卡也一样。",
+            "**rekordbox 隨身碟原樣可用**：波形、網格、Cue 與 Hot Cue 第一次載入就在，不再重新分析，連線播放機和寫保護的記憶卡也一樣。",
+            "**rekordbox sticks come as you made them**: waveforms, grid, cues and hot cues are there with the first load and nothing is analysed again, also on linked players and from write-protected cards."),
+          L("**Windows 上的 rekordbox 7.3 通过 Pro DJ Link 载入曲目**，不再提示 “Track download failed”。",
+            "**Windows 上的 rekordbox 7.3 透過 Pro DJ Link 載入曲目**，不再提示「Track download failed」。",
+            "**rekordbox 7.3 on Windows over Pro DJ Link** loads tracks instead of showing \"Track download failed\"."),
+          L("**联机碟机的波形实时跟随**，循环、搓碟与倒放时也一样。联机碟机请一起升级。",
+            "**連線播放機的波形即時跟隨**，循環、刷碟與倒放時也一樣。連線播放機請一起升級。",
+            "**Linked players follow without delay**, also in loops, scratches and reverse. Update linked players together."),
+          L("**DVS 跟随唱片**：每张时间码唱片都能认出，并自己找到输入。PRIME 4 与 PRIME 4+ 可以用两台唱机，接 CH3 和 CH4；Deck 4 以外的碟轨使用 DVS 时音量低 6 dB（尚未在实机上验证）。",
+            "**DVS 跟隨唱片**：每張時間碼唱片都能認出，並自己找到輸入。PRIME 4 與 PRIME 4+ 可以用兩台唱盤，接 CH3 和 CH4；Deck 4 以外的碟軌使用 DVS 時音量低 6 dB（尚未在實機上驗證）。",
+            "**DVS follows the record**: every timecode record is recognised and the input is found by itself. PRIME 4 and PRIME 4+ take two turntables, on CH3 and CH4, 6 dB quieter while a deck other than Deck 4 uses DVS (not yet tried on a real unit)."),
+          L("**流媒体曲目的分轨**：TIDAL（使用你自己的登录）、SoundCloud、Apple Music 与 Amazon Music，列表会显示哪些曲目已有分轨。受保护的音频流不会被触碰。",
+            "**串流曲目的分軌**：TIDAL（使用你自己的登入）、SoundCloud、Apple Music 與 Amazon Music，清單會顯示哪些曲目已有分軌。受保護的音訊串流不會被觸碰。",
+            "**Stems for streaming tracks**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, and the list shows which tracks already have them. Protected streams are left alone."),
+          L("**PX 效果恢复正常**：SC LIVE 4 上能听到了，并跟随 Beats、Feedback 与 Frequency 旋钮。",
+            "**PX 效果恢復正常**：SC LIVE 4 上聽得到了，並跟隨 Beats、Feedback 與 Frequency 旋鈕。",
+            "**PX effects work again**: they are audible on SC LIVE 4 and follow the Beats, Feedback and Frequency knobs."),
+          L("**Traktor 导入**：读取 Traktor 写在 MP3 文件里的 Hot Cue、Loop、网格与调性（默认关闭，位于网页控制台 **扩展**）。",
+            "**Traktor 匯入**：讀取 Traktor 寫在 MP3 檔案裡的 Hot Cue、Loop、網格與調性（預設關閉，位於網頁主控台 **擴充**）。",
+            "**Traktor import**: hot cues, loops, grid and key that Traktor saved inside your MP3 files (off by default, in the Web Console under **Extras**)."),
+          L("**新增（默认关闭）**：一体机的 `设置 → 混音台 → 输出 EQ`，SC LIVE 4 / SC LIVE 2 的 `设置 → 麦克风 / Aux → 麦克风效果`，以及 32 位机型的 `配置 → 播放 → 分轨效果打击垫`。",
+            "**新增（預設關閉）**：一體機的 `設定 → 混音器 → 輸出 EQ`，SC LIVE 4 / SC LIVE 2 的 `設定 → 麥克風 / Aux → 麥克風效果`，以及 32 位元機型的 `設定檔 → 播放 → 分軌效果打擊墊`。",
+            "**New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic / Aux → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models."),
+        ] },
         { k: "h", id: "r5", x: L("5.4.0.4 r5 修复", "5.4.0.4 r5 修復", "Fixed in 5.4.0.4 r5") },
         { k: "ul", x: [
           L("**文件夹打开快得多**：开机后第一次打开一个文件夹时，曲目可能要等将近一分钟才出现，每次重启后都一样，官方版更慢。Engine 会把文件夹里的每首曲目抄进机内存储上的一张临时列表，并且每写一步都等存储完成；EngineX 不再让它等待。在我们的测试中，632 首曲目的文件夹从 33 秒缩短到 5 秒。适用于全部机型，你的音乐与曲库仍和以前一样稳妥地写入。",
