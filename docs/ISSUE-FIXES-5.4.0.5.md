@@ -190,7 +190,7 @@ No real unit had run 5.4.0.5 before its release. First report from a real unit: 
 | `#533` | closed: Beat Jump shows on the screen |
 | `#536` | closed: the playing song stays on its deck |
 | `#537` | open: works on the reporter's PRIME 4 since 13:10Z; the BPM number does not follow the record (known, a later version) |
-| `#457` | theme 3.1.2 reviewed: not on the Mod Hub yet, because it brings the old Offline Library page back; the exact lines were sent to its author |
+| `#457` | theme 3.1.2 reviewed: it brought the old Offline Library page back, so the exact lines were sent to its author; 3.1.3 with them came at 14:31 UTC, checked line by line, in the Mod Hub list of the website since 2026-12-23. Units offer it from the next version on (their list is built in), and the file their list names stays online (row 1072) |
 | `#534` | open: tiles for Mods, planned |
 | `#517` Automix | left open, waits for its author |
 | `#530` Practice Mode | left open, handled by the maintainer |
