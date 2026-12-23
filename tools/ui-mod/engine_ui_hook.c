@@ -105,6 +105,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stems_encode.h"
 #include "live_stems.h"
 #include "stem_fx.h"
+#include "track_turns.h"
 #include "bootvid_hook.h"
 
 // The A32 trampoline installers: the AArch64 build (AZ04) never calls them.
@@ -4592,6 +4593,11 @@ struct engine_build {
     // ov_paint_site: WaveformOverviewItem::updatePaintNode overview selection (Deck + TrackList).
     uint32_t analyze_skip_site, analyze_skip_target, analyze_le_target;
     uint32_t ov_paint_site, ov_paint_beq_word;
+    // The two jobs that write a song's whole row (track_turns.h): where the vtables of UpdateTrackBPMJob and of Task, a job made of one
+    // function, hold what the job does, and those functions. A Task is "Saving track" when its function is one of tt_save;
+    // tt_invoker is where the object keeps it. 0: not verified, nothing is changed.
+    uint32_t tt_bpm_slot, tt_bpm_fn, tt_task_slot, tt_task_fn, tt_save[2];
+    uint16_t tt_invoker;
 };
 static const struct engine_build *build;
 
@@ -8612,6 +8618,8 @@ static const struct engine_build engine_builds[] = {
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
      .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310,
+     .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
+     .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
      .recorder_wav_write_prefix_size = 16,
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
@@ -8814,6 +8822,8 @@ static const struct engine_build engine_builds[] = {
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
      .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec,
+     .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
+     .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -8882,6 +8892,8 @@ static const struct engine_build engine_builds[] = {
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
      .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4,
+     .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
+     .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -8974,6 +8986,7 @@ static int edit_group_stock(uintptr_t base, int group) {
 
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
+static void install_track_turns(uintptr_t base, size_t page);
 static int install_overview_analyze_fix(uintptr_t base, size_t page);
 static int install_overview_paint_fix(uintptr_t base, size_t page);
 static void install_rekordbox_wave(uintptr_t base, size_t page);
@@ -9932,6 +9945,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK))
 #endif
         install_sqlite_hooks(base, page);
+    install_track_turns(base, page);
     if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
     install_rekordbox_analysis(base, page);
 #if !defined(__aarch64__)
@@ -15607,6 +15621,44 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page) {
     if (!reset_uuid_orig) return;
     redirect_function(HF_SQLITE_TUNING, entry, hook_database_reset_uuid, page);
     fprintf(stderr, "engine-ui-hook: Database::resetUuid overview hook installed\n");
+}
+
+// Engine's job that saves a song's tempo waits for the one that saves the song (track_turns.h).
+typedef void (*tt_run_fn)(void *job);
+static tt_run_fn tt_bpm_orig, tt_task_orig;
+static uintptr_t tt_save[2];
+static size_t tt_invoker;
+static struct sc_saves tt_saves;
+
+static void tt_bpm_run(void *job) {
+    sc_save_wait(&tt_saves);
+    tt_bpm_orig(job);
+}
+
+static void tt_task_run(void *job) {
+    uintptr_t does;
+    memcpy(&does, (uchar *)job + tt_invoker, sizeof does);
+    if (!does || (does != tt_save[0] && does != tt_save[1])) {
+        tt_task_orig(job);
+        return;
+    }
+    uint64_t mine;
+    const int place = sc_save_begin(&tt_saves, &mine);
+    tt_task_orig(job);
+    sc_save_end(&tt_saves, place, mine);
+}
+
+static void install_track_turns(uintptr_t base, size_t page) {
+    if (!build || !build->tt_bpm_slot || !hf_on(HF_SQLITE_TUNING)) return;
+    uintptr_t *bpm = (uintptr_t *)(base + build->tt_bpm_slot), *task = (uintptr_t *)(base + build->tt_task_slot);
+    if (*bpm != base + build->tt_bpm_fn || *task != base + build->tt_task_fn) return; // one alone would help nothing
+    tt_bpm_orig = (tt_run_fn)*bpm;
+    tt_task_orig = (tt_run_fn)*task;
+    tt_invoker = build->tt_invoker;
+    for (int i = 0; i < 2; i++) tt_save[i] = build->tt_save[i] ? base + build->tt_save[i] : 0;
+    patch_pointer(HF_SQLITE_TUNING, bpm, (uintptr_t)tt_bpm_run, page);
+    patch_pointer(HF_SQLITE_TUNING, task, (uintptr_t)tt_task_run, page);
+    fprintf(stderr, "engine-ui-hook: a song's tempo waits until the song is saved\n");
 }
 
 typedef _Bool (*dp_eject_cb_fn)(void *capture, const uint32_t *deck_idx, const void *track_str);
