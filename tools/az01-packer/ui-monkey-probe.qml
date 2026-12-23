@@ -82,21 +82,27 @@ Item {
     property var cond: null
     property string condName: ""
     function add(label, wait, fn, until, patience) { queue.push([label, wait, fn, until || null, patience || 8000]) }
+    property int tick: 15  // ms between two looks at the queue, and at a condition
+    property int look: 50
+    property bool stepping: false
     Timer {
-        interval: 15; repeat: true; running: true
+        interval: probe.tick; repeat: true; running: true
         onTriggered: {
             const now = Date.now()
             if (now < probe.nextAt) return
+            if (probe.stepping && probe.mode === "storm" && probe.soakRounds) return // a touch lets other events run: not the next step
             if (probe.cond) {
                 let ok = false
                 try { ok = !!probe.cond() } catch (e) { ok = false }
-                if (!ok && now < probe.condUntil) { probe.nextAt = now + 50; return }
-                if (!ok) probe.say("TIMEOUT|" + probe.condName)
+                if (!ok && now < probe.condUntil) { probe.nextAt = now + probe.look; return }
+                if (!ok) probe.say("TIMEOUT|" + probe.condName + (probe.soakRounds ? "|" + probe.lastAct + "|" + JSON.stringify(probe.stormState()) : ""))
                 probe.cond = null
             }
             if (!probe.queue.length) { probe.more(); return }
             const s = probe.queue.shift()
+            probe.stepping = true
             try { s[2]() } catch (e) { probe.errors++; probe.say("PROBE-ERROR|" + s[0] + "|" + e) }
+            probe.stepping = false
             probe.nextAt = Date.now() + s[1]
             if (s[3]) { probe.cond = s[3]; probe.condName = s[0]; probe.condUntil = Date.now() + s[4] }
         }

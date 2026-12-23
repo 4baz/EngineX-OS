@@ -176,6 +176,7 @@ PY
     if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
         rm -rf "$W/rootfs.ext2" "$W/music" "$W/drives" "$W/made" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
     fi
+    if [ -n "${STORM_SOAK:-}" ]; then exec python3 -I "$REPO/tools/az01-packer/browse_soak.py" "$W"; fi
     case " ${arms[*]} " in *-storm*) exec python3 -I "$REPO/tools/az01-packer/browse_storm.py" report "$W" ;; esac
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
 fi
