@@ -222,12 +222,9 @@ func TestRekordboxPresenceUsesPlayerTimeout(t *testing.T) {
 // An announcing prep computer with LINK off must not hide another library,
 // whichever computer has the lower player number in mergedDevices.
 func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
-	serve := func(ip string, port uint16) {
+	serve := func(port uint16) string {
 		t.Helper()
-		ln, err := net.Listen("tcp4", ip+":12523")
-		if err != nil {
-			t.Fatal(err)
-		}
+		ip, ln := ownPort(t, 12523)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -247,9 +244,9 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 			}
 		}()
 		t.Cleanup(func() { ln.Close(); <-done })
+		return ip
 	}
-	serve("127.0.0.24", 0)
-	serve("127.0.0.25", 12524)
+	unready, ready := serve(0), serve(12524)
 	for _, tc := range []struct {
 		name    string
 		off, on byte
@@ -264,8 +261,8 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 			poll := func() *rbxHost {
 				t.Helper()
 				b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{
-					{Name: "rekordbox", Number: tc.off, Address: "127.0.0.24", PacketType: 0x29, LastSeen: time.Now()},
-					{Name: "rekordbox", Number: tc.on, Address: "127.0.0.25", PacketType: 0x29, LastSeen: time.Now()},
+					{Name: "rekordbox", Number: tc.off, Address: unready, PacketType: 0x29, LastSeen: time.Now()},
+					{Name: "rekordbox", Number: tc.on, Address: ready, PacketType: 0x29, LastSeen: time.Now()},
 				}})
 				if err := os.WriteFile(filepath.Join(s.cfg.StateDir, "prolink.json"), b, 0o644); err != nil {
 					t.Fatal(err)
@@ -281,11 +278,11 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 				host = poll()
 			}
-			if host == nil || host.IP != "127.0.0.25" {
+			if host == nil || host.IP != ready {
 				t.Fatalf("ready computer hidden: host=%+v", host)
 			}
 			for range 3 {
-				if host := poll(); host == nil || host.IP != "127.0.0.25" {
+				if host := poll(); host == nil || host.IP != ready {
 					t.Fatalf("presence changed while both kept announcing: %+v", host)
 				}
 			}
@@ -322,10 +319,7 @@ func TestRekordboxPresenceDropsOnlyExpiredIdleIPs(t *testing.T) {
 func TestRekordboxPresenceRequiresAnOfferedLibrary(t *testing.T) {
 	e := newRbxEnv(t, nil)
 	t.Setenv("ENGINEX_PROLINK_STATE", filepath.Join(t.TempDir(), "missing.json"))
-	ln, err := net.Listen("tcp4", "127.0.0.23:12523")
-	if err != nil {
-		t.Fatal(err)
-	}
+	computer, ln := ownPort(t, 12523)
 	var offered atomic.Uint32
 	var queries atomic.Int32
 	done := make(chan struct{})
@@ -353,7 +347,7 @@ func TestRekordboxPresenceRequiresAnOfferedLibrary(t *testing.T) {
 	t.Cleanup(s.Close)
 	status := func(server *Server) bool {
 		t.Helper()
-		b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.23", PacketType: 0x29, LastSeen: time.Now()}}})
+		b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: computer, PacketType: 0x29, LastSeen: time.Now()}}})
 		if err := os.WriteFile(filepath.Join(cfg.StateDir, "prolink.json"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
