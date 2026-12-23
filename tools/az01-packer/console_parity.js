@@ -146,6 +146,55 @@
   const within = s => { const e = all(s)[0]; return !!e && (all(s).some(shown) || !!e.chipBox && shown(e.chipBox)); };
   // What comes into sight with one tap on its page: the bar for checked Stems, the formats once the sets are listed.
   const TAPS = {'s-files.stems': '#stemsRows input[type=checkbox]', 's-files.sets': 'button[onclick="action(showTracklists)"]'};
+  // What does not fit where the page is now: words over an edge, cut off or squeezed into a column of letters, controls too small for a finger or without a
+  // name, faint words, and leftovers such as {0} or the bare name of a text. Colours are worked out as the eye gets them: every ground under the word, mixed.
+  const numbers = c => (c.match(/[\d.]+/g) || [0, 0, 0, 0]).map(Number), over = (a, b, k = a[3] === undefined ? 1 : a[3]) => [0, 1, 2].map(i => a[i] * k + b[i] * (1 - k));
+  const light = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  const ground = e => {
+    const grounds = [];
+    for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
+      const c = numbers(getComputedStyle(x).backgroundColor), stripe = x.matches('.nav a') ? [...x.parentElement.children].indexOf(x) : -1;
+      if (x.matches('.band')) c.splice(0, 4, ...numbers(getComputedStyle(all('.rib div')[+document.body.dataset.area]).borderTopColor)); // a stripe is the border of a box behind the word
+      else if (stripe >= 0 && c[3] === 0) c.splice(0, 4, ...numbers(getComputedStyle(all('.fan div')[stripe]).borderTopColor));
+      if (c[3] !== 0) grounds.unshift(c);
+      if (c[3] === undefined || c[3] === 1) break;
+    }
+    return grounds.reduce((under, c) => over(c, under), numbers(getComputedStyle(document.body).backgroundColor));
+  };
+  const lines = e => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()].filter(x => x.width > 0); };
+  const misfits = (place, found) => {
+    const W = innerWidth, add = (what, e, more) => { const s = place + ': ' + what + ' ' + (e.id ? '#' + e.id : e.tagName.toLowerCase()) + ' "' + word(e).slice(0, 40) + '"' + (more ? ' ' + more : ''); if (!found.includes(s)) found.push(s); };
+    if (document.documentElement.scrollWidth > W + 1) add('the page is wider than the screen', document.body, document.documentElement.scrollWidth + ' > ' + W);
+    for (const e of all('body *')) {
+      if (!shown(e) || e.closest('.fan,.rib,svg,script,style')) continue;
+      const c = getComputedStyle(e), r = e.getBoundingClientRect(), says = e.textContent.trim();
+      if (c.position !== 'absolute' && r.width && (r.right > W + 1 || r.left < -1)) add('over the edge of the screen', e, Math.round(r.left) + ' to ' + Math.round(r.right));
+      if (c.clip === 'auto' && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())) {
+        if (/undefined|NaN|\[object|\{\d\}/.test(says) || T[says] && says.length > 4) add('a leftover', e);
+        const rows = new Set(lines(e).map(x => Math.round(x.top))).size;
+        if (rows > 3 && says.length / rows < 5) add('a column of letters', e, rows + ' lines');
+        if (c.overflow !== 'visible' && c.textOverflow !== 'ellipsis' && e.clientHeight && (e.scrollHeight > e.clientHeight + 3 || e.scrollWidth > e.clientWidth + 1) && !e.matches('pre')) add('cut off', e);
+        const label = e.closest('label'), off = e.closest(':disabled,.no') || label && label.querySelector(':disabled');
+        if (!off) {
+          let k = 1;
+          for (let x = e; x; x = x.parentElement) k *= +getComputedStyle(x).opacity;
+          const b = ground(e), a = [light(over(over(numbers(c.color), b), b, k)), light(b)].sort((x, y) => y - x), size = parseFloat(c.fontSize), ratio = (a[0] + .05) / (a[1] + .05);
+          if (ratio < (size >= 24 || size >= 18.6 && +c.fontWeight >= 700 ? 3 : 4.5)) add('faint', e, ratio.toFixed(2));
+        }
+      }
+      if (e.matches('button,a[href],input,select,summary')) {
+        const boxes = [r, ...[e.closest('label'), e.matches('.over') && e.parentElement].filter(Boolean).map(x => x.getBoundingClientRect())], by = e.getAttribute('aria-labelledby');
+        if (Math.max(...boxes.map(x => x.width)) < 43.5 || Math.max(...boxes.map(x => x.height)) < 43.5) add('too small for a finger', e, Math.round(r.width) + ' x ' + Math.round(r.height));
+        if (![e.getAttribute('aria-label'), by && document.getElementById(by).textContent, ...[...e.labels || []].map(l => l.textContent), !e.matches('input,select') && says, ...[...e.querySelectorAll('img')].map(i => i.alt)].some(n => n && n.trim())) add('without a name', e);
+      }
+    }
+    // Words set in the page's own letters, against the shape they stand on: a stripe bends away at two thirds of a phone, an arch leaves its middle half.
+    for (const [words, on, from, to] of [['.nav b', '.nav a', .01, W < 1000 && document.body.classList.contains('home') ? .66 : .99], ['.onair button b,.onair button span', 'button', .26, .74], ['.btn,.chip,.hero b,.hero small', '.btn,.chip,.hero', .01, .99]])
+      for (const e of all(words)) {
+        const q = shown(e) && word(e) ? lines(e) : [], b = e.closest(on).getBoundingClientRect();
+        if (q.length && (Math.min(...q.map(x => x.left)) < b.left + b.width * from - 1 || Math.max(...q.map(x => x.right)) > b.left + b.width * to + 1)) add('over the edge of its shape', e);
+      }
+  };
   const tell = v => parent.postMessage({n: job.n, ...v}, '*');
   addEventListener('load', async () => {
     try {
@@ -153,6 +202,25 @@
       const load = log.splice(0);
       if (job.what === 'controls') return tell({controls: controls()});
       if (job.what === 'clock') { await sleep(job.clock); return tell({load, log}); }
+      if (job.what === 'fits') {
+        const found = [];
+        document.documentElement.dataset.light = job.light;
+        for (const h of job.places) {
+          location.hash = h; route(); await sleep(60);
+          misfits(h || 'first screen', found);
+          for (const e of all('.ex[aria-expanded=false],.mo')) if (shown(e)) e.click();
+          for (const e of all('.st details,.slab details')) if (shown(e)) e.open = true;
+          if (TAPS[h] && all(TAPS[h])[0]) { all(TAPS[h])[0].click(); await settle(280); }
+          await sleep(20);
+          misfits(h || 'first screen', found);
+        }
+        for (const ask of [() => all('#langDlg')[0].showModal(), () => askSheet(t('modConfirm'), 'modUninstall'), ...['club', 'minimal', 'ultra'].map(m => () => perfDialog(m, true))]) {
+          ask();
+          misfits('a question', found);
+          for (const d of all('dialog[open]')) d.close();
+        }
+        return tell({found});
+      }
       if (job.what === 'places') {
         const found = {}, sent = {}, ways = {};
         for (const h of job.places) {

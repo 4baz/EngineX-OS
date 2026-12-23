@@ -203,7 +203,7 @@ def static(page):
 
 RUN = """<!doctype html><meta charset="utf-8"><body><script>
 const JOBS=%s,out=[];
-const run=job=>new Promise(done=>{const f=document.createElement('iframe');f.style.cssText='width:390px;height:844px;border:0';const t=setTimeout(()=>end({n:job.n,error:'no answer'}),60000);
+const run=job=>new Promise(done=>{const f=document.createElement('iframe');f.style.cssText='width:'+job.w+'px;height:844px;border:0';const t=setTimeout(()=>end({n:job.n,error:'no answer'}),60000);
 const end=v=>{clearTimeout(t);removeEventListener('message',on);f.remove();done(v)},on=e=>{if(e.data==='markup')out.push({markup:job.n});else if(e.data&&e.data.n===job.n)end(e.data)};
 addEventListener('message',on);f.src='page.html?job='+job.n;document.body.append(f)});
 (async()=>{for(const j of JOBS)out.push(await run(j));await fetch('done%d',{method:'POST',body:JSON.stringify(out)})})()
@@ -217,7 +217,7 @@ def browse(page, jobs, parts=2):
     page = page.replace("location.href=", "window.__went=")
     page = page.replace("<title>", '<script id="parity">' + (HERE / "console_parity.js").read_text(encoding="utf-8").replace("%JOBS%", json.dumps(jobs).replace("</", "<\\/")) + "</script><title>", 1)
     parts = min(parts, len(jobs))
-    files = {"/page.html": page, **{f"/run{k}.html": RUN % (json.dumps([{"n": j["n"]} for j in jobs[k::parts]]), k) for k in range(parts)}}
+    files = {"/page.html": page, **{f"/run{k}.html": RUN % (json.dumps([{"n": j["n"], "w": j.get("w", 390)} for j in jobs[k::parts]]), k) for k in range(parts)}}
     answers, marked, here, missing = {}, set(), [threading.Event() for _ in range(parts)], []
 
     class Host(http.server.BaseHTTPRequestHandler):
@@ -518,6 +518,22 @@ class Says(unittest.TestCase):
             self.assertNotIn("Beat FX in the effects list", text)
         self.assertIn("is not running", stopped)
         self.assertNotIn("is not running", running)
+
+
+@unittest.skipUnless(CHROMIUM, "chromium is not installed")
+class Fits(unittest.TestCase):
+    """Everything on every page has room, can be read and can be hit, in each language: on the narrowest phone, a usual one and a laptop."""
+
+    def test_every_page_in_every_language(self):
+        looks = [(w, lang, light, state) for w in (320, 390, 1280) for lang, light, state in (
+            ("en", "night", []), ("zh-Hans", "day", []), ("zh-Hant", "night", []), ("es", "day", []), ("es", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]))]
+        jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": state, "places": PLACES} for w, lang, light, state in looks]
+        found = {}
+        for (w, lang, light, _), a in zip(looks, browse(PAGE.read_text(encoding="utf-8"), jobs)):
+            self.assertNotIn("error", a)
+            for what in a["found"]:
+                found.setdefault(what, []).append(f"{w} {lang} {light}")
+        self.assertEqual("\n".join(f"{what}  [{', '.join(at)}]" for what, at in found.items()), "")
 
 
 if __name__ == "__main__":
