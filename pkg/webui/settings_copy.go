@@ -30,7 +30,7 @@ var copyUIEnums = map[string][]string{
 	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -52,6 +52,7 @@ var copyUINumbers = map[string]func(float64) bool{
 	"outputEqMid":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
 	"outputEqHigh":   func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
 	"micFxAmount":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
+	"micFx2Amount":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
 	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
 	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
@@ -105,6 +106,14 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	if v.SrcMode == "direct" {
 		delete(all, "srcMode")
 	}
+	// Older versions refuse a whole copy over a key they do not know, so Mic 2's keys travel only where they say something:
+	// "Same as Mic 1" is what a copy without them means (copyUIMerge), and an amount counts only with an effect of its own.
+	if v.MicFX2 != "reverb" && v.MicFX2 != "echo" {
+		delete(all, "micFx2Amount")
+		if v.MicFX2 != "off" {
+			delete(all, "micFx2")
+		}
+	}
 	return all
 }
 
@@ -138,6 +147,8 @@ func copyUISupported(key, board string) bool {
 		return c.OutputEQBooth
 	case "micFx", "micFxAmount", "micFxBeats":
 		return c.MicFX
+	case "micFx2", "micFx2Amount":
+		return c.MicFX2
 	case "trackGain":
 		if board == "" {
 			return deviceCapabilities(deviceCompatible()).TrackGain
@@ -198,6 +209,11 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			continue
 		}
 		merged[key] = raw
+	}
+	// A copy with Mic FX and no setting for Mic 2 comes from a deck whose Mic 2 goes along with Mic 1: one that says nothing
+	// because that is the default, or one older than the setting.
+	if _, ok := values["micFx2"]; !ok && values["micFx"] != nil && copyUISupported("micFx2", board) {
+		merged["micFx2"] = json.RawMessage(`"same"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings

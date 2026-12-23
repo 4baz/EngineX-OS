@@ -1820,8 +1820,14 @@ SERVICES_MAIN = """
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"
+	property string scMic2Fx: "same" // same (as Mic 1) | off | reverb | echo
+	property int scMic2FxAmount: 50
 	// Hardware reason: where the microphone enters the mixer is measured in the SC LIVE Engine only (mic_fx.h).
 	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
+	// Hardware reason: only the SC LIVE 4 has a second microphone (the SC LIVE 2 has one input), and it is a microphone or AUX by a
+	// switch (Engine's selector: 0 = Mic 2, 1 = Aux).
+	readonly property var scMicAuxTr: scHasMicFx && scBoard === "JP21" ? root.scTr("/Engine/Mixer/AuxMic2/InputSelect") : null
+	readonly property bool scHasMic2Fx: scHasMicFx && scBoard === "JP21" && !(scMicAuxTr && scMicAuxTr.index === 1)
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})
@@ -1831,11 +1837,12 @@ SERVICES_MAIN = """
 		else if (key === "outputEqMid") scOutputEqMid = value
 		else if (key === "outputEqHigh") scOutputEqHigh = value
 		else if (key === "micFxAmount") scMicFxAmount = value
+		else if (key === "micFx2Amount") scMic2FxAmount = value
 		else return
 		scSlidePending[key] = value
 		scSlideSave.restart()
 	}
-	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : undefined }
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
 	function scSlideFlush() {
 		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
 		scSlidePending = ({})
@@ -1847,7 +1854,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSlideFlush()
 	}
 	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
-	readonly property var scMicTempoTr: scHasMicFx && scMicFx === "echo" ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property var scMicTempoTr: scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo") ? root.scTr("/Engine/Master/MasterTempo") : null
 	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
 	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
 	Timer {
@@ -8387,6 +8394,8 @@ SERVICES_MAIN = """
 			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
+			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
+			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -8979,9 +8988,11 @@ SERVICES_MAIN = """
 			scOutputEqMid = v.outputEqMid || 0
 			scOutputEqHigh = v.outputEqHigh || 0
 			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
+			scMic2FxAmount = v.micFx2Amount === undefined ? 50 : v.micFx2Amount
 		}
 		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
 		scMicFxBeats = String(v.micFxBeats || "0.5")
+		scMic2Fx = ["off", "reverb", "echo"].indexOf(String(v.micFx2)) >= 0 ? String(v.micFx2) : "same"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -12801,17 +12812,36 @@ MIC_FX_ENTRIES = """
 			currentValue: values[Math.max(0, ids.indexOf(root.scMicFx))]
 			onSelected: function(index) { root.scCall("micFx=" + ids[index]) }
 		},
+		Text {
+			objectName: "EngineX_MicFxHint"
+			visible: root.scHasMic2Fx
+			Layout.fillWidth: true
+			Layout.preferredHeight: implicitHeight
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: "For both microphones, unless Mic 2 has its own"
+		},
 """ + slider_entry("Mic FX Amount", "scMicFxAmount", "micFxAmount", 0, 100, 'root.scHasMicFx && root.scMicFx !== "off"', 'root.scMicFxAmount + "%"') + """
 		EntryBase.ListEntry {
 			text: "Mic Echo Beats"
-			visible: root.scHasMicFx && root.scMicFx === "echo"
+			visible: root.scHasMicFx && (root.scMicFx === "echo" || (root.scHasMic2Fx && root.scMic2Fx === "echo"))
 			readonly property var ids: ["0.25", "0.5", "0.75", "1"]
 			values: ["1/4", "1/2", "3/4", "1"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scMicFxBeats))]
 			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("micFxBeats=" + ids[index]) }
 		},
-"""
+		EntryBase.ListEntry {
+			text: "Mic 2 FX"
+			visible: root.scHasMic2Fx
+			readonly property var ids: ["same", "off", "reverb", "echo"]
+			values: ["Same as Mic 1", "Off", "Reverb", "Echo"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMic2Fx))]
+			onSelected: function(index) { root.scCall("micFx2=" + ids[index]) }
+		},
+""" + slider_entry("Mic 2 FX Amount", "scMic2FxAmount", "micFx2Amount", 0, 100, 'root.scHasMic2Fx && (root.scMic2Fx === "reverb" || root.scMic2Fx === "echo")', 'root.scMic2FxAmount + "%"')
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -18893,7 +18923,8 @@ def edits(dev: bool):
             ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
         prefs + "MicTabContent.qml": [
-            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\n'),
+            # The stock page has no Layouts import, and the Mic FX hint is laid out: without it QML refuses the whole page.
+            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\nimport QtQuick.Layouts 1.12\n'),
             ("MicFxSection {},", "MicFxSection {}," + MIC_FX_ENTRIES.rstrip()),
         ],
         prefs + "MixerTabContent.qml": [
