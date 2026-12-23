@@ -320,6 +320,11 @@ static void test_film_switch(void) {
     assert(g_bv.child_pid == 0 && __atomic_load_n(&g_bv_active, __ATOMIC_ACQUIRE) == 0);
     assert(switch_says_off(sw));
 
+    /* The second resource tree of the same Engine start reads nothing again. */
+    write_file(conf, "lang=en\n", 0644);
+    assert(bootvid_boot(root, 1) == 0);
+    assert(switch_says_off(sw) && g_bv.child_pid == 0);
+
     /* Turned on again: the picture says so at the next start and the player runs. */
     write_file(conf, "lang=en\n", 0644);
     memset(&g_bv, 0, sizeof(g_bv));

@@ -460,8 +460,10 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     return 1;
 }
 
-/* At pack load: read the switch, tell the splash, and start the video player only when the film is on. */
+/* At pack load: read the switch, tell the splash, and start the video player only when the film is on. Once per Engine
+ * start: the hook comes here for every resource tree it replaces. */
 static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled) {
+    if (g_bv.init_done) return g_bv.init_done > 0;
     const int on = bv_film_on(ui_root);
     bv_write_film_switch(on);
     if (!on) fprintf(stderr, "engine-ui-hook: start-up film off (settings)\n");
