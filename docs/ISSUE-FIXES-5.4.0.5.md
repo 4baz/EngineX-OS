@@ -71,6 +71,14 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **A load with Track Gain on does not read through the whole library** | `pkg/webui/track_gain.go` | 1070 | `a15746806` | loads from a stick with some ten thousand songs |
 | **#536 A tap in the streaming downloads never takes the playing song off a deck** | `build_packs.py` | 1071 | `1c8245978` | a playing deck with Lock Playing Deck on, D1 in the Offline Library |
 | **After the release: #457 theme 3.1.3 in the Mod Hub of the website, and the file that published units fetch stays there** | `docs/mods/registry.json`, `docs/mods/packages/`, `docs/mods/test_mods.py` | 1072 | `ff294a353` | Install in the Mod Hub on a unit with 5.4.0.4 or 5.4.0.5 |
+| **r2: The streaming lists saved on the deck are found again after a restart, and belong to one login** | `pkg/webui/browse_cache.go`, account names | 1073 | `460dcb69a`, `9f670dcb5` | lists after a start without a network |
+| **r2: WebDAV: folders inside folders are lists, and a search knows every song** | `pkg/providers/webdav_walk.go`, `pkg/webui` | 1074 | `1e433488b`, `765868b21` | a real server with many folders on a slow line |
+| **r2: #534 A Mod adds its own tiles to the Control Center** | `pkg/mods`, `build_packs.py`, `docs/site/mods.js`, guide for Mod authors | 1075 | `074a7114a`, `9cf16f3cb`, `77a01eb64`, `31a7e99ec`, `170e1fe96`, `ac719306b` | eight tiles on a slow unit, the first opening after a start |
+| **r2: #534 A Mod on a stick cannot hold up the list of Mods** | `pkg/mods` | 1076 | `156bd581c`, `c65c47db7`, `363998f6a` | nothing beyond the list on a unit |
+| **r2: #538 The Stems Manager reaches every drive in the unit** | `build_packs.py` | 1077 | `d84396522` | two sticks that were never opened on the unit |
+| **r2: #538 Stems files without a song can be deleted** | `internal/stems/claims.go`, `pkg/webui/stems_manager*.go`, Web Console | 1078 | `30e05188a`, `55d7b1d7e`, `b63bfa0f3` | one left-over file on a real stick |
+| **r2: The row of a source that failed and Beatport's notices speak the deck's language** | `pkg/webui/tidal_gateway.go` | 1079 | `004d08b66` | a deck in Spanish with a service that is signed out |
+| **r2: Settings Copy sends only what the source model uses** | `pkg/webui/settings_copy.go` | 1080 | `0e4a56cc4` | from a PRIME 4 G2 to a PRIME 4 |
 
 ## 1b. Deferred to the next update
 
