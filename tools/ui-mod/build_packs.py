@@ -7485,8 +7485,9 @@ SERVICES_MAIN = """
 	// What the gateway says about a row ("SoundCloud [130 BPM 6A]", labelWithBPM). Engine 5.4.0 has it in the row's label and calls every row
 	// of the slot "TIDAL" in providerName, where the text stood before. A label that names none of our services is a record company's.
 	function scRowLabel(m) {
-		const l = String((m && m.label) || ""), name = l.split(" [")[0]
-		return scRowLabels.hasOwnProperty(name) || scServices.some(v => v.name === name) ? l : String((m && m.providerName) || "")
+		if (!m || !(m.providerName || m.providerIconUri)) return "" // a song of a drive, whatever its record company is called
+		const l = String(m.label || ""), name = l.split(" [")[0]
+		return scRowLabels.hasOwnProperty(name) || scServices.some(v => v.name === name) ? l : String(m.providerName || "")
 	}
 	// #305: a browse row's mark. Engine draws the TIDAL slot's mark on every row the gateway serves (providerIconUri), so a row of another
 	// service says TIDAL. The gateway names a row's own service in its provider label ("Deezer [128 BPM 8A]", labelWithBPM: the same

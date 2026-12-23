@@ -16649,6 +16649,7 @@ assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'So
 assert.deepEqual(cells({providerName: 'SoundCloud [130 BPM 6A]', providerIconUri: slot, key: ''}), ['130', '6A', cloud], 'as Engine 5.3.0 gave it')
 assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'Some Records', bpm: '126', key: '4A'}), ['126', '4A', ''], "a real TIDAL row keeps TIDAL's mark")
 assert.deepEqual(cells({providerName: '', providerIconUri: '', label: 'Some Records [Deluxe]', bpm: '', key: ''}), ['', '', ''], "a drive's row: a record company is no service")
+assert.deepEqual(cells({providerName: '', providerIconUri: '', label: 'Beatport [128 BPM 8A]', bpm: '', key: ''}), ['', '', ''], "not even one that writes its name so")
 """ % (shown["BrowseViewBpm.qml"], shown["Key.qml"], shown["ProviderIcon.qml"]))
 
     def test_the_shadow_feed_carries_the_service_and_the_headers_draw_it(self):
