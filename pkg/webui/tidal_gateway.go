@@ -203,6 +203,7 @@ type tidalGateway struct {
 	authCache        tidalAuth
 	authInfo         os.FileInfo
 	uncertainGrant   string
+	asked            map[string]grantAsked                // by grant digest, under authMu: when it was last sent in this run
 	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
 	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
 	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
@@ -989,7 +990,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 	refreshTok := r.Form.Get("refresh_token")
 	var refreshResponseReceived atomic.Bool
 	if isRefreshGrant {
-		if g.isRefreshUncertain(refreshTok) {
+		if !g.mayAskWith(refreshTok) {
 			tidalTemporarilyUnavailable(w, "never-send")
 			return
 		}
