@@ -332,8 +332,6 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 - **Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE).
 - **48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. No real player has tried it yet.
 - **SoundCloud, Beatport and Spotify stay signed in**, on a slow line too.
-- **A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing.
-- **A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist.
 - **Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams.
 - **Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms.
 - **The start-up film can be switched off**, and the decks are there sooner.
@@ -352,8 +350,11 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **Echo on the EQ knobs**: with `Profile → Playback → Stems EQ Mode` and `Stems FX Pads` both on, an EQ knob turned down quickly takes its part out and leaves its echo on the beat, as the pads do: high for the vocals, mid for melody and bass, low for the drums. A slow turn is a plain fade. Turn it up and the part is back at once (32-bit models with a mixer).
 - **Stems pads in time on PRIME 4 G2 and SYSTEM ONE too**: when Stems loaded slowly from a stick or card, a pad could go dark while its part was still heard. r5 fixed this on the other models.
 - **SoundCloud, Beatport and Spotify stay signed in**: when you left a list or loaded another track on a slow line at the moment the sign-in was being renewed, the sign-in was lost and you had to pair again.
+- **A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing.
+- **A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist.
 - **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
 - **Apple Lossless on rekordbox sticks**: the zoomed waveform of ALAC (.m4a) tracks is there; it stayed empty since 5.4.0.4 r4.
+- **Loading a song that is analysed again**: its small waveform is no longer drawn anew about a thousand times during the load.
 - **Smoother lists under your finger**: while you flick through a list on the touch screen, background work on the drive waits, as it already did for the knob.
 - **Linked players keep a streamed track loaded** when you set or delete a hot cue on it; until now the other player loaded it again and drew its waveform anew each time.
 - **Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job.

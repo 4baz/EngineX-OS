@@ -118,6 +118,18 @@ class SiteIntroSyncTest(unittest.TestCase):
         for h in hrefs:
             self.assertIn(h.lstrip("#").split("-")[0], self.sections, h)
 
+    def test_all_changes_of_this_version_are_the_same_in_the_guide_and_the_readmes(self):
+        # The full list is written by hand in four places, below a "NEW-IN-<version>" comment: the guide and each README.
+        guide = re.search(r"/\* NEW-IN-[\d.]+:.*?\*/(.*?)\n        \] \}", CONTENT, re.S).group(1)
+        texts = [json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', guide)]
+        self.assertGreater(len(texts), 0)
+        self.assertEqual(len(texts) % 3, 0, "every line in three languages")
+        titles = lambda lines: [re.match(r"\*\*(.+?)\*\*", x).group(1) for x in lines]
+        for column, name in enumerate(("README.zh-CN.md", "README.zh-TW.md", "README.md")):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            listed = re.search(r"<!-- NEW-IN-[\d.]+:.*?-->\n(.*?)\n\n", text, re.S).group(1).splitlines()
+            self.assertEqual(titles(x[2:] for x in listed), titles(texts[column::3]), f"{name}: not the guide's list of changes")
+
     def test_model_table_says_what_the_code_does(self):
         update = (REPO_ROOT / "pkg/webui/update.go").read_text(encoding="utf-8")
         settings = (REPO_ROOT / "pkg/webui/ui_settings.go").read_text(encoding="utf-8")
