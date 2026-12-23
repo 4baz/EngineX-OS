@@ -218,10 +218,10 @@ int main(void) {
     pthread_t crowd[SC_SAVE_WAITING];
     for (int i = 0; i < SC_SAVE_WAITING; i++) assert(!pthread_create(&crowd[i], NULL, run_bpm, NULL));
     while (__atomic_load_n(&tt_saves.waiting, __ATOMIC_ACQUIRE) < SC_SAVE_WAITING) ms(1);
-    bpm_done = 0;
+    __atomic_store_n(&bpm_done, 0, __ATOMIC_RELEASE);
     start = sc_save_now();
     run_bpm(NULL);
-    assert(bpm_done && sc_save_now() - start < 50000000u);
+    assert(__atomic_load_n(&bpm_done, __ATOMIC_ACQUIRE) && sc_save_now() - start < 50000000u);
 
     // A save that never ends (an exception went through) is waited for to the limit, no longer, and its late end frees nobody else's place.
     for (int i = 0; i < SC_SAVE_WAITING; i++) pthread_join(crowd[i], NULL);
