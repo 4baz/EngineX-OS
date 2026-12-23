@@ -175,6 +175,9 @@
           L("**PRIME 4 G2 与 SYSTEM ONE 的打击垫模式键**：给其中一个键换了功能后，其他键按第二下又能进入第二个模式（已存循环、滤波滚奏）了。",
             "**PRIME 4 G2 與 SYSTEM ONE 的打擊墊模式鍵**：替其中一個鍵換了功能後，其他鍵按第二下又能進入第二個模式（已存循環、濾波滾奏）了。",
             "**Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job."),
+          L("**PRIME 4 G2 与 SYSTEM ONE**：开机后 Fader FX 和官方系统一样是关闭的，不再出现按键没亮、效果却已经待命的情况；SYSTEM ONE 的打击垫小屏在 Beat Jump 模式下显示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
+            "**PRIME 4 G2 與 SYSTEM ONE**：開機後 Fader FX 和官方系統一樣是關閉的，不再出現按鍵沒亮、效果卻已經待命的情況；SYSTEM ONE 的打擊墊小螢幕在 Beat Jump 模式下顯示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
+            "**PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`."),
           L("**可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。",
             "**可以關閉開機動畫**：網頁主控台 **碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。",
             "**The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film."),
@@ -766,7 +769,7 @@
         { k: "h", id: "sound", x: L("音质与现场安全保护", "音質與現場安全保護", "Audio & booth protection") },
         { k: "ul", x: [
           L("**0dB 防破音软限幅与自动增益**：在 `配置 → 播放` 开启，大音量演出不削波破音，曲目响度更一致。", "**0dB 防破音軟限幅與自動增益**：在 `設定檔 → 播放` 開啟，大音量演出不削波破音，曲目響度更一致。", "**Master Soft Clipper & Auto-Gain**: keeps loud sets clean without clipping and balances track levels (`Profile → Playback`)."),
-          L("**推子回音与 Mixstream 扩展效果**：一体机支持推子回音（Fader Echo）；Mixstream Pro 系列解锁全部 26 种 Beat FX 并恢复 `Reverb` 滤波效果。", "**推桿回音與 Mixstream 擴充效果**：一體機支援推桿回音（Fader Echo）；Mixstream Pro 系列解鎖全部 26 種 Beat FX 並恢復 `Reverb` 濾波效果。", "**Fader Echo & Mixstream FX**: smooth echo tails when pulling channel faders down; Mixstream Pro unlocks all 26 Beat FX plus `Reverb` Sweep FX."),
+          L("**推子回音与 Mixstream 扩展效果**：一体机支持 `推子回音`（`设置 → 混音台`，网页控制台里也有）；PRIME 4 G2 与 SYSTEM ONE 有自己的 Fader FX 按键，所以没有这一项。Mixstream Pro 系列解锁全部 26 种 Beat FX 并恢复 `Reverb` 滤波效果。", "**推桿回音與 Mixstream 擴充效果**：一體機支援 `推桿回音`（`設定 → 混音器`，網頁主控台裡也有）；PRIME 4 G2 與 SYSTEM ONE 有自己的 Fader FX 按鍵，所以沒有這一項。Mixstream Pro 系列解鎖全部 26 種 Beat FX 並恢復 `Reverb` 濾波效果。", "**Fader Echo & Mixstream FX**: smooth echo tails when pulling channel faders down (`Settings → Mixer → Fader Echo`, also in the Web Console; PRIME 4 G2 and SYSTEM ONE do not have this row, because they have their own Fader FX buttons); Mixstream Pro unlocks all 26 Beat FX plus `Reverb` Sweep FX."),
           L("**设备拔出保护**：在 `配置 → 安全` 开启后，哪怕演出时误拔 U 盘，正在播放的已缓存曲目也会继续播完。", "**儲存裝置拔除保護**：在 `設定檔 → 安全` 開啟後，哪怕演出時誤拔隨身碟，正在播放的已快取曲目也會繼續播完。", "**Drive Removal Protection**: keeps the playing cached track going even if a USB stick is accidentally pulled (`Profile → Safety`)."),
         ] },
         { k: "shots", items: [

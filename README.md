@@ -172,8 +172,8 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 
 | In our tests | Official Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
 | :--- | :--- | :--- |
-| A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench) | 56 s | **5 s** |
-| Music in view with the waveform zoomed out all the way (all-in-ones) | 10 s | **30 s** |
+| A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench) | a wait of 56 s | **a wait of 5 s** |
+| How much music the waveform shows, zoomed out all the way (all-in-ones) | 10 seconds of it | **30 seconds of it** |
 
 ## Everything at a glance
 
@@ -351,6 +351,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
 - **Linked players keep a streamed track loaded** when you set or delete a hot cue on it; until now the other player loaded it again and drew its waveform anew each time.
 - **Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job.
+- **PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`.
 - **The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
 - **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
 - **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.

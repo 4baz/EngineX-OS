@@ -355,13 +355,13 @@ window.ENGINEX_INTRO = {
     "rows": [
       [
         { "s": "开机后第一次打开有 632 首曲目的文件夹（PRIME 4+ 软件，测试台）", "t": "開機後第一次開啟有 632 首曲目的資料夾（PRIME 4+ 軟體，測試台）", "e": "A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench)" },
-        { "s": "56 秒", "t": "56 秒", "e": "56 s" },
-        { "s": "**5 秒**", "t": "**5 秒**", "e": "**5 s**" }
+        { "s": "等 56 秒", "t": "等 56 秒", "e": "a wait of 56 s" },
+        { "s": "**等 5 秒**", "t": "**等 5 秒**", "e": "**a wait of 5 s**" }
       ],
       [
-        { "s": "一体机波形缩到最小时，屏幕上能看到", "t": "一體機波形縮到最小時，螢幕上能看到", "e": "Music in view with the waveform zoomed out all the way (all-in-ones)" },
-        { "s": "10 秒", "t": "10 秒", "e": "10 s" },
-        { "s": "**30 秒**", "t": "**30 秒**", "e": "**30 s**" }
+        { "s": "波形缩到最小时能看到的音乐长度（一体机）", "t": "波形縮到最小時能看到的音樂長度（一體機）", "e": "How much music the waveform shows, zoomed out all the way (all-in-ones)" },
+        { "s": "10 秒的音乐", "t": "10 秒的音樂", "e": "10 seconds of it" },
+        { "s": "**30 秒的音乐**", "t": "**30 秒的音樂**", "e": "**30 seconds of it**" }
       ]
     ]
   },
