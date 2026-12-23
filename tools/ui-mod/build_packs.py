@@ -21928,7 +21928,7 @@ def edits(dev: bool):
         ("if (songAnalyzed && pCurrentBPM && pCurrentBPM.translator)",
          'const peer = !externalBpm && typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" && bpmPropertyName === "CurrentBPM" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(bpm.decimalPlaces).split(".")\n'
-         '        const record = !externalBpm && bpmPropertyName === "CurrentBPM" && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0\n'
+         '        const record = typeof root !== "undefined" && root && root.scDvsSpeedOf && !externalBpm && bpmPropertyName === "CurrentBPM" ? root.scDvsSpeedOf(deckIndex) : 0\n'
          '        if (record > 0 && songAnalyzed && scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0) return (scOrigBpm.translator.unnormalized * record).toFixed(bpm.decimalPlaces).split(".")\n'
          "        if (songAnalyzed)"),
         ("    text: deckLoaded && currentBPMSplitValid ? currentBPMSplit[0] + fractionSeparator : emptyIntegral\n",
