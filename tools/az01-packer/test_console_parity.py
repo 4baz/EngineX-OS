@@ -521,6 +521,28 @@ class Says(unittest.TestCase):
         self.assertIn("is not running", stopped)
         self.assertNotIn("is not running", running)
 
+    def test_track_start_is_offered_for_every_deck_a_record_drives(self):
+        # #333, #506: 0 to 30 whole seconds. A deck without DVS has no such row, and its missing row is no fault of the model.
+        there = [["go", "s-deck.dvs"]]
+        rows = """[1, 2, 3, 4].filter(i => { const e = document.querySelector(`[data-num=dvsStart${i}]`); return e && e.getClientRects().length; }).map(i => {
+            const e = document.querySelector(`[data-num=dvsStart${i}]`); return [i, e.type, e.min, e.max, e.step, e.value, document.querySelector(`[data-val=dvsStart${i}]`).textContent,
+            e.getAttribute('aria-labelledby').split(' ').map(x => $(x).textContent).join(' ')]; })"""
+        seen = "[" + rows + ", !!$('dvsStartHint') && $('dvsStartHint').getClientRects().length ? $('dvsStartHint').textContent : '', document.querySelector('#s-deck [data-pg=dvs] [data-lack]').textContent]"
+        row = lambda deck, value: [deck, "range", "0", "30", "1", str(value), f"{value} s", f"DVS Deck {deck} Track start"]
+        one = {"capabilities": {"dvs": True, "dvsDecks": 1}, "dvsDeck1": "auto", "dvsDeck2": "auto", "dvsStart1": 0}
+        (first, _), (moved, log), (second, _), (none, _), (small, _), (without, _) = self.look(
+            ([], there, seen), ([], there + [["slide", "[data-num=dvsStart1]", "23"]], seen), ([], there + [["choose", "#dvsDeck2", "traktor"]], seen),
+            ([], there + [["choose", "#dvsDeck1", "off"]], seen), ([], [["deck", "ui", one], ["now:js", "api('ui').then(v => showUI(v))"], *there], seen), (["dvsoff"], [["deck", "ui", {"featuresOff": ["dvs"]}], ["now:js", "api('ui').then(v => showUI(v))"], *there], rows))
+        self.assertEqual(first[0], [row(1, 17)])
+        self.assertRegex(first[1], r"^Track start: the first seconds of a control vinyl are the start of the track.* A control CD has no such part\.$")
+        self.assertNotIn("Track start", first[2])
+        self.assertEqual(moved[0], [row(1, 23)])
+        self.assertEqual([r for r in log if r[0] == "POST"], [["POST", "/api/ui?dvsStart1=23", ""]])
+        self.assertEqual(second[0], [row(1, 17), row(2, 10)])
+        self.assertEqual((none[0], none[1]), ([], ""))
+        self.assertEqual(small[0], [row(1, 0)])
+        self.assertEqual(without, [])
+
     def test_the_question_is_the_headline_wherever_it_stands_in_the_text(self):
         # Left-over Stems from Engine DJ Desktop: the warning comes before the question (#538), and it is the long part.
         def ask(*files):
