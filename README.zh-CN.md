@@ -1,114 +1,356 @@
+<!-- intro:begin readme -->
 <div align="center">
+<img src="./docs/assets/hero-banner.svg" alt="EngineX OS 5.4.0.5" width="100%">
 
-<img src="./docs/assets/hero-banner-zh-CN.svg" alt="EngineX OS 5.4.0.5" width="100%">
+[English](./README.md) · **简体中文** · [繁體中文](./README.zh-TW.md)
 
-<br>
+### 用你手上的设备，玩转时间码唱机、Stems 分轨、流媒体和 rekordbox U 盘。
 
-<a href="./README.md"><img src="https://img.shields.io/badge/English-30363d?style=for-the-badge" alt="English"></a>
-<a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-00e676?style=for-the-badge" alt="简体中文"></a>
-<a href="./README.zh-TW.md"><img src="https://img.shields.io/badge/%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-30363d?style=for-the-badge" alt="繁體中文"></a>
-
-<br>
-
-**[核心功能](#features)** · **[更新内容](#whats-new)** · **[下载与安装](#install)** · **[赞赏支持](#sponsor)**
-
-**官网与使用指南**：<https://enginexdj.com> · **Mod 社区**：<https://enginexdj.com/#mods>
+[功能](#features) · [机型](#models) · [新内容](#whats-new) · **[下载与安装](#install)** · [官网与使用指南](https://enginexdj.com/?lang=s) · [Mod 社区](https://enginexdj.com/?lang=s#mods)
 
 </div>
 
-<br>
+**EngineX OS 5.4.0.5** 是一套免费的开源系统，支持 Denon DJ、Numark 与 Rane 的 16 款独立设备。它在官方 Engine OS 5.4.0 的基础上增加功能，不改动你的音乐和曲库。
 
-**EngineX OS 5.4.0.5** 是基于官方 Engine OS 5.4.0 的开源定制系统，支持 Denon DJ、Numark 与 Rane 共 16 款独立设备。
-
-| 世代 | 支持机型 | 安装方式 |
-| :--- | :--- | :--- |
-| 一代机（8 款） | `SC5000` · `SC5000M` · `SC6000` · `SC6000M` · `PRIME 4` · `PRIME 2` · `PRIME GO` · `Mixstream Pro` | U 盘直刷（`*-Update.img`） |
-| 二代 32 位机（6 款） | `SC LIVE 4` · `SC LIVE 2` · `PRIME 4+` · `PRIME GO+` · `Mixstream Pro+` · `Mixstream Pro Go` | 首次解锁，之后 U 盘或 Wi-Fi 升级 |
-| 二代 64 位机（2 款） | `PRIME 4 G2` · `Rane SYSTEM ONE` | 首次解锁，之后 U 盘或 Wi-Fi 升级 |
-
----
+- **免费、开源**：源代码、每个版本和每处改动都公开在 GitHub 上，采用 GPL-3.0-or-later 许可证。
+- **官方系统还在下面**：碟轨、打击垫、曲库和原厂菜单照旧工作，EngineX 的设置就放在它们旁边，新增的效果默认关闭。
+- **音乐和曲库保持原样**：升级会保留音乐、歌单、Cue 和设置。只有原厂二代机第一次解锁会清空内置存储，请先备份。
+- **随时可以换回官方系统**：二代机在网页控制台点一下即可，一代机用安装器附带的还原工具。
 
 <a id="features"></a>
 <a id="gallery"></a>
 
-## 核心功能
+## 它能做什么
+
+### 用时间码唱机打碟（DVS）
+
+<a href="https://enginexdj.com/?lang=s#h-dvs"><img src="./docs/assets/screenshots/zh-CN/41-profile-playback-dvs.png" width="100%" alt="用时间码唱机打碟（DVS）"></a>
+
+接上自己的唱机，放上时间码唱片，设备里的曲目就跟着唱片走：落针、变速、搓碟、停盘，手上怎么动，它就怎么走。
+
+> “Tested & working perfectly on both decks.”<br>
+> <sub>一位 PRIME 4 用户，两台唱机</sub>
+
+- 支持 Serato、Traktor 等时间码唱片和 CD，自己找到输入，也自己认出唱片种类。时间码的声音不会进入任何输出。
+- PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机（CH3 和 CH4）；SC LIVE 4 与 SYSTEM ONE 可接一台（AUX，需要唱头放大器）。
+- 默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 只有碟轨 1）。
+
+两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。
+
+**适用机型**：PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [在指南中查看](https://enginexdj.com/?lang=s#dvs)
 
 <table>
 <tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/01-deck-stems-official-pads.png" width="100%" alt="4 轨 Stems 分轨"><br>
-<b>实时 4 轨 Stems 分轨</b><br>
-<sub>任意曲目左滑即可拆出人声、旋律、贝斯与鼓组，直接用打击垫或 EQ 旋钮控制。</sub>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/screenshots/zh-CN/40-profile-playback-stems-fx.png" width="100%" alt="Stems 四轨分离"></a>
+
+### Stems 四轨分离
+
+把人声、旋律、贝斯或鼓组从曲目里拿掉，再放回来，用打击垫，或者用 EQ 旋钮。
+
+- 在列表里把曲目向左滑，点 `Stems`。本地文件、rekordbox 曲目和流媒体曲目都可以；受保护的音频流除外。
+- 可以在设备上直接分轨，也可以交给同一网络里的电脑或你自己的服务器，音质更高。
+- `分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；PRIME 4 G2 与 SYSTEM ONE 用 Engine 自带的 Stems FX）。
+
+**适用机型**：全部 16 款；EQ 旋钮控制适用于所有一体机 · [在指南中查看](https://enginexdj.com/?lang=s#stems)
+
 </td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/03-sources-5-streaming-platforms.png" width="100%" alt="7 大流媒体与扫码登录"><br>
-<b>7 大流媒体与扫码登录</b><br>
-<sub>手机扫码登录 TIDAL、网易云、Spotify（匹配播放）、Deezer、SoundCloud、Beatport 与 Apple Music，支持 WebDAV / NAS。</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/29-rekordbox-folder-stems.png" width="100%" alt="Rekordbox U 盘与联机"><br>
-<b>Rekordbox U 盘与 Pro DJ Link</b><br>
-<sub>插上 rekordbox 5/6/7 U 盘秒开歌单、热标与拍线，也可用网线直接联机 CDJ-3000 与 XDJ-AZ。</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/12-4deck-shadow.png" width="100%" alt="四轨联机视图"><br>
-<b>联机双轨与四轨视图</b><br>
-<sub>同屏查看联机碟机的实时波形，内置 5 组自定义布局预设与界面缩放。</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" width="100%" alt="先锋风格 Color FX"><br>
-<b>17 种先锋风格 Color FX、载入曲目增益与音质保护</b><br>
-<sub>17 种 Color FX 风格任选，支持全系 16 款机型载入曲目增益，并带主输出防破音与拔盘保护。</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/08-control-center.png" width="100%" alt="控制中心与四语切换"><br>
-<b>控制中心与四语切换</b><br>
-<sub>一键切换波形样式与智能同步，支持简体中文、繁體中文、English 与 Español 实时切换。</sub>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/screenshots/zh-CN/03-sources-5-streaming-platforms.png" width="100%" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
+
+### 七个流媒体服务，加上你的网盘和 NAS
+
+TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Music 列在同一页，大多数用手机扫码就能登录。
+
+- 歌单、收藏和搜索都在设备自己的浏览界面里。放过的曲目会留在设备上，没有网络也能再放。
+- Spotify 用来浏览和搜索；播放时，声音来自你已登录的另一个服务。
+- WebDAV、NAS、OneDrive 与 Google Drive 就排在它们旁边。
+
+**适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#streaming)
+
 </td>
 </tr>
 <tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/14-webui-console.png" width="100%" alt="网页控制台"><br>
-<b>网页控制台、Wi-Fi 传歌与只读 U 盘</b><br>
-<sub>浏览器里 Wi-Fi 传歌、直播推流、管理 Stems 与插件，或开启只读媒体保护借来的 U 盘不被写入。</sub>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/screenshots/zh-CN/30-profile-library-analysis-engine.png" width="100%" alt="rekordbox U 盘与 Pro DJ Link"></a>
+
+### rekordbox U 盘与 Pro DJ Link
+
+插上用 rekordbox 5、6 或 7 准备好的 U 盘，歌单、Cue、Loop、网格、封面和波形都在，不用重新分析。
+
+- 用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER，并看到对方的波形。
+- Pro DJ Link 默认关闭，在 `设置 → 服务 → Pro DJ Link` 开启。
+
+**适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#rekordbox)
+
 </td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/zh-CN/06-preferences-enginex-github-update.png" width="100%" alt="屏幕一键更新"><br>
-<b>屏幕一键在线更新</b><br>
-<sub>碟机连网即可在 设置 → 关于 / 更新 一键升级到新版，无需连接电脑。</sub>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-fourdecks"><img src="./docs/assets/screenshots/zh-CN/12-4deck-shadow.png" width="100%" alt="四条碟轨与联机碟机"></a>
+
+### 四条碟轨与联机碟机
+
+两台联机的播放器会在自己的屏幕上显示对方的曲目、波形、Cue 和 Loop，一直实时跟随。
+
+- SC5000 与 SC6000 系列：`布局 → 显示联机碟机`，可选两轨或四轨、两条或四条波形。
+- PRIME 4、PRIME 4+、PRIME 4 G2 与 SC LIVE 4 可以在设为 LINE 的通道上显示联机的播放器或 CDJ：`布局 → 联机视图 → 线路输入`。
+
+**适用机型**：SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · [在指南中查看](https://enginexdj.com/?lang=s#views)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-effects"><img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" width="100%" alt="旋钮和打击垫上的更多效果"></a>
+
+### 旋钮和打击垫上的更多效果
+
+滤波旋钮有 17 种 Color FX 可选，从 `Dub Echo`、`Space` 到 `Mobius Saw`，可以全局使用，也可以给每个按键各配一种。
+
+- Beat FX 列表里多了六种 PX 效果：Spiral、Pitch Echo、Slip Roll、Dub Echo、Space 与 Jet Flanger。
+- 一体机的主输出有自己的三段 `输出 EQ`；SC LIVE 4 与 SC LIVE 2 的麦克风可加混响或跟拍回声。
+- Color FX、输出 EQ 与麦克风效果默认关闭。
+
+**适用机型**：所有一体机；各效果的适用机型见下表 · [在指南中查看](https://enginexdj.com/?lang=s#fx)
+
+</td>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-screen"><img src="./docs/assets/screenshots/zh-CN/08-control-center.png" width="100%" alt="按你的习惯布置屏幕"></a>
+
+### 按你的习惯布置屏幕
+
+波形可选 Denon、RGB 或 3-Band 配色，界面可缩放 75–110%，五组视图随时切换，重启后仍是上次用的那一组。
+
+- 常用开关都在下拉的控制中心里。
+- 简体中文、繁體中文、English 与 Español，切换立即生效。
+
+**适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#controls)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-console"><img src="./docs/assets/screenshots/zh-CN/35-webui-stems-manager.png" width="100%" alt="网页控制台、Wi-Fi 传歌与 Mod"></a>
+
+### 网页控制台、Wi-Fi 传歌与 Mod
+
+用手机或电脑打开设备自己的页面：无线传歌、管理 Stems、修改设置、下载日志。
+
+- 把演出直播到局域网地址或你的 Icecast 服务器，并自动生成歌单。
+- 不是人人都需要的功能做成 Mod，按需安装：DMX 灯光、远程访问、更多键盘等。
+
+**适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#webui)
+
+</td>
+<td width="50%" valign="top">
+
+<a href="https://enginexdj.com/?lang=s#h-safe"><img src="./docs/assets/screenshots/zh-CN/25-profile-safety.png" width="100%" alt="保护你的磁盘，演出时反应更快"></a>
+
+### 保护你的磁盘，演出时反应更快
+
+借来的 U 盘可以用只读方式打开：照常播放，盘上什么都不会写入。插盘时设备会问你一次。
+
+- `设备拔出保护`：U 盘被误拔，正在播放的曲目也会继续。
+- `载入曲目增益` 让每首歌一样响，`0dB 防破音软限幅` 防止主输出破音（两者默认关闭）。
+- 大文件夹打开快得多；`性能模式` 可以暂停演出时用不到的功能。
+
+**适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#readonly)
+
 </td>
 </tr>
 </table>
 
 <a id="benchmarks"></a>
 
-| SC5000 实测对比 | 原厂 / 旧版 | `EngineX OS 5.4.0.5` |
-| :--- | :--- | :--- |
-| **Rekordbox U 盘打开速度** | 首次约 8 分钟，重插 15–24 秒 | **首次 `< 2 秒`**，**重插 `0.03 秒`** |
-| **空闲内存（总 2 GB）** | 约 680–780 MB | **`1,042 MB` 可用** |
-| **有线网口速度** | 100 Mbps | **`1 Gbps`** |
+### 实测
 
----
+| 测试项目 | 官方 Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
+| :--- | :--- | :--- |
+| 开机后第一次打开有 632 首曲目的文件夹（PRIME 4+ 软件，测试台） | 56 秒 | **5 秒** |
+| 一体机波形最多能缩小到 | 10 秒 | **30 秒** |
+
+## 全部功能一览
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**打碟**
+
+- 用时间码唱片和 CD 控制碟轨（DVS）
+- 智能同步：按小节、按拍或只按速度
+- 同步保护容差：速度差太大时不同步
+- 关闭 Sync 后回到曲目原来的 BPM
+- Loop 长度与跳拍长度联动
+- 四个打击垫模式键可自选，可隐藏 Roll 三连音
+- Mixstream：跳拍打击垫与精细调速
+- 播放器：转盘微调曲线与最大弯音
+- PRIME 4 G2 可用 LC6000 控制 Deck 3 / 4
+- 推子回音与交叉推子反转
+
+</td>
+<td width="50%" valign="top">
+
+**屏幕**
+
+- 联机视图：实时看到另一台播放器的碟轨
+- 播放器上也能显示联机一体机的碟轨
+- 五组自定义视图，界面缩放 75–110%
+- Denon、RGB、3-Band 三种波形样式
+- 双栏浏览：左歌单、右曲目
+- 热标拍数倒数
+- 在曲目信息里编辑八个 Hot Cue 的备注
+- 适配 SYSTEM ONE 的竖屏布局
+- 时钟旁的 SoundSwitch 灯光按钮
+- 四种语言实时切换
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Stems**
+
+- 四轨分离，用打击垫控制（全部机型）
+- 用 EQ 旋钮控制分轨（一体机）
+- 分轨效果：去掉分轨并留下回声
+- 在设备、局域网电脑或自己的服务器上分轨
+- 即时 Stems：载入后马上可用（需要电脑或服务器）
+- 流媒体曲目也能分轨，列表会标出已分轨的曲目
+- 在设备或网页上管理、重做、删除 Stems
+
+</td>
+<td width="50%" valign="top">
+
+**音乐来源**
+
+- TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport、Apple Music
+- 原厂的 SoundCloud、Apple Music 与 Amazon Music 仍可使用
+- WebDAV、NAS、OneDrive、Google Drive
+- 离线曲库：放过的曲目断网也能放
+- 音质可选 FLAC 或 320 kbps
+- 一次搜索同时查 U 盘和流媒体（OmniSource）
+- 把登录信息复制到第二台设备
+- 蓝牙输入与输出
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**曲库与磁盘**
+
+- 直接使用 rekordbox 5、6、7 的 U 盘
+- 通过 Pro DJ Link 连接 CDJ、XDJ-AZ 与电脑上的 rekordbox
+- 导入 Traktor 写在 MP3 里的 Cue、Loop、网格与调性
+- 只读媒体：插入时询问、始终只读或始终正常
+- FAT32、exFAT、NTFS、Mac HFS+；APFS 只读（PRIME 4 G2 与 SYSTEM ONE 需先开启）
+- 曲目列表显示波形，点击波形即可试听
+- 分析引擎可选 Engine 或 BeatGridX
+- 找回被移动或改名的曲目文件
+
+</td>
+<td width="50%" valign="top">
+
+**声音与效果**
+
+- 17 种 Color FX，可按键分别指定
+- 六种 PX Beat FX，时间可用拍或毫秒设定
+- Mixstream：全部 26 种 Beat FX、10 种 Touch FX 与 Reverb
+- 隐藏从来不用的 Beat FX
+- 主输出的输出 EQ，麦克风效果
+- 混响关闭后的尾音长度可选
+- 载入曲目增益，提前分析响度
+- 自动增益与主输出软限幅
+- 播放器：固定线路电平、重采样方式与 48 kHz 直出
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**网页控制台与网络**
+
+- 手机或电脑打开的控制页面，用访问码保护
+- Wi-Fi 传歌：拖进来就存到 U 盘
+- 直播推流：局域网直接收听或推到 Icecast
+- 录音或直播时自动生成歌单
+- 局域网远程加载曲目（需先开启）
+- 复制设置到第二台设备，下载日志，SSH
+- Mod：DMX 灯光、远程访问、键盘、主题等
+
+</td>
+<td width="50%" valign="top">
+
+**系统**
+
+- 在屏幕上联网升级，更新包经过签名校验
+- 性能模式：标准、俱乐部、精简、极速
+- 设备拔出保护
+- 切换 U 盘不重启
+- 加载配置前先询问，或固定选择是 / 否
+- 开机动画，可关闭
+- 连续启动失败时自动回到原厂界面
+- 可换回官方系统
+
+</td>
+</tr>
+</table>
+
+<a id="models"></a>
+
+## 哪款机型有什么
+
+全部 16 款都有：打击垫 Stems、流媒体、rekordbox U 盘、Pro DJ Link、只读媒体、载入曲目增益、网页控制台与 Mod。下表是各机型不同的地方。
+
+| 机型 | DVS 唱机 | 碟轨 | 联机视图 | EQ 旋钮控制 Stems | Stems 效果 | Color FX | PX Beat FX | 输出 EQ | 麦克风效果 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PRIME 4<br>PRIME 4+** | **2** | **4** | LINE 通道 | ● | ● | ● | ● | ● | – |
+| **PRIME 4 G2** | **2** | **4** | LINE 通道 | ● | Engine 自带 | ● | – | ● | – |
+| **SC LIVE 4** | **1** | **4** | LINE 通道 | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **1** | **2** | – | ● | Engine 自带 | ● | – | ● | – |
+| **SC LIVE 2** | – | **2** | – | ● | ● | ● | ● | ● | ● |
+| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | **2** | – | ● | ● | ● | ● | ● | – |
+| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | **2** | – | ● | ● | ● | – | ● | – |
+| **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 两轨或四轨 | – | ● | – | – | – | – |
+
+<sub>2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。</sub>
 
 <a id="whats-new"></a>
 
-## 5.4.0.5 更新内容
+## 5.4.0.5 的新内容
 
-### 5.4.0.5
+- **DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。
+- **EQ 旋钮也能留下回声**：快速拧到底，分轨消失，回声留在拍子上（带混音台的机型，PRIME 4 G2 与 SYSTEM ONE 除外）。
+- **SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。还没有真实播放器试过。
+- **SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。
+- **直播能同时听到音乐和麦克风**（SC LIVE 2 与 Mixstream 系列）。
+- **只读的 rekordbox U 盘**可以保存 Hot Cue 备注，Mac（APFS）磁盘也会显示曲目、Cue 与波形。
+- **开机动画可以关闭**，关闭后会更快进入演出画面。
+<!-- intro:end readme -->
+
+<details>
+<summary><b>5.4.0.5 的全部更新内容</b></summary>
 
 新功能与修复，并包含 5.4.0.4 r2 至 r5 的全部内容。已装 5.4.0.4 或更早版本的碟机在 `设置 → 关于 / 更新 → 更新` 即可升级；音乐、曲库与设置都会保留。
 
 <!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
 - **DVS 在 PRIME 4 G2 与 SYSTEM ONE 上可以使用了**：PRIME 4 G2 可以用两台唱机，接 CH3 和 CH4；SYSTEM ONE 可以在 AUX 接一台。以前 DVS 在这两款机型上听的是麦克风输入，所以一直用不了。尚未在实机上验证。
 - **PRIME 4 与 PRIME 4+ 在 CH3 上使用 DVS 的限制大大减少**：为其他碟轨开关 DVS 时，正在跟随唱片的碟轨会继续播放；`自动增益` 可以保持开启；**ZONE** 也能正常使用，开启期间 DVS 只使用 CH4。Deck 4 以外的碟轨使用 DVS 时，各碟轨的音量仍低 6 dB。
-- **DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。
+- **DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。SC LIVE 4 与 SYSTEM ONE 只有一个唱机输入，所以只为 Deck 1 提供这项设置。
 - **SC5000 与 SC6000 可以直接输出 48 kHz**：`配置 → 播放 → 输出重采样器` 新增第三个选项 `48 kHz 直出`。Engine 内部以 48 kHz 工作，选它之后到输出端不再做任何转换。默认不开启，切换会重启 Engine。还没有真实播放器运行过：如果没有声音、变慢或有杂音，请换回 `5.4 Sinc`。
 - **EQ 旋钮也能留下回声**：`配置 → 播放 → 分轨 EQ 模式` 与 `分轨效果打击垫` 都开启时，把 EQ 旋钮快速拧到底会去掉对应的分轨，并像打击垫一样留下按拍重复的回声：高频对应人声，中频对应旋律与贝斯，低频对应鼓组。慢慢拧到底则只是淡出，不留回声；往回拧，分轨立即恢复（带混音台的 32 位机型）。
 - **PRIME 4 G2 与 SYSTEM ONE 的分轨打击垫也及时生效**：分轨从 U 盘或存储卡载入较慢时，打击垫已经变暗，对应的分轨却还在响。其他机型已在 r5 修复。
+- **SoundCloud、Beatport 和 Spotify 不会再自己退出登录**：网络慢时，如果登录正好在后台续期，而你离开了列表或载入了别的歌，登录就会丢失，只能重新配对。现在不会了。
+- **热标改动会写回每一首 rekordbox 曲目**：如果曲目里有循环或 Cue 比歌曲结尾稍微晚一点，之后在播放器上改的热标以前写不回 U 盘。现在可以了。
+- **联机播放器不再重新载入流媒体曲目**：以前在流媒体曲目上设置或删除热标，另一台会把它重新载入一次，波形也重新画。
+- **PRIME 4 G2 与 SYSTEM ONE 的打击垫模式键**：给其中一个键换了功能后，其他键按第二下又能进入第二个模式（已存循环、滤波滚奏）了。
 - **可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。
 - **SC LIVE 2 与 Mixstream 系列的直播推流**：有人对着麦克风说话时，听众只能听到人声，听不到音乐。现在两者都能听到。
 - **`始终只读` 下的 rekordbox 磁盘**：Hot Cue 备注可以保存（保存在碟机里）；Mac（APFS）磁盘的曲目、Cue 与波形现在也能正常显示。磁盘本身不会被写入。
@@ -127,6 +369,11 @@
 - **PX 效果恢复正常**：SC LIVE 4 上能听到了，并跟随 Beats、Feedback 与 Frequency 旋钮。
 - **Traktor 导入**：读取 Traktor 写在 MP3 文件里的 Hot Cue、Loop、网格与调性（默认关闭，位于网页控制台 **扩展**）。
 - **新增（默认关闭）**：一体机的 `设置 → 混音台 → 输出 EQ`，SC LIVE 4 / SC LIVE 2 的 `设置 → 麦克风 / Aux → 麦克风效果`，以及 32 位机型的 `配置 → 播放 → 分轨效果打击垫`。
+
+</details>
+
+<details>
+<summary><b>以前的版本：5.4.0.4 与 5.4.0.3</b></summary>
 
 ### 5.4.0.4 r5
 
@@ -212,15 +459,25 @@
 - **只读 U 盘与 Mac APFS 只读**：网页控制台（**设置 → 媒体 / 曲库 → 只读媒体**）或在 rekordbox U 盘根目录与 `PIONEER` 同级新建空文件夹 `ENGINEX-RB-OFF` 即可防写入（碟机屏幕开关与插盘弹窗见 5.4.0.3 r5）；二代 32 位机现已支持 Mac `APFS` 只读。
 - **更多操控与流媒体改进**：支持 `隐藏 Roll 三连音` 与 `同步保护容差`、OneDrive / Google Drive / Deezer 家庭账号、`SYSTEM ONE` 竖屏排版优化与 `LC6000` 接 USB 集线器。
 
-完整更新记录与发布文件见：[GitHub Releases](https://github.com/Cd1s/EngineX-OS/releases)
-
 ---
 
+</details>
+
+完整更新记录与发布文件见：[GitHub Releases](https://github.com/Cd1s/EngineX-OS/releases)
+
+<!-- intro:begin install -->
 <a id="install"></a>
 
-## 下载与安装
+## 三步安装
 
-### 1. 电脑安装器（原厂二代机首次必用一次）
+1. **下载适合你机型的文件。** 每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 安装器。
+2. **写入设备。** 一代机：复制到 U 盘，打开 `设置 → 关于 / 更新 → 固件更新模式 → 选项 → USB/SD`。二代机：先升级到官方 Engine OS 5.4.0，拔掉 U 盘和 SD 卡，再连接电脑运行安装器，它会解锁并写入。第一次解锁会清空内置存储，请先备份。
+3. **以后在屏幕上升级。** 连上网络，点 `设置 → 关于 / 更新 → 更新`。音乐、曲库和设置都会保留。
+<!-- intro:end install -->
+
+### 下载
+
+#### 1. 电脑安装器（原厂二代机首次必用一次）
 
 - [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-windows-amd64.zip)
 - [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-macos-arm64.zip)
@@ -229,7 +486,7 @@
 
 原厂二代机请先升级到官方 Engine OS `5.4.0+`，拔掉所有 U 盘/SD 卡并备份内置音乐（首次 USB 解锁会清空机身内置存储）。解压后运行 `Install-EngineX.bat` / `.command` / `./install-enginex.sh`。`PRIME 4 G2` 与 `SYSTEM ONE` 写入完成后需手动关机再开机。
 
-### 2. 一代机——U 盘直刷（`*-Update.img`）
+#### 2. 一代机——U 盘直刷（`*-Update.img`）
 
 下载对应文件，不改名复制到 FAT32 / exFAT U 盘根目录，在碟机上打开 **设置 → 关于 / 更新 → 固件更新模式 → 选项 → USB/SD**：
 
@@ -242,7 +499,7 @@
 - **Denon DJ PRIME GO**：[`PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
 - **Numark Mixstream Pro**：[`MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
 
-### 3. 二代机——U 盘或屏幕在线更新（`*-Update.img`）
+#### 3. 二代机——U 盘或屏幕在线更新（`*-Update.img`）
 
 完成首次解锁后，用下方文件放进 U 盘升级，或联网点击 **设置 → 关于 / 更新 → 更新**：
 
@@ -255,9 +512,17 @@
 - **Denon DJ PRIME 4 G2**：[`PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
 - **Rane SYSTEM ONE**：[`SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
 
-**随时恢复官方系统**：二代机在 `:8080` 网页控制台点 **卸载恢复原厂**；一代机运行安装器目录里的 `Restore-Official-Firmware`。详细图文教程见：<https://enginexdj.com>
+<!-- intro:begin support -->
+### 换回官方系统
 
----
+二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：运行安装器文件夹里的 `Restore-Official-Firmware`。
+
+## 帮助与支持
+
+遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。如果 EngineX 对你有用，也欢迎支持它的开发。
+
+[报告问题](https://github.com/Cd1s/EngineX-OS/issues) · [在指南中查看](https://enginexdj.com/?lang=s#faq)
+<!-- intro:end support -->
 
 <a id="sponsor"></a>
 
@@ -283,6 +548,8 @@
 </tr>
 </table>
 
+<!-- intro:begin licence -->
 <div align="center">
-<sub>GPL-3.0-or-later · EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 无关。本仓库不分发任何受版权保护的原厂固件二进制文件。</sub>
+<sub>GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。</sub>
 </div>
+<!-- intro:end licence -->
