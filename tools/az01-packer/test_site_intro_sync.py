@@ -132,16 +132,26 @@ class SiteIntroSyncTest(unittest.TestCase):
             self.assertIn(h.lstrip("#").split("-")[0], self.sections, h)
 
     def test_all_changes_of_this_version_are_the_same_in_the_guide_and_the_readmes(self):
-        # The full list is written by hand in four places, below a "NEW-IN-<version>" comment: the guide and each README.
-        guide = re.search(r"/\* NEW-IN-[\d.]+:.*?\*/(.*?)\n        \] \}", CONTENT, re.S).group(1)
-        texts = [json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', guide)]
-        self.assertGreater(len(texts), 0)
-        self.assertEqual(len(texts) % 3, 0, "every line in three languages")
+        # The full lists are written in four places, each below a "NEW-IN-<version>" comment (a release -rN has a list of its own):
+        # the guide and each README.
+        lists = re.findall(r"/\* NEW-IN-([\w.-]+):.*?\*/(.*?)\n        \] \}", CONTENT, re.S)
+        self.assertGreater(len(lists), 0)
         titles = lambda lines: [re.match(r"\*\*(.+?)\*\*", x).group(1) for x in lines]
-        for column, name in enumerate(("README.zh-CN.md", "README.zh-TW.md", "README.md")):
-            text = (REPO_ROOT / name).read_text(encoding="utf-8")
-            listed = re.search(r"<!-- NEW-IN-[\d.]+:.*?-->\n(.*?)\n\n", text, re.S).group(1).splitlines()
-            self.assertEqual(titles(x[2:] for x in listed), titles(texts[column::3]), f"{name}: not the guide's list of changes")
+        for version, guide in lists:
+            texts = [json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', guide)]
+            self.assertGreater(len(texts), 0, version)
+            self.assertEqual(len(texts) % 3, 0, "every line in three languages")
+            for column, name in enumerate(("README.zh-CN.md", "README.zh-TW.md", "README.md")):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                self.assertEqual(len(re.findall(r"<!-- NEW-IN-[\w.-]+:", text)), len(lists), name)
+                listed = re.search(r"<!-- NEW-IN-%s:.*?-->\n(.*?)\n\n" % re.escape(version), text, re.S).group(1).splitlines()
+                self.assertEqual(titles(x[2:] for x in listed), titles(texts[column::3]), f"{name}: not the guide's list of changes in {version}")
+
+    def test_the_home_page_names_at_most_four_things_of_an_r_release(self):
+        news = self.intro["news"]
+        if "before" in news:
+            self.assertRegex(news["title"]["e"], r" r\d+$")
+            self.assertLessEqual(len(news["items"]), 4)
 
     def test_model_table_says_what_the_code_does(self):
         update = (REPO_ROOT / "pkg/webui/update.go").read_text(encoding="utf-8")

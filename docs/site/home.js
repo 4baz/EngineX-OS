@@ -115,7 +115,7 @@
         <tbody>${I.measured.rows.map((r) => `<tr>${r.map((c, i) => (i ? `<td>${T(c)}</td>` : `<th>${T(c)}</th>`)).join("")}</tr>`).join("")}</tbody></table></div></section>
       <section id="h-all"><h2 class="h-sec">${T(I.all.title)}</h2><div class="all">${I.all.groups.map((g) => `<div><h3>${T(g.t)}</h3><ul>${g.items.map((x) => `<li>${T(x)}</li>`).join("")}</ul></div>`).join("")}</div></section>
       <section id="h-models"><h2 class="h-sec">${T(I.models.title)}</h2><p class="h-text">${T(I.models.text)}</p>${models()}<p class="h-fine">${T(I.models.note)}</p></section>
-      <section id="h-news"><h2 class="h-sec">${T(I.news.title)}</h2><ul class="news">${I.news.items.map((x) => `<li>${T(x)}</li>`).join("")}</ul><a class="more" href="#whatsnew">${T(I.news.more)}</a></section>
+      <section id="h-news"><h2 class="h-sec">${T(I.news.title)}</h2><ul class="news">${I.news.items.map((x) => `<li>${T(x)}</li>`).join("")}</ul>${I.news.before ? `<h3 class="news-b">${T(I.news.before.title)}</h3><ul class="news">${I.news.before.items.map((x) => `<li>${T(x)}</li>`).join("")}</ul>` : ""}<a class="more" href="#whatsnew">${T(I.news.more)}</a></section>
       <section id="h-install"><h2 class="h-sec">${T(P.title)}</h2>
         <ol class="three">${P.steps.map((x) => `<li><h3>${T(x.t)}</h3><p>${T(x.d)}</p></li>`).join("")}</ol>
         <div class="get${start ? " two" : ""}">${picker()}${start}</div>

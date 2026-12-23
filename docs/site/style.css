@@ -278,6 +278,8 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
 .home .news{columns:2;column-gap:56px;margin-top:24px}
 .home .news li{break-inside:avoid;margin:0 0 18px;font-size:16px;line-height:1.6;color:var(--dim)}
 .news b{color:var(--tx)}
+.home .news-b{margin-top:34px;font-size:19px}
+.home .news-b+.news{margin-top:14px}
 
 .three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px;margin:30px 0 0;padding:0;list-style:none;counter-reset:n}
 .three li{margin:0;counter-increment:n}

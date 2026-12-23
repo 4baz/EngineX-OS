@@ -111,6 +111,8 @@ class Intro:
         o += ["</table>", "", '<a id="models"></a>', "", f"## {t(d['models']['title'])}", "", t(d["models"]["text"]), ""]
         o += self.models("<br>") + ["", f"<sub>{t(d['models']['note'])}</sub>", ""]
         o += ['<a id="whats-new"></a>', "", f"## {t(d['news']['title'])}", ""] + [f"- {t(x)}" for x in d["news"]["items"]]
+        if d["news"].get("before"):  # a release -rN: its own lines stand on top, those of the version it belongs to below
+            o += ["", f"### {t(d['news']['before']['title'])}", ""] + [f"- {t(x)}" for x in d["news"]["before"]["items"]]
         return "\n".join(o)
 
     def words(self, f):
