@@ -110,6 +110,15 @@ case "$KIND" in
     gen2) second=az05; [ "$BOARD" = JC11S ] && second=az01; compat="inmusic,$lower\0inmusic,$second\0rockchip,rk3288" ;;
 esac
 printf "$compat\0" > "$R/sys/firmware/devicetree/base/compatible"
+# The battery models switch themselves off without a mains and battery state (as in ui-monkey.sh).
+case "$BOARD" in
+    JP11 | JP11S | NH10)
+        supply=$R/sys/class/power_supply
+        mkdir -p "$supply/az01-ac-power" "$supply/sbs-3-000b"
+        echo Mains > "$supply/az01-ac-power/type"; echo 1 > "$supply/az01-ac-power/online"
+        echo Battery > "$supply/sbs-3-000b/type"; echo Full > "$supply/sbs-3-000b/status"
+        echo 1 > "$supply/sbs-3-000b/present"; echo 100 > "$supply/sbs-3-000b/capacity" ;;
+esac
 mount -t proc -o ro proc "$R/proc"
 printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$W/$arm/interrupts"
 mount --bind "$W/$arm/interrupts" "$R/proc/interrupts"
