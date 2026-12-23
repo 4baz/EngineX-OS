@@ -1,13 +1,15 @@
 #!/bin/bash
 # Sandbox only, build host (native armhf): every button, knob and fader of a board's own panel in the real 5.4.0 Engine, without
-# and with Shift, with a track on two decks, once with the stock QML files and once with the UI pack. Engine loads the board's controller file as on a
-# deck (fx-led-sandbox.sh, panel_identity.py). PASS: Engine lives to the end both times and the run with the pack has no message
-# that the run with the stock files does not have. About three minutes a board.
+# and with Shift, with a track on two decks, once with the stock QML files and once with the UI pack, EngineX's service and every
+# option that touches a button switched on. Engine loads the board's controller file as on a deck (fx-led-sandbox.sh,
+# panel_identity.py). PASS: Engine lives to the end both times and the run with the pack has no message that the run with the
+# stock files does not have. About three minutes a board.
 #   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: every board below that the lab has an image of)
 # Not JP14: its panel also reports the firmware of the platter motor, which the stand-in does not, and Engine quits to update it.
 # Not the 64-bit boards: the panel stand-in is a 32-bit library.
 # Run it before a release and after a change of a file under ControlSurfaceModules/ or airAssignments/, in the build host's
-# enginex-run sandbox slot. PANEL_SWEEP_PACKS=<build_packs output> takes a pack that is already built.
+# enginex-run sandbox slot. PANEL_SWEEP_PACKS=<build_packs output> and PANEL_SWEEP_SUITE=<armhf enginex-suite> take what is already
+# built; PANEL_SWEEP_SETTINGS=<settings.conf text> sets other options ("" = EngineX as installed).
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
 ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 export ENGINEX_LAB
@@ -29,7 +31,40 @@ if [ -z "$packs" ]; then
     packs=$W/packs
     python3 "$REPO/tools/ui-mod/build_packs.py" --qrc "$ENGINEX_LAB/5.4.0/qrc" --out "$packs" > "$W/packs.log"
 fi
-# What Engine said about QML, without times, lines and numbers. Pictures that EngineX's service would hand out are not there.
+suite=${PANEL_SWEEP_SUITE:-}
+if [ -z "$suite" ]; then
+    suite=$W/enginex-suite
+    (cd "$REPO" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$suite" ./cmd/enginex-suite)
+fi
+everything='beat_jump_pads=1
+eq_mode_badges=1
+fine_tempo_mode=1
+fine_tempo_range=4
+fx_off_on_load=1
+fx_knob_step=2
+fx_select_timeout_ms=1500
+beatfx_hidden=Riser,Crush
+hot_cue_parameter_stems=1
+jog_invert_left=1
+jog_invert_right=1
+jog_nudge_curve=cdj
+jog_nudge_max=150
+led_brightness=50
+pitch_bend_beat_jump=1
+restore_bpm_on_unsync=1
+roll_hide_triplets=1
+stems_eq_mode=1
+stems_fx=1
+swap_loop_order=1
+sync_guard_pct=10
+upfader_echo=1
+crossfader_reverse=1
+color_fx_engine=new
+pioneer_fx=dub_echo
+deck_bar_action=beatjump
+'
+settings=${PANEL_SWEEP_SETTINGS-$everything}
+# What Engine said about QML, without times, lines and numbers. A picture that cannot be opened is a matter of this sandbox.
 kinds() {
     grep -aE 'ControlSurfaceModules|airAssignments|AssignmentFiles|Skins/|TypeError|ReferenceError|Error:|is not defined|binding loop|Unable to assign' "$1" \
         | grep -av 'SWEEP\|QML QQuickImage: ' \
@@ -41,7 +76,7 @@ for b in "${boards[@]}"; do
     rootfs=
     for arm in stock pack; do
         (
-            if [ "$arm" = stock ]; then export FXLED_STOCK=1; fi
+            if [ "$arm" = stock ]; then export FXLED_STOCK=1; else export FXLED_SUITE=$suite FXLED_SETTINGS=$settings; fi
             FXLED_BOARD=$b FXLED_CARD=$card FXLED_PACKS=$packs FXLED_ROOTFS=$rootfs FXLED_SECONDS=300 \
                 bash "$REPO/tools/az01-packer/fx-led-sandbox.sh" "$W/$b-$arm" "$REPO/tools/az01-packer/panel-sweep-probe.qml" > "$W/$b-$arm.log" 2>&1
         ) || { tail -3 "$W/$b-$arm.log"; }
