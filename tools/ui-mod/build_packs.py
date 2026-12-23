@@ -145,6 +145,37 @@ def verify_boot_ready_loader(text):
         raise ValueError("boot-ready: stock splash loader is missing or already declares an id")
 
 
+# Start speed: what a start need not show is built once Engine takes commands. Stock builds the whole screen first, with every page,
+# menu and deck nobody sees yet, before its first picture. Each such place is a Loader with three rules (later_loader()):
+# built at once when it is shown, at the latest from root.scLater on, and never taken down again. The decks come first, because a loaded
+# track shows them; the views that need a finger first (root.scLast) a little later.
+START_LATER = """
+    // Engine is unlocked and its event loop runs (no timer fires before that): the rest of the screen is built from here on.
+    property bool scLater: false
+    property bool scLast: false
+    Timer {
+        property int ticks: 0
+        interval: 100; repeat: true; running: !root.scLast
+        onTriggered: {
+            const splash = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
+            ticks++
+            if (root.scLater) root.scLast = ticks >= 15
+            else if (ticks >= 100 || (splash && splash.viewModel && splash.viewModel.isUnlocked)) { root.scLater = true; ticks = 0 }
+        }
+    }
+"""
+
+
+def later_loader(shown: str, wanted: str, indent: str, when: str = "scLater") -> str:
+    """The lines of a Loader whose content waits for root.scLater (or scLast). shown: it is on the screen now; wanted: stock's own condition for having it at all.
+    Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once."""
+    return (f"{indent}property bool scBuilt: false\n"
+            f"{indent}readonly property bool scShown: {shown}\n"
+            f"{indent}asynchronous: !scShown\n"
+            f"{indent}onScShownChanged: if (scShown) scBuilt = true\n"
+            f"{indent}active: {wanted} && (scShown || scBuilt || typeof root === \"undefined\" || root.{when})")
+
+
 FX_CONTROLLER = r'''
     property var scFxControllers: []
     // Track loading briefly republishes the stock FX type before the deck's
@@ -18554,6 +18585,7 @@ def edits(dev: bool):
                 '    function destroyForegroundChildren() {\n        const dlgs = root.scServerDlgs.slice()\n        for (let j = 0; j < dlgs.length; ++j) { const d = dlgs[j]; if (d) { if (d.close) d.close(); if (d.destroy) d.destroy() } }\n        root.scServerStop()\n        root.scLogin = ""\n        root.scLoginOpen = ""\n'),
                ('    readonly property bool foregroundHasChildren: foreground.children.length > 0\n',
                 '    readonly property bool foregroundHasChildren: foreground.children.length > 0 || root.scLogin !== "" || root.scServerTyping || root.scServerDlgs.length > 0\n')]),
+            ("    property alias transformed: uiContainer\n", "    property alias transformed: uiContainer\n" + START_LATER),
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
@@ -23072,9 +23104,8 @@ def edits(dev: bool):
     readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
     readonly property int scRawCount: control.waveformViews.filter(""",
     )]
-    # A hidden vertical bank still binds four waveform renderers to each
-    # layer change. Leave its loaders in place and recreate their content
-    # only when entering vertical view. Keep other boards on the stock path.
+    # Stock keeps the waveforms of both directions and of all decks. Those out of sight wait for root.scLater; a hidden vertical bank
+    # still binds four waveform renderers to each layer change, so in the four-player view it is only there while it is shown.
     vertical = []
     for bank in ("left", "right"):
         anchor = f"""                id: {bank}WaveformLoader
@@ -23086,10 +23117,13 @@ def edits(dev: bool):
                 readonly property PerformanceViewWaveformInterface waveformView: control.getWaveformView(modelData)
                 readonly property PerformanceViewDeckDataInterface deckData: waveformView && waveformView.deckData
 
-                active: waveformView"""
-        vertical.append((anchor, anchor + """ && !(Config.device.name === "JP07" &&
+"""
+        vertical.append((anchor + "                active: waveformView", anchor + later_loader(
+            """!!waveformView && waveformView.visible && verticalWaveforms.control.waveformOrientation === Qt.Vertical &&
+                    waveformView.isActiveOnScreen(planckQuickView.screenLocation, verticalWaveforms.deckStyle)""",
+            """waveformView && !(Config.device.name === "JP07" &&
                     !Config.device.isPlayer && !verticalWaveforms.isPortrait &&
-                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)"""))
+                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)""", " " * 16)))
     scaled[wave_dir + "VerticalWaveforms.qml"] = vertical
     scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
         "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
@@ -23097,6 +23131,12 @@ def edits(dev: bool):
                         Config.device.name === "JP07" && !Config.device.isPlayer &&
                         !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
                             ? waveformsContainer.calculateHeight(true) : parent.height) -""",
+    ), (
+        "                    active: waveformView\n",
+        later_loader(
+            """!!waveformView && waveformView.visible && horizontalWaveforms.control.waveformOrientation === Qt.Horizontal &&
+                        waveformView.isActiveOnScreen(planckQuickView.screenLocation, horizontalWaveforms.deckStyle)""",
+            "waveformView", " " * 20) + "\n",
     )]
     # Stock builds every Waveform twice, lying and standing, and shows the one of its container's direction, which never changes
     # (HorizontalWaveforms and VerticalWaveforms name it as a constant). The other one is not built: it cost half of the waveforms' share

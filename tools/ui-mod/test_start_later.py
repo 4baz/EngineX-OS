@@ -7,7 +7,10 @@ These tests hold the rules of the places that wait (build_packs.later_loader) on
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +37,25 @@ def patched(rel: str) -> str:
     return text
 
 
+def node(script: str):
+    r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return json.loads(r.stdout)
+
+
+def loader(text: str, name: str) -> dict:
+    """The four rules of one waiting Loader, as JavaScript expressions."""
+    part = text[text.index(f"id: {name}\n"):]
+    part = part[:part.index("sourceComponent:")]
+    lines = re.sub(r"\n +(?=[^\n]*)", " ", part)
+    want = {}
+    for key, stop in (("readonly property bool scShown: ", " asynchronous: "), ("asynchronous: ", " onScShownChanged: "), (" active: ", " visible: ")):
+        i = lines.index(key) + len(key)
+        want[key.strip().rstrip(":").split()[-1]] = lines[i:lines.index(stop, i)].strip()
+    return want
+
+
 @unittest.skipUnless(LAB.is_dir(), "needs the stock 5.4.0 QML of the firmware lab")
 class StartLaterTest(unittest.TestCase):
     def test_the_waveform_of_the_other_direction_is_never_built(self):
@@ -45,6 +67,57 @@ class StartLaterTest(unittest.TestCase):
                          ["Qt.Horizontal", "Qt.Vertical"])
         self.assertNotIn("visible: waveform.waveformOrientation", text)
         self.assertEqual(text.count("{"), text.count("}"))
+
+    def test_the_latch_is_not_set_from_inside_the_load(self):
+        """A property `active` depends on, set in onLoaded, is a binding loop whenever the content is built at once."""
+        lines = bp.later_loader("shown", "wanted", "")
+        self.assertIn("onScShownChanged: if (scShown) scBuilt = true\n", lines)
+        self.assertNotIn("onLoaded", lines)
+
+    def test_the_rest_waits_for_the_event_loop_and_the_unlocked_engine(self):
+        main = patched("Skins/Embedded/EmbeddedMain.qml")
+        self.assertEqual([main.count(f"property bool {p}: false") for p in ("scLater", "scLast")], [1, 1])
+        timer = main[main.index("property bool scLater: false"):]
+        self.assertIn("interval: 100; repeat: true; running: !root.scLast", timer[:400])
+        body = re.search(r"onTriggered: (\{.*?\n        \})", timer, re.S).group(1)
+        out = node(f"""
+const run = (unlockAt, missing) => {{ let ticks = 0, first = 0; const root = {{ scLater: false, scLast: false }};
+  for (let t = 1; t <= 200; t++) {{
+    const PlanckGUI = missing ? {{ views: null }} : {{ views: {{ splashScreenController: {{ viewModel: {{ isUnlocked: t >= unlockAt }} }} }} }};
+    (() => {body})();
+    if (root.scLater && !first) first = t;
+    if (root.scLast) return [first, t - first];
+  }} return -1 }};
+console.log(JSON.stringify([run(1), run(7), run(1000), run(1, true)]));""")
+        self.assertEqual(out, [[1, 15], [7, 15], [100, 15], [100, 15]], "at the first tick after the unlock, after ten seconds whatever happens; menus and pages after the decks")
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_a_waveform_out_of_sight_waits_and_one_in_sight_never_does(self):
+        for name, ids, direction in (("Vertical", ("leftWaveformLoader", "rightWaveformLoader"), 2), ("Horizontal", ("waveformLoader",), 1)):
+            text = patched(WAVES + name + "Waveforms.qml")
+            for i in ids:
+                rules = loader(text, i)
+                out = node(f"""
+const Qt = {{ Horizontal: 1, Vertical: 2 }}, planckQuickView = {{ screenLocation: 0 }};
+const run = (s) => {{
+  const Config = {{ device: {{ name: s.board || "JC11", isPlayer: !!s.player }} }}, root = {{ scLater: !!s.later }};
+  const waveformView = s.none ? null : {{ visible: !!s.visible, isActiveOnScreen: () => true }}, scBuilt = !!s.built;
+  const control = {{ waveformOrientation: s.direction }}, verticalWaveforms = {{ control, isPortrait: false, deckStyle: 0 }}, horizontalWaveforms = verticalWaveforms;
+  const scShown = {rules["scShown"]}; const asynchronous = {rules["asynchronous"]}; const active = {rules["active"]};
+  return [!!active, !!asynchronous];
+}};
+const mine = {direction}, other = 3 - mine;
+console.log(JSON.stringify([
+  run({{ direction: mine, visible: true }}), run({{ direction: mine, visible: false }}), run({{ direction: other, visible: true }}),
+  run({{ direction: mine, visible: false, later: true }}), run({{ direction: other, visible: true, later: true }}),
+  run({{ direction: mine, visible: false, built: true }}), run({{ direction: mine, visible: true, none: true, later: true }}),
+  run({{ direction: 1, visible: true, board: "JP07", later: true }}) ]));""")
+                self.assertEqual(out[0], [True, False], "what is shown is built at once, whole")
+                self.assertEqual([out[1][0], out[2][0]], [False, False], "the other layer and the other direction are not built before the start is over")
+                self.assertEqual([out[3], out[4]], [[True, True], [True, True]], "afterwards they are, between two pictures")
+                self.assertEqual(out[5][0], True, "what is built stays")
+                self.assertEqual(out[6][0], False, "stock's own condition holds")
+                self.assertEqual(out[7][0], direction == 1, "four-player view: no hidden vertical bank (#461)")
 
 
 if __name__ == "__main__":
