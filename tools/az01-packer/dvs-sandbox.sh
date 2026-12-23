@@ -326,6 +326,8 @@ PY
     if [ "${SBX_MULTI:-0}" = 1 ]; then
         cp "$W/pair3-tc.wav" "$W/dvs-pair3.wav"
     fi
+    # Here the decks are looked at when DVS goes off, which on a busy host is anywhere in the scenario: a record that turns all the time, not one that stops.
+    if [ "$SWITCH" = 1 ]; then cp "$W/src-tc.wav" "$W/dvs-scenario.wav"; fi
 
     export ENGINEX_OUTER_MNTNS ENGINEX_OUTER_NETNS
     ENGINEX_OUTER_MNTNS=$(readlink /proc/self/ns/mnt)
