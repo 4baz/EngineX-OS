@@ -163,6 +163,9 @@ func resumable(c *http.Client, req *http.Request, resp *http.Response) {
 	if !strings.HasPrefix(same, `"`) { // none, or a weak one, which cannot vouch for bytes
 		same = resp.Header.Get("Last-Modified")
 	}
+	if same == "" { // nothing says it is still the same file
+		return
+	}
 	resp.Body = &resumeBody{ReadCloser: resp.Body, ctx: req.Context(), size: size, from: func(at int64) (io.ReadCloser, error) {
 		r := req.Clone(req.Context())
 		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", at))

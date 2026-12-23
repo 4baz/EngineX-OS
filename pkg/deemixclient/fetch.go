@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -511,12 +512,13 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	return nil
 }
 
-// bodyErr is a body that did not arrive: cut by the line, unless ctx is over or the host stalled.
+// bodyErr is a body that did not arrive: cut by the line, unless ctx is over, the host stalled
+// or the file could not be written (a full disk is not a reason to fetch the song again).
 func bodyErr(ctx context.Context, err error, stalled bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if stalled {
+	if stalled || errors.As(err, new(*fs.PathError)) {
 		return errors.New("audio: transfer interrupted")
 	}
 	return transferErr(err, "audio: transfer interrupted")
