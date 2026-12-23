@@ -50,7 +50,7 @@ func davTree(t *testing.T, tree map[string][]string, answer func(folder string) 
 	}))
 	t.Cleanup(srv.Close)
 	p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: srv.URL + "/dav/", Enabled: true}, srv.Client())
-	t.Cleanup(p.StopWalk)
+	t.Cleanup(func() { p.StopWalk(); davWalked(t, p) })
 	return p, &asked
 }
 

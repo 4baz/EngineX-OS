@@ -1167,6 +1167,7 @@ func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID st
 }
 
 func (p *SelfHostedProvider) webdavPlaylistTracks(ctx context.Context, playlistID string) ([]Track, error) {
+	defer p.davWalk.load()()
 	tracks, sizes, err := p.webdavListTracks(ctx, playlistID)
 	if err != nil {
 		return nil, err
@@ -1186,12 +1187,13 @@ func (p *SelfHostedProvider) webdavSearch(ctx context.Context, query string) ([]
 	} else {
 		_, err = p.webdavPlaylists(ctx)
 	}
+	reading := p.davWalk.reading() // before the look: a walk that ends now has more than was found
 	found := p.filenameSearch(query)
 	switch {
+	case reading && err == nil:
+		return found, errWebDAVReading // what is known, and asked again soon
 	case len(found) > 0:
 		return found, nil
-	case err == nil && p.davWalk.reading():
-		return nil, errWebDAVReading
 	}
 	return nil, err
 }
@@ -1238,6 +1240,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	}
 	p.setWebDAVAuth(req)
 
+	defer p.davWalk.load()()
 	resp, err := mediaDo(p.webdavHTTPClient(baseU), req)
 	if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 		resp, err = p.webdavSignedDownload(ctx, resp)
