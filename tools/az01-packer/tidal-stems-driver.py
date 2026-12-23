@@ -330,10 +330,10 @@ def seed(tracks, name="Local Set", drive="STICK", restart=True):
         if have:
             ids.append(have[0])
             continue
-        row = {"playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
+        row = {"id": last + n, "playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
                "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1, "isMetadataOfPackedTrackChanged": 0, "isPerfomanceDataOfPackedTrackChanged": 0,
                "isMetadataImported": 1, "pdbImportKey": 0, "streamingSource": "Tidal", "uri": uri, "isBeatGridLocked": 0, "streamingFlags": 1, "explicitLyrics": 0,
-               "originDatabaseUuid": uuid, "originTrackId": last + n}  # as Engine writes a streamed track
+               "originDatabaseUuid": uuid, "originTrackId": last + n}  # as Engine writes a streamed track; a list finds its tracks by this number
         ids.append(db.execute("INSERT INTO Track(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))), list(row.values())).lastrowid)
     playlist = db.execute("INSERT INTO Playlist(title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported) "
                           "VALUES(?, 0, 1, 0, datetime('now'), 1)", (name,)).lastrowid
