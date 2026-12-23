@@ -481,7 +481,7 @@ func (s *Spotify) apiPlaylists(ctx context.Context) ([]Playlist, error) {
 			Total int `json:"total"`
 		}
 		if s.get(likedCtx, "/me/tracks?limit=1&offset=0", &r) == nil {
-			liked <- Playlist{SpotifyLikedID, "已點讚的歌曲 (Liked Songs)", r.Total}
+			liked <- Playlist{SpotifyLikedID, "Liked Songs", r.Total}
 		}
 		close(liked)
 	}()

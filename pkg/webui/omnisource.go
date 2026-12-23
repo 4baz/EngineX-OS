@@ -416,11 +416,12 @@ func (g *tidalGateway) omniPlaylists(ctx context.Context, scope string, add func
 		}
 		return lists, err
 	})
+	lang := sync.OnceValue(g.uiLang)
 	for i, v := range others {
 		for _, p := range lists[i] {
 			p.Title = "[" + providerLabels[v.Provider] + "] " + p.Title
 			ref := playlistRef{v.ID, v.Provider, p, v.Guest}
-			add(g.refJSON(g.addPlaylist(ref), ref))
+			add(g.namedJSON(g.addPlaylist(ref), ref, lang))
 		}
 	}
 	nasListing := g.s.jobs.NASGen() + 1 // before the NAS settings are read (#335)

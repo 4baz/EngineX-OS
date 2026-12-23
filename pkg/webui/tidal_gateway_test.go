@@ -197,7 +197,7 @@ func TestTidalGatewayPlaylistStreamAndImport(t *testing.T) {
 			Item tidalPlaylist `json:"item"`
 		}
 		json.Unmarshal(raw, &p)
-		if p.Item.UUID != p.UUID || strings.Contains(p.Title, "请登录") {
+		if p.Item.UUID != p.UUID || strings.Contains(p.Title, lanHost()) {
 			t.Fatalf("favorite item %s", raw)
 		}
 		if p.Title == "Friend" {

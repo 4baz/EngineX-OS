@@ -117,6 +117,14 @@ func renewalContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 }
 
+// The marks before the title of a list that is not one of the account's own playlists.
+// They are the same in every language: a screen shows its own word instead.
+const (
+	LikedListMark = "【收藏】"
+	AlbumListMark = "【专辑】"
+	RadioListMark = "【电台】"
+)
+
 // StatusError is a refused request's HTTP status, so callers can tell 401 or 404 apart.
 type StatusError int
 

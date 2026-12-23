@@ -1030,7 +1030,7 @@ func (s *SoundCloud) Playlists(ctx context.Context) ([]Playlist, error) {
 		return nil, nil // search still works with only the app's credentials
 	}
 	q := func() url.Values { return url.Values{"limit": {"100"}, "show_tracks": {"false"}} }
-	out := []Playlist{{ID: soundCloudLikesID, Title: "Liked Tracks & Sets（我点赞的音乐）"}}
+	out := []Playlist{{ID: soundCloudLikesID, Title: "Liked Tracks & Sets"}}
 	out, err = s.playlistPages(ctx, s.list(root+"/playlists", q()), "", out)
 	var st StatusError
 	if len(out) == 1 && errors.As(err, &st) && st == 404 && s.web() && root == "/me" && s.UserID != 0 {
@@ -1043,9 +1043,9 @@ func (s *SoundCloud) Playlists(ctx context.Context) ([]Playlist, error) {
 	likesPath := s.path("/likes/playlists", "/playlist_likes")
 	beforeLikes := len(out)
 	var likeErr error
-	out, likeErr = s.playlistPages(ctx, s.list(root+likesPath, q()), "【收藏】", out)
+	out, likeErr = s.playlistPages(ctx, s.list(root+likesPath, q()), LikedListMark, out)
 	if len(out) == beforeLikes && errors.As(likeErr, &st) && st == 404 && s.web() && root == "/me" && s.UserID != 0 {
-		out, likeErr = s.playlistPages(ctx, s.list("/users/"+strconv.FormatInt(s.UserID, 10)+likesPath, q()), "【收藏】", out)
+		out, likeErr = s.playlistPages(ctx, s.list("/users/"+strconv.FormatInt(s.UserID, 10)+likesPath, q()), LikedListMark, out)
 	}
 	if likeErr != nil {
 		var lst StatusError
