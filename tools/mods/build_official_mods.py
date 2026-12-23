@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-22"
+DATE = "2026-12-23"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -170,7 +170,23 @@ MODS = [
          ),
 ]
 
-# Preserve the reviewed upstream archive exactly, including the author's checksum.
+# Community archives kept exactly as their author made them, with the checksum the author posted.
+PRACTICE = dict(
+    id="practice-mode", version="1.0.1", category="ui", issueNumber=530,
+    author="Francisco Matus", official=False, license="GPL-3.0-or-later", runtimeStatus="declarative-qml",
+    tags=["Practice", "Ear training", "Waveform", "BPM", "QML"],
+    name=tri("练耳模式", "練耳模式", "Practice Mode"),
+    summary=tri("练习用耳朵对拍：隐藏 BPM、调性、相位表与波形，点一下波形即可核对。",
+                "練習用耳朵對拍：隱藏 BPM、調性、相位表與波形，點一下波形即可核對。",
+                "Learn to mix by ear: hides BPM, key, phase meter and waveforms; tap the waveform to check yourself."),
+    description=tri("社区 Mod，作者 Francisco Matus（#530）。启用后每次开机都从 EAR 1 开始。EAR 1（蓝色）隐藏 BPM、变速百分比、调性、相位表与滚动波形，保留总览；点 `EAR` 徽章进入 EAR 2（琥珀色），总览也会隐藏，并防止误触跳转；再点一次恢复正常显示。正常显示时长按 BPM 重新开始练习，短按仍是设置 LEAD。点滚动波形的位置可单独偷看该碟轨；Beat Grid Edit 中始终显示 BPM 与波形。作者已在 SC5000 真机测试；我们在 SC5000、PRIME 4 与 PRIME 4 G2 的软件沙箱中测试过。",
+                    "社群 Mod，作者 Francisco Matus（#530）。啟用後每次開機都從 EAR 1 開始。EAR 1（藍色）隱藏 BPM、變速百分比、調性、相位表與捲動波形，保留總覽；點 `EAR` 徽章進入 EAR 2（琥珀色），總覽也會隱藏，並防止誤觸跳轉；再點一次恢復正常顯示。正常顯示時長按 BPM 重新開始練習，短按仍是設定 LEAD。點捲動波形的位置可單獨偷看該碟軌；Beat Grid Edit 中始終顯示 BPM 與波形。作者已在 SC5000 實機測試；我們在 SC5000、PRIME 4 與 PRIME 4 G2 的軟體沙箱中測試過。",
+                    "Community Mod by Francisco Matus (#530). While it is on, the deck starts in EAR 1: BPM, pitch percentage, key, phase meter and the moving waveform are hidden, the overview stays. Tap the `EAR` badge for EAR 2 (amber), which hides the overview too and blocks an accidental needle drop; tap again for the normal view. There, hold the BPM to start practising again; a short tap still sets LEAD. Tap where the moving waveform is to peek at that deck. Beat Grid Edit always shows the BPM and the waveforms. The author tested it on an SC5000, we in the software sandboxes of SC5000, PRIME 4 and PRIME 4 G2."),
+    models="All 16 Models", compatibility="EngineX OS 5.4.0.4 r3 and later",
+    hardwareValidation=tri("作者在 SC5000 上测试", "作者在 SC5000 上測試", "Tested by its author on an SC5000"),
+    sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/530",
+    downloadUrl="mods/packages/practice-mode-1.0.1.tar.gz", size=12216,
+    sha256="d90dc1d4e3ac52b093d05a48ebdfcf66956ae4315ab1d7f572384abcfb571c34")
 THEME = dict(
     id="xdj-az-ui-theme", version="3.0.0", category="ui", issueNumber=457,
     author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
@@ -185,6 +201,7 @@ THEME = dict(
     sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
     downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
     sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
+UPSTREAM = [PRACTICE, THEME]
 
 
 def json_bytes(value):
@@ -473,9 +490,10 @@ def main():
             registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
     if not args.only:
-        theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
-        assert hashlib.sha256(theme).hexdigest() == THEME["sha256"] and len(theme) == THEME["size"]
-        registry["mods"].append(THEME)
+        for entry in UPSTREAM:
+            blob = (DEST.parent / entry["downloadUrl"]).read_bytes()
+            assert hashlib.sha256(blob).hexdigest() == entry["sha256"] and len(blob) == entry["size"], entry["id"]
+            registry["mods"].append(entry)
     data = json_bytes(registry)
     if args.check:
         assert (DEST / "registry.json").read_bytes() == data, "stale registry"
