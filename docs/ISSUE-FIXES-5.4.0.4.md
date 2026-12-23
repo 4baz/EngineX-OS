@@ -577,6 +577,85 @@ Regression checklist walk: every row with an automated test is covered by the su
 
 Commented after publication (2026-12-22). Closed as done: `#360`, `#361`, `#451`, `#493`, `#499`, `#511`, `#513`, `#514`, `#518`, `#531`; closed with a reason: `#295` (not possible in software on the PRIME GO), `#482` (a second player system next to EngineX is not taken on). Left open: `#517` and `#530`, two community Mods that wait for their authors. Pull request `#357` is closed by hand: it went in as one commit with its author, because its branch carries about 70 MB of package builds.
 
+## 10. Re-release `v5.4.0.4-r5`
+
+- **Published**: 2026-12-23 08:19:36 UTC on the maintainer's word, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.4-r5>, titled "EngineX OS 5.4.0.4 r5", Latest; tag `v5.4.0.4-r5` = commit `955aa9e09a8ce10644e9eb13054474c4fa839416`. Checked after the upload: 23 assets, every asset digest equal to `SHA256SUMS.txt` (and to the two signature files' own SHA-256); the downloaded `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` byte-identical to the build; `enginex-sign --verify --tag v5.4.0.4-r5` exit 0, and the same list under the tag `v5.4.0.5` refused (exit 1). `v5.4.0.4` (tag unchanged, `b0f3aa74d`) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.4-r2`, `-r3` and `-r4` are unchanged.
+- **Why**: reports on r4 and r3 that came in on 2026-12-22 after r4 (20:16 to 21:04 UTC), all from one tester with a PRIME 4+: folders still open slowly after every start (`#508`, second cause), DVS never locks on a first-generation Traktor record since r4 (`#333`, ours), the Traktor import skips every real file (`#505`), and, added while r5 was being checked, DVS on CH3 of PRIME 4 / PRIME 4+ (`#333`, `#506`, 2026-12-23), a tester's list for Stems on TIDAL rows (`#513`) and the Stems computer on a Mac with Python from python.org (`#507`).
+- **Release tag**: `v5.4.0.4-r5` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.4`; a deck on `v5.4.0.4`, r2, r3 or r4 sees `v5.4.0.4-r5` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: the 16 images from `2098e6eb474b459a1c1a7f60dfbc17c32a192c44`, a fresh worktree, `RELEASE_TAG=v5.4.0.4-r5` right before `build-release.sh 5.4.0.4 ... none ...`; the 4 installer packages after the gates from `955aa9e09a8ce10644e9eb13054474c4fa839416` (the tag), again a fresh worktree, with `build-installer.sh`. Between the two: `tools/stems/run-home-worker.sh` (`#507`, row 1018), its test, one corrected Go test (`955aa9e09`), the READMEs, the website and this record, none of which `build-release.sh` reads. Signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.4-r4`, build commit `21240f542e039fc5c746bf68b84ff807300a0049` (its Release and tag are unchanged).
+- **Not in r5**: `#464` a direct 48 kHz output (not planned), `#517` Automix (waits for its author). `#530` Practice Mode 1.0.1 goes on the Mod Hub with this release; it is not part of an image.
+
+### 10.1 Scope
+
+Rows marked "r5:" in section 1, checklist rows 1006-1018: the folder list no longer waits for the internal memory (hook), the sign-in after a start leaves the browser alone (UI pack), the DVS decoder listens for every record for as long as it needs (`enginex-dvsd`), the Traktor reader takes real files and says what it cannot read, PRIME 4 and PRIME 4+ take two turntables, on CH3 and CH4 (the hook asks their mixer hardware to work as a computer's sound card and sorts the channels; the decks are 6 dB quieter meanwhile), a Stems pad takes its part out also where the Stems load slowly (32-bit), streamed rows show their Stems and what made them, an MP4 download gets its tags, the Stems computer fetches its models with a Python that has no certificates, the Web Console names the recognised record, a log names its release, model, Performance Mode and Mods, and a channel's level meter on PRIME 4 / PRIME 4+ gets its level again after LINE. A deadline that ends inside a library query answers 408 like any other (`0d71db147`). Everything else since r4 is tests: the ones GitHub runs pass there, fifteen shell checks that could not fail now can, and a test that slipped under load runs again by itself before it counts.
+
+### 10.2 Verification
+
+All on ARM build hosts, on the images' commit unless a line says otherwise.
+- Complete suites (Go with race detection, JavaScript, shell, Python, C on 64-bit and 32-bit): 448 parts, 6,844 tests passed, 56 skipped (they need files or hardware the test host does not have), one failed: `TestAnotherPlayersOldRowIsFoundByItsName_513`, which gave the running server new folders and wrote a library the server had open; it fails on `v5.4.0.4-r4`'s code as well and passes 150 of 150 since `955aa9e09`. GitHub's own run of the same commit on x86 passes (run 51272446910), and of the installers' commit as well (run 51279780485). The parts that the last two commits touch, again on the installers' commit: the Stems computer's whole suite, the web server's tests that use drives and Stems (race detector), documents, website, checklist and suite lists.
+- Folder list (`#508`): the real Engine with an internal memory that takes a realistic time to write, 632 tracks, JC11S, JP07 and JP24: first opening 33 / 37 / 39 s with r4, 5 / 10 / 6 s with r5; a damaged temporary list at the start is rebuilt. Checklist row 1006.
+- DVS decoder (`#333`): 314 starts and record changes with 15 kinds of records, r4 218, r5 all; the real Engine with a first-generation Traktor record on JC11S, JC11 and JP24: at most 2 ms behind in scratches, speed error 0.002 % in steady play.
+- DVS on CH3 and CH4 (`#333`, `#506`): `test_mixer_inputs.c` (64-bit, 32-bit, ASan/UBSan) and 17 deliberate breaks, each caught; `test_rt_callback.c` and `test_rt_budget.c` with the new path; the real Engine of JC11 and JC11S in `dvs-sandbox.sh` with a stand-in for the mixer hardware: Deck 3 on CH3, Deck 1 / 2 on either input, two records at once, Traktor, Serato and Pioneer records, DVS switched on and off while another deck plays (asked and answered in 21-24 ms, 81 and 137 ms without sound, no click, -6.02 dB, no sample louder than before), CUE, FX select lights; JP24 as before. The mixer hardware's own firmware in a simulator (private notes): the same start state in both ways, 1,834 single controls and 48 random combinations; what differed was the measuring (drift, a recording path driven too hard), and one real difference: a LINE channel switched off in the very moment of the change fades out in 1 s instead of 0.3 s.
+- Stems of streamed tracks (`#513`): the TIDAL sandbox on JC11S, JP21 and JC11, 68 checks, no failure; before that also JP07 and JP24. Pads with a storage that answers 250 ms late: about one press in four late before, none of 79 now (JP21 and JP07, 32-bit).
+- Stems computer (`#507`): `test_launcher_certificates.py` with the real start script, 9 failures on the old one; on a Mac, a Python without a list fails with the reported error and reaches both download servers with pip's list.
+- Traktor import (`#505`): eight files of the reporter through the whole import.
+- Button sweep: every button, knob and fader of nine models with the real controller files, stock and pack side by side.
+- Image checks on the final set: 21 manifest lines, one sha256 per first-generation group, JP07 / JP13 / JC11 unpack `"verified": true`, version, release tag, hook and splash; all eight second-generation packages: header, payload sha256, version, tag, opening clip; the 32-bit hook is the committed one, the 64-bit one equals a fresh build of the same tree
+- Start-up tests on official 5.4.0 systems: `test_sclive4_bootstrap.sh` on SC LIVE 4 and PRIME 4+ (18 checks, 33 patches) and on PRIME 4 G2 (8 checks, 28 patches): all pass
+
+### 10.3 Upgrade gates (`v5.4.0.4-r4` images -> `v5.4.0.4-r5`)
+
+Old images: the public `v5.4.0.4-r4` assets; `GATE_RELEASE_TAG=v5.4.0.4-r5`, `GATE_DEEMIXD_LAZY=1`. New images: the published set. No patch place was added or moved since r4, so the expected patch counts are the same; the build table names one more stock function (`ls_keep_fn`, the Stems reader's own "keep these pieces in memory"), which the hook calls only when the object's function table really holds it.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 356 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 359 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 31 / 21 | 5 / 5 | 451 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 474 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 33 / 21 | 5 / 5 | 480 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 480 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 420 s |
+
+### 10.4 Artifacts SHA-256 (`v5.4.0.4-r5`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `06b922f7178ac0f6b18350f42730e0bbfd397132a0995fb6eb6b36fdac6cb612` |
+| `MIXSTREAMPROGO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `d2a24af84b3e7a94615bfeba65fd76e363556787f39897bc203215bccec998b6` |
+| `MIXSTREAMPROPLUS-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `10e3341546078fb9bc254e0144ad5de7064ba11c65a474068f7ab351f3a61b0e` |
+| `PRIME2-5.4.0.4-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `06b922f7178ac0f6b18350f42730e0bbfd397132a0995fb6eb6b36fdac6cb612` |
+| `PRIME4-5.4.0.4-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `06b922f7178ac0f6b18350f42730e0bbfd397132a0995fb6eb6b36fdac6cb612` |
+| `PRIME4G2-5.4.0.4-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `7b0b548b21f8cef66ba30389b8d808a01efed0b3762eaa4f379180a517c04fad` |
+| `PRIME4PLUS-5.4.0.4-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `3cf8a028e4975bcd1a4fd726f6486a77ea671d8435489ab5c768504ee3023358` |
+| `PRIMEGO-5.4.0.4-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `3815e89b338722cec724016a6377035f867442106c7da57e95e9e8ee4a0653e9` |
+| `PRIMEGOPLUS-5.4.0.4-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `609ddde09062c5f3346c0d4b9df16652dfc1698c2ed5b737d0b82b86eeaaeb09` |
+| `SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `3815e89b338722cec724016a6377035f867442106c7da57e95e9e8ee4a0653e9` |
+| `SC5000M-5.4.0.4-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `3815e89b338722cec724016a6377035f867442106c7da57e95e9e8ee4a0653e9` |
+| `SC6000-5.4.0.4-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `867ca76eb4bd37c0f44db3b83861882e0bd72ab9de25e0bbf71bd9e1f3e583e3` |
+| `SC6000M-5.4.0.4-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `867ca76eb4bd37c0f44db3b83861882e0bd72ab9de25e0bbf71bd9e1f3e583e3` |
+| `SCLIVE2-5.4.0.4-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `c5527343bd5bab84016a6012ede41bf1c9d8e4b2ef98f6a1fbe1e5407d0c4f3b` |
+| `SCLIVE4-5.4.0.4-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `f5201f1c748b0fa9f9af32dcf77e2e2c143cb2f874fba8ff46ddeb439b06ee5b` |
+| `SYSTEMONE-5.4.0.4-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `04fe4d3e4fba8bd9e7e66102711992dee1937a79f9e85759429837cb46c587de` |
+| `EngineX-Installer-5.4.0.4-linux-amd64.tar.gz` | `06369e3cbc20a297ec40151372e8e93af50aba67dabcdfd791526959fdc9f012` |
+| `EngineX-Installer-5.4.0.4-macos-amd64.zip` | `e442726401a423c57b53eb73ba4e195c0a447e5e6cf6fc712fe3c10149d1864f` |
+| `EngineX-Installer-5.4.0.4-macos-arm64.zip` | `4d67df3ef5c9819c9947690487eb0c85f124463830b2ad90f644a029beffdb98` |
+| `EngineX-Installer-5.4.0.4-windows-amd64.zip` | `f779e738c7d5fd2ed32ea63c220ae698300f45202f41fa7b7325af1de3904d84` |
+| `RELEASE-TAG.txt` | `276c3ea5772edca260a70a0a71685514b40ab55126888ea6f5bd8457308deecf` |
+
+### 10.5 Real-deck impact and regression checklist walk
+
+No deck has run r5 before its release, and the release notes say so. Owed, each row's own deck step: rows 1006-1017, first of all two turntables on a real PRIME 4 or PRIME 4+ (row 1017), and the first opening of a large folder after a restart on a real PRIME 4+. Reports on r4 so far: everything runs smoothly on a PRIME 4 G2 and a SYSTEM ONE (`#451`, 2026-12-22 23:34 UTC); DVS on CH4 with Deck 4 "absolutely flawlessly" on a PRIME 4 (`#506`, 2026-12-23 06:07 UTC); Analyze Again 2 to 5 seconds with two drives and High Stems from an M1 on a PRIME 4 (`#507`, 07:28 UTC).
+
+Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above. Rows 1006-1018 cite test files and sandbox scripts that all exist and ran (`test_checklist_citations`). No existing row or test was removed or weakened. Changed tests: `test_the_sign_in_after_a_start...` replaces the value the old `#451` test had pinned wrongly (row 1007), the recorded turntable session of the DVS tests begins with a platter start (row 1008), and the Traktor test data is laid out like real files (row 1009).
+
+Known limits of DVS on CH3 + CH4, found by an independent reading of the code after the build and named in the release notes: with `Send to Zone Out` on, Deck 4 is heard in the headphones only; Auto-Gain is squashed by the limiter; the decks come back 6 dB louder when DVS goes off, so MASTER has to be turned back first; a deck that follows a record stops until it has recognised it again when DVS changes on another deck; microphones and LINE are 6 dB louder in recordings. The fixes, and a few guards against rarer cases (a lost message, sound streams that open again), are for 5.4.0.5.
+
+### 10.6 Issues
+
+Commented after publication (2026-12-23): `#333`, `#391`, `#451`, `#464`, `#505`, `#506`, `#507`, `#508`, `#511`, `#513` (all closed before; the answers say what r5 brings and what no real unit has shown yet). Pull request `#532` closed as superseded by `e5ee7b0ad` and `8783d6349`. Left open: `#517` Automix (waits for its author) and `#530` Practice Mode (handled by the maintainer; its 1.0.1 is on the Mod Hub with this release).
+
 ## Appendix A. Regression checklist walk, per row
 
 Evidence: Go packages (`go test -race`), Python suites, C tests (own build lines), shell tests, the five upgrade gates and the real-Engine renders, all on the final tree. PASS\* = passed, and the row also names a sandbox script not rerun on the final tree (named in Notes).
