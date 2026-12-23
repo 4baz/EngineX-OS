@@ -156,7 +156,7 @@
             "**SC5000, SC6000, PRIME 4, PRIME 2, PRIME GO and Mixstream Pro** show a short piece of the film that stays no longer than the official start picture. A touch ends it."),
           L("**碟机更早准备好**：PRIME 4、PRIME 4+、PRIME 2、PRIME GO 与 PRIME GO+ 约快五秒，因为开机不再停下来等录音的声音输入。所有机型上，每个波形只构建一次，看不见的部分在开机后才构建。",
             "**播放機更早準備好**：PRIME 4、PRIME 4+、PRIME 2、PRIME GO 與 PRIME GO+ 約快五秒，因為開機不再停下來等錄音的聲音輸入。所有機型上，每個波形只建立一次，看不見的部分在開機後才建立。",
-            "**The decks are ready sooner**: about five seconds on PRIME 4, PRIME 4+, PRIME 2, PRIME GO and PRIME GO+, because the start no longer stands still for the recorder's sound input. On every model each waveform is built once, and what nobody sees yet is built right after the start."),
+            "**The decks are ready sooner**: about five seconds on PRIME 4, PRIME 4+, PRIME 2, PRIME GO and PRIME GO+, because the start no longer stands still for the recorder's sound input. On every model each waveform is built once, and what nobody sees yet is built in the first seconds after the start."),
           L("**DVS：BPM 与百分比跟随唱片**：唱片控制碟轨时，数字显示的就是你听到的速度，即歌曲速度乘以唱片转速。以前它们一直停在碟轨自己的变速推子上。波形上的拍距也与听到的速度一致。`SYNC` 仍按这个推子计算，所以请手动给唱片对拍。",
             "**DVS：BPM 與百分比跟隨唱片**：唱片控制碟軌時，數字顯示的就是你聽到的速度，即歌曲速度乘以唱片轉速。以前它們一直停在碟軌自己的變速推桿上。波形上的拍距也與聽到的速度一致。`SYNC` 仍按這個推桿計算，所以請手動為唱片對拍。",
             "**DVS: BPM and % follow your record**: while a control record drives a deck, the numbers show what you hear, the song's tempo at the speed of the record. Until now they stayed at the deck's own pitch fader. The beats in the waveform stand as far apart as they sound. `SYNC` still goes by that fader, so match the record by hand."),
