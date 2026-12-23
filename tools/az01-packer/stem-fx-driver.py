@@ -154,6 +154,8 @@ def rows():
 
 
 def browse():
+    if a.board == "RMZ2":  # its decks play by their platters while the motors are on
+        js("[1, 2].map(function (d) { tr('/Engine/Deck' + d + '/ExternalPlatterMotorOn').state = false; return 1 })")
     js("(tr('/GUI/ShowBrowseView').state = true, tapText('Playlists'))")
     time.sleep(0.7)
     js("tapText('Collection')")
@@ -509,7 +511,7 @@ def case_pads():
 # Engine's own state of a deck's parts (StemAccessSource, engine_ui_hook.c ls_sas_*): what is played now and next (0 the plain track, 1 its
 # parts), the four switches, and the place and the end the choice between the two goes by.
 SAS = {"gen1": 0x2c905a8 - 8, "gen2": 0x2d11d60 - 8, "az04": 0x2e2f840 - 16}  # its class table in the three builds
-WIDE = a.board == "JP24"  # the 64-bit build
+WIDE = a.board in ("JP24", "RMZ2")  # the 64-bit build
 # Where its fields are: 32-bit, 64-bit.
 FIELD = {k: v[WIDE] for k, v in {"now": (0x64, 0xa0), "next": (0x68, 0xa8), "track": (0x6c, 0xb0), "parts": (0x70, 0xb8), "on": (0x14, 0x20), "end": (0x1f8, 0x268),
                                  "place": (0x1fc, 0x26c), "stems": (0x200, 0x270), "ready": (0x204, 0x278), "silent": (0x205, 0x279)}.items()}
