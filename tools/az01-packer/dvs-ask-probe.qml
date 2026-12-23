@@ -39,6 +39,18 @@ Item {
             held: !!(opt(p + "/ExternalScratchWheelTouch") || {}).state, loop: !!(opt(p + "/Track/LoopEnableState") || {}).state, phase: m ? [m.enabled, m.active, m.isAligned, m.phaseOffset] : null,
             shown: header(d), dvs: s ? {pitch: s.pitch, locked: s.locked, heard: s.heard, rec: s.positionMs, seq: s.needleSeq, needle: s.needleMs, profile: s.profile, speed: s.speed, start: s.startSeq} : null}
     }
+    // Where the track and its record are, read in one moment, 25 times a second: a busy host answers questions too slowly for that.
+    property int watched: 0
+    property var seen: []
+    function watch(d) { seen = []; watched = d }
+    function watchEnd() { watched = 0; return seen }
+    Timer {
+        interval: 40; repeat: true; running: probe.watched > 0
+        onTriggered: {
+            const s = pack().scDvsSnap[probe.watched] || {}
+            probe.seen.push([ms(probe.watched, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0, s.pitch || 0])
+        }
+    }
     function answer(id, value) {
         const x = new XMLHttpRequest()
         x.onreadystatechange = function() { if (x.readyState === 4) probe.busy = false }

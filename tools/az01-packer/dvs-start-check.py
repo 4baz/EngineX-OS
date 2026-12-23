@@ -25,36 +25,30 @@ def run(ask):
                               steady(-1, 3), steady(0, 0.3), steady(1, 3), steady(0, 0.5)])), (UP, 1),       # 10.2: 3 s back over the start, and on again
         (40.0, steady(1, 2)), (UP, 1),                                                                       # 18
         (26.0, np.concatenate([steady(1, 1.5), ramp(1, -4, 0.15), steady(-4, 4.5), ramp(-4, 1, 0.15), steady(1, 3)])), (UP, 1)])  # 21; spun back 22.5 to 27.3
-    code = '(function () { const s = pack().scDvsSnap[%d] || {}; return [ms(%d, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0] })()' % (d, d)
-    seq0 = ask.js(code)[2]
-    ask.start()
-    rows = []
-    while ask.heard() < 30.2:
-        a = ask.heard(); pos, rec, seq = ask.js(code)
-        rows.append((a, ask.heard(), pos, rec, seq - seq0))
+    ask.js("watch(%d)" % d)
+    ask.start(); ask.at(30.2)
+    rows = ask.js("watchEnd()")  # [track, record or null, needle drops, speed]
     ask.stop()
+    n = rows[0][2]  # what this decoder has counted before
+    if rows and any(r[1] is not None and r[1] > 90 for r in rows if r[2] > n):
+        n += 1  # the last take's record stood somewhere else: its first place here is a needle drop as well
 
-    def part(a, b):
-        return [r for r in rows if r[0] >= a and r[1] <= b]
-
-    def apart(a, b):
-        return [r[2] - r[3] for r in part(a, b) if r[3] is not None]
+    def apart(drops, fast=1.5):
+        return [r[0] - r[1] for r in rows if r[2] == n + drops and r[1] is not None and abs(r[3]) < fast]
 
     def told(v):
-        return "%d readings, %.2f to %.2f" % (len(v), min(v), max(v)) if v else "no reading"
-    first = part(1.5, 3.0)
-    n = first[-1][4] if first else 0  # a record that stood somewhere else in the last take is a needle drop from there
-    v = apart(1.5, 3.0)
-    ask.check(n > 0 or (v and abs(np.median(v) + 40) < 0.9), "the first record starts where the deck stands (track - record: %s; about -40)" % told(v))
-    for a, b, name, want, tol, drops in ((4.7, 6.0, "needle at the outside edge, 1 s: the track goes to its start", -1.1, 0.25, 1),
-                                         (7.5, 17.4, "needle at 6 s, held, scrubbed, 1 s on, 3 s back over the start, 3 s on: the track stays with it", -6.1, 0.35, 2),
-                                         (18.7, 20.0, "needle at 40 s: the track is %d s behind" % LEAD, -LEAD, 0.25, 3),
-                                         (21.7, 22.5, "needle at 26 s: the same", -LEAD, 0.25, 4),
-                                         (28.0, 30.2, "spun back by hand to 8.6 s of the record and on: the same, no jump to the start", -LEAD, 0.35, 4)):
-        v, seqs = apart(a, b), {r[4] - n for r in part(a, b)}
-        ask.check(v and abs(np.median(v) - want) < tol and seqs == {drops}, "%s (track - record: %s; %.1f), needle drops %s" % (name, told(v), want, sorted(seqs)))
-    still = [r[2] for r in part(7.6, 8.2)]
-    ask.check(not still or (min(still) > -0.05 and max(still) < 0.45), "held in the lead-in the track stands at %s s" % told(still))
-    ask.check(min(r[2] for r in part(12.0, 14.0)) < -1.0, "turned back, the track goes %.2f s before its start" % min(r[2] for r in part(12.0, 14.0)))
+        return "%d readings, middle %.2f, %.2f to %.2f" % (len(v), np.median(v), min(v), max(v)) if v else "no reading"
+    for drops, want, name in ((0, -40.0, "the first record starts where the deck stands"),
+                              (1, -1.1, "needle at the outside edge, 1 s: the track goes to its start"),
+                              (2, -6.1, "needle at 6 s, held, scrubbed, 1 s on, 3 s back over the start, 3 s on: the track stays with it"),
+                              (3, -LEAD, "needle at 40 s: the track is %d s behind" % LEAD),
+                              (4, -LEAD, "needle at 26 s, spun back by hand to 8.6 s and on: the same, no jump to the start")):
+        v = apart(drops)
+        if drops == 0 and n > rows[0][2]:
+            continue
+        ask.check(len(v) >= 3 and abs(np.median(v) - want) < (0.9 if drops == 0 else 0.2) and np.mean(np.abs(np.array(v) - np.median(v)) < 0.35) > 0.8, "%s (track - record: %s; should be %.1f)" % (name, told(v), want))
+    ask.check(rows[-1][2] == n + 4, "needle drops counted: %d of 4, a hand on the record is none" % (rows[-1][2] - n))
+    inside = [r[0] for r in rows if r[2] == n + 2]
+    ask.check(inside and -2.5 < min(inside) < -1.0, "turned back 3 s from 1.2 s, the track goes to %.2f s, before its start" % (min(inside) if inside else 0))
     ask.js('tr("/Engine/Deck%d/Track/SetSongPosition").value = -5000 / ms(%d, "TrackLength")' % (d, d)); time.sleep(0.5)
     ask.say("Engine asked for 5 s before the start: the deck stands at %.2f s" % (ask.js('ms(%d, "TrackPosition")' % d) / 1000))

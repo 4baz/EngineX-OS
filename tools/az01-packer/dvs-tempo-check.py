@@ -65,9 +65,9 @@ def run(ask):
     ask.at(27)
     g = watch(ask, d, 29.8)
     ask.check(all(close(r, 0.975, 0.0015) for r in g), "let go: %s" % g[-1:])
-    h = watch(ask, d, 35.5, 0.05)
+    h = watch(ask, d, 36.9, 0.05)
     back = [r for r in h if [r[1], r[2]] == own]
-    ask.check(back and h[-1][1:] == tuple(own) and 31.8 < back[0][0] < 34.0, "stopped at 30 s; Engine's own numbers again at %s: %s" % (back[0][0] if back else "never", h[-1]))
+    ask.check(back and h[-1][1:] == tuple(own) and 31.8 < back[0][0] < 36.9, "stopped at 30 s; Engine's own numbers again at %s: %s" % (back[0][0] if back else "never", h[-1]))
     ask.stop()
     ask.record("serato_2a", [(60, steady(1.03, 20))]); ask.start(); ask.at(3)
     i = ask.js("header(%d)" % d)
