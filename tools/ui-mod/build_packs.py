@@ -1806,9 +1806,10 @@ SERVICES_MAIN = """
 	property int scMic2FxAmount: 50
 	// Hardware reason: where the microphone enters the mixer is measured in the SC LIVE Engine only (mic_fx.h).
 	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
-	// The SC LIVE 4's second input is a microphone or AUX (Engine's selector: 0 = Mic 2, 1 = Aux).
+	// Hardware reason: only the SC LIVE 4 has a second microphone (the SC LIVE 2 has one input), and it is a microphone or AUX by a
+	// switch (Engine's selector: 0 = Mic 2, 1 = Aux).
 	readonly property var scMicAuxTr: scHasMicFx && scBoard === "JP21" ? root.scTr("/Engine/Mixer/AuxMic2/InputSelect") : null
-	readonly property bool scHasMic2Fx: scHasMicFx && !(scMicAuxTr && scMicAuxTr.index === 1)
+	readonly property bool scHasMic2Fx: scHasMicFx && scBoard === "JP21" && !(scMicAuxTr && scMicAuxTr.index === 1)
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})

@@ -121,9 +121,9 @@ func (v *uiSettings) updateSound(q url.Values) error {
 // micFXAuxPath is there while SC LIVE 4's second input is AUX (engine_ui_hook.c, mic_fx_aux_publish).
 var micFXAuxPath = "/run/enginex/mic2-aux"
 
-// mic2Aux says that Mic 2 is no microphone just now, so the Web Console hides its rows. Only the SC LIVE 4 has the switch.
+// mic2Aux says that Mic 2 is no microphone just now, so the Web Console hides its rows.
 func mic2Aux(c uiCapabilities) bool {
-	if !c.MicFX || !c.LineInAux {
+	if !c.MicFX2 {
 		return false
 	}
 	_, err := os.Stat(micFXAuxPath)

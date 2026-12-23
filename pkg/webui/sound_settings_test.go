@@ -121,9 +121,11 @@ func TestMic2FXCopy_493(t *testing.T) {
 		if err != nil || got.MicFX2 != c.mic2 || got.MicFX2Amount != c.amount || got.MicFX != "reverb" {
 			t.Errorf("Mic 2 %s arrives as %q %d (%v, %v)", c.mic2, got.MicFX2, got.MicFX2Amount, skipped, err)
 		}
-		player, _, err := copyUIMerge(old, sent, "PRIME4")
-		if err != nil || player.MicFX2 != "echo" || player.MicFX2Amount != 90 {
-			t.Errorf("a PRIME 4 changed its Mic 2 keys from a copy: %q %d %v", player.MicFX2, player.MicFX2Amount, err)
+		for _, board := range []string{"PRIME4", "SCLIVE2"} { // no second microphone there
+			other, _, err := copyUIMerge(old, sent, board)
+			if err != nil || other.MicFX2 != "echo" || other.MicFX2Amount != 90 {
+				t.Errorf("%s changed its Mic 2 keys from a copy: %q %d %v", board, other.MicFX2, other.MicFX2Amount, err)
+			}
 		}
 	}
 	// a copy without any Mic FX keys (from a model without it) leaves Mic 2 alone
@@ -147,6 +149,11 @@ func TestMic2AuxStatus_493(t *testing.T) {
 	}
 	if err := os.WriteFile(micFXAuxPath, nil, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	for _, board := range []string{"SCLIVE4", "SCLIVE2", "PRIME4", "PRIME4G2", "SC6000", ""} {
+		if got := boardCapabilities(board).MicFX2; got != (board == "SCLIVE4") {
+			t.Errorf("%q: a second microphone %v", board, got)
+		}
 	}
 	for board, want := range map[string]bool{"SCLIVE4": true, "SCLIVE2": false, "PRIME4": false, "": false} {
 		if got := mic2Aux(boardCapabilities(board)); got != want {

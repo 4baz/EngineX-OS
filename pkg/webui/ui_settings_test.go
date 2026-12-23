@@ -974,7 +974,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, MicFX: true, StemsFX: true, ChannelFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, MicFX: true, MicFX2: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{

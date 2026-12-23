@@ -34,11 +34,12 @@ func TestConsoleMic2Rows_493(t *testing.T) {
 			t.Errorf("%s is not %s", key, want)
 		}
 	}
-	hint := regexp.MustCompile(`(?m)^micFxHint:.*$`).Find(page)
-	for _, part := range []string{"unless Mic 2 has its own", "麦克风 2 单独设置时除外", "麥克風 2 單獨設定時除外", "salvo que el mic 2 tenga el suyo"} {
-		if !strings.Contains(string(hint), part) {
-			t.Errorf("the Mic FX hint lacks %q", part)
-		}
+	// the Mic FX row says it is for both, only where there are two
+	if !strings.Contains(string(page), `<span class="sub" data-sound="mic2" data-i18n="micFxBoth"></span>`) {
+		t.Error("the Mic FX row does not say that it is for both microphones")
+	}
+	if !strings.Contains(string(page), "\nmicFxBoth:['For both microphones, unless Mic 2 has its own','两支麦克风共用，麦克风 2 单独设置时除外','兩支麥克風共用，麥克風 2 單獨設定時除外','Para los dos micrófonos, salvo que el mic 2 tenga el suyo'],\n") {
+		t.Error("micFxBoth is not the deck's hint in four languages")
 	}
 	if !strings.Contains(string(page), "for(const id of ['micFx','micFxBeats','micFx2'])") {
 		t.Error("choosing Mic 2's effect is not sent")
@@ -53,7 +54,7 @@ func TestConsoleMic2Rows_493(t *testing.T) {
 	if block == nil || numText == nil {
 		t.Fatal("no sound block in the page")
 	}
-	script := `const [v]=[JSON.parse(process.argv[1])],caps={micFx:true},off=[],set={},vals={};
+	script := `const [v]=[JSON.parse(process.argv[1])],caps={micFx:true,micFx2:process.argv[2]!=='sclive2'},off=[],set={},vals={};
 const rows=['mic','micOn','micEcho','mic2','mic2On'].map(k=>({dataset:{sound:k},hidden:false})),nums=['micFxAmount','micFx2Amount'].map(k=>({dataset:{num:k},value:0}));
 const document={activeElement:null,querySelectorAll:s=>s==='[data-sound]'?rows:nums,querySelector:s=>vals[s]||(vals[s]={})},setVal=(k,x)=>set[k]=x;
 ` + string(numText) + "\n" + string(block) + `
@@ -72,5 +73,10 @@ process.stdout.write(rows.filter(r=>!r.hidden).map(r=>r.dataset.sound).join(' ')
 		if err != nil || string(out) != c.want {
 			t.Errorf("%s\n got %q (%v)\nwant %q", c.v, out, err, c.want)
 		}
+	}
+	// the SC LIVE 2 has one microphone: its page is as it was, whatever the file says about a second one
+	v := `{"micFx":"reverb","micFx2":"echo","micFx2Amount":80}`
+	if out, err := exec.Command(node, "-e", script, v, "sclive2").CombinedOutput(); err != nil || string(out) != "mic micOn | echo | 80 80%" {
+		t.Errorf("SC LIVE 2: %q (%v)", out, err)
 	}
 }

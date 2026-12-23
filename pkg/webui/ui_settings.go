@@ -105,6 +105,8 @@ type uiCapabilities struct {
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
 	MicFX         bool `json:"micFx"`
+	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
+	MicFX2 bool `json:"micFx2"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
@@ -157,6 +159,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
+		MicFX2:           board == "SCLIVE4",
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],

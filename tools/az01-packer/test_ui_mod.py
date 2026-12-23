@@ -32522,13 +32522,16 @@ function state(board, mic, mic2, aux) {
     const PlanckGUI = {views: {micFx: null}}, scOff = () => false;
     // only the SC LIVE 4 is asked for its selector
     root.scMicAuxTr = new Function('scHasMicFx', 'scBoard', 'root', 'return ' + %(auxTr)s)(root.scHasMicFx, board, {scTr: () => ({index: aux})});
-    root.scHasMic2Fx = new Function('scHasMicFx', 'scMicAuxTr', 'return ' + %(has)s)(root.scHasMicFx, root.scMicAuxTr);
+    root.scHasMic2Fx = new Function('scHasMicFx', 'scBoard', 'scMicAuxTr', 'return ' + %(has)s)(root.scHasMicFx, board, root.scMicAuxTr);
     return root;
 }
 const shown = (...a) => { const root = state(...a); return rows.filter(r => new Function('root', 'return ' + r.visible)(root)).map(r => r.text); };
 const hint = 'For both microphones, unless Mic 2 has its own';
 assert.deepEqual(shown('JP21', 'off', 'same', 0), ['Mic FX', hint, 'Mic 2 FX']);
-assert.deepEqual(shown('JP20', 'reverb', 'same', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic 2 FX']);
+// the SC LIVE 2 has one microphone: its page is as it was, whatever the file says about a second one
+assert.deepEqual(shown('JP20', 'reverb', 'same', 0), ['Mic FX', 'Mic FX Amount']);
+assert.deepEqual(shown('JP20', 'off', 'echo', 0), ['Mic FX']);
+assert.deepEqual(shown('JP20', 'echo', 'reverb', 0), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats']);
 assert.deepEqual(shown('JP21', 'echo', 'same', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic Echo Beats', 'Mic 2 FX']);
 assert.deepEqual(shown('JP21', 'reverb', 'off', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic 2 FX']);
 assert.deepEqual(shown('JP21', 'off', 'reverb', 0), ['Mic FX', hint, 'Mic 2 FX', 'Mic 2 FX Amount']);
@@ -32537,8 +32540,7 @@ assert.deepEqual(shown('JP21', 'reverb', 'echo', 0), ['Mic FX', hint, 'Mic FX Am
 // SC LIVE 4 with the second input on AUX: no Mic 2 rows, and no echo time for an effect that does not run
 assert.deepEqual(shown('JP21', 'reverb', 'echo', 1), ['Mic FX', 'Mic FX Amount']);
 assert.deepEqual(shown('JP21', 'echo', 'reverb', 1), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats']);
-// the SC LIVE 2 has no such switch, and no other model has the rows
-assert.equal(state('JP20', 'off', 'echo', 1).scHasMic2Fx, true);
+// no other model has the rows
 for (const board of ['JC11', 'JC11S', 'NH08S', 'JP07', '']) assert.deepEqual(shown(board, 'reverb', 'echo', 0), [], board);
 // the button that is lit
 const lit = v => new Function('root', 'values', 'ids', 'return ' + %(current)s)({scMic2Fx: v}, ['Same as Mic 1', 'Off', 'Reverb', 'Echo'], ['same', 'off', 'reverb', 'echo']);

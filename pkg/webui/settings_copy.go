@@ -145,8 +145,10 @@ func copyUISupported(key, board string) bool {
 		return c.OutputEQ
 	case "outputEqBooth":
 		return c.OutputEQBooth
-	case "micFx", "micFxAmount", "micFxBeats", "micFx2", "micFx2Amount":
+	case "micFx", "micFxAmount", "micFxBeats":
 		return c.MicFX
+	case "micFx2", "micFx2Amount":
+		return c.MicFX2
 	case "trackGain":
 		if board == "" {
 			return deviceCapabilities(deviceCompatible()).TrackGain
