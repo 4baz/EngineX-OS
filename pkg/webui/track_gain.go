@@ -284,10 +284,11 @@ func trackGainLibraryFor(ctx context.Context, libs []string, uuid string) (*sql.
 
 // trackGainFound is what the load of a track resolved to.
 type trackGainFound struct {
-	loud *analyzer.TrackLoudness // sidecar reading, else the overview estimate, else nil
-	key  trackGainKey            // the library row, when there is one
-	file string                  // the row's local file, when the loudness-only analysis may read it
-	need bool                    // loud is not a valid sidecar reading: measure file
+	loud  *analyzer.TrackLoudness // sidecar reading, else the overview estimate, else nil
+	key   trackGainKey            // the library row, when there is one
+	file  string                  // the row's local file, when the loudness-only analysis may read it
+	need  bool                    // loud is not a valid sidecar reading: measure file
+	waits bool                    // a streamed track whose stream-overview pass will bring the reading (track_gain_stream.go)
 }
 
 // trackGainRowFile is the local file of a Track row of the library at lib (its m.db), or "" when the row has
@@ -673,9 +674,13 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, errors.New("name too long"))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		found, src = s.trackGainByPath(ctx, q.Get("net"), q.Get("uri"), q.Get("tid"))
-		cancel()
+		if key, ok := streamedGainKey(q.Get("uri")); ok {
+			found, src = s.trackGainByStream(key), fmt.Sprintf("stream %s/%d", key.uuid, key.id)
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			found, src = s.trackGainByPath(ctx, q.Get("net"), q.Get("uri"), q.Get("tid"))
+			cancel()
+		}
 	}
 
 	st.Lock()
@@ -685,7 +690,14 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 	if fresh {
 		st.loud[ch], st.key[ch] = found.loud, found.key
 		st.held[ch], st.measure[ch], st.loadAt[ch] = nil, trackGainMeasureNone, trackGainNow()
-		if found.need {
+		if found.waits {
+			// The pass may have ended since the look at its queue. It stores the reading before it tells the decks, so a
+			// look now, with this deck's entry in place, misses nothing.
+			if l, ok := trackGainReading(found.key, ""); ok {
+				st.loud[ch], found.waits = l, false
+			}
+		}
+		if found.need || found.waits {
 			st.measure[ch] = trackGainMeasureQueued
 		}
 	}
