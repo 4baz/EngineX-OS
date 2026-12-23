@@ -10,6 +10,8 @@
 window.ENGINEX_INTRO = {
   "banner": "docs/assets/hero-banner.svg",
   "recordings": {
+    "fourdecks": {"w": 1280, "h": 800, "sound": true},
+    "startup": {"w": 1280, "h": 800, "sound": false},
     "dvs": {"w": 1280, "h": 800, "sound": true},
     "stems": {"w": 1280, "h": 800, "sound": true},
     "rekordbox": {"w": 1280, "h": 800, "sound": true},
@@ -174,9 +176,9 @@ window.ENGINEX_INTRO = {
       "video": "streaming",
       "shot": "03-sources-5-streaming-platforms.png",
       "caption": {
-        "s": "歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐。",
-        "t": "歌單、搜尋、載入，都在設備的螢幕上完成。示範用的是測試帳號和虛構的音樂。",
-        "e": "A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music."
+        "s": "歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐；真机上下载和分析需要更久。",
+        "t": "歌單、搜尋、載入，都在設備的螢幕上完成。示範用的是測試帳號和虛構的音樂；實機上下載和分析需要更久。",
+        "e": "A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music; on a real unit downloading and analysing take longer."
       },
       "nav": { "s": "流媒体", "t": "串流", "e": "Streaming" },
       "t": { "s": "七个流媒体服务，加上你的网盘和 NAS", "t": "七個串流服務，加上你的雲端硬碟和 NAS", "e": "Seven streaming services, your cloud and your NAS" },
@@ -210,9 +212,9 @@ window.ENGINEX_INTRO = {
       "video": "rekordbox",
       "shot": "30-profile-library-analysis-engine.png",
       "caption": {
-        "s": "插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。",
-        "t": "插入 rekordbox 隨身碟，開啟歌單，載入曲目：封面、Cue 和 Loop 都在。",
-        "e": "A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there."
+        "s": "插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。真机第一次插入时需要先读一会儿，曲库越大越久。",
+        "t": "插入 rekordbox 隨身碟，開啟歌單，載入曲目：封面、Cue 和 Loop 都在。實機第一次插入時需要先讀一會兒，曲庫越大越久。",
+        "e": "A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there. A real unit needs a moment to read a new stick first, longer with a big library."
       },
       "nav": { "s": "rekordbox", "t": "rekordbox", "e": "rekordbox" },
       "t": { "s": "rekordbox U 盘与 Pro DJ Link", "t": "rekordbox 隨身碟與 Pro DJ Link", "e": "rekordbox sticks and Pro DJ Link" },
@@ -238,7 +240,13 @@ window.ENGINEX_INTRO = {
     {
       "id": "fourdecks",
       "href": "#views",
+      "video": "fourdecks",
       "shot": "12-4deck-shadow.png",
+      "caption": {
+        "s": "PRIME 4 自己的四条碟轨：三条依次同步到第一条，然后是一个 Loop，再跳到一个 Hot Cue。",
+        "t": "PRIME 4 自己的四條碟軌：三條依次同步到第一條，然後是一個 Loop，再跳到一個 Hot Cue。",
+        "e": "The four decks of one PRIME 4: three are synced to the first one after the other, then a loop, then a jump to a hot cue."
+      },
       "nav": { "s": "四轨", "t": "四軌", "e": "4 decks" },
       "t": { "s": "四条碟轨与联机碟机", "t": "四條碟軌與連線播放機", "e": "Four decks and linked players" },
       "d": {
@@ -627,6 +635,11 @@ window.ENGINEX_INTRO = {
     "gen1": { "s": "一代机：U 盘直接安装", "t": "一代機：隨身碟直接安裝", "e": "First generation: installs from a USB stick" },
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
     "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
+    "film": {
+      "s": "{v} 的开机动画。点一下屏幕即可跳过，也可以在网页控制台关闭。",
+      "t": "{v} 的開機動畫。點一下螢幕即可跳過，也可以在網頁主控台關閉。",
+      "e": "The start-up film of {v}. A touch skips it, and the Web Console switches it off."
+    },
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
     "back": {

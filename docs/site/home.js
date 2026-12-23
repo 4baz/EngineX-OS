@@ -95,7 +95,7 @@
       parts.map(([id, n], i) => `<a href="#${id}" style="--cue:${CUE[i % CUE.length]}"><span>${T(n)}</span></a>`).join("")}</nav></div>`;
     // The mark stands here as soon as there is one in the header (index.html, between the "logo" comments).
     const logo = $(".brand-mark"), mark = logo ? `<img src="${logo.getAttribute("src").replace("-32.", "-96.")}" width="48" height="48" alt="">` : "";
-    const start = I.recordings.startup ? media({ video: "startup" }, "EngineX OS") : "";
+    const start = I.recordings.startup ? `<div>${media({ video: "startup" }, plain(P.film))}<p class="ft-cap">${T(P.film)}</p></div>` : "";
     $("#home").innerHTML = `<div class="home">
       <section class="hero">
         <div class="hero-a"><h1>${mark}EngineX OS <span class="h-ver">${D.version}</span></h1><p class="tagline">${T(I.tagline)}</p></div>

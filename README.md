@@ -66,7 +66,7 @@ Take the vocals, the melody, the bass or the drums out of a track and bring them
 
 <a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="Seven streaming services, your cloud and your NAS"></a>
 
-<sub>A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music.</sub>
+<sub>A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music; on a real unit downloading and analysing take longer.</sub>
 
 ### Seven streaming services, your cloud and your NAS
 
@@ -85,7 +85,7 @@ TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Musi
 
 <a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox sticks and Pro DJ Link"></a>
 
-<sub>A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there.</sub>
+<sub>A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there. A real unit needs a moment to read a new stick first, longer with a big library.</sub>
 
 ### rekordbox sticks and Pro DJ Link
 
@@ -99,7 +99,9 @@ Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, 
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-fourdecks"><img src="./docs/assets/screenshots/en/12-4deck-shadow.png" width="100%" alt="Four decks and linked players"></a>
+<a href="https://enginexdj.com/?lang=e#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" width="100%" alt="Four decks and linked players"></a>
+
+<sub>The four decks of one PRIME 4: three are synced to the first one after the other, then a loop, then a jump to a hot cue.</sub>
 
 ### Four decks and linked players
 

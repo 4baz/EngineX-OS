@@ -66,7 +66,7 @@
 
 <a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
 
-<sub>歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐。</sub>
+<sub>歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐；真机上下载和分析需要更久。</sub>
 
 ### 七个流媒体服务，加上你的网盘和 NAS
 
@@ -85,7 +85,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 <a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox U 盘与 Pro DJ Link"></a>
 
-<sub>插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。</sub>
+<sub>插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。真机第一次插入时需要先读一会儿，曲库越大越久。</sub>
 
 ### rekordbox U 盘与 Pro DJ Link
 
@@ -99,7 +99,9 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-fourdecks"><img src="./docs/assets/screenshots/zh-CN/12-4deck-shadow.png" width="100%" alt="四条碟轨与联机碟机"></a>
+<a href="https://enginexdj.com/?lang=s#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" width="100%" alt="四条碟轨与联机碟机"></a>
+
+<sub>PRIME 4 自己的四条碟轨：三条依次同步到第一条，然后是一个 Loop，再跳到一个 Hot Cue。</sub>
 
 ### 四条碟轨与联机碟机
 
