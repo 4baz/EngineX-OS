@@ -225,7 +225,8 @@ drive() { python3 "$HERE/clip_recorder.py" --root "$R" --out "$O" --board "$b" -
 rc=0
 : > "$O/engine.log"
 if [ "${1:-}" = startup ]; then # a unit in use: the first starts, each with pages the DJ tells not to come again, are behind it
-    for _ in 1 2 3 4; do
+    # The page to choose a Wi-Fi came at every one of four starts (2026-12-23): until that is solved the film ends on the title, before it.
+    for _ in 1 2; do
         rm -f "$O/settled"
         start normal
         drive settle || rc=1
