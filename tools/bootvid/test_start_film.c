@@ -33,6 +33,9 @@ static void tune_cpus(void) {}
 enum { FRAMES = 120 }; /* 4 s at 30 a second */
 typedef struct { int width, height; uint8_t *data[3]; int linesize[3]; } AVFrame;
 static void av_frame_unref(AVFrame *f) { (void)f; }
+static AVFrame *av_frame_alloc(void) { return calloc(1, sizeof(AVFrame)); }
+static void av_frame_free(AVFrame **f) { free(*f); *f = NULL; }
+static void av_frame_move_ref(AVFrame *to, AVFrame *from) { *to = *from; }
 struct decoder_ctx { AVFrame *frame; uint32_t fps_num, fps_den, duration_ms; int n; };
 static struct { int no_clip, breaks_at, ms, small; } film;
 /* Picture n: bright marks on the start picture's black, at places that tell every turn from the others; from 1 on they wander. */
@@ -44,10 +47,9 @@ static void picture(int n, uint8_t *y, uint8_t *u, uint8_t *v) {
 }
 static int decoder_open(struct decoder_ctx *d, const char *clip, int threads) {
     static AVFrame f;
-    static uint8_t planes[1280 * 1200];
     (void)threads;
     if (film.no_clip) { fprintf(stderr, "no %s\n", clip); return -1; }
-    f = (AVFrame){film.small ? 960 : 1280, 800, {planes, planes + 1280 * 800, planes + 1280 * 1000}, {1280, 640, 640}};
+    f = (AVFrame){film.small ? 960 : 1280, 800, {NULL}, {1280 + 32, 640 + 16, 640 + 16}}; /* lines with something behind them, as a decoder has them */
     *d = (struct decoder_ctx){&f, 30, 1, 4000, 0};
     return 0;
 }
@@ -55,7 +57,14 @@ static void decoder_close(struct decoder_ctx *d) { (void)d; }
 static int decoder_next_frame(struct decoder_ctx *d, int *flushing) {
     (void)flushing;
     if (d->n >= (film.breaks_at ? film.breaks_at : FRAMES)) return film.breaks_at ? -1 : 0;
-    picture(d->n++, d->frame->data[0], d->frame->data[1], d->frame->data[2]);
+    static uint8_t planes[8][(1280 + 32) * 1200], y[1280 * 800], u[640 * 400], v[640 * 400]; /* a kept picture stays as it is: at most five are left out in a row */
+    AVFrame *f = d->frame;
+    uint8_t *at = planes[d->n % 8];
+    memset(at, 0xEE, sizeof planes[0]);
+    picture(d->n++, y, u, v);
+    f->data[0] = at; f->data[1] = at + f->linesize[0] * 800; f->data[2] = f->data[1] + f->linesize[1] * 400;
+    for (int r = 0; r < 800; r++) memcpy(f->data[0] + r * f->linesize[0], y + r * 1280, 1280);
+    for (int r = 0; r < 400; r++) { memcpy(f->data[1] + r * f->linesize[1], u + r * 640, 640); memcpy(f->data[2] + r * f->linesize[2], v + r * 640, 640); }
     if (film.ms) sleep_ns((uint64_t)film.ms * 1000000);
     return 1;
 }
@@ -151,6 +160,18 @@ static struct bootvid_shm_hdr *shared(void) {
 #define UNTIL(ms, what) do { const uint64_t from = now_ns(); while (!(what)) { assert(now_ns() - from < (ms) * 1000000ull); nap(5); } } while (0)
 #define SAYS(what) (strstr(text, what) || (fprintf(stderr, "missing: %s\nin: %s\n", what, text), 0))
 
+/* The picture in the shared memory is the one of its time. */
+static int gives_its_time(const struct bootvid_shm_hdr *h) {
+    static uint8_t y[1280 * 800], u[640 * 400], v[640 * 400];
+    for (int k = 0; k < 20; k++) {
+        const uint32_t at = h->seq, slot = h->active_slot;
+        picture((int)((h->pts_ms * 30 + 500) / 1000), y, u, v);
+        const uint8_t *s = (const uint8_t *)h + (slot ? h->slot1_off : h->slot0_off);
+        if (!memcmp(s, y, sizeof y) && !memcmp(s + 1280 * 800, u, 640) && !memcmp(s + 1280 * 800 + 640, v, 640) && h->seq == at) return 1;
+    }
+    return 0;
+}
+
 static void touch(const char *path) { save(path, "", 0); }
 
 int main(void) {
@@ -183,19 +204,20 @@ int main(void) {
 
     { /* One dot, anywhere, in any of the three planes: exactly the strip it lies in. */
         static uint8_t a[START_SLOT], b[START_SLOT], strip[START_STRIPS];
+        const struct start_pic pa = start_slot_pic(a), pb = start_slot_pic(b);
         for (int i = 0; i < 4; i++) {
             const int rot = (const int[]){270, 90, 0, 180}[i], lines = rot % 180 ? 1280 : 800;
-            assert(start_changes(strip, a, b, rot, lines) == 0);
+            assert(start_changes(strip, &pa, &pb, rot, lines) == 0);
             for (size_t at = 0; at < START_SLOT; at += 1 + at % 977) {
                 const int y = (int)(at / 1280), x = (int)(at % 1280), chroma = y >= 800;
                 const int lx = chroma ? x % 640 * 2 : x, ly = chroma ? (y - 800) * 2 : y;
                 b[at] = 1;
-                assert(start_changes(strip, a, b, rot, lines) == 1);
+                assert(start_changes(strip, &pa, &pb, rot, lines) == 1);
                 assert(strip[(rot == 270 ? 1279 - lx : rot == 90 ? lx : rot ? 799 - ly : ly) / 16]);
                 b[at] = 0;
             }
             memset(b, 1, sizeof b);
-            assert(start_changes(strip, a, b, rot, lines) == lines / 16);
+            assert(start_changes(strip, &pa, &pb, rot, lines) == lines / 16);
             memset(b, 0, sizeof b);
         }
     }
@@ -213,10 +235,10 @@ int main(void) {
         { /* A strip in which nothing changes is not written again: what somebody puts there stays, while the rest of the picture moves on. */
             const off_t still = rot == 270 || rot == 180 ? 0 : (off_t)sizeof got - 800 * 4;
             const int fd = open(names[0], O_RDWR);
-            const uint32_t mark = 0xFF123456u, seen = h->seq;
+            const uint32_t mark = 0xFF123456u, seen = h->pts_ms;
             uint32_t was, is;
             assert(fd >= 0 && pread(fd, &was, 4, still) == 4 && pwrite(fd, &mark, 4, still) == 4);
-            UNTIL(5000, h->seq > seen + 3);
+            UNTIL(5000, h->pts_ms > seen + 100);
             assert(pread(fd, &is, 4, still) == 4);
             assert(is == mark);
             assert(pwrite(fd, &was, 4, still) == 4);
@@ -236,6 +258,11 @@ int main(void) {
                 return 1;
             }
         }
+        /* Nobody looks at the shared memory yet: no picture is copied into it. Then Engine is about to draw: it has the one on the screen in a moment. */
+        { const uint32_t seq = h->seq, fresh = h->reserved[BOOTVID_FRESH]; assert(h->pts_ms >= 2000 || (seq == 1 && !fresh)); }
+        h->reserved[BOOTVID_ASKS] = 1;
+        UNTIL(400, h->reserved[BOOTVID_FRESH] && h->seq > 1);
+        assert(gives_its_time(h));
         touch(names[1]);
         nap(150);
         const int c = shows(rot);
@@ -246,17 +273,7 @@ int main(void) {
             fprintf(stderr, "turned %d: pictures %d, %d, then Engine draws: %d, %d\n", rot, a, b, c, d);
             return 1;
         }
-        { /* the picture in the shared memory is the one of its time */
-            static uint8_t y[1280 * 800], u[640 * 400], v[640 * 400];
-            int ok = 0;
-            for (int k = 0; k < 20 && !ok; k++) {
-                const uint32_t at = h->seq, slot = h->active_slot;
-                picture((int)((h->pts_ms * 30 + 500) / 1000), y, u, v);
-                const uint8_t *s = (uint8_t *)h + (slot ? h->slot1_off : h->slot0_off);
-                ok = !memcmp(s, y, sizeof y) && !memcmp(s + 1280 * 800, u, 640) && !memcmp(s + 1280 * 800 + 640, v, 640) && h->seq == at;
-            }
-            assert(ok);
-        }
+        assert(gives_its_time(h));
         h->display_started = 1; /* Engine's splash has it */
         UNTIL(9000, h->state == BOOTVID_STATE_EOS);
         nap(200);
@@ -442,8 +459,9 @@ int main(void) {
     { /* for the log: what one picture costs */
         struct start_fb f = {.fd = -1, .w = 800, .h = 1280, .stride = 3200, .size = 4096000, .px = malloc(4096000), .was = NULL};
         static uint8_t slot[START_SLOT];
+        const struct start_pic p = start_slot_pic(slot);
         const uint64_t a = now_ns();
-        for (int i = 0; i < 50; i++) start_turn(&f, 270, slot, NULL, 0);
+        for (int i = 0; i < 50; i++) start_turn(&f, 270, &p, NULL, 0);
         free(f.px);
         printf("a picture for the panel: %.2f ms\n", (double)(now_ns() - a) / 50e6);
     }
