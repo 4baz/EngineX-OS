@@ -715,6 +715,10 @@ static int bv_try_hijack_sentinel_upload(bv_glenum_t target, bv_glint_t level,
         return 0;
     }
     struct bootvid_shm_hdr *hdr = g_bv.hdr;
+    if (hdr->reserved[0]) { /* the start film's player copies pictures for Engine only from now on (start_film.h): the first one takes it a moment */
+        __atomic_store_n(&hdr->reserved[BOOTVID_ASKS], 1u, __ATOMIC_RELEASE);
+        for (int i = 0; i < 75 && !__atomic_load_n(&hdr->reserved[BOOTVID_FRESH], __ATOMIC_ACQUIRE); i++) nanosleep(&(struct timespec){0, 2000000L}, NULL);
+    }
     uint32_t seq = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
     if (seq == 0) {
         pthread_mutex_unlock(&g_bv_mu);

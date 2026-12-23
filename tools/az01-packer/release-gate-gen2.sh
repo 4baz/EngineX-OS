@@ -476,6 +476,8 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
+    # The probe's picture is there when Engine has drawn its next frame; on a busy host that can be later than run_seconds.
+    [ "$name" = old ] || wait_for 60 grep -aq 'SCPROBE screenshot|' "$log" || :
     if [ "$name" != old ] && [ -s "$W/frame/enginex-gate-ui.png" ]; then
         cp "$W/frame/enginex-gate-ui.png" "$W/$name-engine.png"
     fi

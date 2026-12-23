@@ -699,6 +699,26 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             self.assertLess(sum(o > 24 for o in off) / len(off), 0.001, name)
             self.assertLess(clip.stat().st_size, 5_000_000, "it shares the bundle's room with intro.mp4")
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe reads the clip")
+    def test_start_film_has_only_the_pictures_the_eye_needs(self):
+        # #475: with thirty pictures a second a real SC LIVE 4 was ready 4 s later. The clips are the ones of render_start_clip.py's table.
+        rc = _load_mod("test_render_start_clip", REPO_ROOT / "tools/bootvid/render_start_clip.py")
+        for name, art in (("gen2-start", "1280x800"), ("az04-systemone-start", "800x1280")):
+            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(SPLASH_DIR / f"clips/{name}.mp4")],
+                                 capture_output=True, text=True, check=True).stdout
+            at = [float(t.strip(",")) for t in out.split()]
+            want = [i / rc.FPS for i in rc.pictures(json.loads((SPLASH_DIR / art / "spec.json").read_text()))]
+            self.assertEqual(len(at), len(want), name)
+            self.assertLess(max(abs(a - b) for a, b in zip(at, want)), 0.002, name)
+            rate = lambda a, b: sum(a <= t < b for t in at) / (b - a)
+            self.assertLess(len(at), 300, name)
+            self.assertLessEqual(rate(1.9, 2.6), 3, "the logo stands still")
+            self.assertLessEqual(rate(11, 14.5), 10.3, "the field")
+            for a, b in ((5, 7.5), (8.7, 9.5), (10, 11), (14.5, 17)):
+                self.assertGreaterEqual(rate(a, b), 19.5, "the camera flies or turns")
+            self.assertLess(max(b - a for a, b in zip(at, at[1:]) if a >= 5), 0.11, "nowhere a jump")
+            self.assertTrue(2.2 <= next(t for t in at if t >= 2.2) < 2.6, "the still start picture is taken from here (START_STILL_MS)")
+
     def test_early_boot_player_service_obeys_the_film_switch(self):
         # #475: enginex-bootvid.service plays the clip before Engine; its ExecCondition is run here as written.
         unit = (REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service").read_text(encoding="utf-8")
