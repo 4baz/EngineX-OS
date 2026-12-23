@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -350,7 +351,9 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 		if why == WhyNoTraktorData || why == WhyFileUnreadable && job == nil {
 			continue // most files of a drive have no Traktor data: counted, not listed
 		}
-		rep.WithTag++
+		if why != WhyFileUnreadable {
+			rep.WithTag++
+		}
 		if why != "" {
 			line.Result, line.Why = TraktorSkipped, why
 			if job != nil {
@@ -487,9 +490,37 @@ func readTraktorJob(full string, c traktorCandidate, opts TraktorOptions) (*trak
 	return readTraktorJobFrom(f, st.Size(), full, c, opts)
 }
 
+// failReader remembers the first read its file refused.
+type failReader struct {
+	io.ReaderAt
+	err error
+}
+
+func (r *failReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	if err != nil && r.err == nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
+}
+
 // readTraktorJobFrom is readTraktorJob on any reader: a local file, or the start of a NAS file
 // (a bounded providers.HeadReader). name only gives the format hint.
 func readTraktorJobFrom(f io.ReaderAt, size int64, name string, c traktorCandidate, opts TraktorOptions) (*traktorJob, string) {
+	r := &failReader{ReaderAt: f}
+	j, why := parseTraktorJob(r, size, name, c, opts)
+	if r.err == nil || why != WhyTagDamaged && why != WhyTimingUnknown {
+		return j, why
+	}
+	// The drive or the server gave no data, which says nothing about the tag. The detail goes into the log: no file name.
+	detail, pe := r.err.Error(), (*fs.PathError)(nil)
+	if errors.As(r.err, &pe) {
+		detail = pe.Err.Error()
+	}
+	return &traktorJob{cand: c, detail: detail}, WhyFileUnreadable
+}
+
+func parseTraktorJob(f io.ReaderAt, size int64, name string, c traktorCandidate, opts TraktorOptions) (*traktorJob, string) {
 	meta, payload, err := traktor.ReadMP3(f, size)
 	switch {
 	case errors.Is(err, traktor.ErrNoTag):

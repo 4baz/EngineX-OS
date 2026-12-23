@@ -237,6 +237,14 @@ func TestTraktorStreamedBoundsTheNetwork(t *testing.T) {
 	if whys[WhyNASUnreadable] != 2 || whys[WhyNASUnreachable] != 1 || rep.Checked != 4 || rep.NotInEngine != 1 {
 		t.Fatalf("report: %+v", rep)
 	}
+	// A server that stops in the middle of a file: listed and counted as unreadable, not as a file with Traktor data.
+	dying := TraktorRemote{URI: streamedURI, Name: "x.mp3", Open: func(context.Context) (io.ReaderAt, int64, func(), error) {
+		return brokenDrive{f.mp3, 12, errors.New("webdav: ranged read HTTP 503")}, int64(len(f.mp3)), func() {}, nil
+	}}
+	rep, err = ImportTraktorStreamed(ctx, f.libs(), []TraktorRemote{dying}, TraktorStreamOptions{})
+	if err != nil || rep.Checked != 1 || rep.WithTag != 0 || rep.Skipped != 1 || rep.Reasons[WhyFileUnreadable] != 1 || rep.Tracks[0].Detail != "webdav: ranged read HTTP 503" {
+		t.Fatalf("a server that stops: %+v %v", rep, err)
+	}
 	// Preview, with Engine's own pad A on the stm row: kept, nothing queued.
 	pos := 1000.0
 	if err := SetQuickCue(ctx, f.stm, 5, 0, "", "", &pos); err != nil {

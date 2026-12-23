@@ -203,7 +203,9 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 			continue
 		}
 		failures = 0
-		rep.WithTag++
+		if why != WhyFileUnreadable {
+			rep.WithTag++
+		}
 		if why != "" {
 			line.Result, line.Why = TraktorSkipped, why
 			if job != nil {

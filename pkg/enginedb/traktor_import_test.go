@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -417,6 +419,42 @@ func TestTraktorImportFilesWithoutDataAndFolders(t *testing.T) {
 	js, _ := json.Marshal(rep)
 	if !bytes.Contains(js, []byte(`"why":"tag-damaged","detail":"Traktor data is damaged: truncated frame header"`)) || rep.Reasons[WhyTagDamaged] != 1 || len(rep.Reasons) != 1 {
 		t.Fatalf("json: %s", js)
+	}
+}
+
+// brokenDrive gives a file's data up to a point, and then what a dying stick or server gives.
+type brokenDrive struct {
+	data []byte
+	from int64
+	err  error
+}
+
+func (b brokenDrive) ReadAt(p []byte, off int64) (int, error) {
+	if off+int64(len(p)) > b.from {
+		return 0, b.err
+	}
+	return bytes.NewReader(b.data).ReadAt(p, off)
+}
+
+// A file the drive does not give is unreadable, not "tag-damaged", wherever the reading breaks off; and what goes into the log
+// about it names no file.
+func TestTraktorImportOfAFileTheDriveDoesNotGive(t *testing.T) {
+	tree := tf.TraktorSample()
+	mp3 := tf.TraktorMP3(&tree, 40, 576)
+	eio := &fs.PathError{Op: "read", Path: "/media/STICK/Music/Artist - Title.mp3", Err: syscall.EIO}
+	priv := int64(bytes.Index(mp3, []byte("TRAKTOR4")))
+	audio := int64(bytes.Index(mp3, []byte{0xff, 0xfb}))
+	if priv < 20 || audio < priv {
+		t.Fatalf("fixture: tag at %d, audio at %d", priv, audio)
+	}
+	for _, from := range []int64{0, 12, priv, priv + 20, audio} {
+		job, why := readTraktorJobFrom(brokenDrive{mp3, from, eio}, int64(len(mp3)), "Artist - Title.mp3", traktorCandidate{}, TraktorOptions{})
+		if why != WhyFileUnreadable || job == nil || job.detail != "input/output error" {
+			t.Errorf("from byte %d: why %q, job %+v", from, why, job)
+		}
+	}
+	if _, why := readTraktorJobFrom(brokenDrive{mp3, int64(len(mp3)), eio}, int64(len(mp3)), "x.mp3", traktorCandidate{}, TraktorOptions{}); why != "" {
+		t.Errorf("a file read whole: %q", why)
 	}
 }
 
