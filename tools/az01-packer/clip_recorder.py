@@ -232,6 +232,9 @@ class Film:
     def load(self, deck, title, drive="GIGS"):
         """A track of the library, from the track list as a DJ takes it. (A file loaded by its path has no title on the deck.)"""
         have = self.library(drive)
+        if not any(title in v[0] for v in have.values()):
+            self.bring(drive, title)
+            have = self.library(drive)
         track = sorted((i for i, v in have.items() if title in v[0]), key=lambda i: len(have[i][0]))[0]
         row = self.rows()[track]
         for _ in range(3):
@@ -247,9 +250,9 @@ class Film:
                 self.say("again:", e)
         raise RuntimeError("%s did not load" % title)
 
-    def analyse(self, drive="GIGS"):
-        """Every file in music/ of the drive is in its library with its analysis."""
-        files = sorted(os.listdir("%s/drives/%s/music" % (self.O, drive)))
+    def bring(self, drive, part=""):
+        """The files in music/ of the drive with this in their names get into its library, not analysed yet."""
+        files = sorted(n for n in os.listdir("%s/drives/%s/music" % (self.O, drive)) if part in n)
         have = {os.path.basename(p) for p in self.paths(drive)}
         for n in files:
             if n not in have:
@@ -258,7 +261,11 @@ class Film:
                     time.sleep(0.5)
                     if any(os.path.basename(p) == n for p in self.paths(drive)):
                         break
-        self.say("library", len(self.library(drive)), "of", len(files))
+        self.say("library", len(self.library(drive)))
+
+    def analyse(self, drive="GIGS"):
+        """Every file in music/ of the drive is in its library with its analysis."""
+        self.bring(drive)
         for i, (title, _, done) in self.library(drive).items():
             if not done:
                 self.load(1, title, drive)

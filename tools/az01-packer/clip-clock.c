@@ -424,14 +424,15 @@ static void set_slow(uint32_t slow) {
 /* late: refreshes this picture missed; ease: how much of the time to its refresh was left, in hundredths. */
 static void find_slow(const struct page *p, int64_t late, int64_t ease) {
     static uint32_t least;
-    static int calm;
+    static int calm, since;
+    since++;
     if (!least || p->den < least) least = p->den;
     if (late > 0 && late < 5 && p->den < 100u * 100u) { /* more: something else held the picture up, or nothing moved */
-        set_slow(p->den + p->den / 4u);
+        if (since > 8) { set_slow(p->den + p->den / 4u); since = 0; } /* the next few were begun before */
         calm = 0;
-    } else if (ease < 45) {
+    } else if (ease < 40) {
         calm = 0;
-    } else if (++calm == 60) {
+    } else if (++calm == 30) {
         const uint32_t next = p->den - p->den / 12u;
         calm = 0;
         if (next >= least && next != p->den) set_slow(next);

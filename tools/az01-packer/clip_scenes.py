@@ -18,7 +18,7 @@ def scene(f):
 
 def two_decks(f, decks):
     """The performance view with two decks: 1 and 2, or 3 and 4 (Layer B on both sides)."""
-    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(0); tr('/GUI/ShowBrowseView').state = false;"
+    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(0); if (v.waveformController.waveformCountSetting) v.waveformController.waveformCountSetting.setCurrentIndex(0); tr('/GUI/ShowBrowseView').state = false;"
          " for (const s of ['Left', 'Right']) { const l = tr('/GUI/Decks/Deck' + s + '/Layer'); if (l.index !== %d) l.%s(0, 1, 0, true) } })()"
          % (decks == 34, "incValue" if decks == 34 else "decValue"))
 
@@ -47,10 +47,12 @@ def scene_library(f):
 
 def cues(f, deck, seconds):
     """Hot cues at these seconds of the track, on pads 1, 2, 3 ..., as a DJ sets them."""
+    f.js("(tr('/Engine/Deck%d/Play').state = false, tr('/Engine/Deck%d/Pads/View').string = 'CUES', 1)" % (deck, deck))
+    time.sleep(1)
     for n, at in enumerate(seconds, 1):
-        place(f, deck, at)
-        time.sleep(0.4)
-        if f.js("get('/Engine/Deck%d/Pads/Pad%d/BackgroundActive')" % (deck, n)) in (None, {"state": False}):
+        if not f.js("tr('/Engine/Deck%d/Pads/Pad%d/State').state" % (deck, n)):  # on a cue that exists the pad would play it
+            place(f, deck, at)
+            time.sleep(0.4)
             f.js("(tr('/Engine/Deck%d/Pads/Pad%d/Action').state = true, 1)" % (deck, n))
             time.sleep(0.3)
             f.js("(tr('/Engine/Deck%d/Pads/Pad%d/Action').state = false, 1)" % (deck, n))
@@ -155,29 +157,37 @@ def pad(n, channel=4):
 @scene
 def scene_fourdecks(f):
     """PRIME 4, four songs: each comes in on SYNC, then a loop, and a hot cue to the drop."""
-    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(1); if (v.waveformController.waveformCountSetting) v.waveformController.waveformCountSetting.setCurrentIndex(1) })()")
-    deck = {1: ("Slow Tide", 30.968), 2: ("Halden Voss", 95.207), 3: ("Sunday Mirrorball", 0.0), 4: ("Paper Lanterns", 125.902)}
-    for d, (title, at) in deck.items():
+    if os.path.exists(f.R + "/tmp/records-turn"):
+        os.unlink(f.R + "/tmp/records-turn")
+    f.setting("dvsDeck3=off&dvsDeck4=off")
+    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(1); if (v.waveformController.waveformCountSetting) v.waveformController.waveformCountSetting.setCurrentIndex(1);"
+         " for (const s of ['Left', 'Right']) { const l = tr('/GUI/Decks/Deck' + s + '/Layer'); if (l.index !== 0) l.decValue(0, 1, 0, true) } })()")
+    # the groove, a break of the same song by another hand, a break in a key that goes with it (4A, 4A, 3A), and drums
+    decks = {1: ("Slow Tide", 30.968, [0.0, 30.968, 61.935, 92.903, 139.355, 201.29]), 2: ("Halden Voss", 95.207, [0.0, 31.736, 63.471, 95.207, 142.81, 206.281]),
+             3: ("Sunday Mirrorball", 97.627, [0.0, 32.542, 65.085, 97.627, 146.441, 211.525]), 4: ("Paper Lanterns", 0.0, [0.0, 31.475, 62.951, 94.426, 141.639, 204.59])}
+    for d, (title, at, parts) in decks.items():
         f.load(d, title)
+        f.js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+        cues(f, d, parts)
         place(f, d, at)
-    f.js("(tr('/GUI/ShowBrowseView').state = false, 1)")
     time.sleep(1)
     f.shot("fourdecks-look")
     if os.path.exists(f.O + "/look"):
         return
-    play = "tr('/Engine/Deck%d/Play').state = true"
-    sync = "tr('/Engine/Deck%d/Sync').state = true"
-    f.js(play % 1)
+
+    def come(d):
+        return "tr('/Engine/Deck%d/Sync').state = true; tr('/Engine/Deck%d/Play').state = true" % (d, d)
+    f.js("(tr('/Engine/Deck1/Play').state = true, 1)")
     f.film("fourdecks", [
-        (0.5, sync % 2), (0.7, play % 2),
-        (2.4, sync % 3), (2.6, play % 3),
-        (4.3, sync % 4), (4.5, play % 4),
+        (0.8, come(2)), (2.7, come(3)), (4.6, come(4)),
         (7.0, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = true"),
         (10.8, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = false"),
         (12.0, "tr('/Engine/Deck2/Pads/Pad5/Action').state = true"),
         (12.2, "tr('/Engine/Deck2/Pads/Pad5/Action').state = false"),
         (16.0, "1"),
     ], tail=0.3)
+    for d in decks:
+        f.js("(tr('/Engine/Deck%d/Play').state = false, 1)" % d)
 
 
 @scene
@@ -194,6 +204,8 @@ def scene_stems(f):
         time.sleep(3)
         f.load(1, "Slow Tide")
         f.until("deck(1).stemmed", bool, 60, 1)
+    if not f.library("GIGS") or f.js("deck(2)")["loaded"] is False:
+        f.load(2, "Halden Voss")
     f.setting("stemsFx=1")
     f.js("(tr('/Engine/Deck1/Pads/View').string = 'STEMS', tr('/GUI/ShowBrowseView').state = false, 1)")
     place(f, 1, 61.935)
@@ -201,13 +213,14 @@ def scene_stems(f):
     f.shot("stems-look")
     if os.path.exists(f.O + "/look"):
         return
-    beat = 60 / 124
-    f.js("(tr('/Engine/Deck1/Play').state = true, 1)")
+    beat, go = 60 / 124, 0.5
     f.film("stems", [
-        (4 * beat, pad(1)), (12 * beat, pad(1)),  # the voice
-        (16 * beat, pad(8)), (24 * beat, pad(4)),  # the drums, with the echo
-        (32 * beat, "1"),
-    ], tail=0.3)
+        (go, "tr('/Engine/Deck1/Play').state = true"),
+        (go + 8 * beat, pad(1)), (go + 16 * beat, pad(1)),  # the voice
+        (go + 20 * beat, pad(8)), (go + 28 * beat, pad(4)),  # the drums, with the echo that stays
+        (go + 34 * beat, "1"),
+    ], tail=0.2, head=0.3)
+    f.js("(tr('/Engine/Deck1/Play').state = false, 1)")
 
 
 @scene
