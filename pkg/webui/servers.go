@@ -1273,7 +1273,9 @@ func serverRefs(scope string, tracks []providers.Track) []trackRef {
 // the rows, says whether the connection still stands: the caller asks it when it puts
 // its answer together, so such a server adds nothing, also when it had answered before.
 // live reads no settings, so an answer never waits for a save.
-func (g *tidalGateway) serverSearch(ctx context.Context, query, only, skip string, add func(pos, n int, refs []trackRef, live func() bool)) {
+//
+// The error is that of the servers that did not answer.
+func (g *tidalGateway) serverSearch(ctx context.Context, query, only, skip string, add func(pos, n int, refs []trackRef, live func() bool)) error {
 	type source struct {
 		e       serverEntry
 		c       *serverConn
@@ -1296,6 +1298,7 @@ func (g *tidalGateway) serverSearch(ctx context.Context, query, only, skip strin
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var searches sync.WaitGroup
+	failed := make([]error, len(sources))
 	for i, v := range sources {
 		searches.Go(func() {
 			defer func() {
@@ -1306,6 +1309,7 @@ func (g *tidalGateway) serverSearch(ctx context.Context, query, only, skip strin
 			tracks, err := g.searchTracks(ctx, v.e.kind.scope, v.session, connSearcher{v.c}, query)
 			if err != nil {
 				log.Printf("stream-sync: gateway source failed: %s", sanitizeLogErr(err))
+				failed[i] = err
 			}
 			live := func() bool { return v.c.ctx.Err() == nil }
 			if !live() {
@@ -1327,6 +1331,7 @@ func (g *tidalGateway) serverSearch(ctx context.Context, query, only, skip strin
 		})
 	}
 	searches.Wait()
+	return errors.Join(failed...)
 }
 
 // connSearcher searches through a server's connection: dropping the connection

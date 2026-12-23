@@ -181,7 +181,7 @@ func TestSearchReplyTimesWithBusyServers(t *testing.T) {
 		{"selected after 1.5 s, one extra stuck", memDAV{"selected.example": 1500 * time.Millisecond, "fast.example": 0, "stuck.example": stuck},
 			1500 * time.Millisecond, []string{"intro@Fast", "intro@Selected"}},
 		{"selected stuck to its own budget, one extra stuck", memDAV{"selected.example": stuck, "fast.example": 0, "stuck.example": stuck},
-			searchTimeout, []string{"intro@Fast"}},
+			searchTimeout, []string{"Search failed — search again@", "intro@Fast"}},
 		{"selected at once, the only extra after 300 ms", memDAV{"selected.example": 0, "fast.example": 300 * time.Millisecond},
 			300 * time.Millisecond, []string{"intro@Fast", "intro@Selected"}},
 		{"selected at once, the only extra after 2.1 s", memDAV{"selected.example": 0, "fast.example": 2100 * time.Millisecond},

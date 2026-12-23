@@ -3332,9 +3332,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 	if i := slices.IndexFunc(failed, func(err error) bool { return err != nil }); i >= 0 && len(trackItems)+len(listItems) == 0 && ctx.Err() == nil {
 		trackItems = append(trackItems, g.failedSearch(sources[i].provider, failed[i]))
 	}
-	if _, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
+	if k, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
 		var own []trackRef // one server: its rows are given once, before serverSearch returns
-		g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
+		err := g.serverSearch(ctx, query, scope, "", func(_, _ int, refs []trackRef, live func() bool) {
 			if live() {
 				own = refs
 			}
@@ -3343,6 +3343,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 			if id := g.addTrack(ref); id != 0 {
 				trackItems = append(trackItems, g.rowJSON(id, ref.track))
 			}
+		}
+		if err != nil && len(trackItems) == 0 && ctx.Err() == nil {
+			trackItems = append(trackItems, g.failedSearch(k.scope, err))
 		}
 	}
 	if k, peerKey, serverID, ok := parsePeerServerScope(scope); ok {
