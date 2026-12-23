@@ -1904,7 +1904,20 @@ SERVICES_MAIN = """
 		st.calStartPos = -1
 	}
 	function scDvsReleaseAll() {
-		for (let d = 1; d <= 4; d++) scDvsReleaseDeck(d)
+		for (let d = 1; d <= 4; d++) { scDvsReleaseDeck(d); scDvsShowSpeed(d) }
+	}
+	// #537: the speed of the record that holds deck N, for its header (1 = as it was cut); 0 = Engine's own numbers stand. enginex-dvsd works it out
+	// over a turn of the platter, so it changes a few times when the turntable's pitch slider moves and otherwise rests. Display only: Engine's own
+	// tempo stays what the deck's fader says. One property a deck: a header follows its own deck's only.
+	property real scDvsSpeed1: 0
+	property real scDvsSpeed2: 0
+	property real scDvsSpeed3: 0
+	property real scDvsSpeed4: 0
+	function scDvsSpeedOf(d) { return d === 1 ? scDvsSpeed1 : d === 2 ? scDvsSpeed2 : d === 3 ? scDvsSpeed3 : d === 4 ? scDvsSpeed4 : 0 }
+	function scDvsShowSpeed(d) {
+		const st = scDvsAt[d], ds = scDvsSnap[d]
+		const v = !st || !st.engaged ? 0 : ds && ds.active && ds.speed > 0 ? ds.speed : scDvsSpeedOf(d) // the last one stays through a hard scratch
+		if (scDvsSpeedOf(d) !== v) root["scDvsSpeed" + d] = v
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
 	function scDvsPollStatus() {
@@ -1989,7 +2002,9 @@ SERVICES_MAIN = """
 			const len = st.len ? st.len.unnormalized : 0
 			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
 				const lenMs = len / srVal * 1000
-				const target = Math.max(0, Math.min(ds.needleMs, Math.max(0, lenMs - 100)))
+				// #506: a vinyl has a lead-in: put down in its first 10 s (leadMs; none on a CD) the needle is at the start of the track, and the
+				// first beat can be scrubbed there; further in, the track is that much behind the record.
+				const target = Math.max(0, Math.min(ds.needleMs - (ds.leadMs || 0), Math.max(0, lenMs - 100)))
 				st.seek.value = target / lenMs
 				st.seekAt = now
 				st.frameAt = now
@@ -2058,7 +2073,7 @@ SERVICES_MAIN = """
 		onTriggered: {
 			root.scDvsPollStatus()
 			const now = Date.now()
-			for (let d = 1; d <= 4; d++) root.scDvsDriveDeck(d, now)
+			for (let d = 1; d <= 4; d++) { root.scDvsDriveDeck(d, now); root.scDvsShowSpeed(d) }
 		}
 	}
 	// #55: retain the saved preference, but fail closed until a bounded native
@@ -21761,6 +21776,9 @@ def edits(dev: bool):
     scaled[bj + "Deck/DeckItem/SpeedInfo.qml"] = [
         ("    Text {\n        id: speedRangeText\n",
          '    readonly property int scDeckIdx: typeof deckPerformanceDataContent !== "undefined" && deckPerformanceDataContent && deckPerformanceDataContent.deckView && deckPerformanceDataContent.deckView.deckData ? deckPerformanceDataContent.deckView.deckData.deckIndex : (typeof deckTrackDataContent !== "undefined" && deckTrackDataContent ? deckTrackDataContent.deckIndex : (typeof scDisplay !== "undefined" && scDisplay ? scDisplay.deck : 0))\n'
+         # #537: a deck that follows a control record: the record's %, not the fader's.
+         '    readonly property real scRecord: typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(scDeckIdx) : 0\n'
+         '    readonly property real scShownSpeed: scRecord > 0 ? (scRecord - 1) * 100 : speedState\n'
          '    readonly property var scFineDeckProp: scDeckIdx > 0 ? Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + scDeckIdx) : null\n'
          '    readonly property real scFineDeckVal: scFineDeckProp && scFineDeckProp.translator ? scFineDeckProp.translator.value : 0\n'
          '    TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }\n'
@@ -21777,6 +21795,8 @@ def edits(dev: bool):
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
          "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"
          "        Layout.maximumWidth: speedRangeTextWidth > 0 ? Number.POSITIVE_INFINITY : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"),
+        ("    readonly property bool isPositiveSpeed: speedState > 0\n", "    readonly property bool isPositiveSpeed: scShownSpeed > 0\n"),
+        ("${speedState.toFixed(Math.abs(speedState) === 100 ? 0 : 2)}%`", "${scShownSpeed.toFixed(Math.abs(scShownSpeed) === 100 ? 0 : 2)}%`"),
         ("        Layout.minimumWidth: speedStateTextWidth\n        Layout.maximumWidth: speedStateTextWidth\n",
          "        Layout.minimumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"
          "        Layout.maximumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"),
@@ -21903,6 +21923,8 @@ def edits(dev: bool):
         ("if (songAnalyzed && pCurrentBPM && pCurrentBPM.translator)",
          'const peer = !externalBpm && typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" && bpmPropertyName === "CurrentBPM" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(bpm.decimalPlaces).split(".")\n'
+         '        const record = !externalBpm && bpmPropertyName === "CurrentBPM" && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0\n'
+         '        if (record > 0 && songAnalyzed && scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0) return (scOrigBpm.translator.unnormalized * record).toFixed(bpm.decimalPlaces).split(".")\n'
          "        if (songAnalyzed)"),
         ("    text: deckLoaded && currentBPMSplitValid ? currentBPMSplit[0] + fractionSeparator : emptyIntegral\n",
          "    readonly property bool scCalculating: (deckLoaded || scSongLoading) && !songAnalyzed && !currentBPMSplitValid && bpmPropertyName === \"CurrentBPM\"\n"
@@ -22475,6 +22497,10 @@ def edits(dev: bool):
          "        if (!bpmInfoView || (!loaded && !loading)) return null\n"
          '        const peer = typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(dec).split(".")\n'
+         # #537: a deck that follows a control record plays at the record's speed, whatever its own fader says.
+         '        const record = typeof root !== "undefined" && root && root.scDvsSpeedOf && typeof deckIndex !== "undefined" ? root.scDvsSpeedOf(deckIndex) : 0\n'
+         "        if (record > 0 && scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0 && scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state)\n"
+         '            return (scOrigBpm.translator.unnormalized * record).toFixed(dec).split(".")\n'
          "        if (scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state\n"
          "            && scBpm && scBpm.translator && scBpm.translator.unnormalized > 0)\n"
          '            return dec === 1 ? null : scBpm.translator.unnormalized.toFixed(2).split(".")\n'

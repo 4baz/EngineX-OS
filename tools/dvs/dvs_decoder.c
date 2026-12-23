@@ -4,6 +4,7 @@
  */
 
 #include "dvs_decoder.h"
+#include "dvs_tempo.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -28,6 +29,8 @@
 #define DVS_MIN_ACTIVE_PITCH 0.015
 #define DVS_NEEDLE_JUMP_MS 150.0
 #define DVS_NEEDLE_CONFIRM_TOL_MS 45.0
+#define DVS_NEEDLE_UNSEEN 0.04          /* a hand may push a record along this fast without anybody hearing it move */
+#define DVS_NEEDLE_UNSEEN_MAX_MS 1000.0
 #define DVS_CHUNK_MAX 512
 
 typedef struct {
@@ -102,6 +105,7 @@ struct dvs_decoder {
     /* Stop & needle-drop tracking. */
     unsigned int silent_samples;
     bool had_lock;
+    struct dvs_tempo tempo;     /* how far the record really moved, and its speed for the screen */
     unsigned int resync_samples; /* after a gap: take the position as it comes */
     double expected_pos_ms;
     bool needle_pending;
@@ -720,6 +724,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->same_again = 0;
     dec->cable = 0;
     dec->steady_samples = 0.0;
+    dvs_tempo_forget(&dec->tempo);
     dec->had_lock = false;
     dec->resync_samples = 0;
     dec->expected_pos_ms = 0.0;
@@ -788,10 +793,22 @@ static int carrier_hz(const struct dvs_decoder *dec)
     return back ? -dec->active_def->resolution : dec->active_def->resolution;
 }
 
+/* The first groove of a record is at its very edge, where nobody can put a needle down with care, and the first beat of a track has to be scrubbed (#506).
+ * So a track begins this far into every vinyl. Position 0 is the first bit of the code (its seed), on all of them at the start of the
+ * recorded groove: a PRIME 4 owner reads 1 s at the outermost place of a Serato record that a needle holds. Position 0 of a CD is reached with a button. */
+#define DVS_LEAD_IN_MS 10000.0
+static double lead_ms(const struct timecode_def *def)
+{
+    const size_t n = def ? strlen(def->name) : 0;
+    return n < 3 || strcmp(def->name + n - 3, "_cd") == 0 ? 0.0 : DVS_LEAD_IN_MS;
+}
+
 void dvs_decoder_gap(struct dvs_decoder *dec)
 {
-    if (dec)
-        dec->resync_samples = dec->sample_rate / 4; /* the old position can still be read for a few blocks */
+    if (!dec)
+        return;
+    dec->resync_samples = dec->sample_rate / 4; /* the old position can still be read for a few blocks */
+    dvs_tempo_gap(&dec->tempo);
 }
 
 void dvs_decoder_process(struct dvs_decoder *dec,
@@ -844,6 +861,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
             dec->unlocked_signal_samples >= (unsigned int)(DVS_LISTEN_AFTER_MS * dec->sample_rate / 1000.0))
             listen_for_record(dec, stereo_pcm, nframes);
     }
+    dec->state.speed = dvs_tempo_feed(&dec->tempo, stereo_pcm, (uint32_t)nframes, dec->sample_rate, dec->had_lock ? carrier_hz(dec) : 0);
     if (!dec->tc_active) {
         dec->state.locked = false;
         dec->state.stopped = true;
@@ -876,7 +894,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
 
     /* Extrapolate absolute position and detect confirmed needle drops. */
     if (dec->had_lock) {
-        dec->expected_pos_ms += dt_ms * pitch;
+        dec->expected_pos_ms += dec->tempo.block * 1000.0; /* exact, where the estimated pitch is far off in a spin back or a slow push */
         if (dec->expected_pos_ms < 0.0)
             dec->expected_pos_ms = 0.0;
     }
@@ -892,11 +910,12 @@ void dvs_decoder_process(struct dvs_decoder *dec,
         if (!dec->had_lock || dec->resync_samples) {
             dec->had_lock = true;
             dec->expected_pos_ms = pos_ms;
+            dec->tempo.rest = 0.0;
             dec->needle_pending = false;
             dec->needle_cand_hits = 0;
         } else {
-            double err = fabs(pos_ms - dec->expected_pos_ms);
-            if (err > DVS_NEEDLE_JUMP_MS) {
+            double err = fabs(pos_ms - dec->expected_pos_ms), unseen = dec->tempo.rest * 1000.0 * DVS_NEEDLE_UNSEEN;
+            if (err > DVS_NEEDLE_JUMP_MS + (unseen < DVS_NEEDLE_UNSEEN_MAX_MS ? unseen : DVS_NEEDLE_UNSEEN_MAX_MS)) {
                 if (dec->needle_pending &&
                     fabs(pos_ms - (dec->needle_cand_ms + dt_ms * pitch)) < DVS_NEEDLE_CONFIRM_TOL_MS) {
                     dec->needle_cand_hits++;
@@ -905,6 +924,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                         dec->needle_seq++;
                         dec->needle_ms = pos_ms;
                         dec->expected_pos_ms = pos_ms;
+                        dec->tempo.rest = 0.0;
                         dec->needle_pending = false;
                         dec->needle_cand_hits = 0;
                     }
@@ -915,6 +935,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                 }
             } else {
                 dec->expected_pos_ms = pos_ms;
+                dec->tempo.rest = 0.0;
                 dec->needle_pending = false;
                 dec->needle_cand_hits = 0;
             }
@@ -934,6 +955,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     dec->state.needle_seq = dec->needle_seq;
     dec->state.needle_ms = dec->needle_ms;
     dec->state.carrier_hz = dec->had_lock ? carrier_hz(dec) : 0;
+    dec->state.lead_ms = lead_ms(dec->active_def);
 
     if (out_state)
         *out_state = dec->state;

@@ -1,0 +1,66 @@
+import QtQuick 2.9
+import Planck 1.0
+import StateMap 1.0
+
+// (Item has a `top` and a `state` of its own.)
+// Sandbox only (SBX_ASK=<script> dvs-sandbox.sh): runs the script's questions inside the real Engine, one at a time.
+Item {
+    id: probe
+    property bool busy: false
+    readonly property string ctrl: "http://127.0.0.1:18999"
+
+    function opt(p) { try { const q = Planck.getProperty(p); return q ? q.translator : null } catch (e) { return null } }
+    function tr(p) { const t = opt(p); if (!t) throw new Error("missing " + p); return t }
+    function press(p) { const t = tr(p); t.state = true; t.state = false }
+    function roof() { let t = probe; while (t.parent) t = t.parent; return t }
+    function pack() { const t = roof(); if (t.scDvsDeck1 !== undefined) return t; for (const c of t.children) if (c.scDvsDeck1 !== undefined) return c; return null }
+    function shown(o) { for (let i = o; i; i = i.parent) if (!i.visible || i.opacity === 0) return false; return o.width > 0 }
+    function named(name) {
+        const out = [], todo = [roof()]
+        while (todo.length) { const o = todo.pop(); if (o.objectName === name && shown(o)) out.push(o); for (const c of o.children || []) todo.push(c) }
+        return out
+    }
+    function deckOf(o) {
+        for (let i = o; i; i = i.parent) {
+            if (typeof i.deckIndex === "number" && i.deckIndex > 0) return i.deckIndex
+            if (i.deckData && i.deckData.deckIndex > 0) return i.deckData.deckIndex
+        }
+        return 0
+    }
+    // What stands on the screen for this deck.
+    function text(name, d) { for (const o of named(name)) if (deckOf(o) === d) return o.text; return null }
+    function header(d) { return [String(text("Deck_Bpm", d) || "") + String(text("Deck_Bpm_FractionalText", d) || ""), text("Deck_SpeedInfo_PitchValue", d)] }
+    function ms(d, what) { const sr = opt("/Engine/Deck" + d + "/Track/SampleRate"), v = opt("/Engine/Deck" + d + "/Track/" + what); return sr && v && sr.value > 0 ? v.unnormalized / sr.value * 1000 : -1 }
+    function num(p) { const t = opt(p); return t ? t.unnormalized : null }
+    function look(d) {
+        const p = "/Engine/Deck" + d, m = PlanckGUI.views.getPhaseMeter(d - 1), r = pack(), s = r && r.scDvsSnap ? r.scDvsSnap[d] : null
+        return {at: Date.now(), pos: ms(d, "TrackPosition"), bpm: num(p + "/CurrentBPM"), own: num(p + "/OriginalBPM"), speed: (opt(p + "/SpeedState") || {}).string, fader: (opt(p + "/Speed") || {}).value,
+            sync: (opt(p + "/SyncMode") || {}).string, lead: !!(opt(p + "/DeckIsMaster") || {}).state, master: num("/Engine/Master/MasterTempo"), play: !!(opt(p + "/PlayState") || {}).state,
+            held: !!(opt(p + "/ExternalScratchWheelTouch") || {}).state, loop: !!(opt(p + "/Track/LoopEnableState") || {}).state, phase: m ? [m.enabled, m.active, m.isAligned, m.phaseOffset] : null,
+            shown: header(d), dvs: s ? {pitch: s.pitch, locked: s.locked, heard: s.heard, rec: s.positionMs, seq: s.needleSeq, needle: s.needleMs, profile: s.profile, speed: s.speed, start: s.startSeq} : null}
+    }
+    function answer(id, value) {
+        const x = new XMLHttpRequest()
+        x.onreadystatechange = function() { if (x.readyState === 4) probe.busy = false }
+        x.open("POST", ctrl + "/answer?id=" + id)
+        x.send(JSON.stringify(value))
+    }
+    Timer {
+        interval: 25; repeat: true; running: true
+        onTriggered: {
+            if (probe.busy) return
+            probe.busy = true
+            const x = new XMLHttpRequest()
+            x.onreadystatechange = function() {
+                if (x.readyState !== 4) return
+                if (x.status !== 200 || !x.responseText) { probe.busy = false; return }
+                const req = JSON.parse(x.responseText)
+                let out
+                try { const v = eval(req.js); out = {ok: v === undefined ? null : v} } catch (e) { out = {error: String(e)} }
+                probe.answer(req.id, out)
+            }
+            x.open("GET", probe.ctrl + "/next")
+            x.send()
+        }
+    }
+}

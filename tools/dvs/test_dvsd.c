@@ -12,7 +12,8 @@
  *      decodes from scratch when a deck changes its input;
  *   6. the status file is written about every 16 ms, not once per packet;
  *   7. blocks lost on the way are not taken for a needle drop, a real jump is;
- *   8. a Traktor MK2 table is built once, also across a reconnect of the hook.
+ *   8. the speed for the screen and the record's lead-in are in the file (#537, #506);
+ *   9. a Traktor MK2 table is built once, also across a reconnect of the hook.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -399,7 +400,9 @@ int main(int argc, char **argv) {
         !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
         !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||
         !strstr(json, "\"pair\":3,\"pairPeak\":333,\"drive\":false,\"heard\":false,\"carrierHz\":0") ||
-        fabs(parse_pitch(json) - 1.0) > 0.02) {
+        fabs(parse_pitch(json) - 1.0) > 0.02 ||
+        !strstr(json, "\"speed\":") || fabs(strtod(strstr(json, "\"speed\":") + 8, NULL) - 1.0) > 0.005 ||
+        !strstr(json, "\"leadMs\":0}")) { /* a control CD has none */
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return test_finish(1);
     }

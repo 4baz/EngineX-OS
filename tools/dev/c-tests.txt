@@ -191,6 +191,8 @@ hide-title-stems-armhf arm32 $A32 -O2 tools/ui-mod/test_hide_title_stems.c $LIBS
 # --- DVS
 dvs-decoder any gcc -std=c11 -O2 $DVS_INC tools/dvs/test_dvs_decoder.c $DVS_SRC -lm -lpthread -o $O && $O
 dvs-start any gcc -std=c11 -O2 -DNDEBUG -Wall -Wextra $DVS_INC tools/dvs/test_dvs_start.c $DVS_SRC -lm -o $O && $O
+dvs-tempo any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_tempo.c $DVS_SRC -lm -o $O && $O
+dvs-needle any gcc -std=c11 -O2 -DNDEBUG -Wall -Wextra $DVS_INC tools/dvs/test_dvs_needle.c $DVS_SRC -lm -o $O && $O
 dvs-rt any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-rt-tsan any gcc -std=c11 $TSAN -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-motion any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O

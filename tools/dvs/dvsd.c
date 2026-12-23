@@ -167,8 +167,8 @@ static void publish_status(const char *status_path,
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
-                "\"needleSeq\":%u,\"needleMs\":%.2f}",
+                "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.4f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"needleSeq\":%u,\"needleMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
                 d + 1,
                 mode_name_u8(modes[d]),
@@ -182,9 +182,11 @@ static void publish_status(const char *status_path,
                 drive ? "true" : "false",
                 (tel && (tel->heard & (1u << d))) ? "true" : "false",
                 active ? st->carrier_hz : 0,
+                active ? st->speed : 0.0, /* the calm one, for the screen; 0 = no number yet */
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
-                nms);
+                nms,
+                active ? st->lead_ms : 0.0);
     }
     fprintf(fp, "]}\n");
     if (fclose(fp) == 0) {

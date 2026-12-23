@@ -30038,6 +30038,25 @@ assert.equal(touch1.state, true, 'the timecode is back: the record has the deck 
 assert.ok(Math.abs(seek1.value - 40000 / 60000) < 1e-9, 'a needle drop made while the deck was the jog\'s still seeks (' + seek1.value + ')');
 """)
 
+    def test_a_vinyl_has_a_lead_in(self):
+        """#506 (PRIME 4, two 1200s): the track began in the very first groove, where no needle can be put down with care, and its first beat could not
+        be scrubbed. The first 10 s of a vinyl are the start of the track; further in the track is 10 s behind the record. A control CD has none."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000}, s);
+let seq = 1;
+function drop(ms, more) { seek1.value = -1; status(1, on(Object.assign({needleSeq: ++seq, needleMs: ms}, more))); run(50); return seek1.value * 60000 }
+status(1, on({needleSeq: seq, needleMs: 6000})); seek1.value = -1; run(100);
+assert.equal(seek1.value, -1, 'the first record starts where the deck stands');
+assert.equal(drop(1000), 0, 'the outermost groove: the start of the track');
+assert.equal(drop(9900), 0, 'anywhere in the lead-in');
+assert.ok(Math.abs(drop(10500) - 500) < 1e-6);
+assert.ok(Math.abs(drop(40000) - 30000) < 1e-6, 'ten seconds behind the record');
+assert.ok(Math.abs(drop(500000) - 59900) < 1e-6, 'past the end of the track: its last moment');
+assert.ok(Math.abs(drop(40000, {leadMs: 0}) - 40000) < 1e-6, 'a CD: as before');
+seek1.value = -1; run(3000);
+assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
+""")
+
     def test_a_lost_daemon_hands_the_deck_back(self):
         """enginex-dvsd stops answering (no status for the deck) while the record held it: the jog gets it back."""
         self.run_node(r"""
@@ -30096,6 +30115,111 @@ assert.equal(move1.incs + move1.decs, 0);
         # The follower still writes the jog's own properties, nothing else (#333 sandbox paths).
         for path in ("ExternalScratchWheelScratchEnable", "ExternalScratchWheelTouch", "ExternalScratchWheelMove", "Track/SetSongPosition"):
             self.assertIn(path, PrimeGoTidalQRTest.function(main, "scDvsDeckProps"))
+
+
+class DvsRecordSpeedOnScreenTest(unittest.TestCase):
+    """#537 (PRIME 4): the header of a deck that follows a control record showed the song's tempo and the deck's own fader (real JC11 Engine,
+    record at +4 %: the deck ran 1.040 times as fast, the header said 120.00 and 0.00%). It shows song tempo x speed of the record, and the
+    record's %, while the record holds the deck, and Engine's own numbers in the same moment it lets go. Nothing is written into Engine."""
+
+    def follower(self, script):
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        names = DvsJogHandBackTest.NAMES + ("scDvsSpeedOf", "scDvsShowSpeed")
+        for n in names[-2:]:
+            self.assertIn("function " + n + "(", main, "the header has nothing to read the record's speed from")
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names)
+        prelude = DvsJogHandBackTest.PRELUDE + """
+Object.assign(root, {scDvsSpeed1: 0, scDvsSpeed2: 0, scDvsSpeed3: 0, scDvsSpeed4: 0});
+for (const d of [1, 2, 3, 4]) Object.defineProperty(globalThis, 'scDvsSpeed' + d, {get() { return root['scDvsSpeed' + d] }});
+// as the timer does it
+function turn(ms) { for (const end = clock + ms; clock < end; clock += 16) for (let d = 1; d <= 4; d++) { scDvsDriveDeck(d, clock); scDvsShowSpeed(d) } }
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, s);
+"""
+        result = subprocess.run(["node", "-e", prelude + code + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_speed_is_shown_while_the_record_holds_the_deck(self):
+        self.follower(r"""
+turn(100); assert.equal(scDvsSpeedOf(1), 0, 'no record: Engine own numbers');
+status(1, on({speed: 0})); turn(100);
+assert.equal(scDvsSpeedOf(1), 0, 'the record has just begun to turn: no number yet');
+status(1, on({speed: 1.04})); turn(50);
+assert.equal(scDvsSpeedOf(1), 1.04);
+assert.equal(scDvsSpeedOf(2), 0, 'the other deck keeps its own');
+status(1, on({speed: 1.04, heard: false, stopped: true, pitch: 0})); turn(1500);
+assert.equal(scDvsSpeedOf(1), 1.04, 'a hand on the record: the number stays');
+turn(700);
+assert.equal(scDvsSpeedOf(1), 0, 'the deck is the DJ again: at once Engine own number');
+status(1, on({speed: 1.02})); turn(50);
+assert.equal(scDvsSpeedOf(1), 1.02);
+scDvsDeck1 = 'off'; turn(16);
+assert.equal(scDvsSpeedOf(1), 0, 'DVS off for this deck');
+scDvsDeck1 = 'auto'; turn(50); assert.equal(scDvsSpeedOf(1), 1.02);
+props['/Engine/Deck1/Track/SongLoaded'].state = false; turn(16);
+assert.equal(scDvsSpeedOf(1), 0, 'no song');
+""")
+
+    def test_all_decks_off_takes_the_numbers_back(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn("scDvsShowSpeed(d)", PrimeGoTidalQRTest.function(main, "scDvsReleaseAll"), "the timer stands when the last DVS row goes off")
+        self.assertIn("scDvsDriveDeck(d, now); root.scDvsShowSpeed(d)", main)
+
+    def _edit(self, rel, part):
+        return next(new for _, new in bp.edits(False)[rel] if part in new)
+
+    def test_the_header_says_what_is_heard(self):
+        info = self._edit("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml", "readonly property var scBpm2: {")
+        body = re.search(r"readonly property var scBpm2: \{(.*?)\n    \}", info, re.S).group(1)
+        small = self._edit("Skins/Embedded/Items/Bpm.qml", "return peer.liveBpm.toFixed(bpm.decimalPlaces)")
+        speed = "".join(new for _, new in bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"])
+        percent = re.search(r"\$\{(\w+)\.toFixed\(Math\.abs\((\w+)\) === 100 \? 0 : 2\)\}%`", speed)
+        self.assertIsNotNone(percent, "the % is still the fader's")
+        prop = lambda n: re.search(r"readonly property \w+ " + n + r": (.*)\n", speed).group(1)
+        script = r"""
+const assert = require('node:assert/strict');
+const tr = v => ({translator: typeof v === 'boolean' ? {state: v} : typeof v === 'string' ? {string: v} : {unnormalized: v}});
+function big(turns, fader, digits, analysed = true, other = null) {
+    const deckIndex = 3, root = {scBpmDecimals: digits, scShadowHeadOf: () => other, scDvsSpeedOf: d => d === 3 ? turns : 9};
+    const bpmInfoView = {bpmText: '120', bpmFractionalText: '.0'}, scDeckData = {songLoaded: true, speedState: fader};
+    const scLoaded = tr(true), scLoading = tr(false), scOrigBpm = tr(120), scBpm = tr(120 * (1 + fader / 100)), scAnalyzed = tr(analysed), scSpeed = tr(fader), scMetaBpm = tr('');
+    @BIG@
+}
+assert.deepEqual(big(1.04, 0, 2), ['124', '80'], 'song tempo x speed of the record');
+assert.deepEqual(big(1.04, 6, 2), ['124', '80'], 'the fader of the deck does not count: the deck does not run by it');
+assert.deepEqual(big(1.04, 0, 1), ['124', '8']);
+assert.deepEqual(big(0, 6, 2), ['127', '20'], 'no record: Engine own number');
+assert.deepEqual(big(1.04, 0, 2, true, {liveBpm: 99.5}), ['99', '50'], 'a deck of another unit is that unit');
+function small(turns, externalBpm = false, bpmPropertyName = 'CurrentBPM') {
+    const deckIndex = 3, root = {scDvsSpeedOf: () => turns}, bpm = {decimalPlaces: 2}, bpmValue = 120, songAnalyzed = true, scOrigBpm = tr(120);
+    @SMALL@
+    return bpmValue.toFixed(2).split('.');
+}
+assert.deepEqual(small(1.04), ['124', '80']);
+assert.deepEqual(small(1.04, false, 'OriginalBPM'), ['120', '00'], 'the beat grid editor shows the grid');
+assert.deepEqual(small(1.04, true), ['120', '00']);
+function percent(record, speedState) {
+    const scDeckIdx = 3, root = {scDvsSpeedOf: d => d === 3 ? record : 9};
+    const scRecord = @RECORD@;
+    const scShownSpeed = @SHOWN@;
+    const isPositiveSpeed = @POSITIVE@;
+    return `${isPositiveSpeed ? "+" : ""}${@NAME@.toFixed(Math.abs(@NAME@) === 100 ? 0 : 2)}%`;
+}
+assert.equal(percent(1.04, 0), '+4.00%');
+assert.equal(percent(0.975, 6), '-2.50%');
+assert.equal(percent(0, 6), '+6.00%');
+"""
+        lines = [l.strip() for l in small.splitlines() if "const record" in l or "if (record > 0" in l]
+        self.assertEqual(len(lines), 2, small)
+        for k, v in {"BIG": body, "SMALL": "\n".join(lines), "RECORD": prop("scRecord"), "SHOWN": prop("scShownSpeed"), "POSITIVE": prop("isPositiveSpeed"), "NAME": percent.group(1)}.items():
+            script = script.replace("@" + k + "@", v)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nothing_is_written_into_engine(self):
+        """The deck's own tempo is Engine's (SYNC, its fader, soft takeover): the record's speed is for the eye."""
+        show = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsShowSpeed")
+        self.assertNotIn("scTr(", show)
+        self.assertNotIn(".value =", show)
 
 
 class LineKeepAcrossLineSwitchTest(unittest.TestCase):
