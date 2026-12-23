@@ -98,6 +98,15 @@
 
 ## What's New in 5.4.0.4
 
+### 5.4.0.4 r5
+
+Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **Folders open much faster**: the first opening of a folder after a start took up to a minute, longer still in the official version; in our tests 632 tracks now need 5 seconds instead of 33.
+- **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still.
+- **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
+- **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
+
 ### 5.4.0.4 r4
 
 Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept. Update linked players together.
