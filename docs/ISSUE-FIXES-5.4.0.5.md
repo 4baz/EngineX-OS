@@ -82,6 +82,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: Linked players do less for each other's screens** | `build_packs.py` | 1081 | `c9ca02dc4` | two linked players, an hour, the interface stays quick |
 | **r2: The lane of a new track no longer stays empty** | `pkg/webui/shadow.go` | 1082 | `740540e6c` | two linked players, twenty tracks never analysed |
 | **r2: TIDAL stays signed in when TIDAL is busy at the moment the unit takes over Engine's sign-in** | `pkg/webui/tidal_engine_login.go`, `tidal_auth.go` | 1083 | `68ad61cf3` | a second-generation unit on a bad line |
+| **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084 to 1097 | `eb5e7f638`, `2fc022b1b` | a real iPhone and Android phone, a stream on air, real accounts |
 
 ## 1b. Deferred to the next update
 
