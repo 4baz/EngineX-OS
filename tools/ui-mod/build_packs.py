@@ -6372,6 +6372,24 @@ SERVICES_MAIN = """
 		function onScBeatJumpPadsChanged() { root.scSyncBeatJumpPads() }
 	}
 	property bool scPitchBendBeatJump: false
+	// Swap Loop / Beat Jump and Pitch Bend → Beat Jump are used in the controller engine, which asks stream-sync only every 10 s: for that
+	// long the knob did the old thing. A change goes there at once in /GUI/Scripted/EngineXKnobs: (1 + swap + 2 * pitch bend) / 8, 0 until
+	// the settings are loaded.
+	readonly property int scKnobs: (scSwapLoopOrder ? 1 : 0) + (scPitchBendBeatJump ? 2 : 0)
+	property bool scKnobsSynced: false
+	readonly property var scKnobsPropRef: Planck.createProperty("EngineXKnobs", 0.0, 0)
+	readonly property var scKnobsProp: scKnobsPropRef && Planck.getProperty("/GUI/Scripted/EngineXKnobs")
+	function scSyncKnobs() {
+		const p = scKnobsProp && scKnobsProp.translator ? scKnobsProp : Planck.getProperty("/GUI/Scripted/EngineXKnobs")
+		if (!p || !p.translator || !scUiLoaded) { scKnobsSynced = false; return }
+		p.translator.value = (1 + scKnobs) / 8
+		scKnobsSynced = true
+	}
+	onScKnobsChanged: scSyncKnobs()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scKnobsSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncKnobs()
+	}
 	property bool scFineTempoMode: false
 	property int scFineTempoRange: 4
 	property bool scFineTempoSynced: false
@@ -20057,6 +20075,21 @@ def edits(dev: bool):
         '    onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()\n'
         '    property bool scSwapLoopOrder: false\n'
         '    property bool scPitchBendBeatJump: false\n'
+        '    // Both from the GUI at once (/GUI/Scripted/EngineXKnobs, see scSyncKnobs there); the 10 s poll below only until it has spoken.\n'
+        '    property var pKnobs: Planck.getProperty("/GUI/Scripted/EngineXKnobs")\n'
+        '    property bool scKnobsLive: false\n'
+        '    readonly property real scKnobsSignal: pKnobs && pKnobs.translator ? pKnobs.translator.value : 0\n'
+        '    onScKnobsSignalChanged: scSyncKnobsFromState()\n'
+        '    function scSyncKnobsFromState() {\n'
+        '        if (!scGlobalConfig.pKnobs || !scGlobalConfig.pKnobs.translator)\n'
+        '            scGlobalConfig.pKnobs = Planck.getProperty("/GUI/Scripted/EngineXKnobs")\n'
+        '        const t = scGlobalConfig.pKnobs && scGlobalConfig.pKnobs.translator\n'
+        '        const code = t ? Math.round(t.value * 8) - 1 : -1\n'
+        '        if (code < 0) return\n'
+        '        scGlobalConfig.scKnobsLive = true\n'
+        '        scGlobalConfig.scSwapLoopOrder = (code & 1) !== 0\n'
+        '        scGlobalConfig.scPitchBendBeatJump = (code & 2) !== 0\n'
+        '    }\n'
         '    property bool scFineTempoMode: false\n'
         '    property int scFineTempoRange: 4\n'
         '    readonly property bool scFineTempoSupported: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : (typeof Config !== "undefined" && Config && Config.device ? ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) >= 0 : false)\n'
@@ -20437,6 +20470,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncReverseJogFromState()\n'
         '            scGlobalConfig.scSyncPadBrightnessFromState()\n'
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
+        '            scGlobalConfig.scSyncKnobsFromState()\n'
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
         '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
@@ -20456,10 +20490,10 @@ def edits(dev: bool):
         '                        if (dg) scGlobalConfig.scPollDigest = dg\n'
         '                        const n = parseInt(j.ledBrightness)\n'
         '                        if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100\n'
-        '                        scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
+        '                        if (!scGlobalConfig.scKnobsLive) scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
         '                        scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
         '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
-        '                        scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
+        '                        if (!scGlobalConfig.scKnobsLive) scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
         '                        scGlobalConfig.scFineTempoMode = !!j.fineTempoMode\n'
         '                        if (j.hotCueParameterStems !== undefined) scGlobalConfig.scHotCueParameterStems = !!j.hotCueParameterStems\n'
         '                        if (j.fineTempoRange !== undefined) { const fr = parseInt(j.fineTempoRange); if (!isNaN(fr) && [1, 2, 4, 6, 8].indexOf(fr) >= 0) scGlobalConfig.scFineTempoRange = fr }\n'

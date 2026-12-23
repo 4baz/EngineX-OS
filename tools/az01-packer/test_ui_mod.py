@@ -25574,6 +25574,41 @@ console.log('OK');
 """
         self.assertIn("OK", self._node(script))
 
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_loop_knob_and_pitch_bend_settings_reach_the_controller_at_once(self):
+        # Swap Loop / Beat Jump and Pitch Bend → Beat Jump came only with the controller engine's 10 s poll: for that long the knob did the old thing.
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        self.assertIn("onScKnobsChanged: scSyncKnobs()", main)
+        self.assertIn("onScKnobsSignalChanged: scSyncKnobsFromState()", gcfg)
+        self.assertRegex(gcfg, r"interval: 500;[^}]*scGlobalConfig\.scSyncKnobsFromState\(\)")
+        for name, key in (("scSwapLoopOrder", "swapLoopOrder"), ("scPitchBendBeatJump", "pitchBendBeatJump")):
+            # The poll may still carry the state from before the tap: it counts only until the GUI has spoken.
+            self.assertEqual(re.findall(r"[^\n]*scGlobalConfig\.%s = !!j\.%s" % (name, key), gcfg),
+                             ["                        if (!scGlobalConfig.scKnobsLive) scGlobalConfig.%s = !!j.%s" % (name, key)])
+        script = f"""
+const assert = require('node:assert/strict');
+const shared = {{ translator: {{ value: 0 }} }};
+const Planck = {{ getProperty: path => (assert.equal(path, '/GUI/Scripted/EngineXKnobs'), shared) }};
+const gui = {{ Planck, scUiLoaded: false, scSwapLoopOrder: false, scPitchBendBeatJump: false, scKnobsProp: null, scKnobsSynced: false }};
+Object.defineProperty(gui, 'scKnobs', {{ get: () => new Function('g', 'with (g) return ' + {json.dumps(PlayerBeatJumpPadModeTest.binding(main, "scKnobs"))})(gui) }});
+const publish = new Function('g', 'with (g) return (' + {json.dumps(PlayerBeatJumpPadModeTest.function(main, "scSyncKnobs"))} + ')')(gui);
+const scGlobalConfig = {{ pKnobs: null, scKnobsLive: false, scSwapLoopOrder: true, scPitchBendBeatJump: true }};
+const read = new Function('scGlobalConfig', 'Planck', 'return (' + {json.dumps(PlayerBeatJumpPadModeTest.function(gcfg, "scSyncKnobsFromState"))} + ')')(scGlobalConfig, Planck);
+// Before the settings are loaded nothing is published, and the controller keeps what its poll gave it.
+publish(); read();
+assert.equal(gui.scKnobsSynced, false);
+assert.deepEqual([shared.translator.value, scGlobalConfig.scKnobsLive, scGlobalConfig.scSwapLoopOrder, scGlobalConfig.scPitchBendBeatJump], [0, false, true, true]);
+gui.scUiLoaded = true;
+for (const swap of [false, true]) for (const pitch of [false, true]) {{
+    gui.scSwapLoopOrder = swap; gui.scPitchBendBeatJump = pitch;
+    publish(); read();
+    assert.deepEqual([gui.scKnobsSynced, scGlobalConfig.scKnobsLive, scGlobalConfig.scSwapLoopOrder, scGlobalConfig.scPitchBendBeatJump], [true, true, swap, pitch]);
+}}
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
     @unittest.skipUnless(shutil.which("node"), "Node runs the controller latch")
     def test_hot_cue_parameter_release_latch_preserves_parameter_pad_modifier(self):
         parameter = self.read_en(self.CS + "Parameter.qml")
