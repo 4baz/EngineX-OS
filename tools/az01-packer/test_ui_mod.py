@@ -30086,6 +30086,9 @@ posP.unnormalized = 200000 * rate; on(500); near(skip(-1800), -1800, 'after a ho
 put(41500); near(pos(), 31516, 'lifted and put down: a new place, ten seconds behind the record'); on(1000);
 near(skip(-1800), -1800, 'from there'); near(pos(), rec - 10000, 'and still ten seconds behind');
 posP.unnormalized = 1000 * rate; near(skip(-1800), -1016, 'Engine takes no place before the start');
+put(1500); on(60000); rec += 30000; seq++; skipped = 30000; needle = rec; on(16); near(pos(), rec - 10000, 'pushed across half a minute of the record: a new place');
+put(1500); on(20000); status(1, {needleSeq: seq, needleMs: needle}); run(2500); assert.equal(touch1.state, false, 'the jog has the deck');
+rec += 1800; seq++; skipped = 1800; needle = rec; on(16); near(pos(), rec - 10000, 'the record takes the deck back with a drop made meanwhile: where the needle is');
 lead = 0; put(30000); on(1000); posP.unnormalized = 200000 * rate; seq++; skipped = -5000; rec = needle = 26000; on(16);
 near(pos(), 26016, 'a CD is searched with buttons: where it says');
 """)
