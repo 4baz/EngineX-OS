@@ -85,18 +85,7 @@ func (g *tidalGateway) failedMessage(provider string, err error, search bool) (s
 	if errors.As(err, &status) && (status == 401 || status == 403) {
 		title += fmt.Sprintf(" (%d)", status)
 		action = login
-		hint = sourceFailedTitle(provider, err) + ": http://" + lanHost() + ":8080"
-		if lang == "zh-Hant" {
-			label := providerLabels[provider]
-			if provider == "netease" {
-				label = "網易雲音樂"
-			}
-			reason := "請重新登入"
-			if status == 403 {
-				reason = "帳號未獲授權"
-			}
-			hint = fmt.Sprintf("%s: %s (%d): http://%s:8080", label, reason, status, lanHost())
-		}
+		hint = sourceFailedTitle(lang, provider, err) + ": http://" + lanHost() + ":8080"
 	}
 	return title + " — " + action, hint
 }
@@ -131,35 +120,38 @@ func hintText(lang string) string {
 
 // sourceFailedTitle stands in for a logged-in source whose playlists failed,
 // so the menu says why instead of being empty. #70: Spotify answers 403 for an
-// account the app is not allowed to serve. Data, not UI text, so in both
-// languages.
-func sourceFailedTitle(provider string, err error) string {
+// account the app is not allowed to serve. In the deck's language, lang.
+func sourceFailedTitle(lang, provider string, err error) string {
 	label := providerLabels[provider]
 	if label == "" {
 		label = provider
 	}
+	if provider == "netease" && lang == "zh-Hant" {
+		label = "網易雲音樂"
+	}
+	say := func(en, hans, hant, es string) string { return label + ": " + inLanguage(lang, en, hans, hant, es) }
 	if errors.Is(err, providers.ErrNotWebDAV) {
-		return label + ": not a WebDAV address (try /dav/) / 不是 WebDAV 地址（试试 /dav/）"
+		return say("not a WebDAV address (try /dav/)", "不是 WebDAV 地址（试试 /dav/）", "不是 WebDAV 位址（試試 /dav/）", "no es una dirección WebDAV (prueba /dav/)")
 	}
 	var st providers.StatusError
 	if !errors.As(err, &st) {
-		return label + ": failed to load / 加载失败"
+		return say("failed to load", "加载失败", "載入失敗", "no se pudo cargar")
 	}
 	switch st {
 	case 401:
-		return label + ": log in again (401) / 请重新登录"
+		return say("log in again (401)", "请重新登录 (401)", "請重新登入 (401)", "inicia sesión de nuevo (401)")
 	case 403:
-		return label + ": account not allowed (403) / 账号未获授权"
+		return say("account not allowed (403)", "账号未获授权 (403)", "帳號未獲授權 (403)", "cuenta no autorizada (403)")
 	case 429:
 		// A limit the provider already waited on and that still holds (#227).
 		var limited *providers.RateLimited
 		if errors.As(err, &limited) && limited.RetryAfter > time.Minute {
 			m := int(math.Ceil(limited.RetryAfter.Minutes()))
-			return fmt.Sprintf("%s: busy, try again in %d min / 繁忙，请 %d 分钟后再试", label, m, m)
+			return fmt.Sprintf(say("busy, try again in %d min", "繁忙，请 %d 分钟后再试", "繁忙，請 %d 分鐘後再試", "ocupado, inténtalo en %d min"), m)
 		}
-		return label + ": busy, try again in a minute / 繁忙，请一分钟后再试"
+		return say("busy, try again in a minute", "繁忙，请一分钟后再试", "繁忙，請一分鐘後再試", "ocupado, inténtalo en un minuto")
 	}
-	return fmt.Sprintf("%s: failed to load (HTTP %d) / 加载失败", label, int(st))
+	return fmt.Sprintf(say("failed to load (HTTP %d)", "加载失败 (HTTP %d)", "載入失敗 (HTTP %d)", "no se pudo cargar (HTTP %d)"), int(st))
 }
 
 var (
@@ -2124,7 +2116,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	lang := sync.OnceValue(g.uiLang)
 	for i, v := range sessions {
 		if err := failed[v]; err != nil && len(lists[i]) == 0 {
-			add(playlistJSON(hintPlaylist, sourceFailedTitle(v.Provider, err), err.Error(), 0))
+			add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), v.Provider, err), err.Error(), 0))
 		} else {
 			markPartial(v.Provider, err)
 		}
@@ -2825,14 +2817,11 @@ func (g *tidalGateway) uiLang() string {
 }
 
 func (g *tidalGateway) beatportSubscriptionMessage() string {
-	switch g.uiLang() {
-	case "zh-Hans":
-		return "播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。"
-	case "zh-Hant":
-		return "播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。"
-	default:
-		return "Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional)."
-	}
+	return inLanguage(g.uiLang(),
+		"Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional).",
+		"播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。",
+		"播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。",
+		"Para reproducir pistas de Beatport hace falta una suscripción a Beatport Streaming (Essential, Advanced o Professional).")
 }
 
 func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
@@ -2903,23 +2892,15 @@ func (g *tidalGateway) beatportEmptyNotice(ctx context.Context, sessions []*Sess
 	}
 	lang := g.uiLang()
 	if known && !canStream {
-		switch lang {
-		case "zh-Hans":
-			return "需要 Beatport Streaming 订阅才能播放曲目", "请开通 Essential、Advanced 或 Professional 订阅"
-		case "zh-Hant":
-			return "需要 Beatport Streaming 訂閱才能播放曲目", "請開通 Essential、Advanced 或 Professional 訂閱"
-		default:
-			return "Beatport Streaming subscription required to play tracks", "Essential, Advanced, or Professional plan required"
-		}
+		return inLanguage(lang, "Beatport Streaming subscription required to play tracks", "需要 Beatport Streaming 订阅才能播放曲目",
+				"需要 Beatport Streaming 訂閱才能播放曲目", "Hace falta una suscripción a Beatport Streaming para reproducir pistas"),
+			inLanguage(lang, "Essential, Advanced, or Professional plan required", "请开通 Essential、Advanced 或 Professional 订阅",
+				"請開通 Essential、Advanced 或 Professional 訂閱", "Se necesita el plan Essential, Advanced o Professional")
 	}
-	switch lang {
-	case "zh-Hans":
-		return "暂无个人歌单 — 请浏览 Featured 或 Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库"
-	case "zh-Hant":
-		return "暫無個人清單 — 請瀏覽 Featured 或 Genres", "可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫"
-	default:
-		return "No Beatport playlists yet — browse Featured or Genres", "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres"
-	}
+	return inLanguage(lang, "No Beatport playlists yet — browse Featured or Genres", "暂无个人歌单 — 请浏览 Featured 或 Genres",
+			"暫無個人清單 — 請瀏覽 Featured 或 Genres", "Todavía no tienes listas de Beatport — explora Featured o Genres"),
+		inLanguage(lang, "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库",
+			"可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫", "Listas, selecciones y Top 100 en Featured o Genres")
 }
 
 func tidalCategoryEntry(name, path string, hasPlaylists, hasTracks bool) map[string]any {

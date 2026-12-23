@@ -1169,7 +1169,7 @@ func (g *tidalGateway) serverPlaylistsPage(w http.ResponseWriter, r *http.Reques
 	k, _, _ := serverScopeOf(scope)
 	e, ok := g.s.serverByScope(scope)
 	if !ok {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, errors.New("not configured")), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, errors.New("not configured")), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
@@ -1178,7 +1178,7 @@ func (g *tidalGateway) serverPlaylistsPage(w http.ResponseWriter, r *http.Reques
 		log.Printf("stream-sync: server list failed scope=%s provider=%s error=%s", scope, k.protocol, sanitizeLogErr(err))
 	}
 	if err != nil && len(lists) == 0 {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, err), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, err), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}

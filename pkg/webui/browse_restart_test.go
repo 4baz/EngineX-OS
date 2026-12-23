@@ -37,10 +37,10 @@ func TestSavedListsAreFoundAfterARestart(t *testing.T) {
 	if got := run("two", accountLists{down, "id:1"}); got != "Warm up|Peak" {
 		t.Errorf("after a restart, with the service busy: %q", got)
 	}
-	if got := run("three", accountLists{down, "id:2"}); got != sourceFailedTitle("beatport", providers.StatusError(503)) {
+	if got := run("three", accountLists{down, "id:2"}); got != sourceFailedTitle("", "beatport", providers.StatusError(503)) {
 		t.Errorf("another account sees %q", got)
 	}
-	if got := run("four", accountLists{down, ""}); got != sourceFailedTitle("beatport", providers.StatusError(503)) {
+	if got := run("four", accountLists{down, ""}); got != sourceFailedTitle("", "beatport", providers.StatusError(503)) {
 		t.Errorf("a login without a known account sees %q", got)
 	}
 }

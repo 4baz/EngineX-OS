@@ -1212,7 +1212,7 @@ func (g *tidalGateway) peerServerPlaylistsPage(w http.ResponseWriter, r *http.Re
 	}
 	ip, _, alive := g.s.peerServerEndpoint(k, peerKey, serverID)
 	if !alive {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, errors.New("not available")), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, errors.New("not available")), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
@@ -1223,7 +1223,7 @@ func (g *tidalGateway) peerServerPlaylistsPage(w http.ResponseWriter, r *http.Re
 	}
 	_, err := g.s.peerServerGetJSON(ctx, ip, "/peer/servers/"+k.scope+"/"+serverID+"/playlists", &wire)
 	if err != nil && len(wire.Playlists) == 0 {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, err), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, err), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
