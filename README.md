@@ -100,15 +100,29 @@
 
 ### 5.4.0.5
 
-Everything that came with 5.4.0.4 r2 to r5, under a new version number. Decks on 5.4.0.4 or older update in `Settings → About / Update → Update`; music, library and settings are kept.
+New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks on 5.4.0.4 or older update in `Settings → About / Update → Update`; music, library and settings are kept.
 
 <!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
+- **DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX. Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit.
+- **DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter.
+- **DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored.
+- **48 kHz straight out on SC5000 and SC6000**: `Profile → Playback → Output Resampler` has a third choice, `48 kHz Direct`. Engine works at 48 kHz inside, and with this choice nothing is converted on the way to the outputs. It is off by default and restarts Engine. No real player has run it yet: if the sound is missing, slow or noisy, choose `5.4 Sinc` again.
+- **Echo on the EQ knobs**: with `Profile → Playback → Stems EQ Mode` and `Stems FX Pads` both on, an EQ knob turned down quickly takes its part out and leaves its echo on the beat, as the pads do: high for the vocals, mid for melody and bass, low for the drums. A slow turn is a plain fade. Turn it up and the part is back at once (32-bit models with a mixer).
+- **Stems pads in time on PRIME 4 G2 and SYSTEM ONE too**: when Stems loaded slowly from a stick or card, a pad could go dark while its part was still heard. r5 fixed this on the other models.
+- **The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
+- **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
+- **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.
+- **Two small faults of the original Engine fixed**: a list sorted by Comment gives the comment the room it needs, and on second-generation models a button A / B / C with a drive on it no longer stays on the Prepare list.
+- **Wi-Fi Music Drop**: switching the deck off or restarting it while a file is still uploading no longer leaves a hidden, half-written file on the drive.
+
+Included from 5.4.0.4 r2 to r5:
+
 - **Folders open much faster**: in our tests a folder of 632 tracks needs 5 seconds the first time after a start; the official version needs 56.
 - **No more restart when you switch USB drives**, also after a filter in Search or when a drive is pulled while its folder is open.
 - **rekordbox sticks come as you made them**: waveforms, grid, cues and hot cues are there with the first load and nothing is analysed again, also on linked players and from write-protected cards.
 - **rekordbox 7.3 on Windows over Pro DJ Link** loads tracks instead of showing "Track download failed".
 - **Linked players follow without delay**, also in loops, scratches and reverse. Update linked players together.
-- **DVS follows the record**: every timecode record is recognised and the input is found by itself. PRIME 4 and PRIME 4+ take two turntables, on CH3 and CH4, 6 dB quieter while a deck other than Deck 4 uses DVS (not yet tried on a real unit).
+- **DVS follows the record**: every timecode record is recognised, the input is found by itself, and PRIME 4 and PRIME 4+ take two turntables.
 - **Stems for streaming tracks**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, and the list shows which tracks already have them. Protected streams are left alone.
 - **PX effects work again**: they are audible on SC LIVE 4 and follow the Beats, Feedback and Frequency knobs.
 - **Traktor import**: hot cues, loops, grid and key that Traktor saved inside your MP3 files (off by default, in the Web Console under **Extras**).
@@ -185,7 +199,7 @@ Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the
 - **Performance Mode (`Settings → Device → Performance Mode`)**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` modes (replacing the Minimal Club Mode Mod) alongside faster default browsing on Gen-1 decks.
 - **Instant Stems on every deck & Track Gain on Load**: turn on `Settings → Services → Instant Stems` (and Web Console) with multi-deck buffer sizing across all 16 models; balance loudness on load via `Profile → Playback → Track Gain on Load` and `Analyze loudness`.
 - **On-deck Read-only media, AZ04 APFS & Load Profile Prompt**: `Profile → Library → Read-only media` (`Ask when inserted` with a 10 s insert popup, `Always read-only`, `Always normal`), `Profile → Library → APFS drives (read-only, experimental)` on `PRIME 4 G2` / `SYSTEM ONE`, and `Settings → Device → Load Profile Prompt` (`Ask Every Time`, `Always Yes`, `Always No`).
-- **DVS timecode, player audio & jog tuning**: `Profile → Playback → DVS Deck 1–4` on all-in-ones; `Profile → Playback → Layer A Output` / `Layer B Output` (`Line 1.228 V`, `Line 0.316 V`), `Output Resampler` (`5.4 Sinc` / `5.3 Cubic`), and `Settings → Device → Jog Nudge Curve` / `Jog Max Bend` on players; `Profile → Playback → Reverb Off Tail` and wired PX Beat FX knobs on 32-bit consoles; smoother `±8%` pitch-fader steps.
+- **DVS timecode, player audio & jog tuning**: `Profile → Playback → DVS Deck 1–4` on PRIME 4, PRIME 4+, PRIME 4 G2, SC LIVE 4 and SYSTEM ONE; `Profile → Playback → Layer A Output` / `Layer B Output` (`Line 1.228 V`, `Line 0.316 V`), `Output Resampler` (`5.4 Sinc` / `5.3 Cubic`), and `Settings → Device → Jog Nudge Curve` / `Jog Max Bend` on players; `Profile → Playback → Reverb Off Tail` and wired PX Beat FX knobs on 32-bit consoles; smoother `±8%` pitch-fader steps.
 - **Hot Cue comments, 5% steppers, SoundCloud Go+ & live tracklist**: edit **Hot Cue Comments** (`Hot Cue 1`–`8`) directly in **Track Info**; 5% `- / +` steppers for Sampler and Bluetooth volume in **Control Center**; stock Engine `SoundCloud` restored for Go+ beside `SoundCloud (EngineX)`; `Settings → Services → Auto Tracklist on Record` (plus shared set tracklist on linked players); RGB → 3-Band overview fix, SC LIVE 4 FX LED alignment, and `LC6000` Deck 3/4 on `PRIME 4 G2`.
 - **New official Mods**: **Dual OS Switch** (`dual-os-switch`), **Russian Keyboard** & **Hebrew Keyboard** (`Settings → Device → Keyboard Layout`), and opt-in **Akai LPD8** control (`rmx-lpd8`).
 
