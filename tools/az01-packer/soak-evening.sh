@@ -88,7 +88,8 @@ one() { # <label> <board> <test>
     mkdir -p "$W/runs"
     local env=(UIMONKEY_ROOTFS="$W/rootfs/$2.ext2" UIMONKEY_PACKS="$b/packs" UIMONKEY_SUITE="$b/enginex-suite" UIMONKEY_HOOK="$b/libengine-ui-hook.so")
     if [ "$3" = deck ]; then
-        env "${env[@]}" UIMONKEY_DRIVES="$W/drives-deck" UIMONKEY_LOADS="${SOAK_LOADS:-120}" \
+        # UIMONKEY_SECONDS only widens ui-monkey.sh's time limit here: the evening ends with its last load.
+        env "${env[@]}" UIMONKEY_DRIVES="$W/drives-deck" UIMONKEY_LOADS="${SOAK_LOADS:-120}" UIMONKEY_SECONDS=1800 \
             enginex-run sandbox -- bash "$here/ui-monkey.sh" "$d" "$2" enginex-soak > "$d.log" 2>&1 &
     else
         cp -a --sparse=always "$W/drives-browse" "$d.drives" # Engine writes to them
@@ -118,13 +119,13 @@ case "$verb" in
         ;;
     run)
         labels=${3:?labels required}
-        for item in "${@:4}"; do
+        for item in "${@:4}"; do # the builds of one evening start together, so that they share the host's good and bad minutes
             for label in $labels; do
                 while [ "$(jobs -rp | wc -l)" -ge "${SOAK_PARALLEL:-2}" ]; do wait -n || true; done
                 one "$label" "${item%%:*}" "${item#*:}" &
             done
+            wait
         done
-        wait
         ;;
     report)
         exec python3 -I "$here/soak_compare.py" "$W/runs" ${3:?labels required}
