@@ -1591,6 +1591,7 @@ static void mi_note_output(void *pcm, const char *name, unsigned rate, unsigned 
     char board[32] = "";
     if (is_playback && channels == MI_CH && format == DVS_ALSA_FMT_S32_LE && access == 3 && sc_phono_rate_supported(rate) &&
         alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4_capture_name(board, name)) {
+        mi_opened(&mi);
         MI_SET(mi_out_rate, rate);
         MI_SET(mi_out, (uintptr_t)pcm);
     } else if (MI_GET(mi_out) == (uintptr_t)pcm) {
@@ -1608,7 +1609,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         const unsigned long left = size - done, n = left < 2 * MI_CHUNK ? left : 2 * MI_CHUNK;
         const float level = mi.level;
         const int now = mi.now;
-        const uint32_t silent = mi.silent;
+        const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
         const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
@@ -1619,6 +1620,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
             mi.lim[1] = lim[1];
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);
+            MI_SET(mi.unheard, unheard);
             if (taken) mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)taken, rate);
             done += taken;
             return done ? (long)done : rc;

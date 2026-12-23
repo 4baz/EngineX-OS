@@ -13,6 +13,8 @@
  *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
  *     never asked.
  *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
+ *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
+ *     stay silent for it.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -57,8 +59,8 @@ static int paused;            /* Engine plays nothing */
 static double phones_at(long t) { return .08 * sin(TURN * 131.0 * (double)t / FS) + .01; }
 static int32_t s32(double v) { return (int32_t)(v * 2147483647.0); }
 
+static double before = 1.0;   /* the ratio of the frame before */
 static void hw_play(const int32_t *b) {
-    static double before = 1.0;
     for (int i = 0; i < N; i++, b += MI_CH, hw.played++) {
         const double gain = hw.way == 1 ? hw.mute ? 0.0 : .1 : 1.0;
         const double main = gain * b[0] / 2147483647.0, phones = gain * b[hw.way == 1 ? 2 : 4] / 2147483647.0;
@@ -191,6 +193,7 @@ static long engine_t;           /* the frame Engine makes next */
 static double heard_mix;        /* Engine's captured mix against the usual one, largest and smallest */
 static int engine_hears_input;  /* a raw input came through to Engine */
 static int check_capture = 1;
+static int no_capture;          /* Engine does not capture for so many blocks (-1: ever) */
 static int peak[4];             /* what reached the decoder, by pair */
 static void block(void) {
     static int32_t in[N * MI_CH], made[N * MI_CH];
@@ -200,8 +203,10 @@ static void block(void) {
         memmove(hw.queue[0], hw.queue[1], sizeof hw.queue[0] * (size_t)--hw.filled);
     }
     const long t0 = capture_t;
-    assert(snd_pcm_readi(&in_pcm, in, N) == N);
-    for (int i = 0; i < N && check_capture; i++) {
+    const int captured = !no_capture;
+    if (no_capture > 0) no_capture--;
+    if (captured) assert(snd_pcm_readi(&in_pcm, in, N) == N);
+    for (int i = 0; i < N && check_capture && captured; i++) {
         const double usual = .7 * master_at(t0 + i);
         if (fabs(usual) > .02) heard_mix = in[i * MI_CH] / 2147483647.0 / usual;
         for (int c = 2; c < MI_CH; c++) if (hw.way == 1 && in[i * MI_CH + c]) engine_hears_input = 1;
@@ -483,6 +488,57 @@ static void test_silence_is_not_zero(const char *dir) {
     stop();
 }
 
+/* The sound card is lost and comes back: Engine opens its output anew, and its capture some blocks later. */
+static void opened_again(int later) {
+    assert(MI_GET(mi_out) == (uintptr_t)&out_pcm);
+    mi_out = 0;
+    hw.filled = 0; half_n = 0; hw.played = engine_t;
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    no_capture = later;
+    look(); before = 0.0;
+}
+static void test_opened_again(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && out.now < .51);
+    opened_again(12); /* the hardware is as it was: the sound returns as soon as it is heard, and nothing is asked */
+    const int asks = told;
+    run(60);
+    assert(out.silent > 0 && out.top < .001);
+    run(200);
+    assert(mi_change.state == MI_SECOND && told == asks && fabs(out.now - .5) < .01);
+    no_harm("opened again", FADE);
+
+    hw.way = 2; /* it has started anew and works as Engine will set it up: never a raised block */
+    opened_again(12);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < FS / 2);
+    no_harm("opened again, the hardware anew", FADE);
+
+    opened_again(-1); /* Engine plays and does not capture any more: the decks must not stay silent */
+    run(2500);
+    assert(hw.way == 2 && mi_change.state == MI_REFUSED && !strcmp(mi_change.why, "cannot be heard") && out.now > .999 && out.longest < 2 * FS);
+    no_harm("no capture", FADE);
+    no_capture = 0; run(1000); /* and when it does: asked again */
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("captures again", FADE);
+    stop();
+
+    start(dir, "JC11"); /* the capture alone stops, and then the hardware goes back */
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    no_capture = 40;
+    run(100); look();
+    hw.way = 2; run(100);
+    no_harm("the capture stops", FADE);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -529,6 +585,7 @@ int main(void) {
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);
     test_silence_is_not_zero(dir);
+    test_opened_again(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
