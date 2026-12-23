@@ -14364,11 +14364,15 @@ static void stream_ov_forward(int64_t tid, const void *src, const void *qba) {
     pthread_mutex_unlock(&shadow_regrid_mu);
 }
 
+// How often a complete overview was thrown away to be written again. An overview on the screen looks at it: only then has it to be drawn anew.
+static unsigned stream_ov_replaced;
+
 static void stream_ov_reset_vec(void *obj) {
     unsigned char *ov = (unsigned char *)obj + 0x80;
     uintptr_t *vec = (uintptr_t *)(ov + 0x10);
     if (vec[0] && vec[1] > vec[0]) vec[1] = vec[0];
     memset(ov + 0x1c, 0, 3);
+    __atomic_add_fetch(&stream_ov_replaced, 1, __ATOMIC_RELEASE); // last: an item that looks before this still has its turn to come
 }
 
 static int stream_ov_has_bins(const void *obj) {
@@ -14434,7 +14438,25 @@ static void stream_ov_on_overview(void *obj, const void *qba) {
 // replay (setTrackData and ~QObject still disconnect on track change/unload/destroy) and force
 // a full texture re-upload when rmsDataUpdate (slot 12) fires after 1024 bins were already
 // uploaded (covering both Stage 2 end-of-analysis swap and Stage 2b live replay).
+// Once per replaced overview: while Engine analyses a song again whose overview is already there, it sends rmsDataUpdate
+// about a thousand times without a new bin (each of them was a full upload of the texture and a line in the log).
 // Zero per-frame cost: runs only on Qt metaobject signal/slot dispatch on EMain.
+static int stream_ov_wov_is_new(const void *item) {
+    static struct { const void *item; unsigned replaced; } drawn[32]; // more than the overviews a screen shows; EMain only
+    static unsigned at;
+    unsigned replaced = __atomic_load_n(&stream_ov_replaced, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < sizeof drawn / sizeof *drawn; i++) {
+        if (drawn[i].item != item) continue;
+        if (drawn[i].replaced == replaced) return 0;
+        drawn[i].replaced = replaced;
+        return 1;
+    }
+    drawn[at].item = item;
+    drawn[at].replaced = replaced;
+    at = (at + 1) % (sizeof drawn / sizeof *drawn);
+    return 1;
+}
+
 static void stream_ov_wov_metacall(void *obj, int call, int id, void **args) {
     if (obj && call == 0 && (stream_ov_replay_enabled || stream_ov_swap_enabled) && !sc_rgb_waveform()) {
         if (id == 11 && stream_ov_replay_enabled) return;
@@ -14442,7 +14464,7 @@ static void stream_ov_wov_metacall(void *obj, int call, int id, void **args) {
             unsigned char *item = obj;
             uint32_t uploaded = 0;
             memcpy(&uploaded, item + 0xac, sizeof uploaded);
-            if (uploaded >= SC_STREAM_OV_BINS) {
+            if (uploaded >= SC_STREAM_OV_BINS && stream_ov_wov_is_new(obj)) {
                 item[0x14] = 1;
                 fprintf(stderr, "engine-ui-hook: stream overview refreshed live deck item\n");
             }
