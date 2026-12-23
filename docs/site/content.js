@@ -502,6 +502,9 @@
         ] },
         { k: "h", id: "know", x: L("使用前请知道", "使用前請知道", "Good to know") },
         { k: "ul", x: [
+          L("**DVS 可以整晚开着**：没有时间码信号的碟轨和平常完全一样。在 PRIME 4 与 PRIME 4+ 上，只有为 Deck 4 以外的碟轨打开或关闭 DVS 的那一刻，音量才会变化 6 dB；放上或拿下唱片都不会。所以请在演出前打开，之后不用再动。一位 PRIME 4 用户已在真机上确认。",
+            "**DVS 可以整晚開著**：沒有時間碼訊號的碟軌和平常完全一樣。在 PRIME 4 與 PRIME 4+ 上，只有為 Deck 4 以外的碟軌開啟或關閉 DVS 的那一刻，音量才會變化 6 dB；放上或拿下唱片都不會。所以請在演出前開啟，之後不用再動。一位 PRIME 4 使用者已在實機上確認。",
+            "**DVS can stay switched on for a whole evening**: a deck without a timecode signal behaves as usual. On PRIME 4 and PRIME 4+ the level changes by 6 dB only at the moment you switch DVS on or off for a deck other than Deck 4, not when you put a record on or take it off. So switch it on before the set and leave it on. A PRIME 4 owner has confirmed this on the real unit."),
           L("**PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时**：各碟轨在所有输出上低 6 dB（如果为此调大了 MASTER，关闭 DVS 前请先调回来），Booth 播放主输出的声音，录音里的麦克风和 LINE 通道大 6 dB；开始和结束时声音会停顿约十分之一秒。此时 `自动增益` 暂停工作。只为 Deck 4 开启 DVS 时，以上都不会发生。",
             "**PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時**：各碟軌在所有輸出上低 6 dB（如果為此調大了 MASTER，關閉 DVS 前請先調回來），Booth 播放主輸出的聲音，錄音裡的麥克風和 LINE 通道大 6 dB；開始和結束時聲音會停頓約十分之一秒。此時 `自動增益` 暫停工作。只為 Deck 4 開啟 DVS 時，以上都不會發生。",
             "**PRIME 4 and PRIME 4+ while a deck other than Deck 4 uses DVS**: the decks play 6 dB quieter on every output (if you turn MASTER up for it, turn it down again before you switch DVS off), Booth plays the master, and microphones and LINE channels are 6 dB louder in recordings. The sound pauses for about a tenth of a second when this begins and ends. `Auto-Gain` rests meanwhile. With DVS on Deck 4 only, none of this happens."),

@@ -81,7 +81,8 @@ class Intro:
              f"### {self.plain(d['tagline'])}", "",
              f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})",
              "", "</div>", "", t(d["lead"]), ""]
-        if d["hero"]["video"] in d["recordings"]:
+        # A README shows no clip twice: the picture on top is left out when a feature below has the same one.
+        if d["hero"]["video"] in d["recordings"] and d["hero"]["video"] not in [f.get("video") for f in d["features"]]:
             o += [self.picture(d["hero"]), ""]
         o += [f"- **{t(x['t'])}.** {t(x['d'])}" if self.lang == "e" else f"- **{t(x['t'])}**：{t(x['d'])}" for x in d["what"]["items"]]
         o += ["", '<a id="features"></a>', '<a id="gallery"></a>', "", f"## {t(d['features_title'])}", ""]
