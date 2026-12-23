@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The evenings of soak-evening.sh next to each other: for every board and test, what a measure was after the warm-up and at the
-end, and its slope over the second half. The first label is the one the others are compared with.
+end, and its slope over the second half. The first label is the one the others are compared with. Runs of different lengths are
+compared over the length of the shortest.
 
     soak_compare.py <runs folder> <label> [<label> ...]
 
@@ -49,9 +50,18 @@ def messages(folder):
                 yield parts[4]
 
 
-def deck(run, folder, text):
+def reach_of(test, folder):
+    """The last load or round a run has a figure for."""
+    if test == "deck":
+        return max(ui_soak_report.read(folder)[0] or [0])
+    things = browse_soak.read(folder)[0]
+    return max([r[0] for v in things.values() for r in v] or [0])
+
+
+def deck(run, folder, text, upto):
     """{measure: (first, last, slope per 100 loads)}, {measure: (first third, last third)}, how far it came."""
     p, kinds, _, _, _ = ui_soak_report.read(folder)
+    p = {n: v for n, v in p.items() if n <= upto}
     grow, times = {}, {}
     for name, i, scale in (("locked MB", 1, 1024), ("address space MB", 0, 1024), ("malloc in use MB", 5, 1024),
                            ("live objects", 9, 1), ("connections", 10, 1), ("threads", 3, 1), ("open files", 4, 1)):
@@ -76,21 +86,27 @@ def deck(run, folder, text):
             gc.append((int(q[1]), int(q[3])))
         elif m.startswith("UIMK DONE|"):
             done = m
-    top = 1 + max([x for x, _ in load] or [0])
+    loads = len(load)
+    top = min(upto, 1 + max([x for x, _ in load] or [0]))
     for name, points in (("timer late, ms a second", late), ("timer p95, ms", p95), ("GUI busy for an action, ms", act),
                          ("LOAD until the track is there, ms", load), ("LOAD until analysed, ms", ready), ("collector pass, ms", gc)):
-        times[name] = thirds(points, top)
+        times[name] = thirds([(x, v) for x, v in points if x < top], top)
     with contextlib.redirect_stdout(text):
         ui_soak_report.main([str(folder), "--classes", "30"])
-    return grow, times, "%d loads%s" % (len(load), "" if done else ", NOT FINISHED")
+    return grow, times, "%d loads%s" % (loads, "" if done else ", NOT FINISHED")
 
 
-def browse(run, folder, text):
+def browse(run, folder, text, upto):
     things, counts, pauses = browse_soak.read(folder)
-    grow, times = {}, {}
     rounds = max([r[0] for v in things.values() for r in v] or [0])
+    number = lambda label: int(re.sub(r"\D", "", label) or 0)
+    if upto < rounds:
+        pauses = pauses[:max(1, len(pauses) * upto // rounds)]
+    ran = sum(map(len, things.values()))
+    things = {k: [r for r in v if r[0] <= upto] for k, v in things.items()}
+    counts = [c for c in counts if number(c[0]) <= upto]
+    grow, times = {}, {}
     if len(counts) >= 3:
-        number = lambda label: int(re.sub(r"\D", "", label) or 0)
         for name, key, scale in (("locked MB", "vmlck", 1024), ("address space MB", "vmsize", 1024), ("malloc in use MB", "used", 1024),
                                  ("live objects", "objects", 1), ("connections", "connections", 1), ("handlers", "handlers", 1)):
             rows = [(number(c[0]), c[1][key] / scale) for c in counts[1:] if key in c[1]]
@@ -112,7 +128,7 @@ def browse(run, folder, text):
     with contextlib.redirect_stdout(text):
         browse_soak.report([str(folder)])
     done = any(m.startswith("UIMK DONE|") for m in messages(folder))
-    return grow, times, "%d rounds, %d things%s" % (rounds, sum(map(len, things.values())), "" if done else ", NOT FINISHED")
+    return grow, times, "%d rounds, %d things%s" % (rounds, ran, "" if done else ", NOT FINISHED")
 
 
 def outside(path):
@@ -159,7 +175,15 @@ def main(args):
                     for m in [re.fullmatch(r"(.+)-(JP07|JC11|JP21)-(deck|browse)", d.name)] if m and m.group(1) in labels})
     missing, grown = [], []
     for board, test in cases:
-        got = {}
+        got, reached = {}, {}
+        for label in labels:
+            folder = arm(root / ("%s-%s-%s" % (label, board, test)))
+            if folder:
+                try:
+                    reached[label] = reach_of(test, folder)
+                except (OSError, ValueError, KeyError, IndexError):
+                    pass
+        upto = min([v for v in reached.values() if v] or [0])
         for label in labels:
             run = root / ("%s-%s-%s" % (label, board, test))
             folder = arm(run) if run.is_dir() else None
@@ -168,7 +192,7 @@ def main(args):
                 continue
             text = io.StringIO()
             try:
-                grow, times, reach = (deck if test == "deck" else browse)(run, folder, text)
+                grow, times, reach = (deck if test == "deck" else browse)(run, folder, text, upto)
             except (OSError, ValueError, KeyError, IndexError) as e:
                 missing.append("%s %s %s: %r" % (label, board, test, e))
                 continue
@@ -179,7 +203,7 @@ def main(args):
         if not got:
             continue
         here = [x for x in labels if x in got]
-        print("\n### %s, %s: %s" % (board, test, "; ".join("%s %s" % (x, got[x][3]) for x in here)))
+        print("\n### %s, %s: %s; compared up to %s %d" % (board, test, "; ".join("%s %s" % (x, got[x][3]) for x in here), "load" if test == "deck" else "round", upto))
         print("| measure | %s |" % " | ".join(here))
         print("|---%s|" % ("|---" * len(here)))
         for title, i, form in (("start → end (per 100 %s)" % ("loads" if test == "deck" else "rounds"), 0, None),
