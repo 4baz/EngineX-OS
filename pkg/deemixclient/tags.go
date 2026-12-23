@@ -64,6 +64,7 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer f.Close()
 	r := bufio.NewReader(f)
 	head, _ := r.Peek(4)
 	isFLAC := string(head) == "fLaC"
@@ -71,11 +72,13 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 	fields := [][2]string{{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", album}}
 	var moov mp4Box
 	var made []byte
+	var size int64
 	has := true
 	switch {
 	case isMP4(src):
 		if st, err := f.Stat(); err == nil {
-			moov, made, _ = mp4WithTags(f, st.Size(), fields)
+			size = st.Size()
+			moov, made, _ = mp4WithTags(f, size, fields)
 			has = made == nil
 		}
 	case isFLAC:
@@ -93,22 +96,20 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 	case isMP3:
 		has = false
 	}
-	f.Close()
 	if has {
 		return false, nil
 	}
 	if made != nil {
-		return true, rewriteFile(src, dst, func(in io.Reader, out io.Writer) error {
-			if _, err := io.CopyN(out, in, moov.start); err != nil {
-				return err
-			}
-			if _, err := io.CopyN(io.Discard, in, moov.end-moov.start); err != nil {
+		// moov and made hold places in the file that was just read, so its bytes are the ones copied: src opened again may
+		// be the file another tagger of the same download has renamed there meanwhile, and its sound stands elsewhere.
+		return true, rewriteFile(src, dst, func(_ io.Reader, out io.Writer) error {
+			if _, err := io.CopyN(out, io.NewSectionReader(f, 0, moov.start), moov.start); err != nil {
 				return err
 			}
 			if _, err := out.Write(made); err != nil {
 				return err
 			}
-			_, err := io.Copy(out, in)
+			_, err := io.CopyN(out, io.NewSectionReader(f, moov.end, size-moov.end), size-moov.end)
 			return err
 		})
 	}

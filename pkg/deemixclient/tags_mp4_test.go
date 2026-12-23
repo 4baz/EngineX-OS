@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -246,4 +247,47 @@ func FuzzCopyTaggedMP4(f *testing.F) {
 			t.Fatalf("what was written is not a titled MP4: %v", err)
 		}
 	})
+}
+
+// Two taggers of one file at the same time (a load beside a prefetch or the offline list): the places of the sound in the written file must
+// still be the sound's. The MP4 path read the file's layout from one open and copied from a second one, which could be the other's file.
+func TestTagInPlaceTwiceAtOnceKeepsTheSound_513(t *testing.T) {
+	u32 := func(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
+	ftyp := mp4Make("ftyp", []byte("M4A \x00\x00\x00\x00"))
+	moovAt := func(sound int) []byte {
+		stco := mp4Make("stco", make([]byte, 4), u32(1), u32(sound))
+		return mp4Make("moov", mp4Make("trak", mp4Make("mdia", mp4Make("minf", mp4Make("stbl", stco)))))
+	}
+	sound := bytes.Repeat([]byte("SOUND!"), 100_000)
+	at := len(ftyp) + len(moovAt(0)) + 8
+	whole := append(append(append([]byte(nil), ftyp...), moovAt(at)...), mp4Make("mdat", sound)...)
+	p := filepath.Join(t.TempDir(), "a.mp4")
+	for round := 0; round < 100; round++ {
+		if err := os.WriteFile(p, whole, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := TagInPlace(p, "Title", "Artist", "Album"); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := bytes.Index(got, []byte("stco"))
+		if i < 0 {
+			t.Fatalf("round %d: no stco", round)
+		}
+		place := int(binary.BigEndian.Uint32(got[i+12:]))
+		if want := bytes.Index(got, sound); place != want || len(got) != len(whole)+want-at {
+			t.Fatalf("round %d: the sound is at %d, the file says %d (%d bytes, %d before)", round, want, place, len(got), len(whole))
+		}
+	}
 }
