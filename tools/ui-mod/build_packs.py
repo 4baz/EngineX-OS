@@ -94,6 +94,17 @@ def _load_splash_anim():
 def _splash_anim_qml():
     return _load_splash_anim().build_splash_qml_snippet()
 
+# The start picture (film, drawn scene or still) goes as soon as the DJ can play, on every model. Stock starts this animation when the picture
+# is made (isUnlocked is true from then on, but on a deck whose logo has to be held) and takes 0.5 s and a 2 s fade, all of it with the whole
+# screen dead under AIRMouseEventBlocker. An animation is stepped after a frame has gone to the screen, and by Engine's own thread: the first
+# step comes when that thread is free again and the decks have been drawn under the picture. 50 ms more, for the frame after it, then touches
+# go to the decks and the picture fades. Nothing of the film is waited for.
+SPLASH_GOES = [
+    ("            PauseAnimation {\n                duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n            }\n",
+     "            PauseAnimation { duration: 50 }\n\n            PropertyAction { target: splashscreen; property: \"enabled\"; value: false }\n"),
+    ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n", "duration: 300\n"),
+]
+
 BOOT_READY = r'''
                     id: scBootSplash
                     Timer {
@@ -18593,19 +18604,7 @@ def edits(dev: bool):
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("\t\tImage {\n\t\t\tid: overlay\n",
              _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
-            # Stock hands over on isUnlocked, which is true before this splash exists (unlock-to-boot state, 5.4.0.4
-            # real Engine): wait for the boot view's finale (splash_anim.py handOverReady). The 60 s wall-clock cap
-            # covers a scene whose render thread never runs its animators.
-            ("SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n",
-             "Timer {\n            id: scHandOverCap\n            property bool expired: false\n"
-             "            interval: 60000; running: true\n            onTriggered: expired = true\n        }\n\n"
-             "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
-             " && (scBootAnim.handOverReady || scHandOverCap.expired)\n"),
-            # #475: a touched film goes at once, without the stock pause and its 2 s fade.
-            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n",
-             "duration: scBootAnim.skipped || PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n"),
-            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n",
-             "duration: scBootAnim.skipped ? 400 : PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n"),
+            *SPLASH_GOES,
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
@@ -25652,7 +25651,7 @@ ULTRA_MAIN = ULTRA_MAIN.replace("@REQUESTS@", REQUESTS)
 
 
 def ultra_files(qrc: Path):
-    """Minimal 7-file QML pack for Ultra Performance mode: stock UI + boot-ready ack +
+    """Minimal 8-file QML pack for Ultra Performance mode: stock UI + boot-ready ack +
     reversible Performance Mode picker + browse overview/art strip + essential nag guards."""
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -25681,6 +25680,7 @@ def ultra_files(qrc: Path):
         prefs + "Entries/StemsDownload.qml": [
             ("active: manager && manager.canModifyInstall", "active: false"),
         ],
+        ROOT + "Items/SplashScreen.qml": SPLASH_GOES,
     }
     out = {}
     for rel, changes in specs.items():

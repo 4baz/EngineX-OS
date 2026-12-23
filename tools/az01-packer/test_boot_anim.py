@@ -339,75 +339,83 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertEqual(st["finalePath"], 1)
         self.assertFalse(run["scBootVidEarlyCut"], run)
 
-    def test_stock_hand_over_waits_for_the_finale(self):
-        # Same captures: the stock hand-over (`SequentialAnimation { running: isUnlocked }`: 0.5 s pause, 2 s fade,
-        # then the splash loader goes inactive) was running from the view's creation, so it took the splash away as
-        # soon as Engine's GUI thread was free, wherever the film was. It now also waits until the boot view has shown
-        # its finale (title and version in), with a render-timeline cap in the view and a wall-clock cap in the
-        # stock part (60 s) for a scene whose render thread never runs.
-        sa = _load_mod("test_splash_anim_handover", SPLASH_ANIM)
-        qml = sa.build_splash_qml_snippet()
-        ready = set(re.findall(r"readonly property bool handOverReady: ([^\n]*)", qml))
-        self.assertEqual(len(ready), 1, ready)
-        ready_expr = self._js(ready.pop())
+    # The animation with which stock takes its start picture away, as in Skins/Embedded/Items/SplashScreen.qml of 5.4.0.
+    STOCK_GOES = """        SequentialAnimation {
+            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked
 
-        def hand_over(item=True, **kw):
-            s = dict(skipped=False, loader_active=True, loader_status="Ready", loader_item=object() if item else None,
-                     item_bgFailed=False, item_animActive=True, item_finaleShown=False)
-            s.update(kw)
-            return bool(eval(ready_expr, {"__builtins__": {}}, s))
+            PauseAnimation {
+                duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500
+            }
 
-        self.assertFalse(hand_over(), "the film is still playing: hold the stock hand-over")
-        self.assertFalse(hand_over(item=False, loader_status="Null"), "the view is being created: no hand-over yet")
-        self.assertTrue(hand_over(item_finaleShown=True))
-        self.assertTrue(hand_over(loader_active=False), "the stock acknowledgement screen or no animation: stock hand-over")
-        self.assertTrue(hand_over(loader_status="Error"))
-        self.assertTrue(hand_over(item_bgFailed=True))
-        self.assertTrue(hand_over(item_animActive=False))
-        # finaleShown: false at creation, set when the version badge (or the title) of every path is in, and by the
-        # render-thread cap, in both layouts
-        self.assertEqual(qml.count("\t\t\t\t\tproperty bool finaleShown: false\n"), 2)
-        for anim_id in ("scVersionNormalIn", "scVersionFallbackIn", "scVersionEarlyIn", "scHandOverClock"):
-            blocks = re.findall(rf"id: {anim_id}\n(?:\s*[^\n]*\n){{0,3}}?\s*onFinished: ([^\n]*)", qml)
-            self.assertEqual(blocks, ["scBootView.finaleShown = true"] * 2, anim_id)
-        clock = re.findall(r"id: scHandOverClock\n\s*target: (\w+); from: 0; to: 1; duration: (\d+); running: ([^\n]*)", qml)
-        self.assertEqual(len(clock), 2, clock)
-        for target, dur, running in clock:
-            self.assertIn(f"id: {target};", qml)
-            self.assertEqual(running, "scBootView.animActive")
-            self.assertGreater(int(dur), 18700)  # after the film path's badge (18.2-18.7 s)
-            self.assertLess(int(dur), 30000)
-        # The stock SequentialAnimation waits for it; a wall-clock cap guards a scene that never renders.
-        bp = _load_mod("test_bp_splash_handover", BUILD_PACKS)
+            NumberAnimation {
+                target: splashscreen
+                property: "opacity"
+                duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000
+                from: 1
+                to: 0
+                easing.type: Easing.OutQuad
+            }
+
+            PropertyAction {
+                target: splashscreenLoader
+                property: "active"
+                value: false
+            }
+        }
+"""
+
+    def _splash_goes(self, qml):
+        """(ms from the moment Engine's own thread is free until touches reach the decks, until the picture is gone), hold or no hold."""
+        block = re.search(r"\n        SequentialAnimation \{\n(.*?)\n        \}\n", "\n" + qml, re.S)[1]
+        running = re.search(r"^            running: ([^\n]*)$", block, re.M)[1]
+        self.assertEqual(running, "PlanckGUI.views.splashScreenController.viewModel.isUnlocked", "waits for something else than Engine")
+        out = []
+        for confirm in ("true", "false"):
+            now = 0
+            touch = gone = None
+            for kind, body in re.findall(r"^            (\w+) \{(.*?)\}$", block, re.M | re.S):
+                if kind == "PropertyAction":
+                    what = (re.search(r"target: (\w+)", body)[1], re.search(r'property: "(\w+)"', body)[1], re.search(r"value: (\w+)", body)[1])
+                    if what in (("splashscreen", "enabled", "false"), ("splashscreenLoader", "active", "false")):
+                        touch = now if touch is None else touch
+                    if what == ("splashscreenLoader", "active", "false"):
+                        gone = now
+                    continue
+                ms = re.search(r"duration: (?:[\w.]*hasConfirmation \? (\d+) : )?(\d+)", body)
+                now += int(ms[1] if ms[1] and confirm == "true" else ms[2])
+            out.append((touch, gone))
+        return max(out)
+
+    def test_the_start_picture_goes_as_soon_as_the_dj_can_play(self):
+        # Real Engines (JP07, JC11, JP21, JP24): from the moment Engine was ready the start picture took every touch for 2.5 s with stock and for 7 to
+        # 20 s with ours, whose hand-over waited for the end of the scene. Rule for every model, whatever plays in the splash: touches reach the decks
+        # as soon as the first screen is drawn, and the picture fades in 0.3 s.
+        self.assertEqual(self._splash_goes(self.STOCK_GOES), (2500, 2500))
+        bp = _load_mod("test_bp_splash_goes", BUILD_PACKS)
         edits = dict(bp.edits(False))[bp.ROOT + "Items/SplashScreen.qml"]
-        stock = [(o, n) for o, n in edits if "running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n" in o]
-        self.assertEqual(len(stock), 1, "one edit of the stock hand-over")
-        old, new = stock[0]
-        self.assertIn("SequentialAnimation {", old)
-        self.assertIn("running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n", new)
-        cap = re.search(r"Timer \{\s*id: scHandOverCap\s*property bool expired: false\s*interval: (\d+); running: true\s*onTriggered: expired = true\s*\}", new)
-        self.assertIsNotNone(cap, new)
-        self.assertEqual(int(cap[1]), 60000)
-        self.assertLess(new.index("Timer {"), new.index("SequentialAnimation {"))
+        mine = self.STOCK_GOES
+        for old, new in edits:  # whatever our edits do to that animation
+            if old in mine:
+                self.assertEqual(mine.count(old), 1, old)
+                mine = mine.replace(old, new)
+        touch, gone = self._splash_goes(mine)
+        self.assertTrue(17 <= touch <= 60, (touch, mine))  # a frame at least: the decks have been on the screen, under the picture
+        self.assertTrue(touch + 250 <= gone <= touch + 350, (gone, mine))
+        # The scene has no say in it: nothing in it holds, times or takes a touch.
+        qml = _load_mod("test_splash_anim_goes", SPLASH_ANIM).build_splash_qml_snippet()
+        for word in ("MouseArea", "TapHandler", "handOver", "finaleShown", "splashscreenLoader.active ="):
+            self.assertNotIn(word, qml)
 
-    def test_a_touch_anywhere_skips_the_film(self):
-        # #475: the site and the r2 notes said "hold the screen to skip it", but nothing in the film took a touch and stock's
-        # AIRMouseEventBlocker swallowed it. A press (so a tap and a hold alike) now releases the held hand-over.
-        qml = _load_mod("test_splash_anim_skip", SPLASH_ANIM).build_splash_qml_snippet()
-        area = re.findall(r"\n\t\t\tMouseArea \{ ([^\n]*) \}\n\t\t\}\n$", qml)
-        self.assertEqual(len(area), 1, "one touch area, the last child of the boot animation: above both layouts")
-        self.assertIn("anchors.fill: parent; z: 100; onPressed: scBootAnim.skipped = true", area[0])
-        self.assertEqual(qml.count("\t\t\tproperty bool skipped: false\n"), 1)
-        ready = self._js(re.search(r"readonly property bool handOverReady: ([^\n]*)", qml)[1])
-        playing = dict(loader_active=True, loader_status="Ready", loader_item=object(), item_bgFailed=False,
-                       item_animActive=True, item_finaleShown=False)
-        self.assertFalse(eval(ready, {"__builtins__": {}}, dict(playing, skipped=False)))
-        self.assertTrue(eval(ready, {"__builtins__": {}}, dict(playing, skipped=True)))
-        # Only the hold goes: the hand-over still needs Engine (isUnlocked), and a skipped film has no pause and a short fade.
-        new = "\n".join(n for _, n in dict(_load_mod("test_bp_splash_skip", BUILD_PACKS).edits(False))["Skins/Embedded/Items/SplashScreen.qml"])
-        self.assertIn("viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n", new)
-        self.assertIn("duration: scBootAnim.skipped || PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n", new)
-        self.assertIn("duration: scBootAnim.skipped ? 400 : ", new)
+    def test_the_ultra_pack_lets_go_of_the_start_picture_too(self):
+        # Ultra has stock's screen and stock's splash, so stock's 2.5 s.
+        bp = _load_mod("test_bp_splash_ultra", BUILD_PACKS)
+        with tempfile.TemporaryDirectory(prefix="bootanim-ultra-") as tmp:
+            f = pathlib.Path(tmp) / bp.ROOT / "Items/SplashScreen.qml"
+            f.parent.mkdir(parents=True)
+            f.write_text(self.STOCK_GOES)
+            out = bp.ultra_files(pathlib.Path(tmp))
+        touch, gone = self._splash_goes(out[bp.ROOT + "Items/SplashScreen.qml"])
+        self.assertTrue(touch <= 60 and gone <= 400, (touch, gone))
 
     @unittest.skipUnless(shutil.which("node"), "Node runs the gate probe's QML JavaScript")
     def test_gate_probe_reports_the_splash_once_the_film_hand_over_ran(self):
@@ -542,9 +550,6 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         self.assertTrue(visible(False))
         self.assertFalse(visible(True))
         self.assertFalse(visible(False, confirm=True), "the stock acknowledgement screen, as before")
-        ready = self._js(re.search(r"readonly property bool handOverReady: ([^\n]*)", qml)[1])
-        self.assertTrue(eval(ready, {"__builtins__": {}}, dict(skipped=False, loader_active=False, loader_status="Null",
-                                                               loader_item=None)), "film off: no waiting")
         # The hook reads the switch where it used to start the player, when the UI pack loads; the opt-in early player of
         # first-generation decks reads the same key.
         c = (REPO_ROOT / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
@@ -712,11 +717,12 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             qml = (out / "en/Skins/Embedded/Items/SplashScreen.qml").read_text(encoding="utf-8")
-            # The stock hand-over waits for the boot view's finale (5.4.0.4 real Engine: isUnlocked is true at creation).
-            gated = "running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n"
-            self.assertEqual(qml.count(gated), 1)
-            self.assertNotIn("running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n", qml)
-            self.assertIn("id: scHandOverCap", qml.split("id: overlay", 1)[1])
+            # The start picture goes when Engine is ready, in the pack of every language and in the Ultra pack.
+            for lang in out.iterdir():
+                f = lang / "Skins/Embedded/Items/SplashScreen.qml"
+                if f.is_file():
+                    touch, gone = self._splash_goes(f.read_text(encoding="utf-8"))
+                    self.assertTrue(touch <= 60 and gone <= 400, (lang.name, touch, gone))
             self.assertIn("import QtQuick 2.15", qml)
             self.assertIn('objectName: "EngineX_BootAnimation"', qml)
             self.assertIn("scBootAnimLandscape", qml)

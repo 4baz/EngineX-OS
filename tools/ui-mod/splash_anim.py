@@ -54,18 +54,13 @@ FINALE_PATH_QML = [
     "property int finalePath: 0",
     "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath !== 0) return; if (vidReady) finalePath = 1; else if (vidFailed) finalePath = 2 }",
     "property bool scLockedAtStart: false",
-    # Set when the chosen path's finale is in (title and version), or by scHandOverClock: the stock hand-over waits for it.
-    "property bool finaleShown: false",
     "onAnimActiveChanged: scPickFinalePath()",
     "onVidUnlockedChanged: scPickFinalePath()",
     "onVidReadyChanged: scPickFinalePath()",
     "onVidFailedChanged: scPickFinalePath()",
     "Component.onCompleted: { " + LOCKED_AT_START + "; scPickFinalePath() }",
 ]
-# The stock hand-over (SequentialAnimation on isUnlocked: 0.5 s pause, 2 s fade, splash loader inactive) waits until the
-# boot view has shown its finale. Render-timeline cap: the film path's version badge is in at 18.7 s.
-HANDOVER_CLOCK_MS = 24000
-FINALE_SHOWN = "scBootView.finaleShown = true"
+# Nothing here keeps the DJ waiting: how the splash goes, whatever plays in it, is in build_packs.py (SPLASH_GOES).
 DEFAULT_VIDEO_START_DELAY_MS = 5000
 DEFAULT_VIDEO_DURATION_MS = 12517
 DEFAULT_VIDEO_EOS_FADE_MS = 220
@@ -964,17 +959,15 @@ def _emit_v3_scene_component(
     t_start = _num(tcfg["start_s"], "title.start_s")
     t_dur = _num(tcfg["duration_s"], "title.duration_s")
     t_ease = tcfg.get("easing", "OutCubic")
-    # The finale is in when the version badge is (the title, without a badge): the stock hand-over waits for it.
-    title_done = None if version_url else FINALE_SHOWN
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", t_start, t_start + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=NORMAL_PATH,
-        anim_id="scTitleNormalIn", on_finished=title_done,
+        anim_id="scTitleNormalIn",
     ))
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", delay_s + 0.10, delay_s + 0.10 + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=FALLBACK_PATH,
-        anim_id="scTitleFallbackIn", on_finished=title_done,
+        anim_id="scTitleFallbackIn",
     ))
     # Unlock path (an unlock-to-boot deck unlocked during the film): title and badge fade in 0.18-0.42 s after the
     # unlock, starting from their current opacity, so an unlock after they are already shown leaves them in place.
@@ -983,16 +976,8 @@ def _emit_v3_scene_component(
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", early_in_delay_s, early_in_end_s, 1.0, "OutCubic", preupload=True, indent=ind,
         running_expr=UNLOCK_PATH,
-        anim_id="scTitleEarlyIn", from_current=True, on_finished=title_done,
+        anim_id="scTitleEarlyIn", from_current=True,
     ))
-    # Render-timeline cap of the hand-over hold, for a path that never reaches its finale (no running path animator).
-    anims.extend([
-        f"{ind}OpacityAnimator {{",
-        f"{ind}\tid: scHandOverClock",
-        f"{ind}\ttarget: scHandOverClockItem; from: 0; to: 1; duration: {HANDOVER_CLOCK_MS}; running: scBootView.animActive",
-        f"{ind}\tonFinished: {FINALE_SHOWN}",
-        f"{ind}}}",
-    ])
 
     v_nodes: list[str] = []
     if version_url:
@@ -1002,17 +987,17 @@ def _emit_v3_scene_component(
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", v_start, v_start + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=NORMAL_PATH,
-            anim_id="scVersionNormalIn", on_finished=FINALE_SHOWN,
+            anim_id="scVersionNormalIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", delay_s + 0.70, delay_s + 0.70 + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=FALLBACK_PATH,
-            anim_id="scVersionFallbackIn", on_finished=FINALE_SHOWN,
+            anim_id="scVersionFallbackIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", early_in_delay_s, early_in_end_s, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=UNLOCK_PATH,
-            anim_id="scVersionEarlyIn", from_current=True, on_finished=FINALE_SHOWN,
+            anim_id="scVersionEarlyIn", from_current=True,
         ))
         v_nodes = [
             f"{ind}Image {{",
@@ -1058,7 +1043,6 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         *("\t\t\t\t\t" + ln for ln in FINALE_PATH_QML),
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
-        "\t\t\t\t\tItem { id: scHandOverClockItem; width: 1; height: 1; opacity: 0 }",
         *tex_node,
         "\t\t\t\t\tItem {",
         "\t\t\t\t\t\tid: scBootStage",
@@ -1237,9 +1221,8 @@ def _emit_scene_component(
         "\t\t\t\t\treadonly property bool bgReady: scBootBg.status === Image.Ready",
         "\t\t\t\t\treadonly property bool bgFailed: scBootBg.status === Image.Error",
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
-        # Same unlock rule as spec_version 3 (FINALE_PATH_QML); no finale to wait for, so the hand-over is not held.
+        # Same unlock rule as spec_version 3 (FINALE_PATH_QML).
         "\t\t\t\t\tproperty bool scLockedAtStart: false",
-        "\t\t\t\t\treadonly property bool finaleShown: true",
         "\t\t\t\t\tComponent.onCompleted: " + LOCKED_AT_START,
         "\t\t\t\t\treadonly property bool vidUnlocked: " + UNLOCKED_SINCE_START,
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
@@ -1421,19 +1404,11 @@ def build_splash_qml_snippet(
         "\t\t\tobjectName: \"EngineX_BootAnimation\"",
         "\t\t\tanchors.fill: parent",
         "\t\t\tclip: true",
-        # Off (#475): invisible, so the stock start picture shows, the scene is never loaded and the hand-over does not wait.
+        # Off (#475): invisible, so the stock start picture shows and the scene is never loaded.
         "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
         "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
-        # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
-        # failed or inactive scene), or the boot view's finale is in (FINALE_PATH_QML finaleShown), or the DJ touched the
-        # screen (#475). Engine's GUI thread is busy for the first seconds of the splash; a touch made then is delivered
-        # as soon as it is free, which is also the earliest moment the deck view can show.
-        "\t\t\tproperty bool skipped: false",
-        "\t\t\treadonly property bool handOverReady: skipped || !scBootAnimLoader.active || scBootAnimLoader.status === Loader.Error"
-        " || (scBootAnimLoader.item !== null && (scBootAnimLoader.item.bgFailed || !scBootAnimLoader.item.animActive"
-        " || scBootAnimLoader.item.finaleShown))",
         "\t\t\tLoader {",
         "\t\t\t\tid: scBootAnimLoader",
         "\t\t\t\tanchors.fill: parent",
@@ -1444,7 +1419,6 @@ def build_splash_qml_snippet(
         *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
         # After the Loader: Qt completes the later object first, so the switch is read before the Loader would load a scene.
         "\t\t\tImage { id: scBootFilmSwitch; source: " + _qstr(FILM_SWITCH_URL) + "; asynchronous: false; cache: false; visible: false }",
-        "\t\t\tMouseArea { objectName: \"EngineX_BootSkip\"; anchors.fill: parent; z: 100; onPressed: scBootAnim.skipped = true }",
         "\t\t}",
     ]
     return "\n".join(lines) + "\n"
