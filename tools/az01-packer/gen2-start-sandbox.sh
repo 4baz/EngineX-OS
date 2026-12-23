@@ -22,6 +22,11 @@
 #   START_PICTURE=<raw>  /dev/fb0 of the host is the unit's and holds this. "black": as a unit's kernel lets it be read; START_TURN=<degrees>: how the
 #                      device tree says the panel is built in (0 for the host's)
 #   START_MODE=800x1280  with START_KMS: the screen says it has this mode (SYSTEM ONE)
+#   START_PANEL=<degrees>  with START_KMS: the panel is built in like this, as the device tree of nearly every model says: 270 or 90 (with
+#                      START_MODE=800x1280), 180 on SYSTEM ONE. The board's own screen configuration and setup-screenrotation.sh turn Engine's picture then,
+#                      and the 64-bit models' start picture is turned by its own service.
+#                      32-bit models: /dev/fb0 stays the host's, so START_ENV=ENGINEX_BOOTVID_DTB_ROTATION=0 as well. What the panel got:
+#                      gen2_start_tool.py panel
 #   START_SPLASH=<folder>  64-bit models with START_KMS: the unpacked file system of the boot image (its az0x-splash shows the start picture first, as on a unit)
 #   START_CPU=<percent>  the whole unit gets that much of one core: this host is many times faster than a unit, and what the official Engine
 #                      has reached when it is asked to stop depends on that. At 25 the times are about those of a real SC LIVE 4
@@ -77,6 +82,11 @@ unit_root() {
         mkdir -p "$R/sys/firmware/devicetree/base/mipi@ff960000/panel@0"
         python3 -I -c 'import sys; sys.stdout.buffer.write(int(sys.argv[1]).to_bytes(4, "big"))' "$START_TURN" > "$R/sys/firmware/devicetree/base/mipi@ff960000/panel@0/rotation"
     fi
+    if [ -n "${START_PANEL:-}" ]; then
+        case $SOC in rk3288) n=mipi@ff960000 ;; *) n=dsi@fde20000 ;; esac
+        mkdir -p "$R/sys/firmware/devicetree/base/$n/panel@0"
+        python3 -I -c 'import sys; sys.stdout.buffer.write(int(sys.argv[1]).to_bytes(4, "big"))' "$START_PANEL" > "$R/sys/firmware/devicetree/base/$n/panel@0/rotation"
+    fi
     mount -t tmpfs tmpfs "$R/run"
     mount -o loop "$data" "$R/data"
     mkdir -p "$R/data/$VARLIB"
@@ -88,7 +98,7 @@ unit_root() {
         install -m 0755 "$D/screen-format.so" "$R/usr/lib/enginex-sandbox-screen-format.so"
         echo /usr/lib/enginex-sandbox-screen-format.so >> "$R/etc/ld.so.preload"
     fi
-    printf 'true\n' > "$R/usr/Engine/Scripts/setup-screenrotation.sh"
+    [ -n "${START_PANEL:-}" ] || printf 'true\n' > "$R/usr/Engine/Scripts/setup-screenrotation.sh"
     for n in /usr/Engine/Scripts/setup-prerequisites.sh /usr/Engine/Scripts/encrypt-fs.sh /usr/Engine/Scripts/cleanup "/usr/Engine/Scripts/cleanup-$BOARD.sh" \
              /usr/bin/az01-ethernet-speed /usr/sbin/az01-update /usr/bin/planck-remote-screen /bin/az01-usbmux-switch /usr/sbin/kexec /usr/bin/az0x-reset-bootcount; do
         [ -e "$R$n" ] || [ -L "$R$n" ] || continue
@@ -216,8 +226,12 @@ printf '[Journal]\nStorage=volatile\nRateLimitIntervalSec=0\nRuntimeMaxUse=64M\n
 { echo '[Service]'
   if [ -n "${START_KMS:-}" ]; then
       printf '{"device": "/dev/dri/%s", "hwcursor": false}\n' "${START_CARD:-card0}" > "$R/usr/Engine/enginex-sandbox-screen.json"
-      for f in "$R"/usr/Engine/ScreenConfiguration/{Default,$BOARD}/ScreenConfiguration.json; do [ ! -f "$f" ] || cp "$R/usr/Engine/enginex-sandbox-screen.json" "$f"; done
-      echo "Environment=QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 SCREEN_MODE=${START_MODE:-}"
+      for f in "$R"/usr/Engine/ScreenConfiguration/{Default,$BOARD}/ScreenConfiguration.json; do
+          if [ ! -f "$f" ]; then continue; fi
+          if [ -n "${START_PANEL:-}" ]; then sed -i -e 's/"name": "[A-Z0-9]*"/"name": "Virtual1"/' -e "0,/{/s//{ \"device\": \"\/dev\/dri\/${START_CARD:-card0}\", \"hwcursor\": false,/" "$f"
+          else cp "$R/usr/Engine/enginex-sandbox-screen.json" "$f"; fi
+      done
+      echo "Environment=QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 SCREEN_MODE=${START_MODE:-} SCREEN_PANEL=${START_PANEL:-}"
   else
       echo 'Environment=QT_QPA_PLATFORM=offscreen'
   fi
@@ -228,7 +242,7 @@ if [ -n "${START_SPLASH:-}" ]; then
     mkdir -p "$D"/splash/{proc,sys,dev,run}
     for n in proc sys dev run; do mount --rbind "$R/$n" "$D/splash/$n"; done
     install -m 0755 "$D/screen-format.so" "$D/splash/screen-format.so"
-    chroot "$D/splash" /usr/bin/env LD_PRELOAD=/screen-format.so SCREEN_MODE="${START_MODE:-}" /usr/bin/az0x-splash --debug > "$D/splash.txt" 2>&1 &
+    chroot "$D/splash" /usr/bin/env LD_PRELOAD=/screen-format.so SCREEN_MODE="${START_MODE:-}" SCREEN_PANEL="${START_PANEL:-}" /usr/bin/az0x-splash --debug > "$D/splash.txt" 2>&1 &
     for _ in $(seq 100); do [ -S "$R/run/az0x-splash-control" ] && break; sleep 0.05; done
     sleep 0.3
 fi
