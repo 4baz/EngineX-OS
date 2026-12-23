@@ -4211,9 +4211,12 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
         dvs_refresh_deck_bindings_locked(dvs_bind_board, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
         pthread_mutex_unlock(&dvs_bind_mu);
-        led_replay(__atomic_load_n(&led_pct, __ATOMIC_RELAXED)); /* the hardware has sent its idea of the CUE and the FX select lights */
-        __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
         if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
+    }
+    if (mi_change.state != before && (mi_change.state == MI_SECOND || mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED)) {
+        /* The hardware is seen to have changed over, and has sent its idea of the CUE and the FX select lights, going there and coming back. */
+        led_replay(__atomic_load_n(&led_pct, __ATOMIC_RELAXED));
+        __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
     }
     if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");

@@ -137,6 +137,10 @@ static int fake_prepare(void *pcm) { (void)pcm; return 0; }
 /* ---- the sequencer ---- */
 static int engine_seq, engine_panel, own_seq, own_open, told_way[64], told;
 static int lit, light[16]; /* messages to the panel, and the FX select lights (12-15) */
+static void hw_changes(void) { /* it dims the FX select lights each time */
+    if (hw.way != hw.next) for (int n = 12; n < 16; n++) light[n] = 1;
+    hw.way = hw.next;
+}
 static int fake_client(void *seq) { return seq == (void *)&engine_seq ? 128 : 129; }
 static int fake_open(void **seq, const char *name, int streams, int mode) { assert(!strcmp(name, "default") && streams == 1 && mode == 1); own_open++; *seq = &own_seq; return 0; }
 struct query { uchar root[2], addr[2]; int type, index; };
@@ -177,7 +181,7 @@ static int fake_send(void *seq, void *event) {
     if (hw.deaf || (hw.lost && hw.lost--)) return SEQ_EV_SIZE;
     hw.next = b[9] == 1 ? 1 : 2; /* 0 captures as 2 does */
     hw.wait = hw.slow;
-    if (!hw.wait) hw.way = hw.next;
+    if (!hw.wait) hw_changes();
     if (b[9] == 1) hw.answers = 1;
     return SEQ_EV_SIZE;
 }
@@ -212,7 +216,7 @@ static int no_ticks;            /* the worker does not come to look */
 static int peak[4];             /* what reached the decoder, by pair */
 static void block(void) {
     static int32_t in[N * MI_CH], made[N * MI_CH];
-    if (hw.wait && !--hw.wait) hw.way = hw.next;
+    if (hw.wait && !--hw.wait) hw_changes();
     if (hw.filled) { /* the hardware plays the oldest block */
         hw_play(hw.queue[0]);
         memmove(hw.queue[0], hw.queue[1], sizeof hw.queue[0] * (size_t)--hw.filled);
@@ -331,7 +335,8 @@ static void test_two_turntables(const char *dir, unsigned long part) {
 
     look();
     dvs_on(0);
-    run(1000);
+    for (int k = 0; k < 170; k++) { block(); engine_lights(0, 10, 40 + k % 2); } /* 1 s, in which Engine's meters go on */
+    assert(light[13] == 127 && light[12] == 1); /* and the lights are right afterwards as well */
     assert(hw.way == 2 && asked(2) && told == 4 && !mi_card && !mi.armed);
     no_harm("off", FADE);
     assert(out.now > .999 && out.longest > 0 && out.longest < FS / 6);
