@@ -76,8 +76,10 @@ const out = [];
 for (const [w, h, bar] of [[1280, 800, 80], [800, 1280, 120]]) for (const wide of [0, 8]) {
     const tiles = Array(19).fill({width: 256}).concat(Array(8).fill({width: wide ? 536 : 256}));
     const uber = {y: h - 80 - bar - 136}, f = fit(uber, 64, 24, 256, tiles, {width: w});
-    const cols = Math.floor(w / f / 280), rows = Math.ceil(19 / cols) + Math.ceil(8 / Math.floor(cols / (wide ? 2 : 1)));
-    out.push([f, 64 + (rows * 104 + (rows - 1) * 24) * f <= uber.y - 24 + (wide ? 1e9 : 128 * f)]);
+    const line = Math.floor(w / f / 280) * 280 - 24; // the Flow's own width: it starts a row when the next tile would pass it
+    let rows = 1, x = 0;
+    for (const t of tiles) { if (x > 0 && x + t.width > line) { rows++; x = 0 } x += t.width + 24 }
+    out.push([f, 64 + (rows * 104 + (rows - 1) * 24) * f <= uber.y - 24 + 0.01]);
 }
 console.log(JSON.stringify(out));""")
         for f, fits in got:
