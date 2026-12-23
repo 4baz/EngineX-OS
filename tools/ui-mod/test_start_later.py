@@ -138,6 +138,27 @@ console.log(JSON.stringify([run(true, {own}, false, false), run(false, {own}, fa
         self.assertIn("sourceComponent: Pads { deckIndex: scDeckNum }\n", pads)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_grid_editor_waits_and_the_other_dialogs_stay_as_stock_has_them(self):
+        """A dialog built after the start may do what it does while it is made: the mixer menu of a PRIME 4 G2 opened by itself."""
+        text = patched("Skins/Embedded/Items/Base/Overlay.qml")
+        self.assertIn("property bool scWaits: false", text)
+        part = text[text.rindex("Loader {", 0, text.index("sourceComponent: OverlayContent {")):]
+        shown = re.search(r"readonly property bool scShown: (.*)\n", part).group(1)
+        active = re.search(r"\n +active: (.*)\n", part).group(1)
+        self.assertIn("asynchronous: !scShown\n", part)
+        out = node(f"""
+const run = (scWaits, shown, scLast, scBuilt) => {{ const dialog = {{ scWaits, shown }}, root = {{ scLast }}, scShown = {shown}; return [!!({active}), !scShown] }};
+console.log(JSON.stringify([run(false, false, false, false), run(true, false, false, false), run(true, true, false, false), run(true, false, true, false), run(true, false, false, true)]));""")
+        self.assertEqual(out, [[True, False], [False, True], [True, False], [True, True], [True, True]],
+                         "stock: at once and whole; one that waits: not at the start, at once when it is shown, in slices afterwards, and it stays")
+        self.assertIn("scSlices: dialog.scWaits && !dialog.shown\n", text)
+        self.assertEqual(patched("Skins/Embedded/Items/Base/OverlayContent.qml").count("asynchronous: scSlices\n"), 2)
+        waits = [rel for rel, pairs in sorted(_EDITS.items()) if "scWaits: true" in repr(pairs)]
+        self.assertEqual(waits, ["Skins/Embedded/Views/Common/BeatGridEditView/BeatGridEditView.qml"])
+        self.assertIn("/GUI/TouchFxViewEnabled", patched("Skins/Embedded/Views/TouchFx/TouchFxViewLoader.qml"))
+        self.assertIn('pShow: Planck.getProperty("/GUI/TouchFxViewEnabled")', (LAB / "Skins/Embedded/Views/TouchFx/TouchFxView.qml").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_a_time_display_shows_one_side_in_whatever_order_its_parts_come(self):
         text = patched("Skins/Embedded/Items/TimeInfo.qml")
         turn = re.search(r"onSideChanged: (\{.*?\n        \})", text, re.S).group(1)

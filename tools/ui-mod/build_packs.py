@@ -23428,6 +23428,23 @@ def edits(dev: bool):
         "                        }\n"
         "                    }\n",
     )]
+    # The beat grid editor and the Touch FX view: a tenth of a start's building, and nobody opens them before the first track.
+    # The shell of the editor (Overlay.qml, shared with other dialogs, which stay as they are) is there from the start, its content waits.
+    scaled[ROOT + "Items/Base/Overlay.qml"] = [
+        ("    property Component contentComponent\n", "    property Component contentComponent\n    property bool scWaits: false // the content is not needed at a start\n"),
+        ("    Loader {\n        width: parent.width\n        height: parent.height\n",
+         "    Loader {\n        width: parent.width\n        height: parent.height\n"
+         + later_loader("!dialog.scWaits || dialog.shown", "true", " " * 8, "scLast") + "\n"),
+        ("            topMargin: dialog.topMargin\n", "            topMargin: dialog.topMargin\n            scSlices: dialog.scWaits && !dialog.shown\n")]
+    # The two parts belong to the dialog's own file, so Qt does not count them to this Loader's slices: each says it itself.
+    scaled[ROOT + "Items/Base/OverlayContent.qml"] = [
+        ("    property real bottomMargin: 60\n", "    property real bottomMargin: 60\n    property bool scSlices: false\n"),
+        *((f"        id: {i}\n", f"        id: {i}\n        asynchronous: scSlices\n") for i in ("headerLoader", "contentLoader"))]
+    scaled.setdefault(ROOT + "Views/Common/BeatGridEditView/BeatGridEditView.qml", []).append((
+        '    objectName: "UniversalBeatGridEditor"\n', '    objectName: "UniversalBeatGridEditor"\n    scWaits: true\n'))
+    scaled[ROOT + "Views/TouchFx/TouchFxViewLoader.qml"] = [
+        ("    active: true\n", later_loader(
+            """{ const p = Planck.getProperty("/GUI/TouchFxViewEnabled"); return !!(p && p.translator && p.translator.state) }""", "true", "    ", "scLast") + "\n")]
     # Built in slices, a Loader's item may come after the state that asks for it: stock turned the two sides over blindly and
     # would leave both of them empty then.
     scaled[ROOT + "Items/TimeInfo.qml"].extend([
