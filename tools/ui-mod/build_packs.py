@@ -18917,7 +18917,8 @@ def edits(dev: bool):
             ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
         prefs + "MicTabContent.qml": [
-            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\n'),
+            # The stock page has no Layouts import, and the Mic FX hint is laid out: without it QML refuses the whole page.
+            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\nimport QtQuick.Layouts 1.12\n'),
             ("MicFxSection {},", "MicFxSection {}," + MIC_FX_ENTRIES.rstrip()),
         ],
         prefs + "MixerTabContent.qml": [

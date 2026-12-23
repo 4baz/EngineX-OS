@@ -32556,6 +32556,25 @@ for (const [val, want] of [['off', 'off'], ['echo', 'echo'], ['same', 'same'], [
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_settings_pages_import_what_their_rows_use(self):
+        # A row that says `Layout.` on a page without the Layouts import takes the whole page with it ("Non-existent attached object"):
+        # the Mic page was gone on every mixer. The real packs, every file of them.
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest("requires the stock 5.4.0 QML")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
+            missing, seen = [], 0
+            for page in sorted((out / "en").rglob("*.qml")):
+                text = page.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"^\s*Layout\.\w+\s*:", text, re.M):
+                    seen += 1
+                    if not re.search(r"^\s*import QtQuick\.Layouts\b", text, re.M):
+                        missing.append(str(page.relative_to(out / "en")))
+            self.assertGreater(seen, 20)
+            self.assertEqual(missing, [])
+
     def test_the_echo_tempo_is_sent_for_either_microphone_and_the_slider_saves_its_own_key(self):
         source = BUILD_PACKS.read_text(encoding="utf-8")
         self.assertIn('scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")', self.expression("scMicTempoTr"))
