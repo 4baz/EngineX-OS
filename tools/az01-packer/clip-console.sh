@@ -82,7 +82,7 @@ rc=0
 in_root python3 /tmp/clip_console.py --url http://192.168.1.50:8080 --token clip-code-0001 --out "$out" "$@" || rc=$?
 case " $* " in *" --pictures "*|*" --look "*) exit $rc ;; esac
 [ "$rc" = 0 ] || exit "$rc"
-fps=$(printf '%s\n' "$@" | grep -A1 -x -e --fps | tail -1) # the web files: no sound; the page is flat colour, so quality is fixed instead of size
+fps=$({ printf '%s\n' "$@" | grep -A1 -x -e --fps || :; } | tail -1) # the web files: no sound; the page is flat colour, so quality is fixed instead of size
 ff="ffmpeg -hide_banner -loglevel error -nostdin -y -framerate ${fps:-30}"
 $ff -i "$out/f/%05d.png" -c:v libx264 -preset slow -crf 20 -profile:v high -pix_fmt yuv420p -vf scale=out_color_matrix=bt709:out_range=tv \
     -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart "$out/console.mp4"
