@@ -23,6 +23,9 @@
 #   TIDAL_STICK=<image>   a FAT32 image (Engine refuses an ext4 drive) to plug in as STICK (each board gets its own copy); TIDAL_STICK_BPS=<bytes/s> caps what Engine and stream-sync read from it together
 #   TIDAL_STOCK=1         stock's own screens: the pack holds nothing but the probe; TIDAL_SETTINGS=<lines> goes into settings.conf
 #   TIDAL_MEDIA_DELAY=<s> the stand-in's media host answers this late
+#   TIDAL_SONG=<s>        length of the test songs (they stay in <work-dir>, so another length needs another directory)
+#   TIDAL_WORLD=<file>    sourced before stream-sync starts: sets WORLD (where the services are), sync_args, and may seed $R. In hold mode
+#                         <board>/restart-sync starts stream-sync again, and <board>/restart-deck both it and Engine
 # On a 64-bit board the deck's signed Stems processor (on its /content partition) is not in any image: the suite's own stands in for it.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +33,7 @@ REPO=${TIDAL_REPO:-$(cd "$HERE/../.." && pwd)}
 . "${ENGINEX_MIGRATION:-$REPO/rootfs-overlay/usr/libexec/enginex-migration}"
 LAB=${ENGINEX_LAB:-$legacy_lab}
 W=$(realpath -m "${1:?work directory required}")
-PORT=9100 SONG=24 # seconds: Stems take about as long as the song
+PORT=9100 SONG=${TIDAL_SONG:-24} # seconds: Stems take about as long as the song
 
 # kind, image, sound card name, its outputs and inputs, screen
 board_spec() {
@@ -244,10 +247,16 @@ chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&
 python3 -I "$HERE/fake-connman.py" "$R/run/dbus/system_bus_socket" "$O/connman.log" 2> "$O/connman.err" &
 { cat "$L/etc/hosts" 2>/dev/null || true; echo '127.0.0.1 ipv4.connman.inmusicbrands.com ipv6.connman.inmusicbrands.com'; } > "$O/hosts"
 mount --bind "$O/hosts" "$R/etc/hosts" 2>/dev/null || cp --remove-destination "$O/hosts" "$R/etc/hosts"
-chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
-    --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" \
-    --tidal-api-url "http://127.0.0.1:$PORT" --tidal-auth-url "http://127.0.0.1:$PORT" --deezer-url "http://127.0.0.1:$PORT/deezer" --deezer-gateway-url "http://127.0.0.1:$PORT/deezer/gw" > "$O/stream-sync.log" 2>&1 &
-[ -z "$cg" ] || echo $! > "$cg/cgroup.procs"
+WORLD=http://127.0.0.1:$PORT sync_args=()
+[ -z "${TIDAL_WORLD:-}" ] || . "$TIDAL_WORLD"
+start_sync() {
+    chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
+        --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" \
+        --tidal-api-url "$WORLD" --tidal-auth-url "$WORLD" --deezer-url "$WORLD/deezer" --deezer-gateway-url "$WORLD/deezer/gw" "${sync_args[@]}" >> "$O/stream-sync.log" 2>&1 &
+    sync=$!
+    [ -z "$cg" ] || echo "$sync" > "$cg/cgroup.procs"
+}
+start_sync
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
 # STICK is the DJ's drive (a playlist and the Prepare list live on it); stream-save is EngineX's own, as the deck's start script passes it.
 start_engine() {
@@ -263,6 +272,13 @@ start_engine
 attend() { # until the given command says stop
     while "$@"; do
         cp -u "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
+        if [ -e "$O/restart-sync" ] || [ -e "$O/restart-deck" ]; then
+            [ ! -e "$O/restart-deck" ] || { touch "$O/restart"; kill -KILL "$engine" 2>/dev/null || true; }
+            kill -KILL "$sync" 2>/dev/null || true
+            wait "$sync" 2>/dev/null || true
+            start_sync
+            rm -f "$O/restart-sync" "$O/restart-deck"
+        fi
         if [ -e "$O/restart" ]; then
             kill -KILL "$engine" 2>/dev/null || true
             wait "$engine" 2>/dev/null || true
