@@ -32,12 +32,13 @@ static void settings(const char *text) {
 
 /* A different noise on each microphone and side; the voice stops after `talk` blocks, so tails can be heard. */
 static unsigned at_block, talk = 1u << 30;
+static int quiet; /* nothing is said */
 static float noise(unsigned ch, unsigned n) {
     unsigned x = (at_block * N + n) * 2654435761u + ch * 40503u + 12345u;
     x ^= x >> 13;
     x *= 1274126177u;
     x ^= x >> 16;
-    return at_block % talk < talk / 2 + 1 ? (float)(int)(x % 2001u - 1000u) / 4000.0f : 0.0f;
+    return !quiet && at_block % talk < talk / 2 + 1 ? (float)(int)(x % 2001u - 1000u) / 4000.0f : 0.0f;
 }
 static void block(void) {
     static float *io[0x54];
@@ -85,6 +86,7 @@ static void fresh(void) { /* as after Engine's start */
     if (mfx_memory) memset(mfx_memory, 0, 2 * sc_mfx_bytes());
     at_block = 0;
     talk = 1u << 30;
+    quiet = 0;
     aux_input_select = 0;
 }
 
@@ -195,8 +197,7 @@ static void test_aux(void) {
         voice &= dry(1);
     }
     aux_input_select = 0;
-    talk = 1; /* silence from now on: nothing said before may come back */
-    at_block = 1;
+    quiet = 1; /* silence from now on: nothing said before may come back */
     float later = 0;
     for (int b = 0; b < SECOND; b++) {
         block();
