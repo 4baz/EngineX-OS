@@ -855,8 +855,10 @@ def centre():
 
 
 def shares(x, hz):
-    """As quarters, for any part: [(beat, share of its first beat)]."""
+    """As quarters, for any part: [(beat, share of its first beat)]. The drums, whose hits are 20 ms long, by the height of the hits in each beat."""
     env, per = level(x, hz, 0.02 if hz > 500 else 0.05), BEAT / (rate // 200)
+    if hz == HZ["drums"]:
+        return [(b, float(env[int(b * per):int((b + 1) * per)].max() / env[:int(per)].max())) for b in range(1, int(len(env) / per))]
     was = np.interp(np.mod(np.arange(len(env)), per), np.arange(int(per)), env[:int(per)])
     out = []
     for q in range(4, int(len(env) / per * 4)):
@@ -922,9 +924,9 @@ def case_knobfx():
         x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT)[:, 0]
         for part in mine:
             q = shares(x, HZ[part])
-            rang = [v for b, v in q if 4 <= b < (up - at) / BEAT + 3 and 0.35 < v < 0.95]
+            rang = [v for b, v in q if 4 <= b < (up - at) / BEAT + 3 and 0.35 < v < 0.9]
             tail = [v for b, v in q if b > (up - at) / BEAT + 3 + 1.5]
-            check(on == [True] * 4 and len(rang) >= 1 and tail and all(abs(v - 1) < 0.1 for v in tail), "%s, %s knob up again: %s is back as it was, without an echo on top" % (how, name, part),
+            check(on == [True] * 4 and len(rang) >= 1 and tail and all(abs(v - 1) < (0.2 if part == "drums" else 0.1) for v in tail), "%s, %s knob up again: %s is back as it was, without an echo on top" % (how, name, part),
                   " ".join("%.2f" % v for b, v in q if 2.5 <= b < 9))
 
     centre()

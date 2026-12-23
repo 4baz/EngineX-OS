@@ -699,9 +699,11 @@ static void test_knobs(void) {
     }
     only(-1);
     turned = 1u << VOCAL;
+    sfx_decks[1].single = 0; /* both sessions begin with a new piece: without key lock an echo starts with one, and where they lie goes on from the last session */
     both(s_turn);
     const uint32_t Q = pressed_at;
     for (uint32_t i = 0; i < heard.n; i++) clean[i] = added(i);
+    sfx_decks[1].single = 0;
     both(s_tremble);
     float far = 0;
     for (uint32_t i = 0; i < heard.n; i++) far = fmaxf(far, fabsf(added(i) - clean[i]));
