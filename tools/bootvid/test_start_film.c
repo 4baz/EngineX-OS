@@ -181,6 +181,25 @@ int main(void) {
         assert(a[0] == 0xFF0A0A0Au); /* the black of the official start picture */
     }
 
+    { /* One dot, anywhere, in any of the three planes: exactly the strip it lies in. */
+        static uint8_t a[START_SLOT], b[START_SLOT], strip[START_STRIPS];
+        for (int i = 0; i < 4; i++) {
+            const int rot = (const int[]){270, 90, 0, 180}[i], lines = rot % 180 ? 1280 : 800;
+            assert(start_changes(strip, a, b, rot, lines) == 0);
+            for (size_t at = 0; at < START_SLOT; at += 1 + at % 977) {
+                const int y = (int)(at / 1280), x = (int)(at % 1280), chroma = y >= 800;
+                const int lx = chroma ? x % 640 * 2 : x, ly = chroma ? (y - 800) * 2 : y;
+                b[at] = 1;
+                assert(start_changes(strip, a, b, rot, lines) == 1);
+                assert(strip[(rot == 270 ? 1279 - lx : rot == 90 ? lx : rot ? 799 - ly : ly) / 16]);
+                b[at] = 0;
+            }
+            memset(b, 1, sizeof b);
+            assert(start_changes(strip, a, b, rot, lines) == lines / 16);
+            memset(b, 0, sizeof b);
+        }
+    }
+
     /* On each of the four panels: the film runs in its own time, Engine draws, the film goes on in the shared memory alone, Engine is done. */
     for (int i = 0; i < 4; i++) {
         const int rot = (const int[]){270, 90, 0, 180}[i];
@@ -191,6 +210,18 @@ int main(void) {
         struct bootvid_shm_hdr *h;
         UNTIL(5000, (h = shared()) && h->magic == BOOTVID_SHM_MAGIC && h->pts_ms > 500);
         const int a = shows(rot);
+        { /* A strip in which nothing changes is not written again: what somebody puts there stays, while the rest of the picture moves on. */
+            const off_t still = rot == 270 || rot == 180 ? 0 : (off_t)sizeof got - 800 * 4;
+            const int fd = open(names[0], O_RDWR);
+            const uint32_t mark = 0xFF123456u, seen = h->seq;
+            uint32_t was, is;
+            assert(fd >= 0 && pread(fd, &was, 4, still) == 4 && pwrite(fd, &mark, 4, still) == 4);
+            UNTIL(5000, h->seq > seen + 3);
+            assert(pread(fd, &is, 4, still) == 4);
+            assert(is == mark);
+            assert(pwrite(fd, &was, 4, still) == 4);
+            close(fd);
+        }
         UNTIL(5000, h->pts_ms > 1000);
         const int b = shows(rot);
         { char g = 0; const int fd = open(names[4], O_RDONLY); assert(read(fd, &g, 1) == 1 && g == '0'); close(fd); } /* out of engine.service's group */
@@ -412,7 +443,7 @@ int main(void) {
         struct start_fb f = {.fd = -1, .w = 800, .h = 1280, .stride = 3200, .size = 4096000, .px = malloc(4096000), .was = NULL};
         static uint8_t slot[START_SLOT];
         const uint64_t a = now_ns();
-        for (int i = 0; i < 50; i++) start_turn(&f, 270, slot, 0);
+        for (int i = 0; i < 50; i++) start_turn(&f, 270, slot, NULL, 0);
         free(f.px);
         printf("a picture for the panel: %.2f ms\n", (double)(now_ns() - a) / 50e6);
     }

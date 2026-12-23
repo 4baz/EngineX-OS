@@ -191,17 +191,55 @@ static void start_columns(uint8_t *out, const uint8_t *in, int w, int h, int up)
         for (int y = 0; y < h; y += 8) start_turn8(out + x * h + y, h, in + x + (ptrdiff_t)(up ? h - 1 - y : y) * START_W, up ? -START_W : START_W);
 }
 
+/* Which strips of sixteen of the panel's lines differ between two pictures; how many. Looked at in the film's own planes, line by line and no further than
+ * needed: where the whole picture moves that is a few lines. */
+enum { START_STRIPS = START_W / 16 };
+static int start_same16(const uint8_t *a, const uint8_t *b) {
+    uint64_t x[2], y[2];
+    memcpy(x, a, 16); memcpy(y, b, 16);
+    return !((x[0] ^ y[0]) | (x[1] ^ y[1]));
+}
+static int start_changes(uint8_t *strip, const uint8_t *now, const uint8_t *was, int rot, int lines) {
+    const int strips = lines / 16;
+    int n = 0;
+    memset(strip, 0, START_STRIPS);
+    if (rot % 180 == 0) { /* a strip is sixteen lines of the film */
+        for (int i = 0; i < strips; i++) {
+            const size_t y = (size_t)(rot ? strips - 1 - i : i) * 16 * START_W, uv = (size_t)START_W * START_H + y / 2;
+            n += strip[i] = memcmp(now + y, was + y, 16 * START_W) || memcmp(now + uv, was + uv, 8 * START_W);
+        }
+        return n;
+    }
+    for (int y = 0; y < START_H * 3 / 2 && n < strips; y++) { /* sixteen columns; below the luma U and V, eight each */
+        const uint8_t *a = now + (size_t)y * START_W, *b = was + (size_t)y * START_W;
+        for (int c = 0; c < strips; c++) {
+            uint8_t *to = &strip[rot == 270 ? strips - 1 - c : c];
+            if (*to) continue;
+            const int differs = y < START_H ? !start_same16(a + c * 16, b + c * 16)
+                                            : memcmp(a + c * 8, b + c * 8, 8) || memcmp(a + START_W / 2 + c * 8, b + START_W / 2 + c * 8, 8);
+            *to = (uint8_t)differs;
+            n += differs;
+        }
+    }
+    return n;
+}
+
 /* The picture as the panel wants it: into f->px, or (put) to the screen, 160 lines at a time: they stay in the processor's cache, and the kernel, which
- * copies on after every write, is not asked too often. */
+ * copies on after every write, is not asked too often. was: the picture that is on the screen; what is the same is left alone. A unit that loads Engine has
+ * little memory bandwidth to spare, and more than half of what the film takes of it are these writes (#475: with the film a real SC LIVE 4 was ready
+ * 4 s later than with the still picture). */
 enum { START_STRIP = 160 };
-static int start_turn(const struct start_fb *f, int rot, const uint8_t *slot, int put) {
+static uint64_t g_start_wrote; /* lines of the panel */
+static int start_turn(const struct start_fb *f, int rot, const uint8_t *slot, const uint8_t *was, int put) {
     static uint8_t y[16 * START_H], u[8 * START_H / 2], v[8 * START_H / 2];
     static uint32_t row[START_W];
     static uint8_t strip[START_STRIP * START_W * 8];
     const uint8_t *Y = slot, *UV = slot + START_W * START_H;
     const int lines = (int)f->h;
-    for (int top = 0; top < lines; top += 16) {
-        const int in = top % START_STRIP;
+    uint8_t changed[START_STRIPS];
+    if (put && was && !start_changes(changed, slot, was, rot, lines)) return 0;
+    for (int top = 0, in = 0; top < lines; top += 16) {
+        if (put && was && !changed[top / 16]) { in = 0; continue; }
         uint8_t *to = put ? strip + (size_t)in * f->stride : f->px + (size_t)top * f->stride;
         if (rot == 90 || rot == 270) { /* sixteen lines of the panel are sixteen columns of the film */
             const int cx = rot == 270 ? START_W - 16 - top : top;
@@ -222,7 +260,11 @@ static int start_turn(const struct start_fb *f, int rot, const uint8_t *slot, in
         }
         if (f->stride > f->w * 4) /* what lies beside the picture stays as it was */
             for (int i = 0; i < 16; i++) memcpy(to + (size_t)i * f->stride + f->w * 4, f->was + (size_t)(top + i) * f->stride + f->w * 4, f->stride - f->w * 4);
-        if (put && in == START_STRIP - 16 && start_fb_put(f, strip, (size_t)(top - in) * f->stride, (size_t)START_STRIP * f->stride) < 0) return -1;
+        in += 16;
+        if (!put || (in < START_STRIP && top + 16 < lines && (!was || changed[top / 16 + 1]))) continue;
+        if (start_fb_put(f, strip, (size_t)(top + 16 - in) * f->stride, (size_t)in * f->stride) < 0) return -1;
+        g_start_wrote += (unsigned)in;
+        in = 0;
     }
     return 0;
 }
@@ -388,7 +430,7 @@ static int run_start(int argc, char **argv) {
         unsigned lit = 0;
         for (int i = 0; i < 2; i++) {
             const int r = turns[f.w > f.h][i];
-            start_turn(&f, r, slot[0], 0);
+            start_turn(&f, r, slot[0], NULL, 0);
             const double d = start_differs(&f, &lit);
             if (d < best) { best = d; f.rot = r; }
         }
@@ -408,7 +450,7 @@ static int run_start(int argc, char **argv) {
             }
             start_say("what the screen shows cannot be read here (as expected), the panel is turned by %d", f.rot);
         }
-        start_turn(&f, f.rot, slot[0], 0);
+        start_turn(&f, f.rot, slot[0], NULL, 0);
         if (!lit) memcpy(f.was, f.px, f.size); /* the official start picture, should the official Engine go on */
     }
 
@@ -433,20 +475,20 @@ static int run_start(int argc, char **argv) {
             break;
         }
         if (g_stop) {
-            if (on_screen && have_still) (void)start_turn(&f, f.rot, lasting, 1);
+            if (on_screen && have_still) (void)start_turn(&f, f.rot, lasting, NULL, 1);
             start_say("ended from outside");
             break;
         }
         if (on_screen && file_exists(stop)) {
             on_screen = 0;
             gone = now_ns();
-            start_say("Engine draws, the film is at %.2f s; %d pictures drawn, %d left out", t / 1000.0, drawn, skipped);
+            start_say("Engine draws, the film is at %.2f s; %d pictures drawn, %d left out, %.0f whole ones written", t / 1000.0, drawn, skipped, (double)g_start_wrote / f.h);
             if (still || !shared) eof = 1;
         }
         if (!on_screen && !put_lasting && now_ns() - gone > 3000000000ull) {
             /* Out of sight behind Engine's picture. The kernel shows it again when Engine closes the screen: at a restart, or before the power goes. */
             put_lasting = 1;
-            if (have_still) (void)start_turn(&f, f.rot, lasting, 1);
+            if (have_still) (void)start_turn(&f, f.rot, lasting, NULL, 1);
             if (still || !shared) break;
             if (!__atomic_load_n(&hdr->display_started, __ATOMIC_ACQUIRE)) { /* the Ultra mode has the official splash, or this Engine has no film */
                 start_say("Engine's splash does not show the film, which ends here");
@@ -454,7 +496,7 @@ static int run_start(int argc, char **argv) {
             }
         }
         if (__atomic_load_n(&hdr->stop_req, __ATOMIC_ACQUIRE)) {
-            if (!put_lasting && have_still) (void)start_turn(&f, f.rot, lasting, 1);
+            if (!put_lasting && have_still) (void)start_turn(&f, f.rot, lasting, NULL, 1);
             start_say("Engine is done with the film");
             break;
         }
@@ -464,7 +506,8 @@ static int run_start(int argc, char **argv) {
         if (!more && !left) {
             eof = 1;
             __atomic_store_n(&hdr->state, BOOTVID_STATE_EOS, __ATOMIC_RELEASE);
-            start_say(t + 200 >= dec.duration_ms ? "the film is over; %d pictures drawn, %d left out" : "the film breaks off; %d pictures drawn, %d left out", drawn, skipped);
+            start_say(t + 200 >= dec.duration_ms ? "the film is over; %d pictures drawn, %d left out, %.0f whole ones written" :
+                      "the film breaks off; %d pictures drawn, %d left out, %.0f whole ones written", drawn, skipped, (double)g_start_wrote / f.h);
             continue;
         }
         const int is_still = more && !have_still && t >= START_STILL_MS;
@@ -483,7 +526,7 @@ static int run_start(int argc, char **argv) {
         if (!still) start_until(due);
         if (g_stop || g_start_back) continue;
         if (on_screen && !file_exists(stop)) {
-            if (start_turn(&f, f.rot, slot[cur], 1) < 0) { start_say("the screen does not take the picture: %s", strerror(errno)); rc = 1; break; }
+            if (start_turn(&f, f.rot, slot[cur], drawn ? slot[1 - cur] : NULL, 1) < 0) /* the first one whole: the kernel's copy is black */ { start_say("the screen does not take the picture: %s", strerror(errno)); rc = 1; break; }
             if (!drawn++) start_say(still ? "our start picture is on the screen" : "our film is on the screen");
         }
         __atomic_store_n(&hdr->active_slot, cur, __ATOMIC_RELEASE);
