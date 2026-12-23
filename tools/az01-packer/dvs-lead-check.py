@@ -46,14 +46,20 @@ def run(ask):
     ask.check(at < 14.5 and abs(before + 5) < NEAR and abs(after - before) < 0.15, "5 s, then 20 chosen while the record plays (after %.1f s): the track does not jump (%.2f, %.2f)" % (at, before, after))
     ask.check(abs(then + 20) < NEAR, "the next needle that is put down counts with it (%.2f)" % then)
 
-    ask.song(2, 124, 240)
+    both(ask)
+
+
+def both(ask):
+    ask.song(1, 120, 240); ask.song(2, 124, 240)
     ask.settings(dvs_deck1="auto", dvs_deck2="auto", dvs_start1=5, dvs_start2=20)
-    moves = [(100.0, steady(1, 4.0)), (UP, 0.6), (50.0, steady(1, 6))]
+    moves = [(100.0, steady(1, 4.0)), (UP, 0.6), (50.0, steady(1, 25))]
     ask.record("traktor_a", moves, "/tmp/dvs-pair3.wav")
     ask.record("serato_2a", moves); ask.start(); ask.at(7.0)
-    got = []
-    for k in (1, 2):
-        v = [(s["pos"] / 1000 - s["dvs"]["rec"] / 1000) for s in (ask.state(k) for _ in range(9)) if s["dvs"] and s["dvs"]["locked"]]
-        got.append(float(np.median(v)) if v else float("nan"))
+    got = [], []
+    for _ in range(5):  # both in one question: with two waveforms to draw, a stand-in unit answers once or twice a second
+        for g, s in zip(got, ask.js("[look(1), look(2)]")):
+            if s["dvs"] and s["dvs"]["locked"]:
+                g.append((s["pos"] - s["dvs"]["rec"]) / 1000)
     ask.stop()
-    ask.check(abs(got[0] + 5) < NEAR and abs(got[1] + 20) < NEAR, "two decks, 5 s and 20 s: each goes by its own (%.2f, %.2f)" % tuple(got))
+    a, b = (float(np.median(g)) if g else float("nan") for g in got)
+    ask.check(abs(a + 5) < 2 * NEAR and abs(b + 20) < 2 * NEAR, "two decks, 5 s and 20 s: each goes by its own (%.2f, %.2f)" % (a, b))  # and its page has its turn as rarely
