@@ -17,6 +17,9 @@
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
 #   SFX_SLOW=<ms>        every read of a Stems file takes that long, while the case `slow` runs (stem-fx-slow.c)
+#   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks); SFX_SONGS=<folder>  its songs, put on the drive
+#   SFX_TAG=<text>       added to the name of a board's output directory, so that two runs can share one work directory
+#   SFX_STOCK=1          the official software: only the probe in the pack, and every hook feature but what the sandbox itself needs is off
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
 #   SFX_TRACK_SECONDS (default 120) how long the test track is; a work directory keeps the one it was made with
 set -euo pipefail
@@ -106,12 +109,13 @@ PY
     [ "${SFX_PREPARE:-0}" != 1 ] || { echo "prepared $W"; exit 0; }
     rc=0
     for b in "$@"; do
-        rm -rf --one-file-system "$W/$b"
-        mkdir -p "$W/$b/shots"
-        timeout --kill-after=10 "${SFX_SECONDS:-600}" unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$W/$b/results.txt"; }
-        rm -rf --one-file-system "$W/$b/upper" "$W/$b/work" "$W/$b/root" "$W/$b/lower"
-        echo "==== $b"
-        cat "$W/$b/results.txt" 2>/dev/null || true
+        o=$W/$b${SFX_TAG:-}
+        rm -rf --one-file-system "$o"
+        mkdir -p "$o/shots"
+        timeout --kill-after=10 "${SFX_SECONDS:-600}" unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$o/results.txt"; }
+        rm -rf --one-file-system "$o/upper" "$o/work" "$o/root" "$o/lower"
+        echo "==== $b${SFX_TAG:-}"
+        cat "$o/results.txt" 2>/dev/null || true
     done
     exit $rc
 fi
@@ -120,7 +124,7 @@ fi
 b=${3:?board required}
 IFS='|' read -r kind _ card outs ins screen < <(board_spec "$b")
 clock=44100; [ "$b" != JP07 ] || clock=48000 # the rate Engine opens the board's sound card with
-O=$W/$b L=$W/$b/lower R=$W/$b/root B=$W/bin
+O=$W/$b${SFX_TAG:-} L=$O/lower R=$O/root B=$W/bin
 [ "$kind" != az04 ] || { B=$W/bin64; clock=48000; }
 mount --make-rprivate /
 ip link set lo up
@@ -185,7 +189,10 @@ ln -s /media/STICK "$R/data/STICK" # Engine finds no drive name here, and calls 
 if [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
 else for n in $(seq 8); do cp "$W/parts.wav" "$R/media/STICK/music/parts-$n.wav"; done; fi
 cp "$W/other.wav" "$R/media/STICK/music/other.wav"
-cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"; cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+[ -z "${SFX_SONGS:-}" ] || cp -n "$SFX_SONGS"/* "$R/media/STICK/music/"
+if [ "${SFX_STOCK:-0}" = 1 ]; then
+    sed -n 's/^ *X([A-Z0-9_]*, "\([a-z0-9-]*\)").*/\1/p' "$REPO/tools/ui-mod/hook_features.h" | grep -vx -e ui-packs $(printf -- '-e %s ' ${SFX_STOCK_KEEP:-ui-packs}) > "$R/data/enginex/hook-disable.conf"
+else cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"; cp -a "$W/packs/icons" "$R/data/enginex/ui/"; fi
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@PORT@/$PORT/" "$HERE/stem-fx-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\nsources=deezer\nscope=\n%b' "${SFX_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
@@ -205,7 +212,7 @@ chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HO
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!
-driver=("${SFX_PYTHON:-python3}" "$HERE/stem-fx-driver.py" --port $PORT --board "$b" --root "$R" --out "$O" --channels "$outs" --engine "$engine")
+driver=("${SFX_PYTHON:-python3}" "${SFX_DRIVER:-$HERE/stem-fx-driver.py}" --port $PORT --board "$b" --root "$R" --out "$O" --channels "$outs" --engine "$engine")
 rc=0
 if [ "${SFX_HOLD:-0}" = 1 ]; then
     "${driver[@]}" --serve &
