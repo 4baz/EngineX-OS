@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -335,4 +338,46 @@ func (s *Server) handleMediaPromptReply(w http.ResponseWriter, r *http.Request) 
 	}
 	accepted := s.mediaPrompt.reply(id, choice)
 	respond(w, map[string]any{"ok": accepted, "choice": choice})
+}
+
+// readOnlyDrives names the drives (/media/<name>) in the kernel's list of mounts that are
+// mounted read-only. Of two at one place the last lies on top. A line:
+// "36 25 8:1 / /media/MY\040USB ro,nosuid shared:1 - vfat /dev/sda1 ro,utf8".
+func readOnlyDrives(mountinfo string) []string {
+	readOnly, order := map[string]bool{}, []string{}
+	for line := range strings.SplitSeq(mountinfo, "\n") {
+		f := strings.Fields(line)
+		dash := slices.Index(f, "-")
+		if dash < 6 || len(f) < dash+4 {
+			continue
+		}
+		name, ok := strings.CutPrefix(f[4], "/media/")
+		if !ok || name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		drive := "/media/" + mountEscape.ReplaceAllStringFunc(name, func(o string) string {
+			n, _ := strconv.ParseUint(o[1:], 8, 8)
+			return string([]byte{byte(n)})
+		})
+		if _, seen := readOnly[drive]; !seen {
+			order = append(order, drive)
+		}
+		mount, _, _ := strings.Cut(f[5], ",")
+		super, _, _ := strings.Cut(f[dash+3], ",")
+		readOnly[drive] = mount == "ro" || super == "ro"
+	}
+	return slices.DeleteFunc(order, func(d string) bool { return !readOnly[d] })
+}
+
+var mountEscape = regexp.MustCompile(`\\[0-3][0-7]{2}`)
+
+// handleMediaReadOnly tells the deck's page which drives are mounted read-only (#466). It asks
+// the kernel's list only, never a drive: one that hangs does not hold it up.
+func (s *Server) handleMediaReadOnly(w http.ResponseWriter, _ *http.Request) {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	respond(w, map[string]any{"drives": readOnlyDrives(string(b))})
 }

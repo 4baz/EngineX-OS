@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +347,36 @@ func TestMediaPromptWithoutAnAnswerIsAsTheLastTime(t *testing.T) {
 	}
 	if view, _ := (<-seen)["prompt"].(map[string]any); view["last"] != "ro" || view["drive"] != "USB" {
 		t.Errorf("the question does not say what happens without an answer: %v", view)
+	}
+}
+
+// #466: Engine's Qt opens no file for a page, so the page asks which drives are mounted read-only.
+func TestReadOnlyDrivesFromTheKernelsList(t *testing.T) {
+	const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
+31 22 179:9 / /data rw,nosuid - ext4 /dev/mmcblk1p9 rw
+40 22 8:1 / /media/LOCKED ro,nosuid,nodev shared:7 - vfat /dev/sda1 ro,utf8
+41 40 179:9 /enginex/hfs-libraries/x /media/LOCKED/Engine\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
+42 22 8:17 / /media/MY\040USB\0402 rw,nosuid master:3 - exfat /dev/sdb1 ro
+43 22 8:33 / /media/NORMAL rw,nosuid - vfat /dev/sdc1 rw
+44 22 8:49 / /media/TWICE ro - vfat /dev/sdd1 ro
+45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
+46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
+47 22 8:65 / /media/back\134slash ro shared:9 master:2 - vfat /dev/sdf1 ro
+48 22 8:66 / /media/cut ro - vfat
+short line`
+	want := []string{"/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス", `/media/back\slash`}
+	if got := readOnlyDrives(mounts); !slices.Equal(got, want) {
+		t.Errorf("read-only: %q, want %q", got, want)
+	}
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	for _, h := range []http.Handler{s, newTidalGateway(s)} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/v1/enginex/media/read-only", nil)
+		req.RemoteAddr = "127.0.0.1:50000" // the deck's own page
+		h.ServeHTTP(rec, req)
+		if body := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || !strings.HasPrefix(body, `{"drives":[`) {
+			t.Errorf("answer %d %s", rec.Code, body)
+		}
 	}
 }
