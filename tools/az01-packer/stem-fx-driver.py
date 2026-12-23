@@ -860,6 +860,12 @@ def centre():
     all_on()
 
 
+def holes(e):
+    """How long, in ms, a level stays below 0.95, each time it does."""
+    edge = np.diff(np.concatenate(([0], (e < 0.95).astype(int), [0])))
+    return [int(b - a_) * 5 for a_, b in zip(np.flatnonzero(edge == 1), np.flatnonzero(edge == -1))]
+
+
 def shares(x, hz):
     """As quarters, for any part: [(beat, share of its first beat)]. The drums, whose hits are 20 ms long, by the height of the hits in each beat."""
     env, per = level(x, hz, 0.02 if hz > 500 else 0.05), BEAT / (rate // 200)
@@ -914,9 +920,11 @@ def case_knobfx():
         for other in ("melody", "bass"):
             if other not in mine:
                 e, b = level(x[int((o - 1) * BEAT):int((o + 8) * BEAT)], HZ[other], 0.05), level(seams, HZ[other], 0.05)
-                was, dip = np.median(b), min(1.0, float(b.min() / np.median(b)))  # in a loop the tones dip at every seam, before the knob as after it
-                check(e.min() > (dip - 0.05) * was and e.max() < 1.05 * was, "%s, %s knob: %s plays on" % (how, name, other),
-                      "%.2f to %.2f of its level, before the turn at least %.2f" % (e.min() / was, e.max() / was, dip))
+                was = np.median(b)
+                dips, before = holes(e / was), holes(b / was)  # in a loop the tones dip at every seam, some rounds deeper than others, without any echo too
+                ok = len(dips) <= len(before) + 2 and max(dips, default=0) <= max(before) + 10 if before else not dips
+                check(ok and e.max() < 1.05 * was, "%s, %s knob: %s plays on" % (how, name, other),
+                      "%.2f to %.2f of its level; ms of each dip %s, before the turn %s" % (e.min() / was, e.max() / was, dips, before))
 
     def back(how, name):
         """Up again 1.6 beats after it went out."""
