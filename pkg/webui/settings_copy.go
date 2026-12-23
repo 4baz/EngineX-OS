@@ -90,11 +90,18 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	return all
 }
 
-// copyUIForOthers is copyUIExport for another player or a stick. 48 kHz Direct (#464) stays behind: 5.4.0.4 refuses the whole
-// copy over a value it does not know, and nobody should get an output mode that no real unit has run without choosing it.
-// The deck's own undo keeps using copyUIExport.
+// copyUIForOthers is copyUIExport for another player or a stick. What this model has no use for stays behind: the DJ never
+// sees it here, and on another model it would take effect (an old upfader_echo=1 of a PRIME 4 G2 armed Fader Echo on a
+// PRIME 4). So does 48 kHz Direct (#464): 5.4.0.4 refuses the whole copy over a value it does not know, and nobody should
+// get an output mode that no real unit has run without choosing it. The deck's own undo keeps using copyUIExport.
 func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	all := copyUIExport(v)
+	board := imagePrefix(deviceCompatible())
+	for key := range all {
+		if board != "" && !copyUISupported(key, board) { // a model that cannot be told sends all
+			delete(all, key)
+		}
+	}
 	if v.SrcMode == "direct" {
 		delete(all, "srcMode")
 	}
@@ -104,7 +111,9 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
+	case "upfaderEcho":
+		return c.Mixer && !c.FaderFXKeys
+	case "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
 		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode", "eqModeBadges":
