@@ -10983,9 +10983,10 @@ SERVICES_MAIN = """
 	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that the universal id
 	// it is given is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
 	// The request names the library's own track number. Engine's universal id is (library slot << 48) | that number (scStemSlot), so
-	// the plain number is only the universal id in slot 0. The deck tries it, and the id in every slot it has seen with this library's
-	// UUID (scStemSlots, learned from the rows it drew); each candidate counts only when Engine names exactly this library and number.
-	// Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
+	// the plain number is only the universal id in slot 0. A universal id is a number QML holds exactly (scReParse), so there are 32
+	// slots, and every one is asked: Engine answers for a drive whether or not a row of it was ever drawn (#538; the slots learned
+	// from drawn rows missed a drive the DJ had not opened). Each candidate counts only when Engine names exactly this library and
+	// number. Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
 	function scMgrIs(uid, want, tid) {
 		const p = scReParse(uid)
 		return !!p && p.uuid === want && p.tid === tid
@@ -11023,16 +11024,9 @@ SERVICES_MAIN = """
 		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return {why: "identity"}
 		const pinned = scMgrPinOf(req)
 		if (!pinned) return {why: "identity"}
-		const cands = [String(tid)]
-		const slots = scStemSlots && typeof scStemSlots === "object" ? scStemSlots : {}
-		for (const k of Object.keys(slots)) {
-			const s = slots[k]
-			if (!s || s.uuid !== want || !(s.base > 0) || s.base % 281474976710656 !== 0) continue
-			const uid = String(s.base + tid)
-			if (cands.indexOf(uid) < 0) cands.push(uid)
-		}
 		let found = ""
-		for (const uid of cands) {
+		for (let slot = 0; slot < 32; ++slot) {
+			const uid = String(slot * 281474976710656 + tid)
 			if (!scMgrIs(uid, want, tid)) continue
 			// The same library and number in two slots cannot be told apart: nothing is acted on.
 			if (found) return {why: "identity"}

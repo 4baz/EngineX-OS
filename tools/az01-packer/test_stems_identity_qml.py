@@ -31,8 +31,8 @@ CHANGES = [
 # One mutable description of where Engine says the track is: the resolver of every test below reads it.
 WORLD = r"""
 const world = {db: 'file:///media/USB/Engine%20Library/Database2/m.db', uuid: 'u', tid: '42', uri: 'file:///media/USB/Music/Song.flac'};
-Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = ids =>
-  world.uri ? (world.db + '?databaseUuid=' + world.uuid + '&trackId=' + world.tid + '&uri=' + world.uri + '#' + encodeURIComponent(world.uri)) : '';
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = ids =>  // as Engine: one slot holds the track
+  world.uri && Number(ids[0]) < 281474976710656 ? (world.db + '?databaseUuid=' + world.uuid + '&trackId=' + world.tid + '&uri=' + world.uri + '#' + encodeURIComponent(world.uri)) : '';
 const reset = () => { idle(); log.length = 0; prompts.length = 0; dropped.length = 0; scReFlow = null; scReFlowPin = null; scReRender = null;
   scReAsking = ''; scReOpenAt = {}; scReStaleUid = ''; timerArmed = false; renderTimerArmed = false; scStemOrigin = {};
   Object.assign(world, {db: 'file:///media/USB/Engine%20Library/Database2/m.db', uuid: 'u', tid: '42', uri: 'file:///media/USB/Music/Song.flac'}); };

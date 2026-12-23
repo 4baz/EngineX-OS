@@ -257,9 +257,53 @@ class NativeTrackURITest(unittest.TestCase):
         res = run(NATIVE + body)
         self.assertEqual(res.returncode, 0, res.stderr[-3000:])
 
+    # #538: two sticks whose track numbers collide, beside the internal library's same number, none of their rows drawn
+    # (scStemSlots is empty): Engine answers for a drive's slot all the same.
+    TWO = r"""
+const cardUUID = '2d50abbe-75ba-4021-94c1-b9398b3434f3';
+const card = outside.replaceAll(usbUUID, cardUUID).replace('URIUSB', 'CARD');
+lines[10*281474976710656+1] = card;
+const onCard = action => ({id:'card', action, libraryUuid:cardUUID, trackId:1,
+  pin:pinOf(cardUUID, 1, '/media/CARD/Engine Library', '/media/CARD/music/outside.wav')});
+"""
+
+    def test_a_drive_whose_rows_were_never_drawn_is_found_and_only_it(self):
+        self.js(self.TWO + r"""
+assert.deepEqual(scStemSlots, {});
+for (const [q, uid] of [[request(true,'delete'), base+1], [onCard('delete'), 10*281474976710656+1], [request(false,'delete'), 1]]) {
+  scMgrStart(q);
+  assert.deepEqual(log.splice(0), [['remove', String(uid)]], q.libraryUuid);
+  scReRemoved([uid]);
+  assert.equal(sent.pop().status, 'done');
+}
+// The highest slot a universal id can hold.
+lines[31*281474976710656+1] = lines[base+1]; delete lines[base+1];
+assert.equal(scMgrMaps(request(true,'delete')).uid, String(31*281474976710656+1));
+""")
+
+    def test_colliding_numbers_never_reach_the_other_drive(self):
+        self.js(self.TWO + r"""
+const q = request(true, 'delete');
+// The asked-for stick is gone: the card and the internal library have the same number, and neither is touched.
+delete lines[base+1];
+scMgrStart(q);
+assert.deepEqual(log, []);
+assert.equal(sent.pop().reason, 'identity');
+// Another stick with this library and number but another folder (a copy): refused.
+lines[10*281474976710656+1] = outside.replace('URIUSB', 'COPY');
+scMgrStart(q);
+assert.deepEqual(log, []);
+assert.equal(sent.pop().reason, 'changed');
+// The same library in two slots, both never drawn: they cannot be told apart.
+lines[base+1] = outside;
+scMgrStart(q);
+assert.deepEqual(log, []);
+assert.equal(sent.pop().reason, 'identity');
+""")
+
     def test_internal_and_vfat_same_number_different_slots(self):
         self.js(r"""
-assert.equal(scMgrMaps(request(true,'delete')).why, 'identity'); // not drawn yet
+assert.equal(scMgrMaps(request(true,'delete')).uid, String(base+1)); // found without a drawn row (#538)
 assert.equal(scStemSlot(base+1).uuid, usbUUID);
 for (const external of [false,true]) for (const action of ['recalculate','delete']) {
   const uid=String((external?base:0)+1), q=request(external,action);
