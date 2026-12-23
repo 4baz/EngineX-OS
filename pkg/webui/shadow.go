@@ -225,6 +225,10 @@ type deckState struct {
 	// Analysed is this deck's own SongAnalyzed: false while its Engine works on the track. A copy then waits for that
 	// analysis (its row is on the way) and brings the audio over meanwhile. Absent from an older sender and a CDJ.
 	Analysed *bool `json:"analysed,omitempty"`
+	// NoFile: Engine plays this streamed track and does not say from which file (5.4.0 keeps the streaming address where
+	// 5.3.0 had the file's path). There is nothing to copy: a peer shows the deck by its state and this player's library
+	// row (title, small waveform, beats), as it shows a CDJ whose track it cannot have.
+	NoFile bool `json:"noFile,omitempty"`
 	// GridGen names the beat grid (bpm + beatData) of an Engine library track.
 	// Peers update their already-loaded copy's grid in-place when it changes.
 	GridGen string `json:"gridGen,omitempty"`
@@ -341,7 +345,7 @@ func samePeerPicture(old peerDeck, d deckState, now time.Time) bool {
 
 func samePeerPictureWithDrift(old peerDeck, d deckState, now time.Time, playingDriftMS float64) bool {
 	o := old.deckState
-	if o.Deck != d.Deck || o.Path != d.Path || o.Net != d.Net || o.Key != d.Key || o.PerfGen != d.PerfGen || !sameOptionalBool(o.Analysed, d.Analysed) || o.GridGen != d.GridGen || o.Ext != d.Ext || o.Name != d.Name ||
+	if o.Deck != d.Deck || o.Path != d.Path || o.Net != d.Net || o.Key != d.Key || o.PerfGen != d.PerfGen || o.NoFile != d.NoFile || !sameOptionalBool(o.Analysed, d.Analysed) || o.GridGen != d.GridGen || o.Ext != d.Ext || o.Name != d.Name ||
 		o.Title != d.Title || o.Artist != d.Artist || o.KeyName != d.KeyName || o.Loading != d.Loading || o.Active != d.Active || o.Stale != d.Stale || o.MetadataOnly != d.MetadataOnly ||
 		o.Playing != d.Playing || o.Pitch != d.Pitch || !sameOptionalBool(o.Master, d.Master) || !sameOptionalBool(o.Lead, d.Lead) ||
 		!sameOptionalBool(o.Aligned, d.Aligned) || !sameOptionalBool(o.PhaseActive, d.PhaseActive) || !sameOptionalBool(o.PhaseMeter, d.PhaseMeter) || !sameOptionalFloat(o.Phase, d.Phase) || o.Loop != d.Loop || !sameOptionalInt(o.LoopStatus, d.LoopStatus) || !sameOptionalInt(o.LoopIndex, d.LoopIndex) || o.LoopIn != d.LoopIn || o.LoopOut != d.LoopOut || o.KeyOffset != d.KeyOffset || o.Stems != d.Stems || o.Slip != d.Slip || o.ShadowMaster != d.ShadowMaster || o.Sync != d.Sync || o.BPM != d.BPM || o.Service != d.Service ||
@@ -931,6 +935,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		d.Key, d.Ext, d.Loading, d.ID = "", "", false, ""
 		np := d.Net
 		d.rawNet = np
+		d.NoFile = false // ours to say
 		// Steady-state 1 s position-post fast path: when the deck still holds
 		// the same raw TrackNetworkPath and its resolved file identity has not
 		// changed, reuse the verified file/temp/Pro-DJ-Link resolution without
@@ -967,7 +972,17 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if !reused && prev.Deck == d.Deck && prev.NoFile && prev.rawNet == np {
+			// Still the streamed track without a file: the libraries are not searched for it at every post.
+			d.Net, d.NoFile, d.streamURI = prev.Net, true, prev.streamURI
+			d.Key, d.baseKey, d.loadedAt = prev.Key, prev.baseKey, prev.loadedAt
+			if d.Title == "" {
+				d.Title, d.Artist = prev.Title, prev.Artist
+			}
+			reused = true
+		}
 		if !reused {
+			noFile := false
 			f := resolveNetPathFile(np, s.shadow.dataRoot, s.shadow.mediaRoot, true)
 			if netPathFile(np, s.shadow.dataRoot, s.shadow.mediaRoot) == "" {
 				d.Net = ""
@@ -980,6 +995,10 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				f = st.path
 				if d.Title == "" {
 					d.Title, d.Artist = st.title, st.artist
+				}
+				if noFile = st.path == "" && st.noFile; noFile && s.tidal != nil {
+					_, _, _, ours := s.tidal.streamedMeta(np) // a row of ours: its file is known to us or on its way
+					noFile = !ours
 				}
 			}
 			if s.tidal != nil {
@@ -1045,6 +1064,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if d.Key == "" && noFile && d.streamURI != "" {
+				d.NoFile, d.Key = true, fmt.Sprintf("%x", fnvSum(np))
+			}
 			if d.Key != "" && d.rbxAnalysis != "" {
 				// One audio file can be two rekordbox rows: the copy is of this row.
 				d.Key = fmt.Sprintf("%x", fnvSum(d.Key+" "+np))
@@ -1065,7 +1087,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			logIt := np != "" && d.Path == "" && s.shadow.unresolved[d.Deck] != np
+			logIt := np != "" && d.Path == "" && !d.NoFile && s.shadow.unresolved[d.Deck] != np
 			if logIt {
 				s.shadow.unresolved[d.Deck] = np
 			}
@@ -3266,6 +3288,12 @@ func (sh *shadowState) streamingDownload(ctx context.Context, uri string) stream
 			if rows.Scan(&rel, &title, &artist, &edit, &id) != nil {
 				continue
 			}
+			if strings.EqualFold(rel, uri) { // Engine 5.4.0: the row does not name the file
+				if !found && !best.noFile {
+					best = streamTrack{title: title, artist: artist, noFile: true}
+				}
+				continue
+			}
 			p := resolveStreamingAudioPath(mdb, rel, sh.dataRoot)
 			if p == "" {
 				continue
@@ -3296,7 +3324,11 @@ func (sh *shadowState) streamingDownload(ctx context.Context, uri string) stream
 }
 
 // streamTrack is a streaming track's Engine download and its tags in stm.db or a library m.db.
-type streamTrack struct{ path, title, artist string }
+// noFile: the row is there and does not name the download (Engine 5.4.0).
+type streamTrack struct {
+	path, title, artist string
+	noFile              bool
+}
 
 const streamLibMax = 16
 
@@ -4160,7 +4192,14 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		if d.Phase != nil && !p.phaseAt.IsZero() {
 			d.PhaseAgeMS = max(int64(0), min(int64(2000), now.Sub(p.phaseAt).Milliseconds()))
 		}
-		d.Progress, d.Error = 0, "" // ours to say, not the peer's
+		d.Progress, d.Error = 0, ""  // ours to say, not the peer's
+		if p.NoFile && p.Key != "" { // nothing to copy: the display renderer draws it
+			if netDisplay == nil {
+				netDisplay = map[int]peerDeck{}
+			}
+			netDisplay[deck] = p
+			continue
+		}
 		// A file of this player's own for a track the peer loaded from this player's
 		// drive: both then read one library. Not for a track on the peer's own drive
 		// (the net path names the peer itself): the same path here is another
