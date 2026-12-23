@@ -38,6 +38,7 @@ def run(ask):
 
     def told(v):
         return "%d readings, middle %.2f, %.2f to %.2f" % (len(v), np.median(v), min(v), max(v)) if v else "no reading"
+    # 0.35 s: how late a very busy host (load 20 on 4 CPUs) carries a needle drop to the deck; about 0.05 s on an idle one
     for drops, want, name in ((0, -40.0, "the first record starts where the deck stands"),
                               (1, -1.1, "needle at the outside edge, 1 s: the track goes to its start"),
                               (2, -6.1, "needle at 6 s, held, scrubbed, 1 s on, 3 s back over the start, 3 s on: the track stays with it"),
@@ -46,7 +47,7 @@ def run(ask):
         v = apart(drops)
         if drops == 0 and n > rows[0][2]:
             continue
-        ask.check(len(v) >= 3 and abs(np.median(v) - want) < (0.9 if drops == 0 else 0.2) and np.mean(np.abs(np.array(v) - np.median(v)) < 0.35) > 0.8, "%s (track - record: %s; should be %.1f)" % (name, told(v), want))
+        ask.check(len(v) >= 3 and abs(np.median(v) - want) < (0.9 if drops == 0 else 0.35) and np.mean(np.abs(np.array(v) - np.median(v)) < 0.35) > 0.8, "%s (track - record: %s; should be %.1f)" % (name, told(v), want))
     ask.check(rows[-1][2] == n + 4, "needle drops counted: %d of 4, a hand on the record is none" % (rows[-1][2] - n))
     inside = [r[0] for r in rows if r[2] == n + 2]
     ask.check(inside and -2.5 < min(inside) < -1.0, "turned back 3 s from 1.2 s, the track goes to %.2f s, before its start" % (min(inside) if inside else 0))
