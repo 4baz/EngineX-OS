@@ -111,11 +111,18 @@ func TestSoundCloudStatusDoesNotWaitForARenewal(t *testing.T) {
 	if err := a.SetUser("access-0", "refresh-0", time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	go a.UserToken(t.Context(), "id", "secret")
+	renewed := make(chan struct{})
+	go func() {
+		defer close(renewed)
+		a.UserToken(t.Context(), "id", "secret")
+	}()
 	<-l.spent
 	asked := make(chan bool, 1)
 	go func() { asked <- a.HasUser() }()
-	defer close(l.answer)
+	defer func() { // the new login is written into the test's folder: not after it is gone
+		close(l.answer)
+		<-renewed
+	}()
 	select {
 	case ok := <-asked:
 		if !ok {
