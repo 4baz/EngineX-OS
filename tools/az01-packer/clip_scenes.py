@@ -72,9 +72,10 @@ def playback_page(f, row):
 CLOSE = "find(o => o.objectName === 'ControlCenter_CloseButton')[0]"  # the X at the top right
 
 
-def dvs_hands():
+def dvs_hands(nudge=0.0):
     """What the two records do, in seconds after both turntables' film begins: deck 3 starts and runs; deck 4's needle goes down, its pitch
-    goes up to deck 3's tempo, then a scratch, a stop and a start. The hands are a good DJ's: the scratch and the start end on the beat."""
+    goes up to deck 3's tempo, then a scratch, a stop and a start. The hands are a good DJ's: the scratch and the start end on the beat.
+    nudge: beats the hand pushes deck 4's record on while the pitch goes up."""
     seconds, mine, other = 20, 124 / 60, 121 / 60  # beats a second
     three = turning([(0.0, 0.0), (0.3, motor())], seconds)
     match = mine / other
@@ -83,7 +84,8 @@ def dvs_hands():
         return np.where(t < 1.5, 2.6 * np.sin(2 * np.pi * 2.0 * t), -1.3)
 
     def moves(back, again):
-        return turning([(0.0, None), (3.0, 1.0), (5.2, lambda t: 1.0 + (match - 1.0) * np.minimum(1.0, t / 1.2)), (8.0, scratch), (back, match), (12.2, lambda t: match * np.maximum(0.0, 1 - t / 0.5)),
+        return turning([(0.0, None), (3.0, 1.0), (5.2, lambda t: 1.0 + (match - 1.0) * np.minimum(1.0, t / 1.2)
+                         + nudge / other / 1.6 * (1 - np.cos(2 * np.pi * np.clip(t / 1.6, 0, 1)))), (8.0, scratch), (back, match), (12.2, lambda t: match * np.maximum(0.0, 1 - t / 0.5)),
                         (again, lambda t: match * np.minimum(1.0, t / 0.7))], seconds)
 
     def off(four, at):  # beats between the two decks
@@ -97,9 +99,9 @@ def dvs_hands():
     back = 9.9 + on_the_beat(lambda x: 11.5, lambda x: moves(9.9 + x, 14.0))
     again = 13.2 + on_the_beat(lambda x: 16.5, lambda x: moves(back, 13.2 + x))
     four = moves(back, again)
-    # Where on its record the needle of deck 4 goes down: a deck jumps to that place of its song, so this puts bar on bar once the tempo is the same.
-    begin = -((off(four, 7.5) + 2) % 4 - 2) / other
-    return three, four, (back, again, begin)
+    # Where deck 4's song waits, so that bar is on bar once the tempo is the same. A deck stands until its record is recognised, a tenth of a second.
+    begin = -((off(four, 7.5) - nudge + 2) % 4 - 2) / other
+    return three, four, (back, again, float(begin)), off
 
 
 @scene
@@ -108,17 +110,27 @@ def scene_dvs(f):
     if os.path.exists(f.R + "/tmp/records-turn"):
         os.unlink(f.R + "/tmp/records-turn")
     f.setting("dvsDeck3=off&dvsDeck4=off")
-    three, four, when = dvs_hands()
+    three, four, when, off = dvs_hands()
     f.say("the hands", when)
+    begin = 63.471 + when[2] - 0.1
+
+    def listen(start):  # as the DJ does before the pitch goes up: how far are the beats apart, and the hand makes up for it
+        while f.js("Date.now()") < start + 2500 + 4000:
+            f.clock.sleep(0.1)
+        now, p3, p4 = f.js("[Date.now()].concat([3, 4].map(d => tr('/Engine/Deck' + d + '/Track/TrackPosition').unnormalized / 44100))")
+        apart = (p4 - 63.471) * 121 / 60 - (p3 - 61.935) * 124 / 60 - off(four, (now - start) / 1000 - 2.5) - when[2] * 121 / 60
+        nudge = -((apart + 0.5) % 1 - 0.5)
+        f.record(4, "serato_2a", begin, dvs_hands(nudge)[1], at=5.2)
+        f.say("beats apart %.3f, the hand pushes %.3f, written at %.2f s of the record" % (apart, nudge, (f.js("Date.now()") - start) / 1000 - 2.5))
     f.record(3, "traktor_a", 61.935, three)
-    f.record(4, "serato_2a", 63.471 + when[2], four)
+    f.record(4, "serato_2a", begin, four)
     f.load(3, "Slow Tide")
     f.load(4, "Halden Voss")
     two_decks(f, 34)
     cues(f, 3, [0.0, 30.968, 61.935, 92.903, 139.355, 201.29])
     cues(f, 4, [0.0, 31.736, 63.471, 95.207, 142.81, 206.281])
     place(f, 3, 61.935)
-    place(f, 4, 63.471 + when[2])
+    place(f, 4, begin)
     f.shot("dvs-decks")
     playback_page(f, "DVS Deck 3")
     f.shot("dvs-page")
@@ -131,7 +143,7 @@ def scene_dvs(f):
         (2.3, tap("close")),
         (2.5, RECORDS),
         (19.0, "1"),
-    ], tail=0.4)
+    ], tail=0.4, during=listen)
 
 
 # The panel of a PRIME 4: the notes of deck 1's pads (stem-fx-driver.py), played by controller-seq-fixture.c as the real panel sends them.

@@ -301,20 +301,23 @@ class Film:
         self.say("%s: filmed in %.0f s" % (name, time.time() - t0))
         return self.join(name, master)
 
-    def film(self, name, steps, tail=1.0, head=0.5):
-        """steps: (seconds, JavaScript) in the film's time. `head` seconds of a still picture before, `tail` after."""
+    def film(self, name, steps, tail=1.0, head=0.5, during=None):
+        """steps: (seconds, JavaScript) in the film's time. `head` seconds of a still picture before, `tail` after. during(start): called while
+        the steps run; start: when they began, in the interface's Date.now()."""
         take = self.camera(name)
         self.js("(probe.Window.window.update(), 1)")
         self.clock.sleep(head)
         # One timer of the interface for every step. (All steps from one repeating timer: only the first touch arrived.)
-        self.js("""(function (steps) {
+        start = self.js("""(function (steps) {
             shots = []
             for (const s of steps) later(s[0] * 1000, "try { " + s[1] + " } catch (e) { console.warn('CLIP step ' + e) }")
             later(steps[steps.length - 1][0] * 1000 + 20, "shots = ['done']")
             return Date.now()
         })(%s)""" % json.dumps(steps))
-        last = steps[-1][0] if steps else 0
-        self.clock.sleep(last)
+        if during:
+            during(start)
+        while self.js("Date.now()") < start + steps[-1][0] * 1000 - 500:
+            self.clock.sleep(0.3)
         self.until("shots.length", bool, 120, 0.5)
         self.clock.sleep(tail)
         return self.cut(name, *take)
@@ -348,12 +351,20 @@ class Film:
         return out
 
     # ---- a record under a hand ----
-    def record(self, deck, profile, start, speeds):
-        """The timecode record on CH3 or CH4: its maker's profile, where the needle goes down (seconds into the record), and how it moves."""
-        raw = "%s/record%d.f32" % (self.O, deck)
+    def record(self, deck, profile, start, speeds, at=0.0):
+        """The timecode record on CH3 or CH4: its maker's profile, where the needle goes down (seconds into the record), and how it moves.
+        at: the record turns already, and only what comes after these seconds is new."""
+        raw, wav = "%s/record%d.f32" % (self.O, deck), self.R + "/tmp/record%d.wav" % deck
         speeds.astype("<f4").tofile(raw)
-        subprocess.run([self.a.gen_record, profile, str(start), raw, self.R + "/tmp/record%d.wav" % deck], check=True)
+        subprocess.run([self.a.gen_record, profile, str(start), raw, wav if not at else wav + ".new"], check=True)
         os.unlink(raw)
+        if at:
+            skip = 44 + int(at * RATE) * 4
+            with open(wav + ".new", "rb") as new, open(wav, "r+b") as old:
+                new.seek(skip)
+                old.seek(skip)
+                old.write(new.read())
+            os.unlink(wav + ".new")
 
 
 RATE = 44100

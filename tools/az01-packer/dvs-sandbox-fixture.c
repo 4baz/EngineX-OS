@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -222,10 +223,20 @@ static uint64_t cap_blocks_fed;
 static uint64_t cap_frames_fed;
 static int32_t cap_peak_in;
 
+static int records_late(void);
 static int load_wav(const char *path, int16_t **out_pcm, size_t *out_frames) {
     if (!path || !*path || !out_pcm || !out_frames) return 0;
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
+    struct stat st;
+    if (records_late() && fstat(fileno(fp), &st) == 0 && st.st_size > 44) { /* 44 bytes of header; what is written into the file later is heard */
+        char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fileno(fp), 0);
+        fclose(fp);
+        if (m == MAP_FAILED) return 0;
+        *out_pcm = (int16_t *)(m + 44);
+        *out_frames = ((size_t)st.st_size - 44u) / 4u;
+        return 1;
+    }
     uint8_t hdr[12];
     if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0) { fclose(fp); return 0; }
     while (!feof(fp)) {
@@ -283,7 +294,8 @@ static int check_trigger(void) {
     }
     if (active) { /* only this thread, the capture's, uses them */
         __atomic_store_n(&trigger_active, 0, __ATOMIC_RELEASE);
-        free(scen_pcm); free(scen_pair3_pcm);
+        if (scen_pcm) munmap((char *)scen_pcm - 44, scen_frames * 4u + 44u);
+        if (scen_pair3_pcm) munmap((char *)scen_pair3_pcm - 44, scen_pair3_frames * 4u + 44u);
         scen_pcm = scen_pair3_pcm = NULL;
         scen_frames = scen_pair3_frames = scen_pos = scen_pair3_pos = 0;
         scen_loaded = 0;
