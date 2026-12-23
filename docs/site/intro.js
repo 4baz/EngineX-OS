@@ -563,19 +563,19 @@ window.ENGINEX_INTRO = {
         "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
       },
       {
-        "s": "**DVS 显示唱片的真实速度**：BPM 与百分比跟随唱机；时间码黑胶最前面 10 秒就是曲目的开头。",
-        "t": "**DVS 顯示唱片的真實速度**：BPM 與百分比跟隨唱盤；時間碼黑膠最前面 10 秒就是曲目的開頭。",
-        "e": "**DVS shows the speed of your record**: BPM and % follow the turntable, and the first 10 seconds of a control vinyl are the start of the track."
+        "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
+        "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
+        "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
+      },
+      {
+        "s": "**U 盘和 SD 卡重新立即可用**：以前几乎所有机型都要为一个显示在屏幕外的问题等十秒。",
+        "t": "**隨身碟和 SD 卡重新立即可用**：以前幾乎所有機型都要為一個顯示在螢幕外的問題等十秒。",
+        "e": "**USB drives and SD cards are there at once again**: until now nearly every model waited ten seconds for an answer to a question that was outside the screen."
       },
       {
         "s": "**载入曲目增益也用于流媒体曲目**，包括你自己的 TIDAL 账号。",
         "t": "**載入曲目增益也用於串流曲目**，包括你自己的 TIDAL 帳號。",
         "e": "**Track Gain on Load works for streamed tracks**, also with your own TIDAL login."
-      },
-      {
-        "s": "**旧版 rekordbox 的 U 盘重新显示稳定的速度**：128.00 就一直是 128.00。",
-        "t": "**舊版 rekordbox 的隨身碟重新顯示穩定的速度**：128.00 就一直是 128.00。",
-        "e": "**Older rekordbox sticks show a steady tempo again**: 128.00 stays 128.00."
       }
     ],
     "before": {
