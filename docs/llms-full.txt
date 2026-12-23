@@ -86,12 +86,10 @@ Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and 
 - Works on: All 16 models
 - Guide: https://enginexdj.com/#controls
 
-### Web Console, Wi-Fi drop and Mods
+### The Web Console, on your phone
 
-Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs.
+The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs.
 
-- All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play.
-- What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards.
 - Works on: All 16 models
 - Guide: https://enginexdj.com/#webui
 

@@ -16,9 +16,9 @@
   // 离线 / registry.json 加载失败时的兜底；registry 里同 id 的字段会覆盖这里
   const OFFICIAL = [
     { id: "tailscale-remote", name: "Tailscale Remote", version: "1.104.5", author: "EngineX OS", category: "network", issues: [130],
-      description: L("Tailscale / Headscale 异地组网：在外地或跨网段安全打开碟机 `:8080` Web 控制台、SSH 与远程曲库。安装后在 Web 控制台 **Mod 中心 → Tailscale Remote** 一键开启并扫码登录。",
-        "Tailscale / Headscale 異地組網：在外地或跨網段安全開啟播放機 `:8080` Web 主控台、SSH 與遠端曲庫。安裝後在 Web 主控台 **Mod 中心 → Tailscale Remote** 一鍵開啟並掃碼登入。",
-        "Tailscale / Headscale mesh networking: reach the deck's `:8080` web console, SSH and remote libraries from anywhere. After installing, enable it in the web console under **Mod Hub → Tailscale Remote** and scan to log in."),
+      description: L("Tailscale / Headscale 异地组网：在外地或跨网段安全打开碟机 `:8080` Web 控制台、SSH 与远程曲库。安装后在网页控制台 **Mod** 中启用，再到 **直播 → 私有网络（Tailscale / Headscale）** 登录。",
+        "Tailscale / Headscale 異地組網：在外地或跨網段安全開啟播放機 `:8080` Web 主控台、SSH 與遠端曲庫。安裝後在網頁主控台 **Mod** 中啟用，再到 **直播 → 私有網路（Tailscale / Headscale）** 登入。",
+        "Tailscale / Headscale mesh networking: reach the deck's `:8080` web console, SSH and remote libraries from anywhere. After installing, enable it in the Web Console under **Mods** and sign in under **Live → Private network (Tailscale / Headscale)**."),
       models: L("全部 16 款：一代与二代 armhf 用 32 位包，PRIME 4 G2 / SYSTEM ONE 用 64 位 arm64 包", "全部 16 款：一代與二代 armhf 用 32 位元包，PRIME 4 G2 / SYSTEM ONE 用 64 位元 arm64 包", "All 16 models: 32-bit armhf package for gen-1 and armhf gen-2, 64-bit arm64 package for PRIME 4 G2 / SYSTEM ONE"),
       packages: [pkg("tailscale-remote", "1.104.5")] },
     { id: "dmx-studio", name: "DMX Studio", version: "1.2.1", author: "EngineX OS", category: "lighting", issues: [134, 209],
@@ -716,7 +716,7 @@
     return [`### ${packageTitle(m)}`, "", m.description || "", "",
       "| | |", "|---|---|", `| ID | \`${m.id}\` |`, `| Author | ${m.author || ""} |`, `| Category | ${m.category || ""} |`, `| Package | \`${fileName()}\` (${kb(r.size)}) |`, `| SHA-256 | \`${r.sha}\` |`, "",
       "### " + r.manifestName, "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
-      "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/${r.manifestName}\`).`, "",
+      "### Install", "1. Web Console `http://<deck IP>:8080` → **Mods** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/${r.manifestName}\`).`, "",
       `> ⬇ Attach \`${fileName()}\` to this Issue (drag & drop) so others can download it.`, "", "_Validated in the browser on enginexdj.com/#mods_"].join("\n");
   }
 

@@ -57,7 +57,9 @@ class Intro:
     def picture(self, f, width="100%", side=False):
         rec = self.d["recordings"].get(f.get("video", ""))
         name, alt = f.get("video"), html.escape(self.plain(f.get("alt") or f["t"]))
-        if rec and name in self.d["moving_on_github"]:
+        if f.get("github"):
+            src, rec = f"docs/assets/screenshots/{SHOT_DIR[self.lang]}/{f['github']}", None
+        elif rec and name in self.d["moving_on_github"]:
             src = f"docs/assets/videos/{name}.webp"
         elif rec:
             src = f"docs/assets/videos/{name}.jpg"
@@ -112,7 +114,7 @@ class Intro:
         return "\n".join(o)
 
     def words(self, f):
-        o = [f"- {self.t(p)}" for p in f["points"]] + [""]
+        o = [f"- {self.t(p)}" for p in f["points"]] + [""] if f["points"] else []
         if f.get("note"):
             o += [self.t(f["note"]), ""]
         sep = ": " if self.lang == "e" else "："
@@ -144,7 +146,7 @@ class Intro:
         o = [f"<h1>EngineX OS {self.v}</h1>", f"<p>{g(d['tagline'])}</p>", f"<p>{g(d['lead'])}</p>",
              "<ul>" + "".join(f"<li><b>{g(x['t'])}</b>: {g(x['d'])}</li>" for x in d["what"]["items"]) + "</ul>", f"<h2>{g(d['features_title'])}</h2>"]
         for f in d["features"]:
-            o.append(f"<h3>{g(f['t'])}</h3><p>{g(f['d'])}</p><ul>" + "".join(f"<li>{g(p)}</li>" for p in f["points"]) + f"</ul><p>{g(d['works_on'])}: {g(f['on'])}</p>")
+            o.append(f"<h3>{g(f['t'])}</h3><p>{g(f['d'])}</p>" + ("<ul>" + "".join(f"<li>{g(p)}</li>" for p in f["points"]) + "</ul>" if f["points"] else "") + f"<p>{g(d['works_on'])}: {g(f['on'])}</p>")
         o += [f"<h2>{g(d['all']['title'])}</h2>"] + [f"<p><b>{g(x['t'])}</b>: " + "; ".join(g(i) for i in x["items"]) + ".</p>" for x in d["all"]["groups"]]
         return "\n    ".join("    ".join(["", x])[4:] for x in o)
 

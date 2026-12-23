@@ -134,14 +134,11 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 
 <br clear="both">
 
-### 網頁主控台、Wi-Fi 傳歌與 Mod
+### 網頁主控台：用手機就能開啟
 
-<a href="https://enginexdj.com/?lang=t#h-console"><img src="./docs/assets/videos/console.jpg" align="right" height="380" alt="網頁主控台、Wi-Fi 傳歌與 Mod"></a>
+<a href="https://enginexdj.com/?lang=t#h-console"><img src="./docs/assets/screenshots/zh-TW/14-webui-console-front.webp" align="right" width="400" alt="網頁主控台：用手機就能開啟"></a>
 
-用手機或電腦開啟設備自己的頁面：無線傳歌、管理 Stems、修改設定、下載日誌。
-
-- 一體機可以把演出直播到區域網路，或推到你的 Icecast 或 Shoutcast 伺服器，並自動產生歌單。
-- 不是人人都需要的功能做成 Mod，按需安裝：DMX 燈光、遠端存取、更多鍵盤等。
+設備有自己的網頁，同一網路裡的手機或電腦輸入存取碼就能開啟。它分為五個區域：音樂、曲庫、碟機、直播和 Mod，首頁上每個區域都顯示目前狀態。在這裡可以無線傳歌、管理 Stems、按名稱尋找設定，也可以下載日誌。
 
 **適用機型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=t#webui)
 
@@ -366,7 +363,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 - **`互換循環 / 節拍跳躍` 與 `Pitch Bend 按鍵改為 Beat Jump`**：開啟或關閉後立即生效，不再要等最多十秒。
 - **`載入時關閉效果`** 不再出現在 PRIME 4、PRIME 4+ 和 PRIME 4 G2 上：這些機型的兩個效果器由所有聲道共用，這個開關在上面不起作用。
 - **大曲庫下的 `載入曲目增益`**：載入歌曲時不再把隨身碟上的整個曲庫搜尋一遍。
-- **可以關閉開機動畫**：網頁主控台 **碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。
+- **可以關閉開機動畫**：網頁主控台 **碟機 → 螢幕與語言 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。
 - **SC LIVE 2 與 Mixstream 系列的直播推流**：有人對著麥克風說話時，聽眾只聽得到人聲，聽不到音樂。現在兩者都聽得到。
 - **`始終唯讀` 下的 rekordbox 磁碟**：Hot Cue 備註可以儲存（儲存在播放機裡）；Mac（APFS）磁碟的曲目、Cue 與波形現在也能正常顯示。磁碟本身不會被寫入。
 - **修復官方 Engine 的兩個小問題**：按備註排序的清單會給備註留出足夠的寬度；二代機上，設為某個隨身碟的 A / B / C 按鍵不再停在準備清單。
@@ -382,7 +379,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 - **DVS 跟隨唱片**：每張時間碼唱片都能認出，並自己找到輸入；PRIME 4 與 PRIME 4+ 可以用兩台唱盤。
 - **串流曲目的分軌**：TIDAL（使用你自己的登入）、SoundCloud、Apple Music 與 Amazon Music，清單會顯示哪些曲目已有分軌。受保護的音訊串流不會被觸碰。
 - **PX 效果恢復正常**：SC LIVE 4 上聽得到了，並跟隨 Beats、Feedback 與 Frequency 旋鈕。
-- **Traktor 匯入**：讀取 Traktor 寫在 MP3 檔案裡的 Hot Cue、Loop、網格與調性（預設關閉，位於網頁主控台 **擴充**）。
+- **Traktor 匯入**：讀取 Traktor 寫在 MP3 檔案裡的 Hot Cue、Loop、網格與調性（預設關閉，位於網頁主控台 **曲庫**）。
 - **新增（預設關閉）**：一體機的 `設定 → 混音器 → 輸出 EQ`，SC LIVE 4 / SC LIVE 2 的 `設定 → 麥克風 / Aux → 麥克風效果`，以及 32 位元機型的 `設定檔 → 播放 → 分軌效果打擊墊`。
 
 </details>
@@ -422,9 +419,9 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 
 - **PX 效果重新有聲音**：SC LIVE 4 等共用一個效果單元的機型上恢復完整的效果聲音（r2 中幾乎無聲）。
 - **Windows 上的 rekordbox 7.3 透過 Pro DJ Link 載入曲目**：不再提示「Track download failed」；**rekordbox 音樂資料夾** 可填寫多個資料夾，以 `;` 分隔。
-- **分軌**：**官方引擎** 下，在原廠串流（SoundCloud Go+、Apple Music、Amazon Music）與真實 TIDAL 曲目上左滑點 **分軌 Stems** 會重新交給 Engine 自己的分軌；網頁主控台 **碟機 → 分軌音質** 新增 **高**（`htdemucs_ft`），用於支援它的區域網路電腦或伺服器。
-- **效果列表**：Mixstream Pro / Pro+ / Pro Go 顯示全部 10 個 Touch FX；可在網頁主控台 **碟機 → 效果列表中的節拍效果** 隱藏不用的節拍效果。
-- **曲庫**：Track Gain 響度資料也保存在曲庫所在的隨身碟或 SD 卡上；網頁主控台 **擴充 → 從 MP3 檔案匯入 Traktor Cue** 可匯入 Traktor 寫在 MP3 檔案裡的 hot cue、Loop、網格與調性（預設關閉）。
+- **分軌**：**官方引擎** 下，在原廠串流（SoundCloud Go+、Apple Music、Amazon Music）與真實 TIDAL 曲目上左滑點 **分軌 Stems** 會重新交給 Engine 自己的分軌；網頁主控台 **碟機 → 分軌 → 分軌音質** 新增 **高**（`htdemucs_ft`），用於支援它的區域網路電腦或伺服器。
+- **效果列表**：Mixstream Pro / Pro+ / Pro Go 顯示全部 10 個 Touch FX；可在網頁主控台 **碟機 → 效果器 → 效果列表中的節拍效果** 隱藏不用的節拍效果。
+- **曲庫**：Track Gain 響度資料也保存在曲庫所在的隨身碟或 SD 卡上；網頁主控台 **曲庫 → 從 MP3 檔案匯入 Traktor Cue** 可匯入 Traktor 寫在 MP3 檔案裡的 hot cue、Loop、網格與調性（預設關閉）。
 - **其他**：碟機畫面被蓋住且靜止時螢幕休息；在網頁主控台修改 **碟機介面語言** 不再重新啟動 Engine（`極速` 除外）；安裝器在原廠版本號收到空行時會再次詢問。
 
 ### 5.4.0.4 r2
@@ -433,7 +430,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 
 - **rekordbox 隨身碟的 hot cue 回來了**：剛插入的 rekordbox 隨身碟上的曲目重新帶著 hot cue 載入，概覽波形也重新取自隨身碟上的 rekordbox 資料（修復 5.4.0.4 的回歸問題）。
 - **存取碼與 QR Code 預設隱藏**：`設定 → 關於 / 更新` 點擊 **點擊顯示** 才會顯示主控台存取碼與 QR Code；再點一次、離開頁面、螢幕保護程式啟動或一分鐘後自動隱藏。
-- **一代機也能用密碼登入 SSH**：在網頁主控台 **遠端與直播 → SSH 終端存取** 設定 root 密碼（只保存雜湊）或新增公鑰，**刪除密碼** 即可撤銷；全新安裝在新增之前 SSH 保持關閉。
+- **一代機也能用密碼登入 SSH**：在網頁主控台 **直播 → SSH 終端存取** 設定 root 密碼（只保存雜湊）或新增公鑰，**刪除密碼** 即可撤銷；全新安裝在新增之前 SSH 保持關閉。
 - **大資料夾立即列出**：未登入任何 EngineX 串流服務的播放機不再要等很久。
 - **四軌檢視、碟軌頂列與螢幕保護程式**：四軌曲名與演出者恢復原廠字級；`介面縮放` 大於 100% 時頂列文字不再被截斷；原廠螢幕保護程式會調暗整個螢幕。
 - **EQ/分軌模式標識改為可選**：預設隱藏，可在 `設定檔 → 播放 → 顯示 EQ/分軌模式標識` 開啟。
@@ -471,7 +468,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 - **可選 BeatGridX 分析引擎**：在 `設定檔 → 曲庫 → 分析引擎` 可選 `Engine`（預設）或 `BeatGridX`，資料夾與歌單支援一鍵 `分析`。
 - **Stems 管理與播放機快捷操作**：網頁主控台可統一管理與重算所有 Stems；播放機 Stems 清單支援左滑重算、右滑刪除。
 - **17 種 Color FX 與 Mixstream 殘響**：`設定檔 → 播放 → 全域 Color FX 風格` 新增 17 種效果並支援依按鍵指定；Mixstream Pro 系列 `Reverb` 濾波效果恢復出聲。
-- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**設定 → 媒體 / 曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
+- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**碟機 → 儲存裝置與曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
 - **更多操控與串流改進**：支援 `隱藏 Roll 三連音` 與 `同步保護容差`、OneDrive / Google Drive / Deezer 家庭帳號、`SYSTEM ONE` 直立螢幕排版最佳化與 `LC6000` 接 USB 集線器。
 
 ---

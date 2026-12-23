@@ -26,7 +26,7 @@ Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you a
 - Four decks and linked players: Two linked players show each other's tracks, waveforms, cues and loops on their own screens, live. Works on: SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4.
 - More effects under your hands: 17 Color FX for the filter knob, from `Dub Echo` and `Space` to `Mobius Saw`: one for everything, or a different one on each button. Works on: Every all-in-one; which effect on which model is in the table below.
 - A screen set up your way: Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart. Works on: All 16 models.
-- Web Console, Wi-Fi drop and Mods: Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs. Works on: All 16 models.
+- The Web Console, on your phone: The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs. Works on: All 16 models.
 - Careful with your drives, quick on stage: Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in. Works on: All 16 models.
 
 ## Which model can do what

@@ -134,14 +134,11 @@ Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and 
 
 <br clear="both">
 
-### Web Console, Wi-Fi drop and Mods
+### The Web Console, on your phone
 
-<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/videos/console.jpg" align="right" height="380" alt="Web Console, Wi-Fi drop and Mods"></a>
+<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/screenshots/en/14-webui-console-front.webp" align="right" width="400" alt="The Web Console, on your phone"></a>
 
-Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs.
-
-- All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play.
-- What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards.
+The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs.
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#webui)
 
@@ -366,7 +363,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **`Swap Loop / Beat Jump` and `Pitch Bend → Beat Jump`** work at once after you switch them, not up to ten seconds later.
 - **`FX Off on Track Load`** is no longer offered on PRIME 4, PRIME 4+ and PRIME 4 G2, where it could not do anything (their two effect units are shared by all channels).
 - **`Track Gain on Load` with big libraries**: a load no longer searches through the whole library on the drive.
-- **The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
+- **The start-up film can be switched off**: Web Console → **Deck → Screen and language → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
 - **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
 - **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.
 - **Two small faults of the original Engine fixed**: a list sorted by Comment gives the comment the room it needs, and on second-generation models a button A / B / C with a drive on it no longer stays on the Prepare list.
@@ -382,7 +379,7 @@ Included from 5.4.0.4 r2 to r5:
 - **DVS follows the record**: every timecode record is recognised, the input is found by itself, and PRIME 4 and PRIME 4+ take two turntables.
 - **Stems for streaming tracks**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, and the list shows which tracks already have them. Protected streams are left alone.
 - **PX effects work again**: they are audible on SC LIVE 4 and follow the Beats, Feedback and Frequency knobs.
-- **Traktor import**: hot cues, loops, grid and key that Traktor saved inside your MP3 files (off by default, in the Web Console under **Extras**).
+- **Traktor import**: hot cues, loops, grid and key that Traktor saved inside your MP3 files (off by default, in the Web Console under **Library**).
 - **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic / Aux → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
 
 </details>
@@ -422,9 +419,9 @@ Decks already on 5.4.0.4 or 5.4.0.4 r2 update in `Settings → About / Update �
 
 - **PX effects are audible again** on SC LIVE 4 and the other boards that share one FX unit (in r2 they were nearly silent).
 - **rekordbox 7.3 on Windows over Pro DJ Link**: tracks load instead of "Track download failed"; the **rekordbox music folder** field takes several folders separated by `;`.
-- **Stems**: on **Official (Engine)**, the swipe-left **Stems** on stock streaming rows (SoundCloud for Go+, Apple Music, Amazon Music) and real TIDAL rows runs Engine's own Stems again; Web Console **Deck → Stems quality** adds **High** (`htdemucs_ft`) for a LAN Computer or Server that has it.
-- **FX lists**: all 10 Touch FX on Mixstream Pro / Pro+ / Pro Go; hide the Beat FX you never use in Web Console **Deck → Beat FX in the effects list**.
-- **Library**: Track Gain readings are also kept on the library's USB drive or SD card; Web Console **Extras → Import Traktor cues from MP3 files** imports the hot cues, loops, grid and key Traktor saved inside MP3 files (off by default).
+- **Stems**: on **Official (Engine)**, the swipe-left **Stems** on stock streaming rows (SoundCloud for Go+, Apple Music, Amazon Music) and real TIDAL rows runs Engine's own Stems again; Web Console **Deck → Stems → Stems quality** adds **High** (`htdemucs_ft`) for a LAN Computer or Server that has it.
+- **FX lists**: all 10 Touch FX on Mixstream Pro / Pro+ / Pro Go; hide the Beat FX you never use in Web Console **Deck → Effects → Beat FX in the effects list**.
+- **Library**: Track Gain readings are also kept on the library's USB drive or SD card; Web Console **Library → Import Traktor cues from MP3 files** imports the hot cues, loops, grid and key Traktor saved inside MP3 files (off by default).
 - **More**: the screen rests while the deck view is covered and still, **Deck language** in the Web Console switches without restarting Engine (except in `Ultra`), and the installer asks again after a blank stock-version answer.
 
 ### 5.4.0.4 r2
@@ -433,7 +430,7 @@ Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the
 
 - **rekordbox hot cues are back**: tracks from a freshly plugged rekordbox stick load with their hot cues again, and the overview waveform comes from the stick's rekordbox data again (fixes a 5.4.0.4 regression).
 - **Access code and QR code hidden**: `Settings → About / Update` shows the console access code and QR code only after a tap on **Tap to show**; they hide again on a second tap, when you leave the page, when the screen saver starts, or after a minute.
-- **SSH password on first-gen decks**: set a root password (only its hash is kept) or add a public key in the Web Console under **Remote & live → SSH access**; **Remove password** takes it away. A fresh install keeps SSH off until you add one.
+- **SSH password on first-gen decks**: set a root password (only its hash is kept) or add a public key in the Web Console under **Live → SSH access**; **Remove password** takes it away. A fresh install keeps SSH off until you add one.
 - **Big folders list at once again**, on decks signed in to no EngineX streaming service.
 - **4-deck view, deck header and screen saver**: stock text sizes for the 4-deck title and artist, no cut-off header text at `UI Scale` above 100 %, and the stock screen saver dims the whole screen.
 - **EQ/Stems badges are optional**: off by default; turn them on in `Profile → Playback → Show EQ/Stems Mode Badges`.
@@ -471,7 +468,7 @@ Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the
 - **Optional BeatGridX analyzer**: choose `Engine` (default) or `BeatGridX` under `Profile → Library → Analysis Engine`, plus batch `Analyze` for folders and playlists.
 - **Stems Manager & on-deck actions**: manage all `.stems` files in the Web Console, or swipe left to re-analyze and right to delete Stems in the on-deck Stems list.
 - **17 Color FX styles & Mixstream Reverb**: choose from 17 Pioneer-style Color FX under `Profile → Playback → Global Color FX Style`, assign per Sweep FX button, and use `Reverb` on Mixstream Pro models.
-- **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Settings → Media / Library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt arrive in 5.4.0.3 r5); 32-bit Gen-2 decks now read Mac `APFS` drives too.
+- **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Deck → Drives and library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt arrive in 5.4.0.3 r5); 32-bit Gen-2 decks now read Mac `APFS` drives too.
 - **More controls & streaming**: `Hide Roll Triplets`, enforced `Sync Guard Tolerance`, OneDrive / Google Drive / Deezer Family support, portrait layout fit on `SYSTEM ONE`, and `LC6000` over a USB hub.
 
 ---

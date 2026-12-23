@@ -4,6 +4,7 @@
  *     python3 tools/site/readme_intro.py
  * tools/az01-packer/test_site_intro_sync.py fails when they differ. Everything after the "=" is strict JSON:
  * s = Simplified Chinese, t = Traditional Chinese, e = English; {v} = the version; `x` = a name as the unit shows it.
+ * "behind": the laptop's picture behind an upright clip; "github": a README's picture instead of the clip's still.
  * "recordings" lists the clips that exist in docs/assets/videos (<name>.mp4, .jpg, .webp); a feature whose clip is not
  * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. "small": a list of settings, not shown large.
  * "caption" stands under the clip, not under the screenshot. */
@@ -334,26 +335,17 @@ window.ENGINEX_INTRO = {
       "id": "console",
       "href": "#webui",
       "video": "console",
-      "shot": "35-webui-stems-manager.png",
+      "behind": "14-webui-console.png",
+      "github": "14-webui-console-front.webp",
+      "shot": "14-webui-console-phone.png",
       "nav": { "s": "控制台", "t": "主控台", "e": "Console" },
-      "t": { "s": "网页控制台、Wi-Fi 传歌与 Mod", "t": "網頁主控台、Wi-Fi 傳歌與 Mod", "e": "Web Console, Wi-Fi drop and Mods" },
+      "t": { "s": "网页控制台：用手机就能打开", "t": "網頁主控台：用手機就能開啟", "e": "The Web Console, on your phone" },
       "d": {
-        "s": "用手机或电脑打开设备自己的页面：无线传歌、管理 Stems、修改设置、下载日志。",
-        "t": "用手機或電腦開啟設備自己的頁面：無線傳歌、管理 Stems、修改設定、下載日誌。",
-        "e": "Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs."
+        "s": "设备有自己的网页，同一网络里的手机或电脑输入访问码就能打开。它分为五个区域：音乐、曲库、碟机、直播和 Mod，首页上每个区域都显示当前状态。在这里可以无线传歌、管理 Stems、按名称查找设置，也可以下载日志。",
+        "t": "設備有自己的網頁，同一網路裡的手機或電腦輸入存取碼就能開啟。它分為五個區域：音樂、曲庫、碟機、直播和 Mod，首頁上每個區域都顯示目前狀態。在這裡可以無線傳歌、管理 Stems、按名稱尋找設定，也可以下載日誌。",
+        "e": "The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs."
       },
-      "points": [
-        {
-          "s": "一体机可以把演出直播到局域网，或推到你的 Icecast 或 Shoutcast 服务器，并自动生成歌单。",
-          "t": "一體機可以把演出直播到區域網路，或推到你的 Icecast 或 Shoutcast 伺服器，並自動產生歌單。",
-          "e": "All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play."
-        },
-        {
-          "s": "不是人人都需要的功能做成 Mod，按需安装：DMX 灯光、远程访问、更多键盘等。",
-          "t": "不是人人都需要的功能做成 Mod，按需安裝：DMX 燈光、遠端存取、更多鍵盤等。",
-          "e": "What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards."
-        }
-      ],
+      "points": [],
       "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
     },
     {

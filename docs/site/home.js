@@ -3,7 +3,7 @@
   const I = window.ENGINEX_INTRO, D = window.DOCS;
   const GH = "https://github.com/Cd1s/EngineX-OS";
   const SHOTS = { s: "zh-CN", t: "zh-TW", e: "en" };
-  const V = "2026122320"; // cache number of pictures and clips
+  const V = "2026122321"; // cache number of pictures and clips
   const UI = {
     s: { play: "播放", pause: "暂停", sound: "打开声音", mute: "关闭声音", big: "放大", parts: "本页内容", get: "下载", home: "首页", docs: "指南", dl: "下载", mods: "Mod 社区", rel: "更新日志" },
     t: { play: "播放", pause: "暫停", sound: "開啟聲音", mute: "關閉聲音", big: "放大", parts: "本頁內容", get: "下載", home: "首頁", docs: "指南", dl: "下載", mods: "Mod 社群", rel: "更新紀錄" },
@@ -37,6 +37,7 @@
     const r = f.video && I.recordings[f.video];
     if (!r) return `<figure class="rec">${picture(f.shot, alt, eager)}</figure>`;
     const u = UI[lang], w = r.w || 1280, h = r.h || 800, src = `assets/videos/${f.video}`;
+    if (f.behind) return `<div class="duo"><figure class="rec">${picture(f.behind, alt, eager)}</figure>${media({ video: f.video, shot: f.shot }, alt, eager)}</div>`;
     return `<figure class="rec${h > w ? " tall" : ""}" data-shot="${f.shot || ""}">
       <video muted loop playsinline preload="none" width="${w}" height="${h}" poster="${src}.jpg?v=${V}" aria-label="${attr(alt)}"><source src="${src}.mp4?v=${V}" type="video/mp4"></video>
       <div class="rec-ui">
@@ -52,7 +53,7 @@
     const note = f.note ? `<p class="ft-note">${T(f.note)}</p>` : "";
     return `<section class="ft${i ? "" : " ft-first"}${f.small ? " ft-small" : ""}" id="h-${f.id}" style="--cue:${c}">
       <div class="ft-text"><h3>${T(f.t)}</h3><p class="ft-d">${T(f.d)}</p>${q}</div>
-      <div class="ft-more"><ul>${f.points.map((p) => `<li>${T(p)}</li>`).join("")}</ul>${note}
+      <div class="ft-more">${f.points.length ? `<ul>${f.points.map((p) => `<li>${T(p)}</li>`).join("")}</ul>` : ""}${note}
         <p class="ft-on"><span>${T(I.works_on)}</span>${T(f.on)}</p>
         <a class="more" href="${f.href}" aria-label="${attr(plain(I.guide_link) + ": " + plain(f.t))}">${T(I.guide_link)}</a></div>
       <div class="ft-media">${media(f, plain(f.t))}${f.caption && I.recordings[f.video] ? `<p class="ft-cap">${T(f.caption)}</p>` : ""}</div>
@@ -147,7 +148,7 @@
       v.addEventListener("play", () => show(v));
       v.addEventListener("pause", () => show(v));
       // A clip that cannot be loaded gives its place to the picture of the same feature.
-      $("source", v).addEventListener("error", () => { const f = v.closest(".rec"), s = f.dataset.shot; if (s) { f.classList.remove("tall"); f.innerHTML = picture(s, v.getAttribute("aria-label")); } else f.remove(); });
+      $("source", v).addEventListener("error", () => { const f = v.closest(".rec"), s = f.dataset.shot; if (s) { if (!f.closest(".duo")) f.classList.remove("tall"); f.innerHTML = picture(s, v.getAttribute("aria-label")); } else f.remove(); });
     });
   }
   function mute(v, off) {
