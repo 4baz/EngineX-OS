@@ -9,7 +9,7 @@
     readonly property bool soakClose: "@SOAKCLOSE@" === "1" // the filter is closed again before Search is left (v5.4.0.4-r3 dies otherwise)
     readonly property var soakOnly: "@SOAKONLY@" ? "@SOAKONLY@".split(",") : null
     readonly property var soakSkip: "@SOAKSKIP@".split(",") // things left out, to find which of them makes something grow
-    property int soakN: 0
+    property int eveningN: 0
     property int soakRound: -1
     property bool soakFailed: false
     property var stacks: ({})
@@ -22,7 +22,7 @@
         if (!wanted(kind)) { add(kind, 20, fn, until); add("settle", settle || 150, function () {}); return }
         let n = 0, began = false
         add(kind, 1, function () {
-            n = ++soakN
+            n = ++eveningN
             soakFailed = false
             mark("t|b|" + kind + "|" + n)
             began = fn() !== false
@@ -213,7 +213,7 @@
             }, function () { return rows().indexOf(name) < 0 })
         }
     }
-    function soakMore() {
+    function eveningMore() {
         if (finished) return
         if (soakRound < 0) {
             soakRound = 0
@@ -228,7 +228,7 @@
         if (soakRound >= soakRounds) {
             finished = true
             if (!soakOnly) changes()
-            add("done", 300, function () { shot("soak-end"); say("DONE|rounds=" + soakRound + "|things=" + soakN + "|errors=" + errors) })
+            add("done", 300, function () { shot("soak-end"); say("DONE|rounds=" + soakRound + "|things=" + eveningN + "|errors=" + errors) })
             return
         }
         if (soakRound % 20 === 1) add("picture", 200, function () { shot("soak-" + soakRound) })

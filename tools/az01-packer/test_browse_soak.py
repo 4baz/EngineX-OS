@@ -1,4 +1,6 @@
 """browse_soak.py: the report of an evening in the browser, on marks made by hand."""
+import collections
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,14 @@ class BrowseSoakReportTest(unittest.TestCase):
     def test_a_run_without_marks_is_no_result(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(subprocess.run([sys.executable, "-I", str(HERE / "browse_soak.py"), d], capture_output=True).returncode, 1)
+
+
+class BrowseSoakProbeTest(unittest.TestCase):
+    def test_the_probe_with_the_storm_and_the_evening_declares_no_name_twice(self):
+        # One QML object holds all three: a name declared twice and Engine loads no probe at all.
+        text = "".join((HERE / n).read_text() for n in ("ui-monkey-probe.qml", "browse-storm-probe.qml.inc", "browse-soak-probe.qml.inc"))
+        names = collections.Counter(re.findall(r"^    (?:(?:readonly )?property [\w<>]+ |function )(\w+)", text, re.M))
+        self.assertEqual(sorted(n for n, times in names.items() if times > 1), [])
 
 
 if __name__ == "__main__":
