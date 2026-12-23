@@ -143,9 +143,9 @@ window.ENGINEX_INTRO = {
           "e": "The unit separates them itself, or a computer in your network or your own server does it in higher quality."
         },
         {
-          "s": "`分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；PRIME 4 G2 与 SYSTEM ONE 用 Engine 自带的 Stems FX）。",
-          "t": "`分軌效果打擊墊` 拿掉一個分軌，並留下按拍重複的回聲（預設關閉；PRIME 4 G2 與 SYSTEM ONE 用 Engine 內建的 Stems FX）。",
-          "e": "`Stems FX Pads` take a part out and leave its echo on the beat (off by default; PRIME 4 G2 and SYSTEM ONE have Engine's own Stems FX)."
+          "s": "`分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；在 PRIME 4 G2 与 SYSTEM ONE 上，Stems FX 是官方系统自己的功能，EngineX 不改动它）。",
+          "t": "`分軌效果打擊墊` 拿掉一個分軌，並留下按拍重複的回聲（預設關閉；在 PRIME 4 G2 與 SYSTEM ONE 上，Stems FX 是官方系統自己的功能，EngineX 不更動它）。",
+          "e": "`Stems FX Pads` take a part out and leave its echo on the beat (off by default; on PRIME 4 G2 and SYSTEM ONE Stems FX is a function of the official system, which EngineX leaves alone)."
         }
       ],
       "on": { "s": "全部 16 款；EQ 旋钮控制适用于所有一体机", "t": "全部 16 款；EQ 旋鈕控制適用於所有一體機", "e": "All 16 models; on the EQ knobs on every all-in-one" }
@@ -359,7 +359,7 @@ window.ENGINEX_INTRO = {
         { "s": "**5 秒**", "t": "**5 秒**", "e": "**5 s**" }
       ],
       [
-        { "s": "一体机波形最多能缩小到", "t": "一體機波形最多能縮小到", "e": "Waveform zoomed out all the way on an all-in-one" },
+        { "s": "一体机波形缩到最小时，屏幕上能看到", "t": "一體機波形縮到最小時，螢幕上能看到", "e": "Music in view with the waveform zoomed out all the way (all-in-ones)" },
         { "s": "10 秒", "t": "10 秒", "e": "10 s" },
         { "s": "**30 秒**", "t": "**30 秒**", "e": "**30 s**" }
       ]
@@ -511,12 +511,12 @@ window.ENGINEX_INTRO = {
       "no": { "s": "无", "t": "無", "e": "No" },
       "line": { "s": "LINE 通道", "t": "LINE 通道", "e": "On LINE" },
       "full": { "s": "两轨或四轨", "t": "兩軌或四軌", "e": "2 or 4 decks" },
-      "engine": { "s": "Engine 自带", "t": "Engine 內建", "e": "Engine's own" }
+      "engine": { "s": "官方功能", "t": "官方功能", "e": "Official" }
     },
     "note": {
-      "s": "2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。",
-      "t": "2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。",
-      "e": "2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. On models without DVS no turntable signal reaches the software, so the setting is not there."
+      "s": "2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。",
+      "t": "2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。「官方功能」：由官方系統提供，EngineX 不更動。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。",
+      "e": "2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there."
     }
   },
   "news": {

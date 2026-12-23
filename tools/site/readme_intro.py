@@ -118,8 +118,9 @@ class Intro:
 
     def models(self, sep):
         m = self.d["models"]
-        cell = lambda v: "●" if v is True else "–" if not v else self.t(m["words"][v]) if v in m["words"] else f"**{v}**" if isinstance(v, int) else v
-        rows = [[f"**{sep.join(r['m'])}**"] + [cell(r["c"][c["id"]]) for c in m["cols"]] for r in m["rows"]]
+        cell = lambda v: "●" if v is True else "–" if not v else self.t(m["words"][v]) if v in m["words"] else str(v)
+        name = lambda n: n.replace(" ", "\u00a0") if sep == "<br>" else n  # one name, one line in GitHub's narrow column
+        rows = [[f"**{sep.join(map(name, r['m']))}**"] + [f"**{cell(r['c'][c['id']])}**" if c["id"] == "dvs" and r["c"]["dvs"] else cell(r["c"][c["id"]]) for c in m["cols"]] for r in m["rows"]]
         return table([self.t(m["model"])] + [self.t(c["t"]) for c in m["cols"]], rows, centre=True)
 
     def install(self):
