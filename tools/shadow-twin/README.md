@@ -150,6 +150,16 @@ SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 engi
 
 ---
 
+## 5b. The playing song stays on its deck (`check_locked_deck.py`)
+
+Presses the buttons of the page Offline Library on a playing deck, with "Lock Playing Deck" on and off (#536). It can also keep one unit of any board up and put questions to its running screen; see the head of the file.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_locked_deck.py
+```
+
+---
+
 ## 6. A DJ set on both players (`dj_set.py`)
 
 Plays both players as a DJ does, from a seed: loads from the own and the other player's stick, MASTER handed over, pitch, jog, cues, loops, jumps, slip, reverse, scratches, layers; now and then a stick is changed, the cable is out for ten seconds or a player starts again. Every deviation between a deck and its lane on the other player, a slow load, a second analysis or a lost beat is one `LEAD` line; the last lines count them.
