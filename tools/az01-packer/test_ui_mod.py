@@ -29245,6 +29245,66 @@ for (const root of [undefined, null, {}, {scAnalyzeButtons: false}, {scAnalyzeBu
 
 
 class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
+    def test_stems_eq_survives_engines_late_reset(self):
+        """Engine puts the channel back to EQ during a load, now and then after "song loaded": it has to be on Stems again; a DJ's own choice later stays."""
+        m = bp.SERVICES_MAIN
+        names = ["scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
+        found = [n for n in names if "\tfunction %s(" % n in m]
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n" for n in found)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {};
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const tick = () => { if (running && !scStemsEqLookAgain()) running = false };
+const mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"];
+const load = (n, stems) => {
+    const st = props["/Engine/Deck" + n + "/Track/Stemmed"], ld = props["/Engine/Deck" + n + "/Track/SongLoaded"];
+    ld.state = false; ld.stateChanged.send();
+    st.state = stems; st.stateChanged.send();
+    ld.state = true; ld.stateChanged.send();
+};
+scWatchStemsEq();
+load(1, true);
+assert.equal(mode(1).index, 1);
+mode(1).index = 0; // Engine, late
+tick();
+assert.equal(mode(1).index, 1, "the channel stayed an EQ");
+load(2, true); // another deck a moment later: both are looked at
+mode(1).index = 0; mode(2).index = 0;
+tick();
+assert.deepEqual([mode(1).index, mode(2).index], [1, 1]);
+for (let i = 0; i < 9; i++) tick();
+assert.equal(running, false); // nothing runs on
+mode(1).index = 0; // the DJ
+for (let i = 0; i < 9; i++) tick();
+assert.equal(mode(1).index, 0);
+load(3, false); // no Stems: nothing to do
+tick();
+assert.equal(mode(3).index, 0);
+scStemsEqMode = false; // off: hands off
+for (let i = 0; i < 9; i++) tick();
+load(4, true);
+tick();
+assert.equal(mode(4).index, 0);
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+        self.assertIn("onTriggered: if (!root.scStemsEqLookAgain()) stop()", m)
+
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)

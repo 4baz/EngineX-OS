@@ -6323,6 +6323,25 @@ SERVICES_MAIN = """
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
 	}
+	// Engine puts the channel back to EQ when its deck gets another kind of song, now and then after it has said that the song is loaded: then
+	// the three knobs stayed an EQ until the next load. So for two seconds after a load the channel is looked at again; what a DJ switches by hand later stays.
+	property var scStemsEqLooks: [0, 0, 0, 0]
+	function scStemsEqLookAgain() {
+		let left = 0
+		for (let ch = 1; ch <= 4; ch++) {
+			if (!scStemsEqLooks[ch - 1]) continue
+			left += --scStemsEqLooks[ch - 1]
+			scSyncStemsEqChannel(ch)
+		}
+		return left > 0
+	}
+	Timer { id: scStemsEqTimer; interval: 400; repeat: true; onTriggered: if (!root.scStemsEqLookAgain()) stop() }
+	function scStemsEqLoaded(ch) {
+		if (!scHasStemsEq || !scStemsEqMode) return
+		scSyncStemsEqChannel(ch)
+		scStemsEqLooks[ch - 1] = 5
+		scStemsEqTimer.restart()
+	}
 	function scWatchStemsEq() {
 		if (scStemsEqWatched) return
 		scStemsEqWatched = true
@@ -6331,7 +6350,7 @@ SERVICES_MAIN = """
 			const st = root.scTr("/Engine/Deck" + c + "/Track/Stemmed")
 			if (st && st.stateChanged) st.stateChanged.connect(() => root.scSyncStemsEqChannel(c))
 			const ld = root.scTr("/Engine/Deck" + c + "/Track/SongLoaded")
-			if (ld && ld.stateChanged) ld.stateChanged.connect(() => { if (ld.state) root.scSyncStemsEqChannel(c) })
+			if (ld && ld.stateChanged) ld.stateChanged.connect(() => { if (ld.state) root.scStemsEqLoaded(c) })
 			root.scSyncStemsEqChannel(c)
 		}
 	}
