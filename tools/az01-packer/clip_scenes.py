@@ -1,7 +1,12 @@
 """Sandbox only (clip_recorder.py), never shipped: what happens in each film."""
-import math
+import glob
+import json
+import os
+import time
 
-from clip_recorder import RECORDS, motor, tap_row
+import numpy as np
+
+from clip_recorder import RATE, RECORDS, motor, row_value, tap, travel, turning
 
 SCENES = {}
 
@@ -9,3 +14,206 @@ SCENES = {}
 def scene(f):
     SCENES[f.__name__.replace("scene_", "")] = f
     return f
+
+
+def two_decks(f, decks):
+    """The performance view with two decks: 1 and 2, or 3 and 4 (Layer B on both sides)."""
+    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(0); tr('/GUI/ShowBrowseView').state = false;"
+         " for (const s of ['Left', 'Right']) { const l = tr('/GUI/Decks/Deck' + s + '/Layer'); if (l.index !== %d) l.%s(0, 1, 0, true) } })()"
+         % (decks == 34, "incValue" if decks == 34 else "decValue"))
+
+
+def place(f, deck, seconds):
+    """The deck rests at this second of its track."""
+    f.js("(function () { const p = '/Engine/Deck%d/Track/', sr = tr(p + 'SampleRate').value, len = tr(p + 'TrackLength').unnormalized / sr; tr(p + 'SetSongPosition').value = %f / len })()" % (deck, seconds))
+
+
+@scene
+def scene_library(f):
+    """No film: every song of the drive GIGS gets into its library, with its analysis and hot cues where its parts begin."""
+    f.analyse()
+    songs = {}
+    for p in glob.glob(os.environ.get("CLIP_SONGS", "/root/build/5405v-shared/songs") + "/*.json"):
+        with open(p) as j:
+            d = json.load(j)
+            songs[d["title"]] = [at for _, at in d["sections"]]
+    for title in sorted(songs):
+        f.load(1, title)
+        at = songs[title]
+        cues(f, 1, [at[0], at[2], at[3], at[4], at[5], at[6], at[7], at[8]])
+    f.js("(tr('/Engine/Deck1/Track/Eject') ? tr('/Engine/Deck1/Track/Eject').state = true : 0, 1)")
+    time.sleep(2)
+
+
+def cues(f, deck, seconds):
+    """Hot cues at these seconds of the track, on pads 1, 2, 3 ..., as a DJ sets them."""
+    for n, at in enumerate(seconds, 1):
+        place(f, deck, at)
+        time.sleep(0.4)
+        if f.js("get('/Engine/Deck%d/Pads/Pad%d/BackgroundActive')" % (deck, n)) in (None, {"state": False}):
+            f.js("(tr('/Engine/Deck%d/Pads/Pad%d/Action').state = true, 1)" % (deck, n))
+            time.sleep(0.3)
+            f.js("(tr('/Engine/Deck%d/Pads/Pad%d/Action').state = false, 1)" % (deck, n))
+
+
+def playback_page(f, row):
+    """Profile, Playback, with the row called `row` in the middle of the screen."""
+    f.until("openPlayback()", lambda v: v == 1, 30, 0.6)
+    f.js("""(function () {
+        const l = find(o => o.text === %s && "font" in o)[0]
+        let o = l
+        while (o && o.contentY === undefined) o = o.parent
+        const at = l.mapToItem(o.contentItem, 0, 0).y
+        o.contentY = Math.max(0, Math.min(o.contentHeight - o.height, at - o.height / 2))
+        return at
+    })()""" % json.dumps(row))
+
+
+CLOSE = "find(o => o.objectName === 'ControlCenter_CloseButton')[0]"  # the X at the top right
+
+
+def dvs_hands():
+    """What the two records do, in seconds after both turntables' film begins: deck 3 starts and runs; deck 4's needle goes down, its pitch
+    goes up to deck 3's tempo, then a scratch, a stop and a start. The hands are a good DJ's: the scratch and the start end on the beat."""
+    seconds, mine, other = 20, 124 / 60, 121 / 60  # beats a second
+    three = turning([(0.0, 0.0), (0.3, motor())], seconds)
+    match = mine / other
+
+    def scratch(t):
+        return np.where(t < 1.5, 2.6 * np.sin(2 * np.pi * 2.0 * t), -1.3)
+
+    def moves(back, again):
+        return turning([(0.0, None), (3.0, 1.0), (5.2, lambda t: 1.0 + (match - 1.0) * np.minimum(1.0, t / 1.2)), (8.0, scratch), (back, match), (12.2, lambda t: match * np.maximum(0.0, 1 - t / 0.5)),
+                        (again, lambda t: match * np.minimum(1.0, t / 0.7))], seconds)
+
+    def off(four, at):  # beats between the two decks
+        return travel(four)[int(at * RATE)] * other - travel(three)[int(at * RATE)] * mine
+
+    before = off(moves(10.0, 14.0), 7.5)
+
+    def on_the_beat(at, given):
+        best = min((abs((off(given(x), at(x)) - before + 0.5) % 1 - 0.5), x) for x in np.arange(0, 0.5, 0.005))
+        return float(best[1])
+    back = 9.9 + on_the_beat(lambda x: 11.5, lambda x: moves(9.9 + x, 14.0))
+    again = 13.2 + on_the_beat(lambda x: 16.5, lambda x: moves(back, 13.2 + x))
+    four = moves(back, again)
+    # Where on its record the needle of deck 4 goes down: a deck jumps to that place of its song, so this puts bar on bar once the tempo is the same.
+    begin = -((off(four, 7.5) + 2) % 4 - 2) / other
+    return three, four, (back, again, begin)
+
+
+@scene
+def scene_dvs(f):
+    """PRIME 4, two turntables with timecode records of two makers: DVS goes on, the needles go down, pitch, scratch, stop, start."""
+    if os.path.exists(f.R + "/tmp/records-turn"):
+        os.unlink(f.R + "/tmp/records-turn")
+    f.setting("dvsDeck3=off&dvsDeck4=off")
+    three, four, when = dvs_hands()
+    f.say("the hands", when)
+    f.record(3, "traktor_a", 61.935, three)
+    f.record(4, "serato_2a", 63.471 + when[2], four)
+    f.load(3, "Slow Tide")
+    f.load(4, "Halden Voss")
+    two_decks(f, 34)
+    cues(f, 3, [0.0, 30.968, 61.935, 92.903, 139.355, 201.29])
+    cues(f, 4, [0.0, 31.736, 63.471, 95.207, 142.81, 206.281])
+    place(f, 3, 61.935)
+    place(f, 4, 63.471 + when[2])
+    f.shot("dvs-decks")
+    playback_page(f, "DVS Deck 3")
+    f.shot("dvs-page")
+    if os.path.exists(f.O + "/look"):
+        return
+    f.mark(three=row_value("DVS Deck 3", "Auto"), four=row_value("DVS Deck 4", "Auto"), close=CLOSE)
+    f.film("dvs", [
+        (0.6, tap("three")),
+        (1.4, tap("four")),
+        (2.3, tap("close")),
+        (2.5, RECORDS),
+        (19.0, "1"),
+    ], tail=0.4)
+
+
+# The panel of a PRIME 4: the notes of deck 1's pads (stem-fx-driver.py), played by controller-seq-fixture.c as the real panel sends them.
+def pad(n, channel=4):
+    """A finger on pad n of the deck's panel: JavaScript for a step of a film."""
+    return ("(function () { for (const v of [127, 0]) { const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:8098/note?ch=%d&note=%d&vel=' + v); x.send() } })()" % (channel, 14 + n))
+
+
+@scene
+def scene_fourdecks(f):
+    """PRIME 4, four songs: each comes in on SYNC, then a loop, and a hot cue to the drop."""
+    f.js("(function () { const v = PlanckGUI.views.performanceViewController; v.deckController.deckCountSetting.setCurrentIndex(1); if (v.waveformController.waveformCountSetting) v.waveformController.waveformCountSetting.setCurrentIndex(1) })()")
+    deck = {1: ("Slow Tide", 30.968), 2: ("Halden Voss", 95.207), 3: ("Sunday Mirrorball", 0.0), 4: ("Paper Lanterns", 125.902)}
+    for d, (title, at) in deck.items():
+        f.load(d, title)
+        place(f, d, at)
+    f.js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+    time.sleep(1)
+    f.shot("fourdecks-look")
+    if os.path.exists(f.O + "/look"):
+        return
+    play = "tr('/Engine/Deck%d/Play').state = true"
+    sync = "tr('/Engine/Deck%d/Sync').state = true"
+    f.js(play % 1)
+    f.film("fourdecks", [
+        (0.5, sync % 2), (0.7, play % 2),
+        (2.4, sync % 3), (2.6, play % 3),
+        (4.3, sync % 4), (4.5, play % 4),
+        (7.0, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = true"),
+        (10.8, "tr('/Engine/Deck1/Track/AutoLoopEnable').state = false"),
+        (12.0, "tr('/Engine/Deck2/Pads/Pad5/Action').state = true"),
+        (12.2, "tr('/Engine/Deck2/Pads/Pad5/Action').state = false"),
+        (16.0, "1"),
+    ], tail=0.3)
+
+
+@scene
+def scene_stems(f):
+    """The Stems pads of deck 1: the voice out and in, then the drums out with the echo that stays (Stems FX Pads), and in again."""
+    two_decks(f, 12)
+    f.load(1, "Slow Tide")
+    if not f.js("deck(1)")["stemmed"]:
+        track = [i for i, v in f.library("GIGS").items() if v[0] == "Slow Tide"][0]
+        f.rows()
+        full = [i for i in f.js("find(o => o.objectName === 'EmbeddedTracklistRowDelegate' && shown(o)).map(r => String(r.modelData.trackId))") if int(i) & 0xffffffff == track][0]
+        f.js("render(%s)" % json.dumps(full))
+        f.until("queue()", lambda q: q["left"] == 0, 240, 2)
+        time.sleep(3)
+        f.load(1, "Slow Tide")
+        f.until("deck(1).stemmed", bool, 60, 1)
+    f.setting("stemsFx=1")
+    f.js("(tr('/Engine/Deck1/Pads/View').string = 'STEMS', tr('/GUI/ShowBrowseView').state = false, 1)")
+    place(f, 1, 61.935)
+    time.sleep(2)
+    f.shot("stems-look")
+    if os.path.exists(f.O + "/look"):
+        return
+    beat = 60 / 124
+    f.js("(tr('/Engine/Deck1/Play').state = true, 1)")
+    f.film("stems", [
+        (4 * beat, pad(1)), (12 * beat, pad(1)),  # the voice
+        (16 * beat, pad(8)), (24 * beat, pad(4)),  # the drums, with the echo
+        (32 * beat, "1"),
+    ], tail=0.3)
+
+
+@scene
+def scene_settle(f):
+    """No film: what a unit has behind it after its first evening. Its dialogs are closed, and it knows."""
+    time.sleep(3)
+    f.js("dismiss()")
+    time.sleep(3)
+    f.shot("settled")
+
+
+@scene
+def scene_startup(f):
+    """From Engine's first picture to the decks: the start-up film. (Engine was started a moment before.)"""
+    take = f.camera("startup")
+    f.until("PlanckGUI.views && PlanckGUI.views.splashScreenController && PlanckGUI.views.splashScreenController.viewModel ? 1 : 0", bool, 600, 1)
+    f.until("(function () { const v = PlanckGUI.views, c = v.splashScreenController; return [!!c.viewModel.isUnlocked, find(o => String(o).indexOf('SplashScreen') === 0).length] })()",
+            lambda v: v[1] == 0, 900, 2)
+    f.say("the splash is gone")
+    f.clock.sleep(2.0)
+    f.cut("startup", *take)

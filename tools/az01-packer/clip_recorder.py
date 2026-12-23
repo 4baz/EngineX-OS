@@ -6,12 +6,14 @@ It works the real Engine through stem-fx-probe.qml (JavaScript in the running in
 the seconds are Engine's own, so a scene looks the same on a slow and on a fast host.
 """
 import argparse
+import fcntl
+import importlib
 import json
-import math
 import mmap
 import os
 import queue
 import re
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -19,8 +21,12 @@ import threading
 import time
 import urllib.request
 import wave
-from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import numpy as np
+except ImportError:  # clip-recorder.sh sets the clock without it
+    np = None
 
 PAGE = "<4I3q"  # struct page of clip-clock.c
 
@@ -33,8 +39,8 @@ class Clock:
             with open(path, "wb") as f:
                 f.write(struct.pack(PAGE, 0, 1, 1, 0, *(2 * [time.monotonic_ns()]), time.time_ns() - time.monotonic_ns()).ljust(4096, b"\0"))
             os.chmod(path, 0o644)
-        with open(path, "r+b") as f:
-            self.page = mmap.mmap(f.fileno(), 4096)
+        self.file = open(path, "r+b")
+        self.page = mmap.mmap(self.file.fileno(), 4096)
 
     def read(self):
         return list(struct.unpack_from(PAGE, self.page))
@@ -45,6 +51,13 @@ class Clock:
         return shown0 + ((real if real is not None else time.monotonic_ns()) - real0) * num // den
 
     def set(self, slow=None, rec=None):
+        fcntl.flock(self.file, fcntl.LOCK_EX)  # the camera changes the rate too (clip-clock.c, find_slow)
+        try:
+            self._set(slow, rec)
+        finally:
+            fcntl.flock(self.file, fcntl.LOCK_UN)
+
+    def _set(self, slow, rec):
         seq, num, den, was, real0, shown0, date = self.read()
         struct.pack_into("<I", self.page, 0, seq + 1)
         real = time.monotonic_ns()
@@ -168,6 +181,13 @@ class Film:
         except RuntimeError as e:
             self.say("no picture", name, e)
 
+    def mark(self, **what):
+        """Looks these things of the screen up before the film: searching the whole scene during it would stop the picture. A step then says
+        tap("name")."""
+        for name, js in what.items():
+            if not self.js("(stubbed.%s = %s, !!stubbed.%s)" % (name, js, name)):
+                raise RuntimeError("nothing to mark as " + name)
+
     # ---- what a user does ----
     def ready(self):
         """Engine's interface is up and its first-start dialogs are closed."""
@@ -177,47 +197,97 @@ class Film:
             self.js("dismiss()")
             time.sleep(1)
 
-    def load(self, deck, path, bpm=None):
-        self.js("load(%s, %d)" % (json.dumps(path), deck))
-        want = (lambda v: v["loaded"] and v["analyzed"]) if bpm is None else (lambda v: v["loaded"] and abs((v["original"] or 0) - bpm) < 0.2)
-        v = self.until("deck(%d)" % deck, want, 90, 0.5)
-        self.say("deck", deck, path, v)
-        return v
+    def setting(self, query):
+        """A setting of EngineX as the Web Console writes it, for the start of a scene: "dvsDeck3=off"."""
+        self.js("""(function () { const m = find(o => o.scCall !== undefined)[0]; m.scCall(%s); return 1 })()""" % json.dumps(query))
+        time.sleep(1)
 
-    def film(self, name, steps, tail=1.0, head=0.5):
-        """steps: (seconds, JavaScript) in the film's time. `head` seconds of a still picture before, `tail` after."""
+    def library(self, drive):
+        """What the drive's library holds: {track id: (title, bpm, analysed)}."""
+        path = "%s/drives/%s/Engine Library/Database2/m.db" % (self.O, drive)
+        if not os.path.exists(path):
+            return {}
+        with sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5) as db:
+            return {i: (t or os.path.basename(p or ""), b, a) for i, t, b, a, p in db.execute("select id, title, bpm, isAnalyzed, path from Track")}
+
+    def rows(self):
+        """The track list as it is now: {track id: row}."""
+        out, at = {}, 0
+        self.js("(tr('/GUI/CloseDialogs').state = true, 1)")
+        time.sleep(0.8)
+        self.js("(tr('/GUI/ShowBrowseView').state = true, tapText('Playlists'))")
+        time.sleep(0.8)
+        self.js("tapText('Collection')")
+        time.sleep(1.2)
+        while True:
+            self.js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % at)
+            time.sleep(0.5)
+            seen = self.js("find(o => o.objectName === 'EmbeddedTracklistRowDelegate' && shown(o)).map(r => [r.index, String(r.modelData.trackId)])")
+            new = {int(i) & 0xffffffff: n for n, i in seen}
+            if not set(new) - set(out):
+                return out
+            out.update(new)
+            at = max(out.values())
+
+    def load(self, deck, title, drive="GIGS"):
+        """A track of the library, from the track list as a DJ takes it. (A file loaded by its path has no title on the deck.)"""
+        have = self.library(drive)
+        track = sorted((i for i, v in have.items() if title in v[0]), key=lambda i: len(have[i][0]))[0]
+        row = self.rows()[track]
+        for _ in range(3):
+            self.js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % row)
+            time.sleep(0.4)
+            self.js("(tr('/Client/Librarian/LoadToDeck%d').state = true, 1)" % deck)
+            try:
+                v = self.until("[get('/Engine/Deck%d/Track/SongName').string, deck(%d)]" % (deck, deck),
+                               lambda v: v[0] == have[track][0] and v[1]["loaded"] and v[1]["analyzed"] and abs(v[1]["original"] - have[track][1]) < 0.6, 45, 0.5)
+                self.say("deck", deck, v)
+                return v[1]
+            except RuntimeError as e:
+                self.say("again:", e)
+        raise RuntimeError("%s did not load" % title)
+
+    def analyse(self, drive="GIGS"):
+        """Every file in music/ of the drive is in its library with its analysis."""
+        files = sorted(os.listdir("%s/drives/%s/music" % (self.O, drive)))
+        have = {os.path.basename(p) for p in self.paths(drive)}
+        for n in files:
+            if n not in have:
+                self.js("importTrack(%s)" % json.dumps("/media/%s/music/%s" % (drive, n)))
+                for _ in range(40):
+                    time.sleep(0.5)
+                    if any(os.path.basename(p) == n for p in self.paths(drive)):
+                        break
+        self.say("library", len(self.library(drive)), "of", len(files))
+        for i, (title, _, done) in self.library(drive).items():
+            if not done:
+                self.load(1, title, drive)
+                for _ in range(30):
+                    if self.library(drive)[i][2]:
+                        break
+                    time.sleep(0.5)
+
+    def paths(self, drive):
+        path = "%s/drives/%s/Engine Library/Database2/m.db" % (self.O, drive)
+        if not os.path.exists(path):
+            return []
+        with sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5) as db:
+            return [r[0] or "" for r in db.execute("select path from Track")]
+
+    def camera(self, name):
+        """The camera runs, and the film's time is slow."""
         clip = self.R + "/tmp/clip/"
-        for f in ("log", "audio"):
-            if os.path.exists(clip + f):
-                os.unlink(clip + f)
+        open(clip + "log", "w").close()  # Engine keeps it open and appends
         master = "%s/%s-picture.mkv" % (self.O, name)
         w, h = self.a.screen.split("x")
         camera = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", w + "x" + h,
                                    "-framerate", "60", "-i", clip + "video", "-vf", "vflip", "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", master])
         self.clock.set(slow=self.a.slow)
         time.sleep(0.5)
-        t0 = time.time()
         self.clock.set(rec=True)
-        self.js("(probe.Window.window.update(), 1)")
-        self.clock.sleep(head)
-        self.js("""(function (steps) {
-            const t = Qt.createQmlObject("import QtQuick; Timer { interval: 4; repeat: true }", probe), from = Date.now()
-            let i = 0
-            shots = []
-            t.triggered.connect(function () {
-                while (i < steps.length && Date.now() - from >= steps[i][0] * 1000) {
-                    try { eval(steps[i][1]) } catch (e) { console.warn("CLIP step " + i + ": " + e) }
-                    i++
-                }
-                if (i >= steps.length) { t.destroy(); shots = ["done"] }
-            })
-            t.start()
-            return from
-        })(%s)""" % json.dumps(steps))
-        last = steps[-1][0] if steps else 0
-        self.clock.sleep(last)
-        self.until("shots.length", bool, 120, 0.5)
-        self.clock.sleep(tail)
+        return master, camera, time.time()
+
+    def cut(self, name, master, camera, t0):
         self.js("(probe.Window.window.update(), 1)")
         self.clock.sleep(0.1)
         self.clock.set(rec=False)
@@ -230,6 +300,24 @@ class Film:
         self.clock.set(slow=1)
         self.say("%s: filmed in %.0f s" % (name, time.time() - t0))
         return self.join(name, master)
+
+    def film(self, name, steps, tail=1.0, head=0.5):
+        """steps: (seconds, JavaScript) in the film's time. `head` seconds of a still picture before, `tail` after."""
+        take = self.camera(name)
+        self.js("(probe.Window.window.update(), 1)")
+        self.clock.sleep(head)
+        # One timer of the interface for every step. (All steps from one repeating timer: only the first touch arrived.)
+        self.js("""(function (steps) {
+            shots = []
+            for (const s of steps) later(s[0] * 1000, "try { " + s[1] + " } catch (e) { console.warn('CLIP step ' + e) }")
+            later(steps[steps.length - 1][0] * 1000 + 20, "shots = ['done']")
+            return Date.now()
+        })(%s)""" % json.dumps(steps))
+        last = steps[-1][0] if steps else 0
+        self.clock.sleep(last)
+        self.until("shots.length", bool, 120, 0.5)
+        self.clock.sleep(tail)
+        return self.cut(name, *take)
 
     def join(self, name, master):
         """Picture and sound on the film's clock; the log says whether a unit would have shown the same."""
@@ -260,34 +348,45 @@ class Film:
         return out
 
     # ---- a record under a hand ----
-    def record(self, deck, profile, start, moves, seconds):
-        """The timecode record of CH3 or CH4. moves: [(seconds, speed or None (needle up) or a function of the time since then), ...]; between
-        two numbers the hand or the motor takes 60 ms."""
-        speeds, i, v = array("f"), -1, float("nan")
-        moves = sorted(moves, key=lambda m: m[0])
-        n = int(seconds * 44100)
-        frm = v
-        for k in range(n):
-            t = k / 44100
-            while i + 1 < len(moves) and t >= moves[i + 1][0]:
-                i += 1
-                frm = v
-            if i < 0 or moves[i][1] is None:
-                v = float("nan")
-            else:
-                to, x = moves[i][1], (t - moves[i][0]) / 0.06
-                aim = to(t - moves[i][0]) if callable(to) else to
-                v = aim if x >= 1 or math.isnan(frm) else frm + (aim - frm) * (0.5 - 0.5 * math.cos(math.pi * x))
-            speeds.append(v)
+    def record(self, deck, profile, start, speeds):
+        """The timecode record on CH3 or CH4: its maker's profile, where the needle goes down (seconds into the record), and how it moves."""
         raw = "%s/record%d.f32" % (self.O, deck)
-        with open(raw, "wb") as f:
-            speeds.tofile(f)
+        speeds.astype("<f4").tofile(raw)
         subprocess.run([self.a.gen_record, profile, str(start), raw, self.R + "/tmp/record%d.wav" % deck], check=True)
+        os.unlink(raw)
+
+
+RATE = 44100
+
+
+def turning(moves, seconds):
+    """The speed of a record at every sample. moves: [(seconds, speed, or None while the needle is up, or a function of the time since then)];
+    from one to the next the hand takes 60 ms."""
+    out, frm = np.full(int(seconds * RATE), np.nan), np.nan
+    moves = sorted(moves, key=lambda m: m[0])
+    for k, (at, to) in enumerate(moves):
+        i, j = int(at * RATE), int(moves[k + 1][0] * RATE) if k + 1 < len(moves) else len(out)
+        t = np.arange(max(0, j - i)) / RATE
+        aim = np.full(len(t), np.nan if to is None else 0.0 if callable(to) else to)
+        if callable(to):
+            aim = to(t)
+        if to is not None and not np.isnan(frm):
+            x = np.clip(t / 0.06, 0, 1)
+            aim = frm + (aim - frm) * (0.5 - 0.5 * np.cos(np.pi * x))
+        out[i:i + len(t)] = aim[:len(out) - i]
+        if len(t):
+            frm = out[min(i + len(t), len(out)) - 1]
+    return out
+
+
+def travel(speeds):
+    """How far the record has turned, in seconds of it."""
+    return np.cumsum(np.nan_to_num(speeds)) / RATE
 
 
 def motor(seconds=0.7):
     """A platter's start: a direct drive needs about that long."""
-    return lambda t: min(1.0, t / seconds)
+    return lambda t: np.minimum(1.0, t / seconds)
 
 
 RECORDS = '(function () { const x = new XMLHttpRequest(); x.open("GET", server + "/records"); x.send() })()'
@@ -295,14 +394,18 @@ RECORDS = '(function () { const x = new XMLHttpRequest(); x.open("GET", server +
 
 def tap_row(label, value):
     """A finger on `value` in the settings row called `label`."""
+    return "tap(%s)" % row_value(label, value)
+
+
+def row_value(label, value):
     return ("(function () { const l = find(o => o.text === %s && 'font' in o && shown(o))[0]; if (!l) throw new Error('no row %s'); const y = box(l).y + l.height / 2;"
-            " const v = find(o => o.text === %s && 'font' in o && shown(o) && Math.abs(box(o).y + o.height / 2 - y) < 30)[0]; if (!v) throw new Error('no value'); tap(v) })()"
+            " const v = find(o => o.text === %s && 'font' in o && shown(o) && Math.abs(box(o).y + o.height / 2 - y) < 30)[0]; if (!v) throw new Error('no value'); return v })()"
             % (json.dumps(label), label, json.dumps(value)))
 
 
-def scene_look(f):
-    """No film: the interface with two tracks, as a picture, and how fast this host draws it."""
-    f.shot("look")
+def tap(name):
+    """A finger on what Film.mark found under this name: JavaScript for a step of a film."""
+    return "tap(stubbed.%s)" % name
 
 
 def main():
@@ -316,10 +419,10 @@ def main():
         return 0
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from clip_scenes import SCENES
-    SCENES.setdefault("look", scene_look)
     f, rc = Film(a), 0
     try:
-        f.ready()
+        if a.scenes[:1] != ["startup"]:  # that one films from Engine's first picture on
+            f.ready()
         for name in a.scenes:
             f.say("scene", name)
             SCENES[name](f)
@@ -334,6 +437,20 @@ def main():
     while a.hold and not os.path.exists(a.out + "/stop") and os.path.exists("/proc/%d" % a.engine):
         subprocess.run("cp -u %s/tmp/shots/*.png %s/ 2>/dev/null" % (a.root, a.out), shell=True, check=False)
         time.sleep(1)
+        if os.path.exists(a.out + "/again"):  # names of scenes, for one more try with clip_scenes.py as it is now
+            names = open(a.out + "/again").read().split()
+            os.unlink(a.out + "/again")
+            try:
+                import clip_scenes
+                importlib.reload(clip_scenes)
+                for name in names:
+                    f.say("scene", name)
+                    clip_scenes.SCENES[name](f)
+                f.say("again done")
+            except Exception as e:
+                f.say("FAIL", type(e).__name__, e)
+                f.clock.set(slow=1, rec=False)
+                f.shot("fail")
     return rc
 
 

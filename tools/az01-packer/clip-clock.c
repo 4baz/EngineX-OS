@@ -10,6 +10,8 @@
  * picture gets the last one again) and the master output to CLIP_AUDIO (int16 stereo at the card's rate). CLIP_LOG gets the refresh
  * number of the first picture, the time of the first sound, and one line for every refresh that came too late and every gap in the
  * sound: a film without such lines is one a unit would have shown.
+ * How slow it has to be depends on the picture and on what else the host does, so the camera finds it: a refresh that comes too late makes
+ * the time a quarter slower, long ease a little faster again, never faster than the driver set it.
  * CPU clocks are left alone, and so are kernel timeouts of sockets.
  *
  * build: <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o clip-clock.so clip-clock.c -ldl     (cc: arm-linux-gnueabihf-gcc or gcc)
@@ -25,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -46,8 +49,12 @@ enum { MONO = 1, MONO_RAW = 4, MONO_COARSE = 6, BOOT = 7, REAL = 0, REAL_COARSE 
 
 #if defined(__arm__)
 #define T64(name) "__" name "64"
+#define TIMERFD "__timerfd_settime64"
+#define NANOSLEEP "__clock_nanosleep_time64"
 #else
 #define T64(name) name
+#define TIMERFD "timerfd_settime"
+#define NANOSLEEP "clock_nanosleep"
 #endif
 #define SYMBOL(ret, own, symbol, ...) ret own(__VA_ARGS__) __asm__(symbol) __attribute__((visibility("default"))); ret own(__VA_ARGS__)
 
@@ -131,14 +138,14 @@ static int sleep_until(int64_t deadline) {
         if (left <= 0) return 0;
         const int64_t r = real_for(&p, left);
         struct ts64 t = {r / SEC, (int32_t)(r % SEC), 0};
-        const int rc = NEXT(int (*)(int, int, const struct ts64 *, struct ts64 *), sizeof(long) == 4 ? "__clock_nanosleep_time64" : "clock_nanosleep")(MONO, 0, &t, NULL);
+        const int rc = NEXT(int (*)(int, int, const struct ts64 *, struct ts64 *), NANOSLEEP)(MONO, 0, &t, NULL);
         if (rc) return rc;
     }
 }
 static int64_t shown(void) { struct page p; return shown_now(&p); }
 
 /* The calls that take a struct timespec: once per layout. */
-#define TIMED_CALLS(TS, X, CLOCK_GETTIME, CLOCK_NANOSLEEP, NANOSLEEP, COND_TIMEDWAIT, COND_CLOCKWAIT, MUTEX_TIMEDLOCK, MUTEX_CLOCKLOCK, SEM_TIMEDWAIT, SEM_CLOCKWAIT, PPOLL) \
+#define TIMED_CALLS(TS, X, CLOCK_GETTIME, CLOCK_NANOSLEEP, NANO_SLEEP, COND_TIMEDWAIT, COND_CLOCKWAIT, MUTEX_TIMEDLOCK, MUTEX_CLOCKLOCK, SEM_TIMEDWAIT, SEM_CLOCKWAIT, PPOLL) \
 SYMBOL(int, X##_clock_gettime, CLOCK_GETTIME, int clock, struct TS *t) { \
     int64_t ns; \
     if (!clock_shown(clock, &ns)) { \
@@ -157,7 +164,7 @@ SYMBOL(int, X##_clock_nanosleep, CLOCK_NANOSLEEP, int clock, int flags, const st
     if (rc && rem && !(flags & 1)) { int64_t left = end - shown(); if (left < 0) left = 0; *rem = (struct TS){.s = left / SEC, .n = (int32_t)(left % SEC)}; } \
     return rc; \
 } \
-SYMBOL(int, X##_nanosleep, NANOSLEEP, const struct TS *t, struct TS *rem) { \
+SYMBOL(int, X##_nanosleep, NANO_SLEEP, const struct TS *t, struct TS *rem) { \
     const int rc = X##_clock_nanosleep(MONO, 0, t, rem); \
     if (rc) { errno = rc; return -1; } \
     return 0; \
@@ -234,6 +241,7 @@ TIMED_CALLS(ts64, new, "clock_gettime", "clock_nanosleep", "nanosleep", "pthread
 #endif
 
 SYMBOL(int, own_poll, "poll", void *fds, unsigned long n, int ms) { return ppoll_shown(fds, n, ms < 0 ? -1 : ms * 1000000ll, NULL); }
+SYMBOL(int, own_poll_chk, "__poll_chk", void *fds, unsigned long n, int ms, size_t size) { (void)size; return own_poll(fds, n, ms); }
 SYMBOL(int, own_usleep, "usleep", unsigned us) { return sleep_until(shown() + us * 1000ll) ? -1 : 0; }
 SYMBOL(unsigned, own_sleep, "sleep", unsigned s) { return sleep_until(shown() + s * SEC) ? 1u : 0u; }
 
@@ -268,6 +276,22 @@ static int select_shown(int n, void *r, void *w, void *e, int64_t timeout) {
         if (rc || shown() >= end) return rc;
     }
 }
+/* Engine's network code waits on a timer file: set for the rate of that moment. struct itimerspec: the interval, then the first time. */
+typedef int (*timerfd_fn)(int, int, const struct ts64 *, struct ts64 *);
+SYMBOL(int, own_timerfd, TIMERFD, int fd, int flags, const struct ts64 *t, struct ts64 *old) {
+    const struct page p = page_now();
+    struct ts64 r[2] = {t[0], t[1]};
+    if (p.num) for (int i = 0; i < 2; i++) {
+        int64_t ns = t[i].s * SEC + t[i].n;
+        if (!ns) continue;
+        if (i == 1 && flags & 1) ns = deadline_of(ns) - shown();
+        ns = ns > 0 ? ns * (int64_t)p.den / (int64_t)p.num : 1;
+        if (ns < 1) ns = 1;
+        r[i] = (struct ts64){ns / SEC, (int32_t)(ns % SEC), 0};
+    }
+    return NEXT(timerfd_fn, TIMERFD)(fd, p.num ? 0 : flags, r, old);
+}
+
 /* struct timeval: 64-bit seconds and microseconds, or two 32-bit numbers in armhf's older calls */
 struct tv64 { int64_t s, us; };
 struct tv32 { int32_t s, us; };
@@ -288,10 +312,26 @@ SYMBOL(TIME_T, X##_time, TIME, TIME_T *t) { \
     if (t) *t = (TIME_T)(ns / SEC); \
     return (TIME_T)(ns / SEC); \
 }
+/* enginex-dvsd works in slices of such a timer: they are as long in the shown time as on a unit. struct itimerval: the interval, then the first time. */
+#define ITIMER_CALL(TV, X, SETITIMER) \
+SYMBOL(int, X##_setitimer, SETITIMER, int which, const struct TV *t, struct TV *old) { \
+    const struct page p = page_now(); \
+    struct tv64 r[2] = {{0, 0}, {0, 0}}; \
+    for (int i = 0; t && i < 2; i++) { \
+        int64_t us = (int64_t)t[i].s * 1000000 + (int64_t)t[i].us; \
+        if (p.num && which == 0) us = (us * (int64_t)p.den + (int64_t)p.num - 1) / (int64_t)p.num; \
+        r[i] = (struct tv64){us / 1000000, us % 1000000}; \
+    } \
+    if (old) memset(old, 0, 2 * sizeof *old); /* nobody here asks what was left */ \
+    return NEXT(int (*)(int, const struct tv64 *, void *), T64("setitimer"))(which, t ? r : NULL, NULL); \
+}
 #if defined(__arm__)
+ITIMER_CALL(tv64, new, "__setitimer64")
+ITIMER_CALL(tv32, old, "setitimer")
 TIMEVAL_CALLS(tv64, new, "__select64", "__gettimeofday64", "__time64", int64_t)
 TIMEVAL_CALLS(tv32, old, "select", "gettimeofday", "time", int32_t)
 #else
+ITIMER_CALL(tv64, new, "setitimer")
 TIMEVAL_CALLS(tv64, new, "select", "gettimeofday", "time", int64_t)
 #endif
 
@@ -357,6 +397,47 @@ static int put(int fd, const void *data, size_t n) {
     return 1;
 }
 
+/* The time runs at `slow` hundredths of a second for one from now on. The driver writes the page too: whoever writes holds the file's lock. */
+static void set_slow(uint32_t slow) {
+    static struct page *page;
+    static int fd = -1;
+    if (!page) {
+        const char *path = getenv("CLIP_CLOCK");
+        fd = path ? open(path, O_RDWR | O_CLOEXEC) : -1;
+        void *m = fd >= 0 ? mmap(NULL, sizeof *page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+        if (m == MAP_FAILED) return;
+        page = m;
+    }
+    if (flock(fd, LOCK_EX)) return;
+    if (page->rec) {
+        const int64_t real = real_now(MONO), now = page->shown0 + (real - page->real0) * (int64_t)page->num / (int64_t)page->den;
+        __atomic_fetch_add(&page->seq, 1, __ATOMIC_SEQ_CST);
+        page->real0 = real;
+        page->shown0 = now;
+        page->num = 100;
+        page->den = slow;
+        __atomic_fetch_add(&page->seq, 1, __ATOMIC_SEQ_CST);
+    }
+    flock(fd, LOCK_UN);
+}
+
+/* late: refreshes this picture missed; ease: how much of the time to its refresh was left, in hundredths. */
+static void find_slow(const struct page *p, int64_t late, int64_t ease) {
+    static uint32_t least;
+    static int calm;
+    if (!least || p->den < least) least = p->den;
+    if (late > 0 && late < 5 && p->den < 100u * 100u) { /* more: something else held the picture up, or nothing moved */
+        set_slow(p->den + p->den / 4u);
+        calm = 0;
+    } else if (ease < 45) {
+        calm = 0;
+    } else if (++calm == 60) {
+        const uint32_t next = p->den - p->den / 12u;
+        calm = 0;
+        if (next >= least && next != p->den) set_slow(next);
+    }
+}
+
 /* 60 refreshes a second of the shown time; refresh k is at k / 60 s of it. */
 static int64_t refresh_at(int64_t k) { return k * SEC / 60; }
 
@@ -398,6 +479,7 @@ SYMBOL(unsigned, own_swap, "eglSwapBuffers", void *dpy, void *surface) {
         int ok = 1;
         while (ok && ++filmed < k) ok = put(fd, last, size);
         filmed = k;
+        find_slow(&p, first ? 0 : k - shown_refresh - 1, (refresh_at(k) - t) * 6000 / SEC);
         if (ok) ok = put(fd, now, size);
         if (!ok) fprintf(note_file(), "VIDEO write failed at %lld\n", (long long)k);
         uint8_t *x = last; last = now; now = x;
