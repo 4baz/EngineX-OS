@@ -57,7 +57,7 @@ def main():
         want(most <= usual * (2 * math.pi * 80 / RATE + 1 / 441) * 1.1 + 2, "and there is no click in it (largest step %d)" % most)
     status = next((w / n for n in ("dvs-status-snapshot.json", "enginex-dvs.json") if (w / n).exists()), None)
     status = status.read_text(errors="replace") if status else ""
-    for deck, name, pair in ((3, "traktor_a", 1), (4, "serato_2a", 2)):
+    for deck, name, pair in ((3, "traktor_a", 2), (4, "serato_2a", 3)):
         m = re.search(r'\{"deck":%d,[^}]*\}' % deck, status)
         want(bool(m) and '"locked":true' in m[0] and '"profile":"%s"' % name in m[0] and '"pair":%d,' % pair in m[0], "Deck %d follows the record on CH%d (%s)" % (deck, deck, name))
     states = {k: marks[k][1].strip() for k in marks if "pfl=" in marks[k][1]}

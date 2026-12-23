@@ -4,7 +4,7 @@
  *  - "Software mixer", what Engine plays with: Engine's eight output channels are the finished master, booth, headphones and zone, and of the
  *    unit's inputs only CH4 comes back, on capture 5/6.
  *  - "External USB", what Engine chooses when the unit becomes a computer's controller: CH3 comes back on capture 1/2 and CH4 on 3/4, as they
- *    are, wherever the LINE / USB switches stand, and the unit's own mix on 5/6. Output 1/2 is the master and 3/4 the headphones, both 20 dB
+ *    are, wherever the LINE / USB switches stand, and the unit's own mix on 5/6 (put back to where the first way has it before anyone looks: mi_place). Output 1/2 is the master and 3/4 the headphones, both 20 dB
  *    lower than before; booth and zone play the master.
  * Everything else is the same in both: channels on LINE, microphones, volumes, lights and buttons (seen in the hardware's own program).
  *
@@ -17,7 +17,7 @@
  * its output anew. Nor must the decks go silent for it: when Engine plays
  * and the hardware's own mix stays digital silence, it is set back.
  *
- * mi_play, mi_hear and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
+ * mi_play, mi_hear, mi_place and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -93,12 +93,24 @@ static inline int32_t mi_round(float v) { /* -1..1 to 32 bits */
     return v > -2147483648.0f ? (int32_t)v : INT32_MIN;
 }
 
-/* A block of the second way, for Engine, after the timecode was taken out of it: the unit's mix is on 1/2, where Engine records it. */
+/* A block of the second way, before the decks read their records: the mix on 1/2 and CH4 on 5/6, as in the first way, and CH3 on 3/4, where nothing is
+ * then. So a deck's input keeps its number whatever way the hardware works in, and a record that plays is not lost when that changes. */
+static inline void mi_place(int32_t *in, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
+        const int32_t ch3[2] = {in[0], in[1]}, ch4[2] = {in[2], in[3]};
+        in[0] = in[4]; in[1] = in[5];
+        in[2] = ch3[0]; in[3] = ch3[1];
+        in[4] = ch4[0]; in[5] = ch4[1];
+        in[6] = in[7] = 0;
+    }
+}
+
+/* And after they have, for Engine: only the unit's mix, which Engine records. */
 static inline void mi_sort(int32_t *in, uint32_t frames) {
     const float back = 10.0f / MI_GAIN / 2147483648.0f; /* a recording is as loud as ever */
     for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
-        in[0] = mi_round((float)in[4] * back);
-        in[1] = mi_round((float)in[5] * back);
+        in[0] = mi_round((float)in[0] * back);
+        in[1] = mi_round((float)in[1] * back);
         for (unsigned c = 2; c < MI_CH; c++) in[c] = 0;
     }
 }

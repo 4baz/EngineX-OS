@@ -19,6 +19,7 @@
  *  8. When Engine sets the hardware up while the hook is about to ask, Engine's words reach it, all of them.
  *  9. While Engine has Zone on, CH3 is not asked for, and given back; and the status says so.
  * 10. Auto-Gain does not press the raised master into the limiter.
+ * 11. A deck keeps its record when CH3 comes for another deck, and when it goes.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -315,7 +316,7 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     dvs_on(12); /* Deck 3 as well */
     run(1000);
     assert(hw.way == 1 && asked(1) && told == 3 && mi_card && mi_change.state == MI_SECOND);
-    assert(dvs_rt_deck_pair(&dvs_ring, 2) == 0u && dvs_rt_deck_pair(&dvs_ring, 3) == 1u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 2) == 1u && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
     memset(light, 0, sizeof light); lit = 0; /* the hardware has dimmed them all */
     engine_lights(0, 10, 40);
     assert(lit == 5 && light[13] == 127 && light[12] == 1 && light[14] == 1 && light[15] == 1); /* back with Engine's next message, */
@@ -328,7 +329,7 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     run(500);
     assert(!engine_hears_input && fabs(heard_mix - 1.0) < .01); /* the recording is as loud as ever and has no timecode */
     assert(told == 3 && hw.way == 1); /* Engine said "software mixer" to the answer: not passed on */
-    assert(peak[0] > 6000 && peak[0] < 6700 && peak[1] > 3000 && peak[1] < 3400); /* both records reach the decks as they are */
+    assert(peak[1] > 6000 && peak[1] < 6700 && peak[2] > 3000 && peak[2] < 3400); /* both records reach the decks as they are */
     no_harm("both records", FADE); assert(out.longest == 0);
     paused = 1; run(5000); paused = 0; run(200); /* no deck plays for a while: nothing changes */
     assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
@@ -590,6 +591,44 @@ static void test_told_again(const char *dir) {
     stop();
 }
 
+/* A deck that plays from its record on CH4 goes on when CH3 comes for another deck, and when it goes: the decoder starts anew whenever the number of a
+ * deck's input changes, and the deck stands still until the record is known again. */
+static double turned(unsigned d) { return dvs_ring.motion[d].turned; }
+static void test_a_playing_deck_goes_on(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.tone4 = .1;
+    dvs_on(8);
+    run(4000);
+    assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && turned(3) > 0);
+    for (int k = 0; k < 2; k++) { /* DVS of Deck 3 on and off */
+        dvs_on(k ? 8 : 12);
+        long still = 0, most = 0;
+        double was = turned(3);
+        for (int i = 0; i < 300; i++) {
+            block();
+            assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
+            still = turned(3) == was ? still + 1 : 0;
+            if (still > most) most = still;
+            was = turned(3);
+        }
+        assert(hw.way == (k ? 2 : 1) && most <= 2); /* the hardware changes over in the middle of a block */
+    }
+    /* Deck 1 has found the one record, on CH4. Zone goes on and off: it stays with it. */
+    dvs_on(1); run(3000);
+    assert(mi_change.state == MI_SECOND);
+    pthread_mutex_lock(&dvs_pair_mu); dvs_pair_now[0] = 3u; dvs_pairs_publish(); pthread_mutex_unlock(&dvs_pair_mu); /* what the worker does when it hears it */
+    hw.tone3 = .2; engine_hears_input = 0; run(200);
+    assert(!engine_hears_input); /* the other input, which no deck reads, does not get to Engine either */
+    engine_zone(1); run(1000);
+    assert(hw.way == 2 && dvs_rt_deck_pair(&dvs_ring, 0) == 2u);
+    engine_zone(0); run(1000);
+    assert(hw.way == 1 && dvs_rt_deck_pair(&dvs_ring, 0) == 2u);
+    dvs_on(9); /* and Deck 4's own input goes to Deck 4 when that wants it */
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
+    stop();
+}
+
 /* Engine sets the hardware up at the very moment the hook asks for CH3: its own words count, and they are never cut in half. */
 static void test_engine_and_hook_at_once(const char *dir) {
     start(dir, "JC11");
@@ -692,20 +731,29 @@ static void test_pairs(void) {
         uint8_t home[4], order[4];
         uint32_t pair[4] = {0};
         dvs_rt_pairs_for_card(on, home, order);
-        assert(home[2] == 0u && home[3] == 1u && order[0] == 0u && order[1] == 1u && order[2] == DVS_RT_PAIR_INVALID);
+        assert(home[2] == 1u && home[3] == 2u && order[0] == 1u && order[1] == 2u && order[2] == DVS_RT_PAIR_INVALID);
         (void)dvs_pairs_choose(home, order, on, 0u, 0u, 1, pair);
         int used = 0, decks = 0, readers[2] = {0};
         for (unsigned d = 0; d < 4; d++) {
             if (!(on >> d & 1u)) continue;
             decks++;
-            if (pair[d] >= 1u && pair[d] <= 2u) readers[pair[d] - 1u]++;
+            if (pair[d] >= 2u && pair[d] <= 3u) readers[pair[d] - 2u]++;
         }
         used = (readers[0] > 0) + (readers[1] > 0);
         assert(readers[0] <= 1 && readers[1] <= 1 && used == (decks < 2 ? 1 : 2));
-        if ((on & 0xcu) == 0u && (on & 1u)) assert(pair[0] == 1u); /* left deck, left input */
-        if ((on & 0xcu) == 0u && (on & 2u)) assert(pair[1] == 2u);
+        if ((on & 0xcu) == 0u && (on & 1u)) assert(pair[0] == 2u); /* left deck, left input */
+        if ((on & 0xcu) == 0u && (on & 2u)) assert(pair[1] == 3u);
+        for (uint32_t other = 0; other < 256; other++) { /* wherever they were when the inputs came or went: never two on one input */
+            uint32_t q[4];
+            int twice = 0;
+            for (unsigned d = 0; d < 4; d++) q[d] = other >> (2u * d) & 3u ? (other >> (2u * d) & 3u) + 1u : (uint32_t)DVS_RT_PAIR_INVALID;
+            for (unsigned d = 0; d < 4; d++) for (unsigned o = 0; o < d; o++) if ((on >> d & 1u) && (on >> o & 1u) && q[d] == q[o] && q[d] <= 4u) twice = 1;
+            if (twice) continue; /* not a state the decks can be in */
+            dvs_pairs_keep(home, on, q);
+            for (unsigned d = 0; d < 4; d++) for (unsigned o = 0; o < d; o++) assert(!(on >> d & 1u) || !(on >> o & 1u) || q[d] != q[o] || q[d] > 4u);
+        }
         if (decks == 1) { /* one record: found on either input */
-            for (uint32_t p = 0; p < 2; p++) {
+            for (uint32_t p = 1; p < 3; p++) {
                 uint32_t q[4];
                 memcpy(q, pair, sizeof q);
                 (void)dvs_pairs_choose(home, order, on, 1u << p, 0u, 0, q);
@@ -736,6 +784,7 @@ int main(void) {
     test_told_again(dir);
     test_engine_and_hook_at_once(dir);
     test_zone(dir);
+    test_a_playing_deck_goes_on(dir);
     test_auto_gain(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");

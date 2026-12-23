@@ -326,6 +326,7 @@ int main(void)
                 memcpy(heard, made, sizeof heard);
                 uint64_t t0 = now_ns();
                 assert(mi_hear(&m, heard, 512));
+                mi_place(heard, 512);
                 mi_sort(heard, 512);
                 mi_play(&m, made, sent, 512, 48000);
                 uint64_t dt = now_ns() - t0;

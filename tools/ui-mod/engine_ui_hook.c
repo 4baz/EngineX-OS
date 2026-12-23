@@ -1057,7 +1057,8 @@ static void dvs_publish_deck_refusals(void) {
  * when it hears no record there, goes to a pair that carries one (dvs_pairs_choose; the worker thread listens). */
 static pthread_mutex_t dvs_pair_mu = PTHREAD_MUTEX_INITIALIZER; /* settings, capture-open and worker threads */
 static uint32_t dvs_pair_now[4];
-static uint32_t dvs_pair_mask;       /* the set of DVS decks dvs_pair_now was started for */
+static uint32_t dvs_pair_mask;       /* the set of DVS decks dvs_pair_now was started for, */
+static uint32_t dvs_pair_card;       /* and the one it was started for with CH3 at hand */
 static uint8_t dvs_pair_home[4] = {0u, 1u, 2u, 3u}, dvs_pair_order[4] = {255u, 255u, 255u, 255u};
 
 static void dvs_pairs_publish(void) {
@@ -1120,11 +1121,17 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
         }
         mask = 0u;
     }
-    int start = mask != dvs_pair_mask || memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
+    const int card = prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE);
+    const int moved = memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
+    /* A deck starts on its own input when the set of decks changes, and once more when CH3 comes. CH3 going and coming back later leaves the records alone. */
+    const int start = mask != dvs_pair_mask || (moved && (!prime4 || (card && dvs_pair_card != mask)));
+    if (mask != dvs_pair_mask) dvs_pair_card = 0u;
+    if (card) dvs_pair_card = mask;
     memcpy(dvs_pair_home, home, sizeof home);
     memcpy(dvs_pair_order, order, sizeof order);
     dvs_pair_mask = mask;
     if (start) (void)dvs_pairs_choose(home, order, mask, 0u, 0u, 1, dvs_pair_now);
+    else if (moved) dvs_pairs_keep(home, mask, dvs_pair_now);
     /* Pairs first: the RT tap reads them after it sees a deck's active bit. */
     dvs_pairs_publish();
     pthread_mutex_unlock(&dvs_pair_mu);
@@ -1847,6 +1854,7 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     int dvs_muted = 0;
     if (dvs_ref) {
         const int card = MI_GET(mi.armed) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc);
+        if (card) mi_place(buffer, (uint32_t)rc);
         dvs_muted = dvs_rt_capture_tap_and_mute(&dvs_ring, buffer, (uint32_t)rc,
                                                 dvs_info.format, dvs_info.channels,
                                                 dvs_info.frame_bytes, dvs_info.rate);
