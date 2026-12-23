@@ -51,5 +51,6 @@ bash "$REPO/tools/az01-packer/doc-shots.sh" "$image" v9.9.9 "$W/out" > "$W/doc-s
 log=$W/engine-en.log
 [ -s "$log" ] || { tail -n 20 "$W/doc-shots.log" >&2; exit 1; }
 grep -a 'MODTILES ' "$log" | sed 's/^.*MODTILES /MODTILES /; s/ *\[20[0-9T:.Z-]*\].*//' || true
+if grep -aE 'ControlCenterTab\.qml.*(Binding loop|TypeError|ReferenceError)' "$log"; then rc=1; fi
 if [ "$rc" != 0 ] || ! grep -aEq 'MODTILES DONE passes=[1-9][0-9]* fails=0' "$log"; then echo "$BOARD: FAIL"; exit 1; fi
 echo "$BOARD: PASS"

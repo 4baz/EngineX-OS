@@ -14767,12 +14767,16 @@ MOD_TILES = """
 				color: Style.surface03Color
 				clip: true
 				Loader {
+					id: scModFile
 					anchors.fill: parent
 					asynchronous: true
 					active: scControlPage.scOpen && scControlPage.visible && !scModTile.broken
 					source: "file:///data/enginex/ui/mods-overlay/EngineXMods/" + modelData.mod + "/" + modelData.file + "?v=" + modelData.sum
-					onStatusChanged: if (status === Loader.Error) scModTile.leaveOut("it cannot be loaded")
-					onLoaded: if (!(item instanceof Item)) scModTile.leaveOut("it is not an item")
+				}
+				Timer { // a moment later: in the Loader's own signals this would switch `active` while it is being worked out
+					interval: 1
+					running: scModFile.status === Loader.Error || scModFile.status === Loader.Ready && !(scModFile.item instanceof Item)
+					onTriggered: scModTile.leaveOut(scModFile.status === Loader.Error ? "it cannot be loaded" : "it is not an item")
 				}
 			}
 		}

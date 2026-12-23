@@ -96,8 +96,11 @@ const t = {broken: false}, scModTile = t, scControlPage = p;
 t.leaveOut = function leaveOut(why) { const console = console_; with (t) """ + block(self.row, "function leaveOut(why) {") + """ };
 t.active = () => """ + line("active", self.row) + """;
 t.visible = () => { with (t) return """ + line("visible", self.row[self.row.index("Rectangle {"):]) + """ };
-t.status = status => { """ + line("onStatusChanged", self.row) + """ };
-t.loaded = item => { """ + line("onLoaded", self.row) + """ };
+const scModFile = {status: Loader.Null, item: null};
+t.status = (status, item) => {
+    Object.assign(scModFile, {status, item: item || null});
+    if (""" + line("running", self.row) + """) { """ + line("onTriggered", self.row) + """ }
+};
 t.source = () => """ + line("source", self.row) + """;
 const out = [];
 """ + steps + """
@@ -119,8 +122,14 @@ p.drag(0); p.drag(1); out.push(t.visible(), t.active());""")
         self.assertEqual(out, [True, True, False, False, False, False])
         self.assertEqual(log, ["EngineX: Control Center tile T.qml of the Mod m left out: it cannot be loaded"])
 
+    def test_a_tile_is_never_left_out_inside_the_loaders_own_signals(self):
+        # `active` depends on `broken`: set while the Loader worked `active` out, Engine reported a binding loop (SC5000, 2026-12-23).
+        loader = block(self.row, "Loader {")
+        self.assertIn("!scModTile.broken", loader)
+        self.assertNotRegex(loader, r"\bon[A-Z]")
+
     def test_something_that_is_no_item_is_left_out(self):
-        out, log = self.run_page("t.loaded(new Item()); out.push(t.visible()); t.loaded({}); out.push(t.visible());")
+        out, log = self.run_page("t.status(Loader.Ready, new Item()); out.push(t.visible()); t.status(Loader.Ready, {}); out.push(t.visible());")
         self.assertEqual(out, [True, False])
         self.assertEqual(len(log), 1)
 
