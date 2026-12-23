@@ -14714,6 +14714,46 @@ ZOOM_PROP = """
 	readonly property QObjProperty scZoomProp: Planck.getProperty("/Engine/Master/WaveformZoom")
 """
 
+# Playlist Bank (A / B / C of the second generation). A bank with a source on it only picks the source: stock leaves the view as it is
+# when that source is chosen already, so after C recalled its Prepare list, B showed the Prepare list too (Engine forum 72007). Coming from
+# another source, stock itself leaves the Prepare list for the playlists; here the same, by what the sidebar's Playlists button writes.
+SOURCE_BANK_RECALL = """
+	Instantiator {
+		id: scBankSources
+		model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().connectedSourceModel() : null
+		delegate: QtObject {
+			readonly property int bank: model.bankTag || 0
+			readonly property bool chosen: model.isCurrent === true
+		}
+	}
+	Instantiator {
+		model: ["A", "B", "C"]
+		delegate: Connections {
+			readonly property QObjProperty recall: Planck.getProperty("/Client/Librarian/PlaylistBank/Recall" + modelData)
+			readonly property int bank: index + 1
+			property int presses: 0
+			target: recall ? recall.translator : null
+			ignoreUnknownSignals: true
+			function onStateChanged() {
+				if (!target || target.stateTrueCount === presses) return
+				presses = target.stateTrueCount
+				Qt.callLater(root.scSourceBankRecalled, bank)
+			}
+		}
+	}
+	function scSourceBankRecalled(bank) {
+		let chosen = false
+		for (let i = 0; i < scBankSources.count; ++i) {
+			const row = scBankSources.objectAt(i)
+			if (row && row.bank === bank && row.chosen) chosen = true
+		}
+		const view = Planck.getProperty("/Client/Librarian/Collections"), side = Planck.getProperty("/Client/Librarian/SidebarCollections")
+		if (!chosen || !view || !view.translator || view.translator.string !== CollectionNamePreparelist) return
+		const shown = side && side.translator && side.translator.entries ? Array.from(side.translator.entries) : []
+		view.translator.string = shown.indexOf(CollectionNameStreamingPlaylists) >= 0 ? CollectionNameStreamingPlaylists : CollectionNameCraylist
+	}
+"""
+
 
 GUARD = '(typeof root !== "undefined" && root && root.scDeckArtUrl)'
 
@@ -18151,7 +18191,7 @@ def edits(dev: bool):
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
-            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
+            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + SOURCE_BANK_RECALL + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
             # The overlay (Control Center, popups) fills uiContainer's unscaled box: scale it
             # the same way about the same centre, or its top bar sits above the screen.
             ("		Overlay.overlay.anchors.fill = uiContainer\n",
@@ -19010,14 +19050,26 @@ def edits(dev: bool):
         # comment (rolesToShow), in Rating's place. With the switch on it shows for every sort: the sort field for
         # those four (stock), else Genre, on a row that has one (a row without keeps its Rating). BPM and Key always
         # show in stock, so they stay as they are; Prepare, file lists and downloading or rendering rows stay stock.
-        v + "BrowseView/Components/Components/SortRole.qml": [(
+        v + "BrowseView/Components/Components/SortRole.qml": [("import QtQuick 2.0\n", "import QtQuick 2.15\n"), (  # TextMetrics came with 2.4
             '            default:\n                ""\n                break\n',
             '            default:\n                root.scDualColumn && !trackList.isFileSystemList ? row.modelData.genre || "" : ""\n'
             '                break\n',
         ), (
             "rolesToShow.indexOf(role) !== -1",
             '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
+        ), (
+            # A list sorted by Comment: stock gives the column 180 px, about 20 letters, and runs a longer text through it at the list
+            # titles' pace, too fast to read. The column takes the width its text needs, up to 40 % of the row (the artist gives way),
+            # and what is still longer runs at the pace stock uses in its status bar (ScrollableWrapper.qml: 7.8, not 3.6) after 2 s.
+            # Next to the track list's waveform there is no room to give, so there it keeps stock's width.
+            "    ScrollableText {\n        id: sortRoleTextItem\n",
+            "    readonly property real scWidth: trackList.showOverView ? 180\n"
+            "        : Math.max(180, Math.min(Math.ceil(scTextSize.advanceWidth) + 4, Math.floor(row.width * 0.4)))\n"
+            "    TextMetrics { id: scTextSize; font: sortRoleTextItem.font; text: displayData }\n\n"
+            "    ScrollableText {\n        id: sortRoleTextItem\n        pauseDuration: 2000\n        speedMultiplier: 7.8\n",
         )],
+        **{v + "BrowseView/Components/LayoutStates/%sLayoutDelegateState.qml" % layout: [("        width: 180\n", "        width: sortRoleItem.scWidth\n")]
+           for layout in ("Default", "Comfortable")}, # the two layouts that show the column
     })
     # Profile -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
     # Settings -> Services -> Stems Processing (stemsTarget: where and with which backend new Stems are made), not a second one;
