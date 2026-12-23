@@ -24564,6 +24564,12 @@ def legacy_qml_fixes():
                 "                        onVisibleChanged: if (!visible) scPendingSeek = -1\n"
                 "                    }\n",
             ),
+            (  # a finger on the list, or on its scroll bar, is browsing too: background work waits for it as it does for the knob
+                "            onContentYChanged: {\n                checkFetchMore()\n",
+                "            onContentYChanged: {\n"
+                "                if (typeof root !== \"undefined\" && root && root.scNotifyUIBusy) root.scNotifyUIBusy(\"scroll\")\n"
+                "                checkFetchMore()\n",
+            ),
             (
                 "                onIsCurrentRowChanged: {\n"
                 "                    if (!isCurrentRow) {\n"

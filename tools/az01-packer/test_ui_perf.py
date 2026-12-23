@@ -954,6 +954,29 @@ assert.equal(busyPosts.length, 1);
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_finger_on_the_list_is_browsing_too(self):
+        """The knob raised the CPU's floor and made background readers wait; a finger on the list or its scroll bar did not."""
+        old_root, packs.ROOT = packs.ROOT, "Skins/Embedded/"
+        try:
+            edits = packs.edits(False)[packs.ROOT + "Views/BrowseView/Components/TrackList.qml"]
+        finally:
+            packs.ROOT = old_root
+        head = "            onContentYChanged: {\n"
+        moved = [new for old, new in edits if old.startswith(head)]
+        self.assertEqual(len(moved), 1, "nothing is told while a finger moves the list")
+        script = (
+            'const assert = require("node:assert/strict"); let told = [], fetched = 0\n'
+            "function checkFetchMore() { fetched++ }\n"
+            "function moved(root) {\n" + moved[0][len(head):] + "}\n"
+            "moved({scNotifyUIBusy: k => told.push(k)})\n"
+            'assert.deepEqual(told, ["scroll"])\n'
+            "moved(undefined); moved({})\n"
+            'assert.equal(told.length, 1); assert.equal(fetched, 3, "stock\'s own work goes on")\n'
+        )
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
