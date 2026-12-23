@@ -25,6 +25,10 @@ func TestHotCueCommentsOnAReadOnlyDriveWithItsLibraryOnTheDeck(t *testing.T) {
 			t.Skipf("bind mounts need root: %v", err)
 		}
 		t.Cleanup(func() { _ = syscall.Unmount(target, syscall.MNT_DETACH) })
+		// systemd shares its mounts: without this the deck's library, mounted on the drive, would show on the card as well.
+		if err := syscall.Mount("", target, "", syscall.MS_PRIVATE, ""); err != nil {
+			t.Fatalf("private mount: %v", err)
+		}
 		if readOnly {
 			if err := syscall.Mount("", target, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil {
 				t.Skipf("read-only remount: %v", err)

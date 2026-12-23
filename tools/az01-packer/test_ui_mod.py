@@ -31309,7 +31309,7 @@ console.log(JSON.stringify(out));
     def test_the_switch_is_a_web_console_row_only(self):
         html = (REPO / "pkg/webui/index.html").read_text()
         self.assertIn('data-toggle="pauseHiddenWaveforms"', html)
-        self.assertIn("'driveProtect','apfsShadow','pauseHiddenWaveforms'];", html)
+        self.assertRegex(html, r"const toggleKeys=\[[^\]]*'driveProtect','apfsShadow','pauseHiddenWaveforms'[,\]]")
         for key in ("tPauseHiddenWaveforms", "sPauseHiddenWaveforms"):
             row = re.search(r"(?m)^" + key + r":\[(.*)\],$", html)
             self.assertIsNotNone(row, key)
