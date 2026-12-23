@@ -530,7 +530,7 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         self.assertFalse(film_off("Error", 0, 0), "no picture (an older hook): as before, the film plays")
         self.assertFalse(film_off("Null", 0, 0), "not read yet")
 
-        shown = self._js(re.search(r"\n\t\t\tvisible: (!filmOff[^\n]*)", qml)[1])
+        shown = self._js(re.search(r"\n\t\t\tvisible: (!\(splashscreen[^\n]*)", qml)[1])
 
         def visible(filmOff, confirm=False):
             return bool(eval(shown, {"__builtins__": {}}, {"filmOff": filmOff, "splashscreen": _Splash(confirm)}))

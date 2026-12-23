@@ -1423,7 +1423,7 @@ def build_splash_qml_snippet(
         "\t\t\tclip: true",
         # Off (#475): invisible, so the stock start picture shows, the scene is never loaded and the hand-over does not wait.
         "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
-        "\t\t\tvisible: !filmOff && !(splashscreen.hasConfirmation && splashscreen.isReady)",
+        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
         # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
