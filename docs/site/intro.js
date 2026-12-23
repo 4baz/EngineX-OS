@@ -555,44 +555,69 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
+    "title": { "s": "{v} r2 的新内容", "t": "{v} r2 的新內容", "e": "New in {v} r2" },
     "items": [
       {
-        "s": "**DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。",
-        "t": "**DVS 用上了更多機型**：PRIME 4 G2 可接兩台唱盤，SYSTEM ONE 可接一台；PRIME 4 與 PRIME 4+ 上，為一條碟軌開關 DVS 時，另一條繼續播放。",
-        "e": "**DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another."
+        "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
+        "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
+        "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
       },
       {
-        "s": "**EQ 旋钮也能留下回声**：快速拧到底，分轨消失，回声留在拍子上（带混音台的机型，PRIME 4 G2 与 SYSTEM ONE 除外）。",
-        "t": "**EQ 旋鈕也能留下回聲**：快速轉到底，分軌消失，回聲留在拍子上（帶混音器的機型，PRIME 4 G2 與 SYSTEM ONE 除外）。",
-        "e": "**Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE)."
+        "s": "**DVS 显示唱片的真实速度**：BPM 与百分比跟随唱机；时间码黑胶最前面 10 秒就是曲目的开头。",
+        "t": "**DVS 顯示唱片的真實速度**：BPM 與百分比跟隨唱盤；時間碼黑膠最前面 10 秒就是曲目的開頭。",
+        "e": "**DVS shows the speed of your record**: BPM and % follow the turntable, and the first 10 seconds of a control vinyl are the start of the track."
       },
       {
-        "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。还没有真实播放器试过。",
-        "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。還沒有實體播放機試過。",
-        "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. No real player has tried it yet."
+        "s": "**载入曲目增益也用于流媒体曲目**，包括你自己的 TIDAL 账号。",
+        "t": "**載入曲目增益也用於串流曲目**，包括你自己的 TIDAL 帳號。",
+        "e": "**Track Gain on Load works for streamed tracks**, also with your own TIDAL login."
       },
       {
-        "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
-        "t": "**SoundCloud、Beatport 與 Spotify 不會再自己登出**，網路慢的時候也一樣。",
-        "e": "**SoundCloud, Beatport and Spotify stay signed in**, on a slow line too."
-      },
-      {
-        "s": "**直播能同时听到音乐和麦克风**（SC LIVE 2 与 Mixstream 系列）。",
-        "t": "**直播能同時聽到音樂和麥克風**（SC LIVE 2 與 Mixstream 系列）。",
-        "e": "**Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams."
-      },
-      {
-        "s": "**只读的 rekordbox U 盘**可以保存 Hot Cue 备注，Mac（APFS）磁盘也会显示曲目、Cue 与波形。",
-        "t": "**唯讀的 rekordbox 隨身碟**可以儲存 Hot Cue 備註，Mac（APFS）磁碟也會顯示曲目、Cue 與波形。",
-        "e": "**Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms."
-      },
-      {
-        "s": "**开机动画可以关闭**，关闭后会更快进入演出画面。",
-        "t": "**開機動畫可以關閉**，關閉後會更快進入演出畫面。",
-        "e": "**The start-up film can be switched off**, and the decks are there sooner."
+        "s": "**旧版 rekordbox 的 U 盘重新显示稳定的速度**：128.00 就一直是 128.00。",
+        "t": "**舊版 rekordbox 的隨身碟重新顯示穩定的速度**：128.00 就一直是 128.00。",
+        "e": "**Older rekordbox sticks show a steady tempo again**: 128.00 stays 128.00."
       }
     ],
+    "before": {
+      "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
+      "items": [
+        {
+          "s": "**DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。",
+          "t": "**DVS 用上了更多機型**：PRIME 4 G2 可接兩台唱盤，SYSTEM ONE 可接一台；PRIME 4 與 PRIME 4+ 上，為一條碟軌開關 DVS 時，另一條繼續播放。",
+          "e": "**DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another."
+        },
+        {
+          "s": "**EQ 旋钮也能留下回声**：快速拧到底，分轨消失，回声留在拍子上（带混音台的机型，PRIME 4 G2 与 SYSTEM ONE 除外）。",
+          "t": "**EQ 旋鈕也能留下回聲**：快速轉到底，分軌消失，回聲留在拍子上（帶混音器的機型，PRIME 4 G2 與 SYSTEM ONE 除外）。",
+          "e": "**Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE)."
+        },
+        {
+          "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。还没有真实播放器试过。",
+          "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。還沒有實體播放機試過。",
+          "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. No real player has tried it yet."
+        },
+        {
+          "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
+          "t": "**SoundCloud、Beatport 與 Spotify 不會再自己登出**，網路慢的時候也一樣。",
+          "e": "**SoundCloud, Beatport and Spotify stay signed in**, on a slow line too."
+        },
+        {
+          "s": "**直播能同时听到音乐和麦克风**（SC LIVE 2 与 Mixstream 系列）。",
+          "t": "**直播能同時聽到音樂和麥克風**（SC LIVE 2 與 Mixstream 系列）。",
+          "e": "**Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams."
+        },
+        {
+          "s": "**只读的 rekordbox U 盘**可以保存 Hot Cue 备注，Mac（APFS）磁盘也会显示曲目、Cue 与波形。",
+          "t": "**唯讀的 rekordbox 隨身碟**可以儲存 Hot Cue 備註，Mac（APFS）磁碟也會顯示曲目、Cue 與波形。",
+          "e": "**Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms."
+        },
+        {
+          "s": "**开机动画可以关闭**，关闭后会更快进入演出画面。",
+          "t": "**開機動畫可以關閉**，關閉後會更快進入演出畫面。",
+          "e": "**The start-up film can be switched off**, and the decks are there sooner."
+        }
+      ]
+    },
     "more": { "s": "全部更新内容", "t": "全部更新內容", "e": "All changes" }
   },
   "install": {

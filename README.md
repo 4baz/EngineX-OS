@@ -316,7 +316,14 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5
+## New in 5.4.0.5 r2
+
+- **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
+- **DVS shows the speed of your record**: BPM and % follow the turntable, and the first 10 seconds of a control vinyl are the start of the track.
+- **Track Gain on Load works for streamed tracks**, also with your own TIDAL login.
+- **Older rekordbox sticks show a steady tempo again**: 128.00 stays 128.00.
+
+### New in 5.4.0.5
 
 - **DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another.
 - **Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE).
@@ -328,7 +335,29 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r2
+
+Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r2: written by one list for the guide and the READMEs -->
+- **A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. **Find a setting** looks one up by its name. The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same.
+- **DVS: BPM and % follow your record**: while a control record drives a deck, the numbers show what you hear, the song's tempo at the speed of the record. Until now they stayed at the deck's own pitch fader. `SYNC` still goes by that fader, so match the record by hand.
+- **DVS: ten seconds of lead-in on a control vinyl**: put the needle down in the first 10 seconds and the track starts at its beginning, with room to scrub the first beat. Further in, the track is 10 seconds behind the record: 1:00 on the record is 0:50 in the track. Control CDs stay as they were. The wish of a PRIME 4 owner.
+- **DVS: fewer false jumps**: a record pushed along very slowly no longer makes the track jump, the first needle drop after switching DVS off and on counts, and on a busy unit the track lands where the needle is. When the needle skips a groove, the track moves by just that much, also after a hot cue.
+- **`Track Gain on Load` works for streamed tracks**: we had said it did, and it did not. Tracks of Deezer, SoundCloud and the other EngineX services are measured while their small waveform is drawn: the value flashes, then it stands. Tracks of your own TIDAL login take the level TIDAL sends with them. A deck that already plays keeps its level; the next load has the gain.
+- **Older rekordbox sticks show a steady tempo again**: since 5.4.0.4 a steady track of 128.00 showed 127.93 and 128.21 in turn, and that was our fault. Tracks you had loaded with 5.4.0.4 or 5.4.0.5 are put right a few at a time, each time you plug the stick in, or most of them at once by a new export. Cues, loops and rekordbox's own files stay as they are. New cues also reach rekordbox again on tracks you had worked on with 5.4.0.3 or older.
+- **Streaming lists are there after a restart**: your lists of SoundCloud, Beatport, NetEase and Apple Music are kept on the deck for a day, and the deck now finds them again after a restart, also where the Wi-Fi is bad. Only the login that fetched them sees them.
+- **WebDAV shows folders inside folders**: music kept as Genre / Artist / Song has a list for every folder with songs, and a search finds songs in folders you have never opened. A song you load goes first.
+- **The Stems Manager works on every drive**: **Delete** and **Recalculate** no longer need the drive's songs to have been on the deck's screen first. Left-over Stems files that no song in a library uses can be deleted too; when the page is not sure, the file stays and it says why.
+- **Mods can add their own tiles to the Control Center**: they come after ours, and a Mod no longer has to replace the whole page for it, so several Mods work side by side. A tile that cannot be loaded is left out, and the rest of the page stays as it is.
+- **The XDJ-AZ theme 3.1.3** (PRIME 4, PRIME 4+, PRIME 4 G2) is in the unit's own list of Mods. Please update 3.1.0 to 3.1.2: their older Offline Library page loads over a deck that is playing.
+- **Linked players have less to do**: drawing the other player's decks takes about half the work at rest and a good third less while a deck plays. And a track that was never analysed no longer leaves its lane empty on the other player.
+- **TIDAL stays signed in on second-generation units** also when TIDAL is busy at the moment the unit takes over Engine's sign-in. Until now that could end in a sign-out after a restart.
+- **Settings Copy sends only settings the first unit really uses**: an old value that a PRIME 4 G2 does not even show could switch on `Fader Echo` on a PRIME 4. And the notice of a streaming source that failed is in the deck's language.
+
+### 5.4.0.5
 
 New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks on 5.4.0.4 or older update in `Settings → About / Update → Update`; music, library and settings are kept.
 

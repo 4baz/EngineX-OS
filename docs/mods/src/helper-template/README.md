@@ -24,7 +24,7 @@ Your Mod can add tiles of its own to the Control Center. They come after the til
 Mods, and you do not replace `ControlCenterTab.qml` for it: a copy of that file hides the tiles of every other Mod and whatever
 EngineX adds to it later.
 
-This needs the EngineX OS version after 5.4.0.5. An older one ignores the entry: your Mod installs and works, without the tile.
+This needs EngineX OS 5.4.0.5 r2 or later. An older one ignores the entry: your Mod installs and works, without the tile.
 
 ```json
 {
