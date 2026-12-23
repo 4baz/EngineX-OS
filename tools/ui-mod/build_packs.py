@@ -1944,6 +1944,7 @@ SERVICES_MAIN = """
 	// plays costs an answer every two seconds and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
 	// stands still meanwhile (#506).
 	property string scDvsLast: ""
+	property real scDvsLostAt: 0 // since when the service answers nothing at all (Date.now()); 0: it answers
 	function scDvsPollStatus() {
 		if (scDvsReq || typeof XMLHttpRequest !== "function") return
 		const x = new XMLHttpRequest()
@@ -1953,6 +1954,8 @@ SERVICES_MAIN = """
 			root.scDvsReq = null
 			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
 			const text = x.responseText // a copy each time it is read
+			if (text) root.scDvsLostAt = 0
+			else if (!root.scDvsLostAt) root.scDvsLostAt = Date.now()
 			if (text) {
 				try {
 					const obj = JSON.parse(text)
@@ -1995,7 +1998,8 @@ SERVICES_MAIN = """
 		const st = scDvsDeckProps(d)
 		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
 		const ds = scDvsSnap[d]
-		const heard = scDvsHeard(ds)
+		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
+		const heard = !(root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000) && scDvsHeard(ds)
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) return
 		if (st.engaged && !heard && !(now - (st.heardAt || 0) < root.scDvsHandBackMs)) { scDvsHandBack(d); return }
@@ -20845,10 +20849,15 @@ def edits(dev: bool):
         ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
          '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
          '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
-         '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'),
+         '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'
+         '    // The hand went down on the deck of the other layer and comes off here, where a record holds the deck: that other deck is let go.\n'
+         '    function scLetOtherGo() {\n'
+         '        const other = deckConfig.passiveDeckIndex, p = other ? Planck.getProperty("/Engine/Deck%1/ExternalScratchWheelTouch".arg(other)) : null\n'
+         '        if (p && p.translator && p.translator.state && !globalConfig.scRecordHolds(other)) p.translator.state = false\n'
+         '    }\n'),
         ('        output: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n',
          '        output: module.scRecordHolds ? scNoTouch : scTouch\n'
-         '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) {} }\n'
+         '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) { if (!value) module.scLetOtherGo() } }\n'
          '        readonly property QtObject scTouch: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'),
         ('        master: device\n',
          '        master: device\n        invert: module.scReverseJogActive\n'),

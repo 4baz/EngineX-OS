@@ -9936,13 +9936,18 @@ class StockJogControlsTest(unittest.TestCase):
         path = '            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'
         stock_touch = '        output: ActionOutput {\n' + path
         touch_line = ('        output: module.scRecordHolds ? scNoTouch : scTouch\n'
-                      '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) {} }\n'
+                      '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) { if (!value) module.scLetOtherGo() } }\n'
                       '        readonly property QtObject scTouch: ActionOutput {\n') + path
         expected_jog_patches = [
             ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
              '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
              '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
-             '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'),
+             '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'
+             '    // The hand went down on the deck of the other layer and comes off here, where a record holds the deck: that other deck is let go.\n'
+             '    function scLetOtherGo() {\n'
+             '        const other = deckConfig.passiveDeckIndex, p = other ? Planck.getProperty("/Engine/Deck%1/ExternalScratchWheelTouch".arg(other)) : null\n'
+             '        if (p && p.translator && p.translator.state && !globalConfig.scRecordHolds(other)) p.translator.state = false\n'
+             '    }\n'),
             # #506: a hand on the platter of a deck that a control record holds.
             (stock_touch, touch_line),
             ('        master: device\n',
@@ -30114,6 +30119,40 @@ assert.equal(touch1.state, true, 'a hand that was there before the record starts
 scDvsDeck1 = 'off'; run(50); platter(true); platter(false); assert.equal(touch1.state, false, 'DVS off: as ever');
 """)
 
+    def test_a_hand_that_comes_off_on_the_other_layer_lets_that_deck_go(self):
+        """#506: the hand holds Deck 3, the layer is changed to Deck 1, which a record holds, and the hand comes off. Nothing of that reached Engine, and Deck 3 stood
+        still until its platter was touched again (real JC11 Engine)."""
+        jog = "".join(new for _, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"])
+        off = re.search(r"scNoTouch: QtObject \{ (function setValue\(.*\}) \}\n", jog).group(1)
+        other = re.search(r"    function scLetOtherGo\(\) \{\n(?:        .*\n)*    \}", jog)
+        self.run_node((other.group(0) if other else "function scLetOtherGo() {}") + "\nconst scNoTouch = {" + off.replace("function ", "", 1) + r"""};
+String.prototype.arg = function (v) { return this.replace('%1', v) };
+deck(3, 60000); deck(4, 60000);
+const Planck = {getProperty: p => props[p] ? {translator: props[p]} : null}, deckConfig = {passiveDeckIndex: '3'}, module = {scLetOtherGo};
+let held = ['1']; const globalConfig = {scRecordHolds: d => held.includes(d)};
+const touch3 = props['/Engine/Deck3/ExternalScratchWheelTouch'];
+touch1.state = true; touch3.state = true;
+scNoTouch.setValue(4, 127, true); assert.equal(touch3.state, true, 'only a hand that comes off');
+scNoTouch.setValue(4, 0, true); assert.equal(touch3.state, false, 'Deck 3 is let go');
+assert.equal(touch1.state, true, 'and the record still holds Deck 1');
+held = ['1', '3']; touch3.state = true; scNoTouch.setValue(4, 0, true); assert.equal(touch3.state, true, 'a record holds Deck 3 as well');
+deckConfig.passiveDeckIndex = ''; scNoTouch.setValue(4, 0, true);
+""")
+
+    def test_a_service_that_is_gone_gives_the_platter_back(self):
+        """#506: stream-sync died while a record held the deck. Its last answer said for ever that the record turns, and the platter, which reaches Engine only when no
+        record holds the deck, stayed dead (real JC11 Engine). A service that starts again within a few seconds, or answers late, changes nothing."""
+        self.run_node(r"""
+const on = {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, hold1 = props['/GUI/Scripted/EngineXRecordHolds1'];
+status(1, on); run(500); assert.equal(hold1.state, true, 'the record holds the deck');
+root.scDvsLostAt = 0; run(20000); assert.equal(hold1.state, true, 'no news is no reason to let go');
+root.scDvsLostAt = clock; run(4000); assert.equal(hold1.state, true, 'the service starts anew');
+root.scDvsLostAt = 0; run(1000); assert.equal(hold1.state, true);
+root.scDvsLostAt = clock; run(6000);
+assert.equal(hold1.state, false, 'the platter is the DJ\'s again'); assert.equal(touch1.state, false, 'and nothing holds the deck');
+root.scDvsLostAt = 0; run(100); assert.equal(hold1.state, true, 'the service is back, and so is the record');
+""")
+
     def test_the_status_is_asked_for_with_what_the_page_knows_already(self):
         """#506 ("every once in a while the waveforms freeze"): with DVS on, the page asked for the status up to sixty times a second. Each answer was thrown away,
         and Engine clears its memory with every waveform standing still. The service holds an answer back while `last` still says it all."""
@@ -30135,8 +30174,12 @@ assert.equal(root.scDvsSnap[3].needleSeq, 7);
 scDvsPollStatus(); assert.equal(asked[1], 'http://x/s?last=3.1000.true.true.7.true.1.04000_', 'and then only for news');
 open.answer(0, '', ''); // the service starts anew
 assert.equal(root.scDvsSnap[3].needleSeq, 7, 'the last answer stays');
+const lost = root.scDvsLostAt; assert.ok(lost > 0 && lost <= Date.now(), 'and since when there is none');
 scDvsPollStatus(); assert.equal(asked[2], 'http://x/s', 'asked for everything again');
+open.answer(0, '', ''); assert.equal(root.scDvsLostAt, lost, 'since then'); scDvsPollStatus();
+asked.pop();
 open.answer(200, '{"decks":[]}', null);
+assert.equal(root.scDvsLostAt, 0, 'it answers again');
 scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4.0.5 r2: as ever');
 """)
 
