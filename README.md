@@ -103,7 +103,7 @@
 Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
 
 - **Folders open much faster**: the first opening of a folder after a start took up to a minute, longer still in the official version; in our tests 632 tracks now need 5 seconds instead of 33.
-- **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still.
+- **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still. On PRIME 4 / PRIME 4+ the turntable goes on CH4.
 - **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
 - **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
 
@@ -141,7 +141,7 @@ Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the
 - **Big folders list at once again**, on decks signed in to no EngineX streaming service.
 - **4-deck view, deck header and screen saver**: stock text sizes for the 4-deck title and artist, no cut-off header text at `UI Scale` above 100 %, and the stock screen saver dims the whole screen.
 - **EQ/Stems badges are optional**: off by default; turn them on in `Profile → Playback → Show EQ/Stems Mode Badges`.
-- **A LINE switch keeps the deck's track** on PRIME 4 / PRIME 4+ (and `Line In` on SC LIVE 4 / PRIME 4 G2); **DVS on the all-in-ones** works on several decks at once and the Web Console shows the input and its level.
+- **A LINE switch keeps the deck's track** on PRIME 4 / PRIME 4+ (and `Line In` on SC LIVE 4 / PRIME 4 G2); **DVS on the all-in-ones** takes the right input, and the Web Console shows it and its level.
 - **PX effects on SC LIVE 4** play the selected effect, and a held Beat FX `Reverb` no longer crackles.
 - **More**: the opening film plays in full (touch the screen to skip, works since r4), the deck language changes at once, the Web Console says when a setting applies in safe mode or on full storage, crash logs are kept, and Factory Reset on second-gen decks matches the stock reset.
 
