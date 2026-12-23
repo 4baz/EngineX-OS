@@ -8,8 +8,8 @@ Cases (all by default, in this order; each can run alone):
   version    the same for a track with a version and two artists, not loaded before
   encrypted  Stems on a track TIDAL sends encrypted: the notice, and its file is never asked for
   small      a track TIDAL sends as AAC in an MP4, which has no title: with its Stems the deck shows the song and its artist, not the file's name
-  marks      the list shows which TIDAL tracks have Stems: the icon comes after the render, in every list, only on those rows, and stays
-             over a restart; the row is swiped and loaded as before
+  marks      the list shows which TIDAL tracks have Stems: the icon comes after the render, then what made them, in every list, only on
+             those rows, and stays over a restart; the row is swiped and loaded as before
   loads      the same playlist, no Stems tapped: a TIDAL track loaded with Deezer open and a Deezer row loaded with TIDAL open, by touch and
              by what the LOAD button triggers, each put its own song on the deck (the file Engine plays is compared, not only the title)
   elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
@@ -267,6 +267,10 @@ def marked(name):
     return js("(() => { const r = row(%s); return !!r && find(o => o.objectName === 'StemsIcon', r).some(shown) })()" % quote(name))
 
 
+def made_by(name):
+    return js("(() => { const r = row(%s), l = r ? find(o => o.objectName === 'EngineX_StemsSource', r).filter(shown)[0] : null; return l ? String(l.text) : '' })()" % quote(name))
+
+
 def case_marks():
     check(not marked("Second Plain Track") and not marked("Encrypted Track"), "marks: rows without Stems have no icon")
     if not marked("Plain Track"):
@@ -275,6 +279,8 @@ def case_marks():
     check(until(lambda: marked("Plain Track"), bool, 60), "marks: the row has the Stems icon once its Stems exist")
     check(time.time() - began < 15, "marks: and that soon after the render", "%.1f s" % (time.time() - began))
     check(not marked("Second Plain Track") and not marked("Encrypted Track"), "marks: the other rows still have none")
+    made = until(lambda: made_by("Plain Track"), bool, 75)  # read from the files on every drive, so it comes later than the icon
+    check(made in ("Deck", "Engine", "HPSS") or made.startswith("HTDemucs"), "marks: the row names what made its Stems", made)
     shot("%s-marks" % a.board)
     labels = swipe("Plain Track", -96)
     check(len([t for t in labels if "stem" in t.lower()]) == 1 and labels[0].startswith(("Deck", "Layer")), "marks: the row is swiped as before", labels)

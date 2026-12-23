@@ -19124,7 +19124,7 @@ assert.deepEqual(row('', {{trackId: 8, stems: 2, stemsRenderProgress: 0.7}}, 0.4
                         self.assertIn("percentage = row.stemsRenderProgress", bar)
                         icon = (parts / "StemsIcon.qml").read_text()
                         self.assertIn("readonly property int scStems: row.stemState !== undefined ? row.stemState : (row.modelData.stems || 0)", icon)
-                        for line in ("isStemmed: scStems === 3", "renderingInProgress: scStems === 2", "inStemsQueue: scStems === 1", "&& (scStems !== 0 || !!row.scStreamStem)"):
+                        for line in ("isStemmed: scStems === 3", "renderingInProgress: scStems === 2", "inStemsQueue: scStems === 1", "&& (scStems !== 0 || row.scStreamStem !== undefined)"):
                             self.assertIn(line, icon)
                         length = (parts / "Length.qml").read_text()
                         ours = length.index("root.scStemText(row.scStem, row.stemsRenderProgress, root.scStemLeft)")

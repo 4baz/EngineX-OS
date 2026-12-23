@@ -11089,12 +11089,17 @@ SERVICES_MAIN = """
 	// #513: the streamed rows whose Stems exist, by the title they show: a gateway row by its number, a row of Engine's own services as
 	// "<service>-<id>" (streamedStems in stream-sync). Engine knows nothing of them, so their rows had no Stems icon until they were loaded.
 	// null: there is none, and then no row asks for anything. A row asks Engine for its uri only when its title is in here.
-	property var scStreamStems: null
-	function scStreamStemmed(title, uid) {
+	property var scStreamStems: null // title -> {row id: what made its Stems, "" while that is not known}
+	// undefined: this streamed row has no Stems. Else what made them, a tag as in scStemSrc.
+	function scStreamStem(title, uid) {
 		const all = scStreamStems, name = String(title || "").trim()
 		const ids = all && name && Object.prototype.hasOwnProperty.call(all, name) ? all[name] : null
-		const m = Array.isArray(ids) ? /^streaming:\\/\\/([^\\/]+)\\/Track\\/(.+)$/i.exec(scOfficialUri(uid)) : null
-		return !!m && (/^tidal$/i.test(m[1]) && ids.indexOf(m[2]) >= 0 || ids.indexOf(m[1].toLowerCase().replace(/ /g, "") + "-" + m[2]) >= 0)
+		const m = ids && typeof ids === "object" ? /^streaming:\\/\\/([^\\/]+)\\/Track\\/(.+)$/i.exec(scOfficialUri(uid)) : null
+		if (!m) return undefined
+		const other = m[1].toLowerCase().replace(/ /g, "") + "-" + m[2]
+		for (const id of /^tidal$/i.test(m[1]) ? [m[2], other] : [other])
+			if (Object.prototype.hasOwnProperty.call(ids, id)) return String(ids[id] || "")
+		return undefined
 	}
 	// A render has ended: the icon comes with the next answers, not only with the next regular question. The first one makes stream-sync look.
 	Timer {
@@ -11161,8 +11166,8 @@ SERVICES_MAIN = """
 	}
 	// The label: a model or backend name. A model after the tag's colon (htdemucs:ft) is shown after the name.
 	// Engine DJ Desktop Stems keep the stock icon with no extra word (#462 item 2); on-deck EngineX renders stay labelled (#478).
-	function scStemSrcLabel(uid) {
-		const tag = scStemSrcTag(uid)
+	function scStemSrcLabel(uid) { return scStemSrcName(scStemSrcTag(uid)) }
+	function scStemSrcName(tag) {
 		if (!tag) return ""
 		const parts = tag.split(":")
 		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck"}
@@ -23073,8 +23078,8 @@ def edits(dev: bool):
         '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0 || root.scStemMarked) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
         '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n'
-        # #513: a streamed row whose Stems exist shows the icon. Only the icon: Engine has no Stems for the row itself, so everything else of it stays.
-        '\t\t\t\treadonly property bool scStreamStem: isStreamingTrack && !stemState && typeof root !== "undefined" && !!root && !!root.scStreamStems && root.scStreamStemmed(modelData.song, modelData.trackId)\n',
+        # #513: a streamed row whose Stems exist shows the icon and what made them. Only that: Engine has no Stems for the row itself, so everything else of it stays.
+        '\t\t\t\treadonly property var scStreamStem: isStreamingTrack && !stemState && typeof root !== "undefined" && root && root.scStreamStems ? root.scStreamStem(modelData.song, modelData.trackId) : undefined\n',
     )])
     out.setdefault(row_parts + "PreviewProgress.qml", []).extend([
         ("row.modelData.stems === 2 ? Qt.darker(Style.systemBlue01Color, 1.2)", "row.stemState === 2 ? Qt.darker(Style.systemBlue01Color, 1.2)"),
@@ -23083,15 +23088,15 @@ def edits(dev: bool):
     out.setdefault(row_parts + "StemsIcon.qml", []).extend([
         ("readonly property bool isStemmed: row.modelData.stems === 3\n",
          "readonly property int scStems: row.stemState !== undefined ? row.stemState : (row.modelData.stems || 0)\n"
-         "\treadonly property bool isStemmed: scStems === 3 || (scStems === 0 && !!row.scStreamStem)\n"),
+         "\treadonly property bool isStemmed: scStems === 3 || (scStems === 0 && row.scStreamStem !== undefined)\n"),
         ("readonly property bool renderingInProgress: row.modelData.stems === 2", "readonly property bool renderingInProgress: scStems === 2"),
         ("readonly property bool inStemsQueue: row.modelData.stems === 1", "readonly property bool inStemsQueue: scStems === 1"),
-        ("&& row.modelData.stems !== 0", "&& (scStems !== 0 || !!row.scStreamStem)"),
+        ("&& row.modelData.stems !== 0", "&& (scStems !== 0 || row.scStreamStem !== undefined)"),
         # Which engine or model made this track's Stems: a small label right of the icon, inside the icon's own item. Every layout state
         # anchors the title to stemsIcon.right, so a wider icon item moves the title over and nothing else needs to change. The text is
         # read from root.scStemSrcLabel (memory only; see scStemSrcPoll), and only a stemmed row shows it.
         ("    width: 24\n    height: 24\n    visible:",
-         "    readonly property string scSrcText: (isStemmed && typeof root !== \"undefined\" && root && !root.scMinimalVisuals && root.scStemSrcLabel && row.modelData) ? root.scStemSrcLabel(row.modelData.trackId) : \"\"\n"
+         "    readonly property string scSrcText: (isStemmed && typeof root !== \"undefined\" && root && !root.scMinimalVisuals && root.scStemSrcLabel && row.modelData) ? (scStems === 3 ? root.scStemSrcLabel(row.modelData.trackId) : root.scStemSrcName(row.scStreamStem)) : \"\"\n"
          "    width: 24 + (scLabel.visible ? scLabel.width + 5 : 0)\n    height: 24\n    visible:"),
         ("        anchors.centerIn: parent\n        visible: isStemmed || inStemsQueue",
          "        x: 0\n        anchors.verticalCenter: parent.verticalCenter\n        visible: isStemmed || inStemsQueue"),

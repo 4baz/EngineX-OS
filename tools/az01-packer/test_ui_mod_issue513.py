@@ -228,7 +228,7 @@ assert.deepEqual(loads, []);
 class StreamedRowMarkTest(unittest.TestCase):
     """"I see a stem icon on the top bar once it's loaded but no stem icon in the library window ... it makes it impossible to see if a tidal
     track has been stem processed without loading it onto a deck" (r4): stream-sync names the streamed rows that have Stems, and those rows
-    show the icon. Engine is asked for a row's uri only when the row's title is among them."""
+    show the icon and what made the Stems. Engine is asked for a row's uri only when the row's title is among them."""
 
     PRELUDE = r"""
 const assert = require('node:assert/strict');
@@ -239,12 +239,14 @@ const Planck = {librarianController: {collectionController: {getTrackUrisFromUni
 globalThis.XMLHttpRequest = class { open(m, url) { this.url = url } send() { xhrs.push(this) }
     answer(status, body) { this.readyState = 4; this.status = status; this.responseText = JSON.stringify(body); this.onreadystatechange() } };
 const root = {get scStreamStems() { return scStreamStems }, set scStreamStems(v) { scStreamStems = v }, set scStemSrcBusy(v) { scStemSrcBusy = v },
-    set scStemSrcVer(v) { scStemSrcVer = v }, set scStemSrcEpoch(v) { scStemSrcEpoch = v }, get scStemRows() { return {} }};
+    set scStemSrcVer(v) { scStemSrcVer = v }, set scStemSrcEpoch(v) { scStemSrcEpoch = v }, get scStemRows() { return {} }, scMinimalVisuals: false,
+    scStemSrcLabel: uid => 'library row ' + uid};
+const scT = s => s;
 """
 
     def run_js(self, body):
         fns = []
-        for name in ("scOfficialUri", "scStreamStemmed", "scStemSrcPoll"):
+        for name in ("scOfficialUri", "scStreamStem", "scStemSrcName", "scStemSrcPoll"):
             m = re.search(r"\tfunction " + name + r"\([a-z, ]*\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)
             self.assertIsNotNone(m, name)
             fns.append(m.group(0) + f"\nroot.{name} = {name};")
@@ -258,11 +260,12 @@ const root = {get scStreamStems() { return scStreamStems }, set scStreamStems(v)
         rows = "".join(new for _, new in edits[parts + "TrackList.qml"])
         icon = "".join(new for _, new in edits[parts + "Components/StemsIcon.qml"])
         return {
-            "mark": re.search(r"readonly property bool scStreamStem: (.*)\n", rows).group(1),
+            "mark": re.search(r"readonly property var scStreamStem: (.*)\n", rows).group(1),
             "state": re.search(r"readonly property int stemState: (.*)\n", rows).group(1),
             "stems": re.search(r"readonly property int scStems: (.*)\n", icon).group(1),
             "stemmed": re.search(r"readonly property bool isStemmed: (.*)\n", icon).group(1),
             "visible": re.search(r"&& (\(scStems !== 0.*?\))", icon).group(1),
+            "label": re.search(r"readonly property string scSrcText: (.*)\n", icon).group(1),
         }
 
     def test_only_the_streamed_rows_that_have_stems_show_the_icon(self):
@@ -275,22 +278,24 @@ const show = (trackId, song, streaming, scStem, stems) => {
     scStem = scStem || '';
     const stemState = eval(e.state), scStreamStem = eval(e.mark), row = {modelData, stemState, scStreamStem};
     const scStems = eval(e.stems), isStemmed = eval(e.stemmed);
-    return [isStemmed, eval(e.visible)];
+    return [isStemmed, eval(e.visible), eval(e.label)];
 };
-const YES = [true, true], NO = [false, false];
+const yes = label => [true, true, label], YES = yes(''), NO = [false, false, ''];
 // Nothing has Stems: no row asks Engine for anything.
 assert.deepEqual(show(1, 'Baby One'), NO); assert.equal(asked, 0);
-scStreamStems = JSON.parse('{"Baby One": ["tidal-77640617"], "Song": ["1700000009", "applemusic-5", "amazonmusic-B0.x"], "constructor": "x"}');
+scStreamStems = JSON.parse('{"Baby One": {"tidal-77640617": "htdemucs:htdemucs_ft"}, "Song": {"1700000009": "stock", "applemusic-5": "", "amazonmusic-B0.x": "engine"}, "constructor": "x"}');
 assert.deepEqual(show(9, 'Another title'), NO); assert.deepEqual(show(9, ''), NO); assert.deepEqual(show(9, undefined), NO);
 for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.deepEqual(show(1, odd), NO, odd);
 assert.deepEqual(show(6, 'Song', false), NO); assert.equal(asked, 0, 'a row whose title is not among them, or a local one, asks nothing');
-assert.deepEqual(show(1, 'Baby One'), YES); assert.deepEqual(show(1, ' Baby One '), YES);
-assert.deepEqual(show(2, 'Song'), YES, "a gateway row by its number"); assert.deepEqual(show(3, 'Song'), YES); assert.deepEqual(show(4, 'Song'), YES);
+assert.deepEqual(show(1, 'Baby One'), yes('HTDemucs ft')); assert.deepEqual(show(1, ' Baby One '), yes('HTDemucs ft'));
+assert.deepEqual(show(2, 'Song'), yes('Deck'), "a gateway row by its number"); assert.deepEqual(show(4, 'Song'), yes('Engine'));
+assert.deepEqual(show(3, 'Song'), YES, 'what made them is not known: only the icon');
 assert.deepEqual(show(5, 'Song'), NO, "TIDAL's own number 5 is not Apple Music's");
 assert.deepEqual(show(7, 'Baby One'), NO, "another service's track of the same number"); assert.deepEqual(show(8, 'Baby One'), NO, 'a row Engine knows no uri of');
 // On its way, rendering, failed: the row says that, and a local row keeps Engine's own state.
-assert.deepEqual(show(1, 'Baby One', true, 'wait'), [false, true]); assert.deepEqual(show(1, 'Baby One', true, 'render'), [false, true]);
-assert.deepEqual(show(6, 'Song', false, '', 3), YES); assert.deepEqual(show(6, 'Song', false, '', 1), [false, true]);
+assert.deepEqual(show(1, 'Baby One', true, 'wait'), [false, true, '']); assert.deepEqual(show(1, 'Baby One', true, 'render'), [false, true, '']);
+assert.deepEqual(show(6, 'Song', false, '', 3), yes('library row 6')); assert.deepEqual(show(6, 'Song', false, '', 1), [false, true, '']);
+root.scMinimalVisuals = true; assert.deepEqual(show(1, 'Baby One'), YES, 'Stock-like performance: the icon only, as on every row');
 """)
 
     def test_the_rows_state_for_swipes_is_as_before(self):
@@ -300,7 +305,7 @@ assert.deepEqual(show(6, 'Song', false, '', 3), YES); assert.deepEqual(show(6, '
     def test_the_answer_of_stream_sync_is_taken_and_goes_again(self):
         self.run_js(r"""
 const poll = (body, status) => { scStemSrcPoll(); xhrs.at(-1).answer(status || 200, body) };
-const some = {"Baby One": ["tidal-1"]};
+const some = {"Baby One": {"tidal-1": "stock"}};
 poll({version: 3, ready: true, libraries: {}, streams: some}); assert.deepEqual(scStreamStems, some); assert.equal(scStemSrcVer, 3);
 poll({version: 4, ready: false, libraries: {}, streams: null}); assert.deepEqual(scStreamStems, some, 'not ready: as it was');
 poll(null, 204); assert.deepEqual(scStreamStems, some, 'unchanged');

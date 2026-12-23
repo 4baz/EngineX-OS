@@ -49,6 +49,7 @@ type stemsSourceCache struct {
 	ready     bool
 	libs      map[string]map[string]string // lower-case library UUID -> track id -> tag
 	origins   map[string]map[string]string // lower-case library UUID -> track id -> "<origin track id> <origin library uuid>" (Desktop exports only)
+	internal  string                       // the internal library's UUID in libs
 	builtSig  string                       // signature the cache was built from
 	hasSig    bool
 	scanning  bool
@@ -57,8 +58,8 @@ type stemsSourceCache struct {
 	lastTook  time.Duration // how long the last finished scan took
 	fails     int           // scans in a row that failed or were incomplete
 
-	// streams: title -> the ids of the streamed rows of that title whose Stems exist (streamedStems). It has its own signature and pace.
-	streams     map[string][]string
+	// streams: title -> the streamed rows of that title whose Stems exist (streamedStems). It has its own signature and pace.
+	streams     map[string][]streamedRow
 	streamsSig  string
 	streamsRead bool // streams is what streamsSig stands for
 	streamsBusy bool
@@ -74,8 +75,15 @@ type stemsSourceCache struct {
 	now  func() time.Time
 	took func() time.Duration // test hook: how long the scan that just ended took (the real elapsed time when nil)
 
-	rows    func(ctx context.Context) (map[string][]string, error)
+	rows    func(ctx context.Context) (map[string][]streamedRow, error)
 	rowsSig func() string
+}
+
+// streamedRow is a streamed row whose Stems exist: its id (a gateway row's number, or "tidal-77640617" for a row of Engine's own services) and
+// the internal library's track that has the Stems.
+type streamedRow struct {
+	id    string
+	track int64
 }
 
 // newestStemFiles picks, for every (library, track), the one Stems file in use: rows that name one track unambiguously. When
@@ -179,7 +187,7 @@ func (s *Server) streamedStemsSignature() string {
 // streamedStems lists the streamed tracks whose Stems exist, by the title their rows show: a gateway row by its number, a row of Engine's own
 // services by its track ID ("tidal-77640617"). Engine knows nothing of them, so without this a list did not tell which tracks have Stems
 // until one was loaded (#513). NAS rows are left out: their numbers change with the NAS.
-func (s *Server) streamedStems(ctx context.Context) (map[string][]string, error) {
+func (s *Server) streamedStems(ctx context.Context) (map[string][]streamedRow, error) {
 	s.stemsMu.Lock()
 	lists := s.loadStemmed()
 	s.stemsMu.Unlock()
@@ -213,30 +221,35 @@ func (s *Server) streamedStems(ctx context.Context) (map[string][]string, error)
 			done[id] = true
 		}
 	}
-	rows, ours := map[string][]string{}, map[string]bool{}
+	rows, ours := map[string][]streamedRow{}, map[string]int64{}
+	add := func(title, id string, track int64) {
+		title = strings.TrimSpace(title)
+		rows[title] = append(rows[title], streamedRow{id, track})
+	}
 	for p, list := range tracks {
-		if id := ids[p]; id == 0 || !done[strconv.FormatInt(id, 10)] {
+		id := ids[p]
+		if id == 0 || !done[strconv.FormatInt(id, 10)] {
 			continue
 		}
 		for _, t := range list {
 			if t.Provider == officialProvider {
-				rows[strings.TrimSpace(t.Title)] = append(rows[strings.TrimSpace(t.Title)], t.ID)
+				add(t.Title, t.ID, id)
 			} else {
-				ours[trackKey(t)] = true
+				ours[trackKey(t)] = id
 			}
 		}
 	}
 	if g := s.tidal; g != nil && len(ours) > 0 {
 		g.mu.Lock()
 		for id, ref := range g.tracks {
-			if ours[trackKey(ref.track)] {
-				rows[strings.TrimSpace(ref.track.Title)] = append(rows[strings.TrimSpace(ref.track.Title)], strconv.FormatInt(id, 10))
+			if track := ours[trackKey(ref.track)]; track != 0 {
+				add(ref.track.Title, strconv.FormatInt(id, 10), track)
 			}
 		}
 		g.mu.Unlock()
 	}
 	for _, list := range rows {
-		slices.Sort(list)
+		slices.SortFunc(list, func(a, b streamedRow) int { return strings.Compare(a.id, b.id) })
 	}
 	return rows, nil
 }
@@ -318,6 +331,12 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 		return
 	}
 	next, nextOrigins := stemsSourcesFromFiles(files), stemsOriginsFromFiles(files)
+	for _, f := range files {
+		if u := strings.ToLower(strings.TrimSpace(f.LibraryUUID)); u != "" && f.DriveKind == "internal" {
+			c.internal = u
+			break
+		}
+	}
 	switch {
 	case partial:
 		next = mergeSourceMaps(c.libs, next, files)
@@ -340,7 +359,7 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 
 // maybeStreams looks again at which streamed rows have Stems when their signature changed, one look at a time. After a failure (Engine holds
 // its library) the rows known so far stay, and the next poll tries again.
-func (c *stemsSourceCache) maybeStreams(sig string, now time.Time, read func(context.Context) (map[string][]string, error)) {
+func (c *stemsSourceCache) maybeStreams(sig string, now time.Time, read func(context.Context) (map[string][]streamedRow, error)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.streamsBusy || c.streamsRead && c.streamsSig == sig || !c.streamsAt.IsZero() && now.Sub(c.streamsAt) < streamedStemsMinGap {
@@ -358,7 +377,7 @@ func (c *stemsSourceCache) maybeStreams(sig string, now time.Time, read func(con
 			return
 		}
 		c.streamsSig = sig
-		if !maps.EqualFunc(c.streams, rows, slices.Equal[[]string]) {
+		if !maps.EqualFunc(c.streams, rows, slices.Equal[[]streamedRow]) {
 			c.streams = rows
 			c.version++
 		}
@@ -454,7 +473,14 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		c.epoch = newStemsSourcesEpoch()
 	}
 	version, epoch, ready := c.version, c.epoch, c.ready
-	libs, origins, streams := c.libs, c.origins, c.streams
+	libs, origins := c.libs, c.origins
+	streams := map[string]map[string]string{} // title -> row id -> what made its Stems, as for the library's rows; "" while that is not known
+	for title, rows := range c.streams {
+		streams[title] = map[string]string{}
+		for _, r := range rows {
+			streams[title][r.id] = libs[c.internal][strconv.FormatInt(r.track, 10)]
+		}
+	}
 	c.mu.Unlock() // the map is replaced, never mutated, so sharing it is safe
 	q := r.URL.Query()
 	if since, err := strconv.Atoi(q.Get("since")); err == nil && ready && since == version && (!q.Has("epoch") || q.Get("epoch") == epoch) {
