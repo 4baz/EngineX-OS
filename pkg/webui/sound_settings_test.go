@@ -97,10 +97,14 @@ func TestMic2FXSettings_493(t *testing.T) {
 // Settings Copy: between SC LIVE decks Mic 2's setting arrives as it is, "Same as Mic 1" included; a copy that says nothing about
 // Mic 2 (an older deck, or the default) leaves it going along with Mic 1; no other model takes or changes it.
 func TestMic2FXCopy_493(t *testing.T) {
+	defaults := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil).loadUI()
 	source := func(mic2 string) uiSettings {
-		return uiSettings{MicFX: "reverb", MicFXAmount: 70, MicFXBeats: "0.5", MicFX2: mic2, MicFX2Amount: 35}
+		v := defaults
+		v.MicFX, v.MicFXAmount, v.MicFX2, v.MicFX2Amount = "reverb", 70, mic2, 35
+		return v
 	}
-	old := uiSettings{MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "echo", MicFX2Amount: 90}
+	old := defaults
+	old.MicFX2, old.MicFX2Amount = "echo", 90
 	for _, c := range []struct {
 		mic2   string
 		sent   []string
