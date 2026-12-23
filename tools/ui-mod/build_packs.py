@@ -17725,17 +17725,23 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                                 id: scOfflineToastPill
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: browseView.scOfflineToast !== ""
-                                height: 32
-                                width: scOfflineToastTxt.implicitWidth + 20
+                                height: Math.max(32, scOfflineToastTxt.implicitHeight + 6)
+                                // A long hint on a narrow page takes two lines, not the place of the title and of Clear Cache.
+                                width: Math.min(scOfflineToastTxt.implicitWidth + 20, Math.max(120, (parent.width - 38 - (scOfflineClearBtn.visible ? scOfflineClearBtn.width + 10 : 0)) * 0.7))
                                 radius: 8
                                 color: Style.focus02Color
 
                                 Text {
                                     id: scOfflineToastTxt
                                     anchors.centerIn: parent
+                                    width: parent.width - 20
                                     text: browseView.scOfflineToast
                                     color: Style.font02Color
                                     font: Style.fontH4
+                                    wrapMode: Text.WordWrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignHCenter
                                 }
                             }
 
