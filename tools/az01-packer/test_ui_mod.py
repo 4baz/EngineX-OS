@@ -29793,8 +29793,8 @@ console.log("OK_PENDING_BPM_460");
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("src-mode")', bp.PLAYBACK_ENTRIES)
         self.assertIn('ids: ["sinc", "cubic", "direct"]', bp.PLAYBACK_ENTRIES)
         self.assertIn('values: ["5.4 Sinc", "5.3 Cubic", "48 kHz Direct"]', bp.PLAYBACK_ENTRIES)
-        # It is off by default and says that nobody has heard it on a real player yet, for as long as it is chosen.
-        note = "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
+        # It is off by default and says what it is for and the way back, for as long as it is chosen. (A real SC5000M has run it: 2026-12-23.)
+        note = "48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc."
         block = bp.PLAYBACK_ENTRIES[:bp.PLAYBACK_ENTRIES.index(note)].rpartition("Text {")[2]
         self.assertIn('visible: root.scIsPlayerBoard && root.scSrcMode === "direct" && !root.scOff("src-mode")', block)
         # The page takes the third value from every place it reads the setting (console answer, settings.conf, a push).

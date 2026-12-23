@@ -13052,7 +13052,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			wrapMode: Text.WordWrap
 			color: "#f0a030"
 			font.pixelSize: 16
-			text: "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
+			text: "48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc."
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 1"
