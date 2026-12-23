@@ -15,6 +15,7 @@
  *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
  *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
  *     stay silent for it.
+ *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -33,6 +34,7 @@ static const double TURN = 6.283185307179586;
 static struct {
     int way;              /* 1 external USB, 2 software mixer */
     int deaf;             /* does not follow */
+    int lost;             /* so many messages do not reach it */
     int slow, next, wait; /* follows so many blocks later */
     long believed;        /* blocks in which the hook took it for way 1 and it was not */
     int mute;             /* does not play Engine in way 1 */
@@ -167,7 +169,7 @@ static int fake_send(void *seq, void *event) {
     assert(b[0] == 0xF0 && b[ext.len - 1] == 0xF7);
     if (b[6] != 0x63) return SEQ_EV_SIZE;
     told_way[told++ & 63] = b[9];
-    if (hw.deaf) return SEQ_EV_SIZE;
+    if (hw.deaf || (hw.lost && hw.lost--)) return SEQ_EV_SIZE;
     hw.next = b[9] == 1 ? 1 : 2; /* 0 captures as 2 does */
     hw.wait = hw.slow;
     if (!hw.wait) hw.way = hw.next;
@@ -378,7 +380,7 @@ static void test_sound_starts_late(const char *dir) {
     no_harm("sound starts late", FADE);
     dvs_on(0);
     for (int i = 0; i < 400; i++) mi_tick(clock_ms += 4); /* and it stops before DVS goes off: the hardware is told all the same */
-    assert(mi_change.state == MI_FIRST && hw.way == 2);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && told == 4); /* once: what was captured before that says nothing about what came of it */
     stop();
 }
 
@@ -539,6 +541,36 @@ static void test_opened_again(const char *dir) {
     stop();
 }
 
+/* The message to go back is lost, once or for long. */
+static void test_told_again(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND);
+    look(); hw.lost = 1;
+    dvs_on(0); run(1500);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed && out.longest < FS);
+    no_harm("told again", FADE);
+
+    dvs_on(4); run(1000);
+    assert(mi_change.state == MI_SECOND);
+    look(); hw.deaf = 1;
+    dvs_on(0); run(3000);
+    assert(hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < 2 * FS); /* it stays: the decks are heard, at the right places and as sorted for it */
+    const int asks = told;
+    run(20000);
+    assert(told == asks);
+    hw.deaf = 0;
+    run(12000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed);
+    no_harm("goes back later", FADE);
+    hw.deaf = 1; dvs_on(4); run(1000); hw.deaf = 0; run(3000); /* and none of that is left over when CH3 is wanted again */
+    dvs_on(0); run(500); dvs_on(4); run(1500);
+    assert(mi_change.state == MI_SECOND && mi_card);
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -586,6 +618,7 @@ int main(void) {
     test_engine_sets_up_anew(dir);
     test_silence_is_not_zero(dir);
     test_opened_again(dir);
+    test_told_again(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;

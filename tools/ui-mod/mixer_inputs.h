@@ -34,6 +34,8 @@ enum {
     MI_SURE = 3,     /* blocks in a row that decide what the hardware does (17 ms) */
     MI_WAIT_MS = 500, /* for the hardware to follow; it takes one block of 8 samples, the messages and the streams about 30 ms on an idle unit */
     MI_TRIES = 2,
+    MI_BACKS = 3,    /* times it is told to go back, one after the other. It is still heard in the second way: the decks play on there, and then */
+    MI_BACK_MS = 30000, /* it is told once in this time, until it is seen to go */
     MI_LOSSES = 3,   /* times a minute it may go back by itself before DVS leaves it alone */
     MI_UNPLAYED = 350 /* blocks (2 s) Engine may play without anything of it in the hardware's mix */
 };
@@ -180,6 +182,7 @@ enum { MI_TELL_NONE, MI_TELL_SECOND, MI_TELL_FIRST };
 struct mi_change {
     enum mi_state state;
     int tries, losses, unseen; /* unseen: refused because nothing was captured */
+    int stays;            /* times in a row it was told to go back and did not */
     uint64_t since, lost; /* ms */
     const char *why;      /* MI_REFUSED: what the hardware did */
 };
@@ -197,6 +200,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         } else if (c->state != MI_FIRST) {
             c->since = now;
             c->state = MI_ASKED2;
+            MI_SET(m->second, 0u);
         }
     }
     switch (c->state) {
@@ -234,6 +238,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
     case MI_ASKED:
         if (second && MI_GET(m->now)) {
             MI_SET(m->sound, 1);
+            c->stays = 0;
             c->state = MI_SECOND;
             return MI_TELL_NONE;
         }
@@ -242,6 +247,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (wanted && ++c->tries < MI_TRIES) return MI_TELL_SECOND;
         c->why = "does not follow";
         c->state = MI_ASKED2; /* as before, and MI_REFUSED from there */
+        MI_SET(m->second, 0u);
         return MI_TELL_FIRST;
     case MI_SECOND:
         c->tries = 0;
@@ -263,6 +269,9 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
             c->unseen = 1;
             c->why = "cannot be heard";
         } else if (wanted) {
+            c->stays = 0;
+            return MI_TELL_NONE;
+        } else if (c->stays && now - c->since < MI_BACK_MS) {
             return MI_TELL_NONE;
         }
         MI_SET(m->silent, 0u);
@@ -274,9 +283,19 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (!quiet && now - c->since < 400u) return MI_TELL_NONE; /* a stream that has stopped is silent as well */
         c->since = now;
         c->state = MI_ASKED2;
+        MI_SET(m->second, 0u); /* only what is captured from now on counts; perhaps nothing is */
         return MI_TELL_FIRST;
     case MI_ASKED2:
         if (!first && now - c->since < MI_WAIT_MS) return MI_TELL_NONE;
+        if (!first && second && MI_GET(m->want)) { /* a message can be lost. Sorted as Engine sent it, the decks would be 20 dB too quiet and in the wrong places. */
+            c->since = now;
+            MI_SET(m->second, 0u);
+            if (++c->stays < MI_BACKS) return MI_TELL_FIRST;
+            MI_SET(m->sound, 1);
+            c->state = MI_SECOND;
+            return MI_TELL_NONE;
+        }
+        c->stays = 0;
         MI_SET(m->want, 0);
         MI_SET(m->sound, 1);
         c->since = now;

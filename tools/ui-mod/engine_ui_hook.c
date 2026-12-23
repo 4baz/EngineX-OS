@@ -4186,7 +4186,7 @@ static void mi_tick(uint64_t now_ms) {
     const int tell = mi_step(&mi_change, &mi, __atomic_load_n(&mi_wanted, __ATOMIC_ACQUIRE), streams && set_up, rate ? rate : 44100u, now_ms);
     if (tell != MI_TELL_NONE && !mi_tell(tell == MI_TELL_SECOND ? MI_WAY_CARD : MI_WAY_ENGINE))
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware cannot be told\n");
-    const int card = mi_change.state == MI_SECOND;
+    const int card = mi_change.state == MI_SECOND && !mi_change.stays;
     if (card != __atomic_load_n(&mi_card, __ATOMIC_RELAXED)) {
         pthread_mutex_lock(&dvs_bind_mu);
         __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
@@ -4195,8 +4195,11 @@ static void mi_tick(uint64_t now_ms) {
         led_replay(__atomic_load_n(&led_pct, __ATOMIC_RELAXED)); /* the hardware has sent its idea of the CUE and the FX select lights */
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
         if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
-        else fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
     }
+    if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
+    if (before == MI_ASKED2 && mi_change.state == MI_SECOND && mi_change.stays == MI_BACKS)
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
 }
