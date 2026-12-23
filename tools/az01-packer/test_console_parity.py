@@ -519,6 +519,17 @@ class Says(unittest.TestCase):
         self.assertIn("is not running", stopped)
         self.assertNotIn("is not running", running)
 
+    def test_the_question_is_the_headline_wherever_it_stands_in_the_text(self):
+        # Left-over Stems from Engine DJ Desktop: the warning comes before the question (#538), and it is the long part.
+        def ask(*files):
+            rows = ", ".join("{libraryUuid: 'u', token: 't%d', engine: '%s', %s}" % (i, engine, "leftover: true, originTrackId: 7" if left else "trackId: 3, renderable: true") for i, (engine, left) in enumerate(files))
+            return "(() => { stemsRequest('delete', [%s]); const seen = [$('askT').textContent, $('askP').textContent]; $('askNo').click(); return seen; })()" % rows
+        (desktop, _), (other, _), (both, _) = self.look(*(([], [["go", "s-files.stems"]], x) for x in (ask(("desktop", True)), ask(("stock", True)), ask(("stock", False), ("desktop", True)))))
+        self.assertEqual((desktop[0], other), ("Delete 1 left-over Stems file(s)?", ["Delete 1 left-over Stems file(s)?", "No song in a library uses them."]))
+        self.assertRegex(desktop[1], r"^No song in a library uses them\.\n\nSome of these Stems were made by Engine DJ Desktop\.")
+        self.assertEqual(both[0], "Delete the Stems of 1 track(s)?")
+        self.assertRegex(both[1], r"(?s)Engine DJ Desktop.*Delete 1 left-over Stems file\(s\)\? No song")
+
     def test_the_decks_own_storage_is_not_called_by_its_folder(self):
         drive = "'az01-internal'"
         shown = """(() => { const words = s => [...document.querySelectorAll(s)].map(e => e.textContent), at = {drive: %s, name: %s};
