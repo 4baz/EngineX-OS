@@ -234,11 +234,10 @@ def scene_settle(f):
 
 @scene
 def scene_startup(f):
-    """From Engine's first picture to the decks: the start-up film. (Engine was started a moment before.)"""
+    """From Engine's first picture to the decks: the start-up film. (Engine was started a moment before.) Nothing is asked of the interface
+    while the film runs; the hook's line in Engine's log says when the film hands over."""
     take = f.camera("startup")
-    f.until("PlanckGUI.views && PlanckGUI.views.splashScreenController && PlanckGUI.views.splashScreenController.viewModel ? 1 : 0", bool, 600, 1)
-    f.until("(function () { const v = PlanckGUI.views, c = v.splashScreenController; return [!!c.viewModel.isUnlocked, find(o => String(o).indexOf('SplashScreen') === 0).length] })()",
-            lambda v: v[1] == 0, 900, 2)
-    f.say("the splash is gone")
-    f.clock.sleep(2.0)
+    f.logged("bootvid texture deleted", 1200)  # the title comes, and Engine takes over 2 to 3 seconds later
+    f.clock.sleep(5.0)
+    f.say("the decks are there")
     f.cut("startup", *take)

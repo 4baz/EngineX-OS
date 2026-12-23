@@ -174,6 +174,16 @@ class Film:
             time.sleep(every)
         raise RuntimeError("%s stayed %s" % (what[:100], json.dumps(v)[:300]))
 
+    def logged(self, text, seconds):
+        """Engine's log has this text."""
+        end = time.time() + seconds
+        while time.time() < end:
+            with open(self.O + "/engine.log", errors="replace") as log:
+                if text in log.read():
+                    return
+            time.sleep(0.3)
+        raise RuntimeError("never logged: " + text)
+
     def shot(self, name):
         self.js("(shots = [], shot(%s))" % json.dumps(name))
         try:
@@ -295,10 +305,10 @@ class Film:
         return master, camera, time.time()
 
     def cut(self, name, master, camera, t0):
-        self.js("(probe.Window.window.update(), 1)")
+        self.js("(probe.Window.window.update(), 1)", 300)
         self.clock.sleep(0.1)
         self.clock.set(rec=False)
-        self.js("(probe.Window.window.update(), 1)")
+        self.js("(probe.Window.window.update(), 1)", 300)
         try:
             camera.wait(timeout=60)
         except subprocess.TimeoutExpired:
