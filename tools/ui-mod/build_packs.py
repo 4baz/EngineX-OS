@@ -17031,9 +17031,32 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineShowToast(msg)
     }
 
+    function scOfflinePlaying(deck) {
+        const p = Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck))
+        return !!(p && p.translator && p.translator.state)
+    }
+
+    // A tap on a row names no deck: the first one that does not play, 0 when all do.
+    function scOfflineFreeDeck(decks) {
+        for (let i = 0; i < decks.length; i++) if (!scOfflinePlaying(decks[i])) return decks[i]
+        return 0
+    }
+
+    // Engine's "Lock Playing Deck" guards LoadToDeck, not the import this page loads with, so it is asked here, with the stock hint
+    // (#536). The song is made ready between the tap and the load: a deck started meanwhile keeps the one it plays.
+    function scOfflineMayLoad(deck, wasPlaying) {
+        const p = Planck.getProperty("/Client/Preferences/Profile/Application/LockPlayingDeck")
+        const locked = !!(p && p.translator) && p.translator.string === "On"
+        if (deck && (!scOfflinePlaying(deck) || (wasPlaying && !locked))) return true
+        const hint = "Pause playback to enable"
+        scOfflineShowToast(typeof root !== "undefined" && root && root.scT ? root.scT(hint) : hint)
+        return false
+    }
+
     function scOfflineLoadToDeck(deck, track) {
         const trackPath = (track && typeof track === "object") ? (track.path || "") : String(track || "")
-        if (!trackPath || !deck || !scOfflineActive) return
+        if (!trackPath || !scOfflineActive || !scOfflineMayLoad(deck, true)) return
+        const wasPlaying = scOfflinePlaying(deck)
         const serviceId = (track && typeof track === "object")
             ? (track.service || scOfflineSelectedService || "")
             : (scOfflineSelectedService || "")
@@ -17057,7 +17080,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                     if (data && data.path) loadPath = String(data.path)
                 } catch (e) {}
             }
-            scOfflineDispatchDeckLoad(deck, loadPath)
+            if (scOfflineMayLoad(deck, wasPlaying)) scOfflineDispatchDeckLoad(deck, loadPath)
         }
         try {
             x.send(JSON.stringify({ service: serviceId, id: trackId, path: trackPath }))
@@ -17774,12 +17797,12 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                                 readonly property bool compactDecks: deckIds.length > 2 || width < 560
                                 readonly property bool removeArmed: browseView.scOfflineConfirmRemoveKey === (trackItem.service + ":" + trackItem.id)
 
-                                // Row tap loads to first available deck.
+                                // Row tap loads to the first deck that does not play.
                                 MouseArea {
                                     id: scTrackRowArea
                                     anchors.fill: parent
                                     onClicked: {
-                                        const firstDeck = scTrackRow.deckIds.length > 0 ? scTrackRow.deckIds[0] : 1
+                                        const firstDeck = browseView.scOfflineFreeDeck(scTrackRow.deckIds)
                                         browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem)
                                     }
                                 }

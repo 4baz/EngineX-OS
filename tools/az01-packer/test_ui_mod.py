@@ -28931,6 +28931,87 @@ class Issue451OfflineLibraryTimeoutWatchdogTest(unittest.TestCase):
         self.assertIn("scOfflineLoadTimer.stop()", bp.OFFLINE_LIBRARY_OVERLAY)
 
 
+class DownloadsKeepThePlayingSongTest(unittest.TestCase):
+    """#536 (PRIME 4 G2, 5.4.0.4 r5): with "Lock Playing Deck" on, a tap on D1 in the streaming downloads threw the playing song out.
+
+    Engine guards LoadToDeck<n> only; this page loads through AddToDatabaseAndLoadToDeck<n>. Its own functions and the row's own click run here."""
+
+    HARNESS = """
+const assert = require('node:assert/strict');
+const PLAY = d => '/Engine/Deck' + d + '/PlayState', LOCK = '/Client/Preferences/Profile/Application/LockPlayingDeck';
+String.prototype.arg = function(v) { return this.replace('%1', v); };
+const props = {}, loaded = [];
+const Planck = { getProperty(path) {
+    const m = /AddToDatabaseAndLoadToDeck(\\d)$/.exec(path);
+    if (m) return { translator: { set url(u) { loaded.push(m[1] + ' ' + u); } } };
+    return props[path] === undefined ? null : { translator: props[path] };
+} };
+let answers = [];
+class XMLHttpRequest {
+    constructor() { this.readyState = 0; }
+    open() { this.readyState = 1; } setRequestHeader() {} abort() { this.readyState = 0; }
+    send() { answers.push(this); }
+    reply(path) { this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({ path }); this.onreadystatechange(); }
+}
+const root = { scT: s => s }, scOfflineToastTimer = { restart() {} };
+let scOfflineToast = '', scOfflinePrepareXhr = null, scOfflineActive = true, scOfflineSelectedService = 'beatport';
+const song = { path: '/data/enginex/Stream/beatport/New Song.m4a', service: 'beatport', id: '7' };
+function set(lock, ...playing) {
+    props[LOCK] = lock === null ? undefined : { string: lock ? 'On' : 'Off' };
+    [1, 2, 3, 4].forEach((d, i) => props[PLAY(d)] = { state: !!playing[i] });
+    loaded.length = 0; answers = []; scOfflineToast = '';
+}
+const answer = () => { for (const x of answers.splice(0)) x.reply(song.path); };
+"""
+
+    def play(self, scenario):
+        ui = bp.OFFLINE_LIBRARY_OVERLAY
+        functions = "\n".join(m.group(0) for m in re.finditer(r"^    function scOffline\w+\(.*?^    \}$", ui, re.M | re.S))
+        click = re.search(r"onClicked: \{\n(\s+const firstDeck = .*?scOfflineLoadToDeck\(firstDeck, scTrackRow\.trackItem\)\n)", ui, re.S)
+        self.assertIsNotNone(click, "the row's click")
+        script = (self.HARNESS.replace("\\\\d", "\\d") + functions
+                  + "\nconst browseView = { scOfflineLoadToDeck, scOfflineFreeDeck: typeof scOfflineFreeDeck === 'function' ? scOfflineFreeDeck : null };\n"
+                  + "function tapRow(deckIds) { const scTrackRow = { deckIds, trackItem: song };\n" + click.group(1) + "}\n" + scenario)
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(0, done.returncode, done.stderr[-1500:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_locked_playing_deck_keeps_its_song_and_the_dj_is_told(self):
+        self.play("""
+set(true, true); scOfflineLoadToDeck(1, song); answer();
+assert.deepEqual(loaded, [], 'Lock Playing Deck is on and deck 1 plays');
+assert.equal(scOfflineToast, 'Pause playback to enable', 'the hint of the official software');
+set(true, true); scOfflineLoadToDeck(2, song); answer();
+assert.deepEqual(loaded, ['2 file:///data/enginex/Stream/beatport/New%20Song.m4a'], 'the other deck stands still');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_without_the_lock_the_dj_may_replace_a_playing_song_as_with_load(self):
+        self.play("""
+set(false, true); scOfflineLoadToDeck(1, song); answer();
+assert.equal(loaded.length, 1, 'the lock is off: the button does what LOAD does');
+set(null, false); scOfflineLoadToDeck(1, song); answer();
+assert.equal(loaded.length, 1, 'no answer about the lock must not stop a load on a deck at rest');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_deck_started_while_the_song_is_made_ready_keeps_its_song(self):
+        for lock in ("true", "false"):
+            self.play("set(" + lock + ", false); scOfflineLoadToDeck(1, song); assert.equal(answers.length, 1); props[PLAY(1)].state = true; answer();\n"
+                      "assert.deepEqual(loaded, [], 'the DJ pressed play between the tap and the load');")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_tap_on_a_row_takes_a_deck_that_does_not_play(self):
+        self.play("""
+set(false, true, false, true); tapRow([1, 3, 2, 4]); answer();
+assert.deepEqual(loaded.map(l => l[0]), ['2'], 'deck 1 and 3 play, 2 is the first free one');
+set(false, true, true, true, true); tapRow([1, 3, 2, 4]); answer();
+assert.deepEqual(loaded, [], 'no deck is free: a row tap names no deck, so none may lose its song');
+set(true); tapRow([1, 2]); answer();
+assert.deepEqual(loaded.map(l => l[0]), ['1']);
+""")
+
+
 class AnalyzerChoiceDeckTest(unittest.TestCase):
     """Settings > Library > Analysis Engine and the playlist Analyze button (5.4.0.3)."""
 
