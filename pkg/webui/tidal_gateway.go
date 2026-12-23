@@ -49,8 +49,15 @@ const hintPlaylist = "00000000-0000-5000-8000-000000005000"
 const listNoticeProvider = "enginex-list-status"
 
 func (g *tidalGateway) incompleteMessage(provider string, err error) (string, string) {
+	return g.failedMessage(provider, err, false)
+}
+
+func (g *tidalGateway) failedMessage(provider string, err error, search bool) (string, string) {
 	title, hint := "List incomplete", "Wait a few seconds, then go back and reopen to retry."
 	action, login := "go back and reopen to retry", "sign in again"
+	if search {
+		title, hint, action = "Search failed", "The service did not answer. Wait a few seconds, then search again.", "search again"
+	}
 	g.s.uiMu.Lock()
 	lang := g.s.loadUI().Language
 	g.s.uiMu.Unlock()
@@ -58,9 +65,15 @@ func (g *tidalGateway) incompleteMessage(provider string, err error) (string, st
 	case "zh-Hans":
 		title, hint = "列表未完成", "请稍等几秒，然后返回并重新打开列表。"
 		action, login = "返回后重新打开重试", "请重新登录"
+		if search {
+			title, hint, action = "搜索失败", "服务没有响应。请稍等几秒，然后重新搜索。", "请重新搜索"
+		}
 	case "zh-Hant":
 		title, hint = "清單未完成", "請稍等幾秒，然後返回並重新開啟清單。"
 		action, login = "返回後重新開啟重試", "請重新登入"
+		if search {
+			title, hint, action = "搜尋失敗", "服務沒有回應。請稍等幾秒，然後重新搜尋。", "請重新搜尋"
+		}
 	}
 	var status providers.StatusError
 	if errors.As(err, &status) && (status == 401 || status == 403) {
@@ -87,6 +100,13 @@ func (g *tidalGateway) incompleteMessage(provider string, err error) (string, st
 func (g *tidalGateway) incompleteTrack(provider, key string, err error) any {
 	title, hint := g.incompleteMessage(provider, err)
 	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: key, Title: title, Artist: hint}})[0]
+}
+
+// failedSearch is the row a search shows when the service did not answer: an empty
+// result would say that the song does not exist.
+func (g *tidalGateway) failedSearch(provider string, err error) any {
+	title, hint := g.failedMessage(provider, err, true)
+	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: "search", Title: title, Artist: hint}})[0]
 }
 
 // The deck shows NetEase, Spotify and Deezer as separate sources. They share
@@ -3246,12 +3266,20 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		return v.session
 	}
 	var searches sync.WaitGroup
+	failed := make([]error, len(sources)) // of the track searches
+	order := make([]int, len(sources))
+	for i := range order {
+		order[i] = i
+	}
 	searches.Add(2)
 	go func() {
 		defer searches.Done()
-		tracks = each(ctx, sources, func(ctx context.Context, v source) ([]providers.Track, error) {
+		tracks = each(ctx, order, func(ctx context.Context, i int) ([]providers.Track, error) {
+			v := sources[i]
 			if p, ok := v.p.(trackSearcher); ok {
-				return g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				found, err := g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				failed[i] = err
+				return found, err
 			}
 			return nil, nil
 		})
@@ -3283,6 +3311,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 				listItems = append(listItems, g.refJSON(id, ref))
 			}
 		}
+	}
+	if i := slices.IndexFunc(failed, func(err error) bool { return err != nil }); i >= 0 && len(trackItems)+len(listItems) == 0 && ctx.Err() == nil {
+		trackItems = append(trackItems, g.failedSearch(sources[i].provider, failed[i]))
 	}
 	if _, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
 		var own []trackRef // one server: its rows are given once, before serverSearch returns
