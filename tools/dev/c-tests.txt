@@ -207,6 +207,10 @@ mixer-inputs-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Itools/ui-mod 
 mixer-inputs-asan arm gcc -std=gnu11 $ASAN -Itools/ui-mod tools/ui-mod/test_mixer_inputs.c $LIBS -o $O && $O
 dvsd any CROSS= OUT=$W/enginex-dvsd sh tools/dvs/build.sh && gcc -std=c11 -O2 -pthread $DVS_INC tools/dvs/test_dvsd.c $DVS_SRC -lm -o $O && $O $W/enginex-dvsd
 
+# --- the start of the second-generation units
+gen2-start arm gcc -O2 -Wall -Wextra tools/ui-mod/test_gen2_start.c $LIBS -o $O && $O
+gen2-start-armhf arm32 $A32 -O2 -Wall -Wextra tools/ui-mod/test_gen2_start.c $LIBS -o $O && $O
+
 # --- drive mounting (the --mounts half runs in a private mount namespace; ARM hosts only: with the 6.12 kernel of an x86
 # test host an open file on the read-only view does not keep the drive busy, which the test wants)
 edisksd-hook any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && $O

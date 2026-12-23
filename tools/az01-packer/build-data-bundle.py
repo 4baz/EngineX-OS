@@ -413,6 +413,17 @@ safe_mode() {
     [ -e "$dest/ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]
 }
 
+# The official Engine waits for the boot run of this script (start_wait in engine_ui_hook.c): "restart" makes it end at once, right before systemd is
+# asked for ours, so that nobody waits the 2 to 4 s it takes to stop; "stay" lets it go on. Said as early as it is known.
+start_answer() {
+    [ "$start_run" = 1 ] || return 0
+    start_file=${ENGINEX_RUN_DIR:-/run}/enginex-start-answer
+    { echo "$1" > "$start_file.new" && mv -f "$start_file.new" "$start_file"; } 2>/dev/null || :
+}
+start_run=0
+[ "$#" != 0 ] || start_run=1
+! safe_mode || start_answer stay
+
 # stream-sync hosts embedded deemixd and feature-gated Pro DJ Link in-process (3-in-1);
 # both honor hook-disable.conf live without standalone systemd daemons.
 services="enginex-stream-sync.service engine-guardian.service"
@@ -756,6 +767,7 @@ case $build_id in
     *)
         msg="boot-activate: stock Engine build ID (${build_id:-unknown}) is not 5.4.0; skipping EngineX OS activation so 5.4.0 QML is not injected into older Engine"
         echo "$msg" >&2
+        start_answer stay
         ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
         if [ -f /run/systemd/system/enginex-data-grow.service ] &&
             [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
@@ -1078,8 +1090,10 @@ if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && sy
         : > "${ENGINEX_TZ_NEWER_MARKER:-/run/enginex-tz-newer}" 2>/dev/null || :
     fi
     if ! safe_mode; then
+        start_answer restart
         systemctl restart --no-block engine.service || systemctl restart engine.service || :
     else
+        start_answer stay
         "$bin_dir/engine-ui-guard" pre
     fi
 else

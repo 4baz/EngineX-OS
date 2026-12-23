@@ -1743,7 +1743,9 @@ exec REAL "$@"
             'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
         }
         eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
-        self.assertEqual(eng.returncode, 0, eng.stderr)
+        # #475: it waited for the activation and made room, with the one code that neither powers the unit off (0) nor means something else.
+        self.assertEqual(eng.returncode, 75, eng.stderr)
+        self.assertIn('the official Engine makes room', eng.stderr)
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
