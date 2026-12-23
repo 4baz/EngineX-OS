@@ -627,15 +627,19 @@ static int alsa_card_index_is_internal_dac(const char *card_num, const char *boa
     return strcmp(card_num, "0") == 0;
 }
 
-/* These product codes are the all-in-one boards whose verified internal
- * hw:<card>,0 capture is the post-codec stereo Master bus. Keep this list
- * explicit because product-code discovery must fail closed and JP21 carries
- * packed AUX|MIC2 samples instead. */
+/* These product codes are the all-in-one boards whose internal hw:<card>,0 capture
+ * is the finished stereo mix: Engine's own Config.audio.canRecordInput, its recorder
+ * reads it. Keep this list explicit because product-code discovery must fail closed.
+ * Where Engine plays the inputs itself (isFullDuplex) the stream is those inputs, and
+ * the live stream stays on the master output, which has the microphones in it. JP20,
+ * NH08, NH08S and NH10 (SC LIVE 2, the Mixstreams) capture their microphone alone, so a
+ * word into it replaced the music on air (#390); JP21 packs AUX|MIC2, JP24 and RMZ2 have
+ * six input channels. */
 static int alsa_capture_board_allowed(void) {
     char board_code[32] = "";
     if (!alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code)) return 0;
     static const char *const allowed[] = {
-        "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "NH08", "NH08S", "NH10", "JP24", "RMZ2"
+        "JC11", "JC16", "JP11", "JC11S", "JP11S"
     };
     for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++)
         if (alsa_ascii_eq_ci(board_code, allowed[i])) return 1;
