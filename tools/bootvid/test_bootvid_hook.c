@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../ui-mod/bootvid_hook.h"
@@ -267,11 +268,91 @@ static void test_egl_swap_touches_fb0_stop_once(void) {
     assert(access(stop_path, F_OK) != 0);
 }
 
+static void write_file(const char *path, const char *text, mode_t mode) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    assert(fd >= 0);
+    assert(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
+    close(fd);
+}
+
+/* The picture the splash reads is a PNG; its IHDR width and height are bytes 16..23. 2x1 = film off. */
+static int switch_says_off(const char *path) {
+    unsigned char b[24];
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    assert(read(fd, b, sizeof(b)) == (ssize_t)sizeof(b));
+    close(fd);
+    assert(!memcmp(b, "\x89PNG\r\n\x1a\n", 8) && !memcmp(b + 12, "IHDR", 4));
+    const unsigned w = b[19], h = b[23];
+    assert(h == 1 && (w == 1 || w == 2));
+    return w == 2;
+}
+
+/* #475: the Web Console switch "Start-up film". Off (boot_film=0 in settings.conf) starts no video player and tells the
+ * splash so before its QML is loaded; a deck without the key, or without the file, keeps the film. */
+static void test_film_switch(void) {
+    install_mocks();
+    char root[] = "/tmp/bv-unit-film-XXXXXX";
+    assert(mkdtemp(root));
+    char conf[256], clip[256], bin[256], sw[256], sentinel[256];
+    snprintf(conf, sizeof(conf), "%s/settings.conf", root);
+    snprintf(clip, sizeof(clip), "%s/clip.mp4", root);
+    snprintf(bin, sizeof(bin), "%s/player", root);
+    snprintf(sw, sizeof(sw), "%s/film.png", root);
+    snprintf(sentinel, sizeof(sentinel), "%s/surface.png", root);
+    write_file(clip, "x", 0644);
+    write_file(bin, "#!/bin/sh\nexit 0\n", 0755);
+    setenv("ENGINEX_BOOTFILM_SWITCH", sw, 1);
+    setenv("ENGINEX_BOOTVID_SENTINEL", sentinel, 1);
+    setenv("ENGINEX_BOOTVID_BIN", bin, 1);
+    setenv("ENGINEX_BOOTVID_CLIP", clip, 1);
+    unsetenv("ENGINEX_BOOTVID");
+
+    assert(bv_film_on(root) == 1); /* no settings.conf */
+    write_file(conf, "lang=en\nboot_film_old=0\n", 0644);
+    assert(bv_film_on(root) == 1);
+    write_file(conf, "boot_film=1\nboot_film=0\n", 0644);
+    assert(bv_film_on(root) == 0); /* the last line wins */
+
+    write_file(conf, "lang=en\nboot_film=0\n", 0644);
+    memset(&g_bv, 0, sizeof(g_bv));
+    assert(bootvid_boot(root, 1) == 0);
+    assert(g_bv.child_pid == 0 && __atomic_load_n(&g_bv_active, __ATOMIC_ACQUIRE) == 0);
+    assert(switch_says_off(sw));
+
+    /* Turned on again: the picture says so at the next start and the player runs. */
+    write_file(conf, "lang=en\n", 0644);
+    memset(&g_bv, 0, sizeof(g_bv));
+    assert(bootvid_boot(root, 1) == 1);
+    assert(g_bv.child_pid > 0);
+    assert(!switch_says_off(sw));
+    waitpid(g_bv.child_pid, NULL, 0);
+    __atomic_store_n(&g_bv_active, 0, __ATOMIC_RELEASE);
+
+    /* Ultra (enabled = 0) keeps the player off as before, and the splash film as the switch says. */
+    memset(&g_bv, 0, sizeof(g_bv));
+    assert(bootvid_boot(root, 0) == 0);
+    assert(!switch_says_off(sw));
+
+    memset(&g_bv, 0, sizeof(g_bv));
+    unsetenv("ENGINEX_BOOTFILM_SWITCH");
+    unsetenv("ENGINEX_BOOTVID_SENTINEL");
+    unsetenv("ENGINEX_BOOTVID_BIN");
+    unsetenv("ENGINEX_BOOTVID_CLIP");
+    unlink(conf);
+    unlink(clip);
+    unlink(bin);
+    unlink(sw);
+    unlink(sentinel);
+    rmdir(root);
+}
+
 int main(void) {
+    test_film_switch();
     test_sentinel_matching();
     test_fallback_when_missing_or_disabled();
     test_gles_hijack_frame_advance_and_teardown();
     test_egl_swap_touches_fb0_stop_once();
-    printf("PASS test_bootvid_hook (4/4)\n");
+    printf("PASS test_bootvid_hook (5/5)\n");
     return 0;
 }

@@ -29,6 +29,9 @@ DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
+# Web Console switch "Start-up film" (#475): libengine-ui-hook.so writes this picture at every Engine start, before the UI
+# pack's QML is loaded (bootvid_hook.h BV_FILM_SWITCH_PATH): 1x1 plays the film, 2x1 leaves the still start picture.
+FILM_SWITCH_URL = "file:///tmp/enginex-boot-film.png"
 # Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once (1 film as soon as
 # the video texture is ready, 2 no film only when it definitely failed to load, nothing while it is still loading)
 # and changed at most once more, to 3, when Engine is ready before the film ended.
@@ -1418,7 +1421,9 @@ def build_splash_qml_snippet(
         "\t\t\tobjectName: \"EngineX_BootAnimation\"",
         "\t\t\tanchors.fill: parent",
         "\t\t\tclip: true",
-        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady)",
+        # Off (#475): invisible, so the stock start picture shows, the scene is never loaded and the hand-over does not wait.
+        "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
+        "\t\t\tvisible: !filmOff && !(splashscreen.hasConfirmation && splashscreen.isReady)",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
         # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
@@ -1437,6 +1442,8 @@ def build_splash_qml_snippet(
         "\t\t\t}",
         *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
         *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
+        # After the Loader: Qt completes the later object first, so the switch is read before the Loader would load a scene.
+        "\t\t\tImage { id: scBootFilmSwitch; source: " + _qstr(FILM_SWITCH_URL) + "; asynchronous: false; cache: false; visible: false }",
         "\t\t\tMouseArea { objectName: \"EngineX_BootSkip\"; anchors.fill: parent; z: 100; onPressed: scBootAnim.skipped = true }",
         "\t\t}",
     ]

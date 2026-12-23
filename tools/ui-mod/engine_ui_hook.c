@@ -10651,7 +10651,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     }
     fprintf(stderr, "engine-ui-hook: %s: %d files%s\n", w.pack, w.replaced, use_bin ? " (pack-bin)" : "");
 #ifndef ENGINE_UI_HOOK_TEST
-    bootvid_start(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);
+    bootvid_boot(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);
 #endif
     return real(version, copy, names, data);
 }
