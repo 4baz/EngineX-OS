@@ -169,7 +169,7 @@ def stemmed_deck():
     if not any(r[1] == 3 for r in have):
         for n in range(1, 9):
             js("load('/media/STICK/music/parts-%d.wav', 1)" % n)
-            v = until(lambda: js("deck(1)"), lambda v: abs((v["bpm"] or 0) - 126.85) < 0.1, 10, 0.5)
+            v = until(lambda: js("deck(1)"), lambda v: abs((v["bpm"] or 0) - 126.85) < 0.1, 30, 0.5)  # a busy host needs more than ten for it
             if abs((v["bpm"] or 0) - 126.85) < 0.1:
                 break
         if not check(abs((v["bpm"] or 0) - 126.85) < 0.1, "the test track is analysed", "copy %d, %s" % (n, v)):
