@@ -608,10 +608,8 @@ type uiSettings struct {
 	RbLibraryView        string   `json:"rbLibraryView"`
 	CueCountdown         bool     `json:"cueCountdown"`
 	DriveProtect         bool     `json:"driveProtect"`
-	// BootFilm (#475): the start-up film. Off (boot_film=0), the splash keeps the still start picture and does not wait for the
-	// film. EngineX reads it at every Engine start (tools/ui-mod/bootvid_hook.h), so it counts from the next start.
-	BootFilm        bool `json:"bootFilm"`
-	LoudnessOnDrive bool `json:"loudnessOnDrive"` // #504: Track Gain readings also kept on the library's drive (track_gain_drive.go); on unless loudness_on_drive=0
+	BootFilm             bool     `json:"bootFilm"`        // #475: the start-up film, on unless boot_film=0; read at every Engine start (bootvid_hook.h)
+	LoudnessOnDrive      bool     `json:"loudnessOnDrive"` // #504: Track Gain readings also kept on the library's drive (track_gain_drive.go); on unless loudness_on_drive=0
 	// PauseHiddenWaveforms (perf wave 2, "Rest the screen while the deck view is hidden"): while the browser or the Control Center
 	// hides the main deck view, the waveforms of decks that stand still stop asking for a new frame every frame (the hook drops their
 	// update calls) and hidden busy indicators stop turning; they resume on the first frame they are shown again. Web Console only (no deck-screen
