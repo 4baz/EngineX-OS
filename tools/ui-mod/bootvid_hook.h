@@ -327,6 +327,50 @@ static void bootvid_clear_stale_sentinel(void) {
     if (sp && sp[0]) unlink(sp);
 }
 
+/* Web Console switch "Start-up film" (#475): on unless settings.conf says boot_film=0 (stream-sync writes only the off state). */
+static int bv_film_on(const char *ui_root) {
+    char path[256], line[128];
+    int on = 1;
+    if (snprintf(path, sizeof(path), "%s/settings.conf", ui_root) >= (int)sizeof(path)) return 1;
+    FILE *f = fopen(path, "re");
+    if (!f) return 1;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, "boot_film=", 10)) on = line[10] != '0' && strncmp(line + 10, "false", 5);
+    }
+    fclose(f);
+    return on;
+}
+
+/* SplashScreen.qml (splash_anim.py) learns the choice from this picture: 1x1 plays the film, 2x1 leaves the still start
+ * picture. It is written at every Engine start, before any QML of the UI pack is loaded; without it the film plays. */
+#define BV_FILM_SWITCH_PATH "/tmp/enginex-boot-film.png"
+static const unsigned char bv_film_play_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x7e, 0x9b, 0x55, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xe5, 0x27, 0xde, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+static const unsigned char bv_film_off_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0xd1, 0x49, 0x20, 0x56, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x60, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x2b, 0x09, 0x4d, 0x84, 0x00, 0x00, 0x00, 0x00,
+    0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+static const char *bv_film_switch_path(void) {
+    const char *env = getenv("ENGINEX_BOOTFILM_SWITCH");
+    return (env && env[0]) ? env : BV_FILM_SWITCH_PATH;
+}
+
+static void bv_write_film_switch(int on) {
+    const char *path = bv_film_switch_path();
+    const unsigned char *png = on ? bv_film_play_png : bv_film_off_png;
+    const size_t len = on ? sizeof(bv_film_play_png) : sizeof(bv_film_off_png);
+    unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, png, len) != (ssize_t)len) unlink(path);
+    close(fd);
+}
+
 /* Spawn enginex-bootvid asynchronously (<1 ms). Safe to call multiple times; runs once. */
 static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled) {
     pthread_mutex_lock(&g_bv_mu);
@@ -414,6 +458,16 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
             (long)pid, clip, threads_arg, delay_arg);
     pthread_mutex_unlock(&g_bv_mu);
     return 1;
+}
+
+/* At pack load: read the switch, tell the splash, and start the video player only when the film is on. Once per Engine
+ * start: the hook comes here for every resource tree it replaces. */
+static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled) {
+    if (g_bv.init_done) return g_bv.init_done > 0;
+    const int on = bv_film_on(ui_root);
+    bv_write_film_switch(on);
+    if (!on) fprintf(stderr, "engine-ui-hook: start-up film off (settings)\n");
+    return bootvid_start(ui_root, on && enabled);
 }
 
 static int bv_ensure_shm_mapped_locked(void) {

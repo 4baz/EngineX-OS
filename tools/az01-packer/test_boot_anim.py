@@ -502,6 +502,70 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         checked = subprocess.run(["node", "-e", script], input=probe, capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    def test_film_off_switch_shows_the_still_picture_and_waits_for_nothing(self):
+        # #475 (SC LIVE 4): "add an option to disable or shorten it". libengine-ui-hook.so writes a picture at every Engine
+        # start (2x1 = off); the splash reads it synchronously. Off: the boot animation is invisible, so the stock start
+        # picture shows, the film scene is never loaded, the stock hand-over does not wait and no touch is taken.
+        sa = _load_mod("test_splash_anim_off", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        hook = (REPO_ROOT / "tools/ui-mod/bootvid_hook.h").read_text(encoding="utf-8")
+        path = re.search(r'#define BV_FILM_SWITCH_PATH "([^"]+)"', hook)[1]
+        image = re.findall(r"\n\t\t\tImage \{ id: scBootFilmSwitch; ([^\n]*) \}", qml)
+        self.assertEqual(image, [f'source: "file://{path}"; asynchronous: false; cache: false; visible: false'])
+        # Declared after the Loader: Qt completes it first, so the switch is read before the Loader would load a scene.
+        self.assertLess(qml.index("id: scBootAnimLoader"), qml.index("id: scBootFilmSwitch"))
+        self.assertIn("active: scBootAnim.visible && splashscreenLoader.active\n", qml)
+
+        off = self._js(re.search(r"readonly property bool filmOff: ([^\n]*)", qml)[1].replace("scBootFilmSwitch.", "sw_"))
+
+        class Status:
+            Ready, Error, Null = "Ready", "Error", "Null"
+
+        def film_off(status, w, h):
+            return bool(eval(off, {"__builtins__": {}}, {"Image": Status, "sw_status": status, "sw_implicitWidth": w,
+                                                         "sw_implicitHeight": h}))
+
+        self.assertTrue(film_off("Ready", 2, 1))
+        self.assertFalse(film_off("Ready", 1, 1), "film on")
+        self.assertFalse(film_off("Error", 0, 0), "no picture (an older hook): as before, the film plays")
+        self.assertFalse(film_off("Null", 0, 0), "not read yet")
+
+        shown = self._js(re.search(r"\n\t\t\tvisible: (!\(splashscreen[^\n]*)", qml)[1])
+
+        def visible(filmOff, confirm=False):
+            return bool(eval(shown, {"__builtins__": {}}, {"filmOff": filmOff, "splashscreen": _Splash(confirm)}))
+
+        class _Splash:
+            def __init__(self, confirm):
+                self.hasConfirmation = self.isReady = confirm
+
+        self.assertTrue(visible(False))
+        self.assertFalse(visible(True))
+        self.assertFalse(visible(False, confirm=True), "the stock acknowledgement screen, as before")
+        ready = self._js(re.search(r"readonly property bool handOverReady: ([^\n]*)", qml)[1])
+        self.assertTrue(eval(ready, {"__builtins__": {}}, dict(skipped=False, loader_active=False, loader_status="Null",
+                                                               loader_item=None)), "film off: no waiting")
+        # The hook reads the switch where it used to start the player, when the UI pack loads; the opt-in early player of
+        # first-generation decks reads the same key.
+        c = (REPO_ROOT / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
+        self.assertIn("bootvid_boot(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);", c)
+        self.assertNotIn("bootvid_start(UI_ROOT", c)
+
+    def test_early_boot_player_service_obeys_the_film_switch(self):
+        # #475: enginex-bootvid.service plays the clip before Engine; its ExecCondition is run here as written.
+        unit = (REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service").read_text(encoding="utf-8")
+        found = re.findall(r"^ExecCondition=/bin/sh -c '([^'\n]*)'$", unit, re.M)
+        self.assertEqual(len(found), 1, "the service must stay out of the way when the film is off")
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = pathlib.Path(tmp) / "settings.conf"
+            cmd = found[0].replace("/data/enginex/ui/settings.conf", str(conf))
+            run = lambda: subprocess.run(["sh", "-c", cmd], capture_output=True).returncode
+            self.assertEqual(run(), 0, "no settings.conf: as before")
+            conf.write_text("lang=en\n")
+            self.assertEqual(run(), 0, "no key: as before")
+            conf.write_text("lang=en\nboot_film=0\n")
+            self.assertEqual(run(), 1, "off: the service is skipped")
+
     def test_doc_shots_render_without_the_held_splash_unless_asked(self):
         # The film keeps Engine's splash up until its finale; under llvmpipe its timeline runs slow, so documentation shots
         # and probes taken a few seconds after Engine's GUI is free showed the splash for ~20 s more. doc-shots.sh starts
