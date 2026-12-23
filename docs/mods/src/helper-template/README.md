@@ -75,6 +75,10 @@ What to know:
   `EngineX: Control Center tile ... left out`, and above it the file and the line with the mistake.
 - **After an update** of your Mod the open Control Center shows the new tile within a few seconds, without a restart.
 - Tiles are shown in the Standard performance mode only, like the screens of Mods.
+- **Keys.** Write them exactly as here: `controlCenterTiles`, `file`, `order`, `wide`. Other letters (`Order`) are refused.
+
+For every Mod, with tiles or without: at most 512 files in `qmlFiles` and `assets` together, 8 MiB of QML and 16 MiB of assets. On a USB
+drive the deck reads up to 32 MiB of Mods.
 
 The deck checks all this when the Mod is installed and says what is wrong; the packer on
 [enginexdj.com/#mods](https://enginexdj.com/#mods) checks the same in your browser.

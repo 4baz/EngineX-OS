@@ -46,6 +46,7 @@ type Manifest struct {
 	Assets      map[string]string `json:"assets,omitempty"`   // mod relative path -> safe data target relative path
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
 	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
+	tilesErr    error             // why the entry cannot be read
 }
 
 // Mod represents a discovered mod along with its runtime and validation status.

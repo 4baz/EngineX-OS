@@ -79,8 +79,13 @@ async function tileCorpus() {
   const { cases } = require('./testdata/tile-parity.json');
   const failed = [];
   for (const tc of cases) {
+    let text = tc.raw ?? JSON.stringify(tc.manifest);
     const files = Object.entries(tc.files).map(([name, text]) => ({ name, data: enc.encode(name === 'Tile.qml' ? text.padEnd(tc.pad || 0) : text) }));
-    const r = (await build(tc.manifest, files)).report;
+    for (let i = 0; i < (tc.more?.count || 0); i++) {
+      files.push({ name: `m${i}.qml`, data: enc.encode('Item{}'.padEnd(tc.more.bytes)) });
+      text = text.replace('"qmlFiles":{', `"qmlFiles":{"m${i}.qml":"More/M${i}.qml",`);
+    }
+    const r = await inspect(await gzip(tar([{ name: 'mod.json', data: enc.encode(text) }, ...files])));
     const why = r.errors.join('; ');
     if (r.ok === tc.accept && (!tc.reason || why.includes(tc.reason))) continue;
     failed.push(tc.case);

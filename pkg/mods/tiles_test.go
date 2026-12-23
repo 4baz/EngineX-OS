@@ -24,9 +24,11 @@ func TestTileEntryParity(t *testing.T) {
 			Pad          int
 			Files        map[string]string
 			Manifest     json.RawMessage
+			Raw          string
+			More         struct{ Count, Bytes int }
 		}
 	}
-	if err := json.Unmarshal(data, &corpus); err != nil || len(corpus.Cases) < 30 {
+	if err := json.Unmarshal(data, &corpus); err != nil || len(corpus.Cases) < 100 {
 		t.Fatalf("corpus: %d cases, %v", len(corpus.Cases), err)
 	}
 	for _, tc := range corpus.Cases {
@@ -34,8 +36,17 @@ func TestTileEntryParity(t *testing.T) {
 			if tc.Pad > 0 {
 				tc.Files["Tile.qml"] += strings.Repeat(" ", tc.Pad-len(tc.Files["Tile.qml"]))
 			}
+			manifest := tc.Raw
+			if manifest == "" {
+				manifest = string(tc.Manifest)
+			}
+			for i := range tc.More.Count {
+				name := fmt.Sprintf("m%d.qml", i)
+				tc.Files[name] = "Item{}" + strings.Repeat(" ", tc.More.Bytes-6)
+				manifest = strings.Replace(manifest, `"qmlFiles":{`, fmt.Sprintf(`"qmlFiles":{%q:"More/M%d.qml",`, name, i), 1)
+			}
 			m := NewManager("", filepath.Join(t.TempDir(), "ui"))
-			mod, err := m.InstallArchive(bytes.NewReader(tileArchive(t, string(tc.Manifest), tc.Files)))
+			mod, err := m.InstallArchive(bytes.NewReader(tileArchive(t, manifest, tc.Files)))
 			if (err == nil) != tc.Accept {
 				t.Fatalf("want accept %t, got %+v, %v", tc.Accept, mod, err)
 			}
