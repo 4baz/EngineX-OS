@@ -22992,6 +22992,10 @@ def edits(dev: bool):
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"] = [(
         "            layer.enabled: deck.contentOpacity < 1\n",
         "            layer.enabled: false\n",
+    ), (
+        "        id: contentLoader\n        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
+        "        id: contentLoader\n" + later_loader("deck.visible", "true", " " * 8) + "\n"
+        "        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
     )]
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"] = [(
         "                visible: lockedDeckHint.active\n",
@@ -23212,7 +23216,7 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                deckIndex: modelData\n",
          "            model: deckPads.persistent ? deckPads.scPersistentDecks : deckPads.padsModel\n\n"
-         "            Pads {\n"
+         "            Loader {\n"
          "                required property int index\n"
          "                required property var modelData\n"
          "                readonly property int scDeckNum: Number(modelData)\n"
@@ -23224,7 +23228,8 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                Layout.row: 0\n"
          "                Layout.column: deckPads.persistent ? (scSlot >= 0 ? scSlot : 0) : index\n"
-         "                deckIndex: scDeckNum\n"),
+         + later_loader("visible", "true", " " * 16) + "\n"
+         "                sourceComponent: Pads { deckIndex: scDeckNum }\n"),
     ]
     scaled["Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml"] = [(
         "                    active: control.padsVisible &&\n"
@@ -23364,14 +23369,14 @@ def edits(dev: bool):
          "        Loader {\n"
          "            id: mainLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scGrouped || control.scSplit\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main", "(control.scGrouped || control.scSplit)", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main\n"
          "            sourceComponent: control.scSplit ? splitMainDeckComp : groupedMainDeckComp\n"
          "        }\n\n"
          "        Loader {\n"
          "            id: miniLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scCanMini\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini", "control.scCanMini", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini\n"
          "            sourceComponent: control.scSplit ? splitMiniDeckComp : groupedMiniDeckComp\n"
          "        }\n\n"
@@ -23391,7 +23396,8 @@ def edits(dev: bool):
     ]
     scaled[bj + "DeckOverview/DeckOverview.qml"].extend([
         ("            active: false\n            visible: active && control.deckData.songLoaded\n",
-         "            active: control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split\n"
+         later_loader("control.visible && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini",
+                        "control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split", " " * 12) + "\n"
          "            visible: active && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini && control.deckData.songLoaded\n"),
         ("            PropertyChanges {\n                target: rightComponentLoader\n                active: true\n            }\n", ""),
     ])
@@ -23422,6 +23428,18 @@ def edits(dev: bool):
         "                        }\n"
         "                    }\n",
     )]
+    # Built in slices, a Loader's item may come after the state that asks for it: stock turned the two sides over blindly and
+    # would leave both of them empty then.
+    scaled[ROOT + "Items/TimeInfo.qml"].extend([
+        ("            front.item.showing = !front.item.showing\n            back.item.showing = !back.item.showing\n"
+         "            implicitHeight = Qt.binding(_ => (front.item.showing ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (front.item.showing ? front.implicitWidth : back.implicitWidth))\n",
+         "            if (front.item) front.item.showing = side === Flipable.Front\n            if (back.item) back.item.showing = side === Flipable.Back\n"
+         "            implicitHeight = Qt.binding(_ => (side === Flipable.Front ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (side === Flipable.Front ? front.implicitWidth : back.implicitWidth))\n"),
+        ("            onItemChanged: if (item) item.showing = true\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Front\n"),
+        ("            onItemChanged: if (item) item.showing = false\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Back\n"),
+    ])
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml"] = [(
         "        id: image\n"
         "        anchors.fill: parent\n"

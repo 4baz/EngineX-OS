@@ -119,6 +119,45 @@ console.log(JSON.stringify([
                 self.assertEqual(out[6][0], False, "stock's own condition holds")
                 self.assertEqual(out[7][0], direction == 1, "four-player view: no hidden vertical bank (#461)")
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_decks_and_pads_out_of_sight_wait(self):
+        """EngineX keeps both layers' headers and pads for quick layer changes: ready soon, not before the first picture."""
+        text = patched("Skins/EngineOS/UI/CompositeControls/DeckTrackData/DeckTrackData.qml")
+        for i, own, other in (("mainLoader", 1, 2), ("miniLoader", 2, 1)):
+            rules = loader(text, i)
+            out = node(f"""
+const PerformanceViewDeckInterface = {{ Main: 1, Mini: 2 }};
+const run = (visible, scSizeMode, later, built) => {{ const root = {{ scLater: later }}, scBuilt = built;
+  const control = {{ visible, scSizeMode, scGrouped: true, scSplit: false, scCanMini: true }};
+  const scShown = {rules["scShown"]}; return [!!({rules["active"]}), {rules["asynchronous"]}]; }};
+console.log(JSON.stringify([run(true, {own}, false, false), run(false, {own}, false, false), run(true, {other}, false, false), run(false, {own}, true, false), run(false, {other}, false, true)]));""")
+            self.assertEqual(out, [[True, False], [False, True], [False, True], [True, True], [True, True]])
+        self.assertIn("readonly property bool scShown: deck.visible\n", patched("Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"))
+        pads = patched("Skins/EngineOS/UI/CompositeControls/DeckPads/DeckPads.qml")
+        self.assertIn("readonly property bool scShown: visible\n", pads)
+        self.assertIn("sourceComponent: Pads { deckIndex: scDeckNum }\n", pads)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_a_time_display_shows_one_side_in_whatever_order_its_parts_come(self):
+        text = patched("Skins/Embedded/Items/TimeInfo.qml")
+        turn = re.search(r"onSideChanged: (\{.*?\n        \})", text, re.S).group(1)
+        front, back = re.findall(r"onItemChanged: (if \(item\) .*)", text)
+        out = node(f"""
+const Flipable = {{ Front: 0, Back: 1 }}, Qt = {{ binding: f => f() }};
+const run = order => {{
+  let side = 0, implicitHeight, implicitWidth; const flipable = {{ get side() {{ return side }} }};
+  const front = {{ item: null, implicitHeight: 10, implicitWidth: 1 }}, back = {{ item: null, implicitHeight: 20, implicitWidth: 2 }};
+  const born = (l, code) => {{ l.item = {{ showing: false }}; const item = l.item; code(item) }};
+  for (const what of order) {{
+    if (what === "front") born(front, item => {{ {front} }});
+    if (what === "back") born(back, item => {{ {back} }});
+    if (what === "turn") {{ side = 1 - side; (() => {turn})() }}
+  }}
+  return [front.item.showing, back.item.showing, implicitHeight];
+}};
+console.log(JSON.stringify([run(["front", "back", "turn"]), run(["turn", "front", "back"]), run(["front", "turn", "back"]), run(["front", "back", "turn", "turn"])]));""")
+        self.assertEqual(out, [[False, True, 20], [False, True, 20], [False, True, 20], [True, False, 10]])
+
 
 if __name__ == "__main__":
     unittest.main()

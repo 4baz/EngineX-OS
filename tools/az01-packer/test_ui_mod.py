@@ -14787,7 +14787,7 @@ class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
 
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
-        self.assertEqual(len(patches), 1)
+        self.assertEqual(len(patches), 2)   # and the content of a deck out of sight, which waits (tools/ui-mod/test_start_later.py)
         old, new = patches[0]
         self.assertEqual(old, "            layer.enabled: deck.contentOpacity < 1\n")
         self.assertEqual(new, "            layer.enabled: false\n")
