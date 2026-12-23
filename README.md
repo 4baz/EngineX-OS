@@ -108,6 +108,8 @@ Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`;
 - **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
 - **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
 - **PRIME 4 / PRIME 4+**: a channel's level meter no longer keeps its last lights when you switch the channel from LINE back to USB.
+- **Streaming tracks show their Stems** in the list, with what made them and the right title; a Stems pad takes its part out in time when they load slowly (not yet on PRIME 4 G2 and SYSTEM ONE).
+- **A Mac as the Stems computer** downloads its models also with Python from python.org.
 
 ### 5.4.0.4 r4
 
