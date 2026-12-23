@@ -4,8 +4,9 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S NH10 (32-bit second generation), JP24 (64-bit: only the case `live`, the FX pads
-# there are Engine's own). The SYSTEM ONE runs the same Engine file as JP24, but gives no sound in this sandbox.
+# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S NH10 (32-bit second generation), JP24 (64-bit: the case `live`, the FX pads there are
+# Engine's own; and `slow`, `mutes`, `monkey`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
+# with its Stems, is kept). The SYSTEM ONE runs the same Engine file as JP24, but gives no sound in this sandbox.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
 # The work directory keeps the unpacked rootfs images, the programs, the pack and the rendered Stems, so a second run starts at once.
 #   SFX_CASES='...'      cases to run (default: all, see stem-fx-driver.py)
