@@ -1245,6 +1245,70 @@ def only_stream_lane(dj: Dj, w: Watch) -> None:
             rows.append(round(b[1] - a[1] - (b[0] - a[0])))
         time.sleep(0.2)
     say("ONLY", name="stream-lane", lane_minus_deck_ms=rows)
+    # The other way round: B plays it from A's stick, so only A's library has the row of the track that A shows.
+    dj.load(2, STREAMED[0], "STICKA", "browse")
+    for u in U.values():
+        u.js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+    dj.play(2)
+    time.sleep(6)
+    say("ONLY", name="stream-lane", way="B plays from A's stick", lane=U["A"].j("var d=root.scShadowDisplay[2];return JSON.stringify(d?{title:d.title,cur:d.currentBpm,pos:Math.round(root.scShadowPosition(d,Date.now())),playing:d.playing,"
+                                                                                "loading:d.loading,error:d.error,meta:d.meta?{title:d.meta.title,beats:(d.meta.beats||[]).length}:null}:null)"),
+        deck_ms=U["B"].j(f"return Math.round(W.P('/Engine/Deck{at(2)}/Track/TrackPosition').unnormalized/44.1)"), service=ask_deck("A", 2))
+    for s in SIDES:
+        say("SHOT", side=s, file=str(twin.grab_one(s, "stream-lane-other")[1]))
+
+
+ASKED = r"""import collections,json,re,socket,sys,time
+s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.ntohs(3));s.settimeout(.5);end=time.time()+float(sys.argv[1]);n=collections.Counter()
+while time.time()<end:
+    try:b,a=s.recvfrom(65535)
+    except socket.timeout:continue
+    if a[2]==4 or b[12:14]!=b"\x08\x00" or b[23]!=6 or socket.inet_ntoa(b[26:30])!=sys.argv[2]:continue
+    i=14+(b[14]&15)*4;m=re.match(rb"(GET|POST) (/[^? ]*)",b[i+(b[i+12]>>4)*4:])
+    if m:n[m[1].decode()+" "+m[2].decode()]+=1
+print(json.dumps(n))"""
+
+
+def asked(side: str, seconds: float) -> dict:
+    """What the other player asks this one's service for, by path."""
+    ns, ip = twin.SIDE_CFG[side]["netns"], {"A": "192.168.100.1", "B": "192.168.100.2"}[OTHER[side]]
+    r = subprocess.run(["ip", "netns", "exec", ns, "python3", "-c", ASKED, str(seconds), ip], capture_output=True, text=True, check=True)
+    return dict(sorted(json.loads(r.stdout).items()))
+
+
+def only_mixed(dj: Dj, w: Watch) -> None:
+    """A streamed track without a file on A while B runs another release (DJ_OTHER_B): what B's lane shows and how often it asks.
+    First with A's service of this build, then with the other release's on A too, as it is before either is updated."""
+    look = ("var a=root.scShadowAt&&root.scShadowAt[1]||null,d=root.scShadowDisplay&&root.scShadowDisplay[1]||null,h=root.scShadowHead&&root.scShadowHead[1]||null,b=function(p){return !!(W.P('/Engine/Deck1'+p)||{}).state};"
+            "return JSON.stringify({at:a?{path:a.path,ready:a.ready,loading:a.loading,error:a.error,progress:a.progress}:null,display:d?{title:d.title,loading:d.loading,error:d.error,detail:d.displayDetail,meta:d.meta?{beats:(d.meta.beats||[]).length,detail:d.meta.detail}:null,pos:Math.round(root.scShadowPosition(d,Date.now()))}:null,"
+            "head:h?{title:h.title,bpm:h.liveBpm}:null,loaded:b('/Track/SongLoaded'),loading:b('/Track/SongLoading')})")
+    U["B"].js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+    for name, suite in (("this build", twin.WORK / "bin/enginex-suite"), ("the other release", suite_of("B"))):
+        U["A"].js(f"W.P('/Engine/Deck{at(1)}/Play').state=false;W.P('/Engine/Deck{at(1)}/Unload').state=true;return 'x'")
+        shutil.copy2(suite, twin.WORK / "A/tmp/x-suite")
+        (twin.WORK / "A/tmp/x-suite").replace(twin.WORK / "A/tmp/shadow-twin-sync")
+        clo.restart_stream_sync("A")
+        time.sleep(8)
+        with ThreadPoolExecutor(1) as pool:  # from before the load on: a copy is asked for at once or never
+            count = pool.submit(asked, "A", 60)
+            dj.load(1, STREAMED[0], "STICKA", "browse")
+            U["A"].js(f"W.P('/Engine/Deck{at(1)}/Track/SetSongPosition').value=0.02;W.P('/Engine/Deck{at(1)}/Play').state=true;return 'x'")
+            n = count.result()
+        say("ONLY", name="mixed", sender=name, asked_per_minute=n, lane=U["B"].j(look), deck_ms=U["A"].j(f"return Math.round(W.P('/Engine/Deck{at(1)}/Track/TrackPosition').unnormalized/44.1)"),
+            service=ask_deck("B", 1))
+        try:
+            say("SHOT", side="B", file=str(twin.grab_one("B", "mixed-" + name.replace(" ", "-"))[1]))
+        except Exception as e:
+            say("SHOT", side="B", error=repr(e)[:200])
+
+
+def ask_deck(side: str, n: int) -> list:
+    """What this player's own service tells its screen about a deck."""
+    try:
+        d = json.loads(subprocess.run(["nsenter", "-t", str(twin.init_pid_of(side)), "-n", "curl", "-s", "-m", "4", "http://127.0.0.1:8080/v1/enginex/shadow"], capture_output=True, text=True).stdout)
+        return [x for x in d.get("decks", []) if x.get("deck") == n]
+    except Exception as e:
+        return [repr(e)[:120]]
 
 
 def only_late_load(dj: Dj, w: Watch) -> None:
@@ -1312,7 +1376,7 @@ def only_rush(dj: Dj, w: Watch) -> None:
     say("ONLY", name="rush", rounds=5, stuck=stuck)
 
 
-ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane}
+ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "mixed": only_mixed}
 
 
 # ------------------------------------------------------------------------------------------------------------------ main
@@ -1320,9 +1384,28 @@ ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_la
 SRC: list = []
 
 
+def suite_of(s: str) -> Path:
+    """The service a player starts: this build's, or another release's (DJ_OTHER_A / DJ_OTHER_B)."""
+    other = os.environ.get("DJ_OTHER_" + s)
+    return Path(other) / "enginex-suite" if other else twin.WORK / "bin/enginex-suite"
+
+
 def start(s: str) -> None:
+    """DJ_OTHER_A / DJ_OTHER_B: a folder with another release for that player (rootfs-overlay/etc/enginex, enginex-suite, packs/en)."""
+    other = os.environ.get("DJ_OTHER_" + s)
     if STOCK:
         start_stock(s)
+    elif other:
+        packs, ours, kept = twin.WORK / s / "data/enginex/ui/packs/en", twin.WORK / "bin/enginex-suite", twin.WORK / "bin/enginex-suite.this"
+        shutil.rmtree(packs, ignore_errors=True)
+        shutil.copytree(Path(other) / "packs/en", packs)
+        ours.rename(kept)
+        try:
+            shutil.copy2(suite_of(s), ours)
+            clo.start_side_custom(s, Path(other), extra_args=f"-extraDriveDir=/media/{VOL[s]}")
+        finally:
+            kept.replace(ours)
+        clo.wait_ui_pack_ready(s, max_wait=300)
     else:
         clo.start_side_custom(s, SRC[0], extra_args=f"-extraDriveDir=/media/{VOL[s]}")
         clo.wait_ui_pack_ready(s, max_wait=300)
