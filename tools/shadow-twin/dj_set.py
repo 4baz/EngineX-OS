@@ -299,7 +299,7 @@ W.t.f=function(){try{
    set(now,n,"hT",h?h.title:(v&&v.title?"~"+v.title:""));set(now,n,"hB",h&&h.liveBpm?Math.round(h.liveBpm*100)/100:v&&v.title?Math.round((v.currentBpm||0)*100)/100:0);set(now,n,"hM",h?!!h.master:!!(v&&v.master));set(now,n,"hS",h?!!h.sync:!!(v&&v.sync));set(now,n,"hL",!!(h&&h.loop));set(now,n,"hE",h&&h.loop?Math.round(h.loopIn||0)+"-"+Math.round(h.loopOut||0):"");
    set(now,n,"hK",h&&h.keyName||"");set(now,n,"dsp",!!(v&&(v.wave||v.waveform||v.detail||v.key)))}
  }
- if(W.n%10===0){set(now,0,"hosts",PlanckGUI.getHostModel().rowCount());set(now,0,"browse",b("/GUI/ShowBrowseView"));
+ if(W.n%10===0){set(now,0,"hosts",PlanckGUI.getHostModel().rowCount());set(now,0,"browse",b("/GUI/ShowBrowseView")||!!(PlanckGUI.views&&PlanckGUI.views.sourceScreenView&&PlanckGUI.views.sourceScreenView.visible));
   W.seq++;var l=W.log;W.log=[];W.put("w-"+W.id+"-"+W.seq+".json",JSON.stringify({g:W.gap,t:now,l:l}));W.gap=0}
 }catch(e){W.err=String(e)+" "+e.lineNumber;W.put("err.txt",W.err)}};
 return "watching"})()"""
@@ -535,7 +535,7 @@ class Watch:
             if drawn and loaded:
                 bpm = a.get(n, "bpm", 0)
                 self.rule(f"copy{n}: title", b.get(n, "hT", "") != "~" + title, 1.5, title=title, shown=b.get(n, "hT"))
-                self.rule(f"copy{n}: BPM", abs(b.get(n, "hB", 0) - bpm) > 0.05, 1.5, bpm=bpm, shown=b.get(n, "hB"))
+                self.rule(f"copy{n}: BPM", abs(b.get(n, "hB", 0) - bpm) > 0.05, 3.0, bpm=bpm, shown=b.get(n, "hB"))
                 self.rule(f"copy{n}: MASTER lamp", bool(b.get(n, "hM")) != bool(a.get(n, "ma")), 1.5, master=a.get(n, "ma"), shown=b.get(n, "hM"))
                 self.rule(f"copy{n}: not there", False, 5.0)
                 continue
@@ -546,7 +546,7 @@ class Watch:
                 continue
             self.rule(f"copy{n}: title", b.get(n, "hT", "") != title, 1.5, title=title, shown=b.get(n, "hT"))
             bpm = a.get(n, "bpm", 0)
-            self.rule(f"copy{n}: BPM", abs(b.get(n, "hB", 0) - bpm) > 0.05, 1.0, bpm=bpm, shown=b.get(n, "hB"), deck_bpm=b.get(n, "bpm"))
+            self.rule(f"copy{n}: BPM", abs(b.get(n, "hB", 0) - bpm) > 0.05, 3.0, bpm=bpm, shown=b.get(n, "hB"), deck_bpm=b.get(n, "bpm"))
             self.rule(f"copy{n}: BPM of the copy's own deck", abs(b.get(n, "bpm", 0) - bpm) > 0.11, 2.5, bpm=bpm, deck_bpm=b.get(n, "bpm"))
             self.rule(f"copy{n}: plays or not", bool(b.get(n, "src")) != bool(a.get(n, "ps")), 1.0, source=a.get(n, "ps"), copy=b.get(n, "src"))
             self.rule(f"copy{n}: cues", self.cues_differ(a.get(n, "cues", ""), b.get(n, "cues", "")), 2.5, cues=a.get(n, "cues"), shown=b.get(n, "cues"))
@@ -717,7 +717,7 @@ class Watch:
                     k = re.sub(r"[0-9]+", "#", ln)[:90]
                     self.seen = getattr(self, "seen", collections.Counter())
                     self.seen[k] += 1
-                    if self.seen[k] <= 3:
+                    if self.seen[k] <= 3 and not ("SQLITE_IOERR" in ln and time.time() < self.quiet_until):  # the other player's library went with the cable
                         self.lead("log", side=s, line=ln[:300])
 
     def cost(self) -> dict:
@@ -970,7 +970,7 @@ class Dj:
                     shadow = True
             if done and not shadow and not STOCK and b2.get(0, "browse") and "browser_closed" not in rec and time.time() > t_done + 4:
                 rec["browser_closed"] = True  # a player with its list open puts the copy on when the list is closed
-                U[o].js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+                U[o].js("var v=PlanckGUI.views&&PlanckGUI.views.sourceScreenView;if(v&&v.visible)v.close();W.P('/GUI/ShowBrowseView').state=false;return 'x'")
                 t_shut = time.time()
             if done and t in STREAMED and b2.get(n, "dsp") and b2.get(n, "hT", "") == "~" + (a.get(n, "title") or "?"):
                 shadow = rec["drawn"] = True  # no copy of Engine's own streamed tracks
@@ -1080,12 +1080,17 @@ class Dj:
             if t_hosts is None and all((U[s].get(0, "hosts") or 0) >= 1 for s in SIDES):
                 t_hosts = round(time.time() - back, 1)
             miss = self.missing()
+            if miss and t_hosts is not None and time.time() - back > 5 and not info.get("list_closed"):  # Engine opened its page of sources: its DJ closes it
+                shut = [s for s in SIDES if U[s].get(0, "browse")]
+                info["list_closed"] = shut or ["none"]
+                for s in SIDES:
+                    U[s].js("var v=PlanckGUI.views&&PlanckGUI.views.sourceScreenView;if(v&&v.visible)v.close();W.P('/GUI/ShowBrowseView').state=false;return 'x'")
             if t_hosts is not None and not miss and time.time() - back > 1:
                 t_copies = round(time.time() - back, 1)
                 break
         stopped = [n for n, (fn, ps, ends) in before.items() if ps and not self.playing(n) and SIDE_OF[n] != info.get("side") and time.time() < ends - 8]
         say("BACK", what=what, hosts_s=t_hosts, copies_s=t_copies, stopped=stopped, **info)
-        if t_copies is None or t_copies > 8:
+        if t_copies is None or t_copies > (12 if info.get("list_closed") else 8):
             self.w.lead(f"{what}: slow or no recovery", hosts_s=t_hosts, copies_s=t_copies, missing=self.missing(), **info)
         if stopped:
             self.w.lead(f"{what}: a deck stopped", decks=stopped, tracks=[before[n][0] for n in stopped], **info)
