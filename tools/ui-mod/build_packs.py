@@ -1857,6 +1857,19 @@ SERVICES_MAIN = """
 	property string scDvsDeck2: "off"
 	property string scDvsDeck3: "off"
 	property string scDvsDeck4: "off"
+	// "Track start" (#333, #506): so many seconds at the beginning of a control vinyl are the start of the deck's track, 0 to 30 (0: the very first groove).
+	property int scDvsStart1: 10
+	property int scDvsStart2: 10
+	property int scDvsStart3: 10
+	property int scDvsStart4: 10
+	function scDvsStartOf(d) { return d === 1 ? scDvsStart1 : d === 2 ? scDvsStart2 : d === 3 ? scDvsStart3 : d === 4 ? scDvsStart4 : 10 }
+	function scDvsStartNormalize(v) { const s = String(v === undefined || v === null ? "" : v).trim(); return /^[0-9]{1,2}$/.test(s) && Number(s) <= 30 ? Number(s) : 10 }
+	// The buttons of the row. A value of the Web Console that is none of them has a button of its own. (One array for good: the row builds its buttons
+	// anew for another one, also under the finger that has just pressed one.)
+	readonly property var scDvsStartUsual: ["0 s", "5 s", "10 s", "15 s", "20 s", "30 s"]
+	function scDvsStartValues(n) {
+		return scDvsStartUsual.indexOf(n + " s") >= 0 ? scDvsStartUsual : scDvsStartUsual.concat([n + " s"]).sort((a, b) => parseInt(a) - parseInt(b))
+	}
 	// The models with an input for a turntable that Engine hears by itself (dvs_rt.h). PRIME GO, GO+ and PRIME 2 capture only their finished mix.
 	readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs") && ["JC11", "JC11S", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
 	// Hardware reason: SC LIVE 4 and SYSTEM ONE have one input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); PRIME 4 G2 has two.
@@ -1867,9 +1880,8 @@ SERVICES_MAIN = """
 	property var scDvsAt: ({})
 	property var scDvsSnap: ({})
 	property var scDvsReq: null
-	function scDvsModeFor(d) {
-		return d === 1 ? scDvsDeck1 : d === 2 ? scDvsDeck2 : d === 3 ? scDvsDeck3 : d === 4 ? scDvsDeck4 : "off"
-	}
+	// One list for good: the timer below reads it for every deck with every picture, and a text read that often (the modes) is thrown away that often.
+	readonly property var scDvsOn: [false, scDvsDeck1 !== "off", scDvsDeck2 !== "off", scDvsDeck3 !== "off", scDvsDeck4 !== "off"]
 	function scDvsNormalize(v) {
 		const s = String(v || "off").toLowerCase()
 		return !scIsPlayerBoard && ["off", "auto", "serato", "traktor", "pioneer"].indexOf(s) >= 0 ? s : "off"
@@ -1892,21 +1904,47 @@ SERVICES_MAIN = """
 		}
 		return scDvsAt[d]
 	}
+	// #506: the deck's own platter. Its touch and the record hold the deck by the same property, so a hand that brushed the platter let go of the
+	// record: the track stood still for a moment. JogWheel.qml passes no touch on while this says that a record holds the deck.
+	readonly property var scDvsHoldRefs: [1, 2, 3, 4].map(d => Planck.createProperty("EngineXRecordHolds" + d, false, 1))
+	function scDvsTellHold(d, on) {
+		const t = root.scDvsHoldRefs ? root.scTr("/GUI/Scripted/EngineXRecordHolds" + d) : null
+		if (t && !!t.state !== on) t.state = on
+	}
 	function scDvsReleaseDeck(d) {
 		const st = scDvsAt[d]
 		if (!st || !st.engaged) return
 		if (st.tc && st.tc.state) st.tc.state = false
 		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
 		st.engaged = false
+		root.scDvsTellHold(d, false)
 		st.rem = 0
 		st.targetMs = -1
 		st.calTicks = 0
 		st.calStartPos = -1
 	}
 	function scDvsReleaseAll() {
-		for (let d = 1; d <= 4; d++) scDvsReleaseDeck(d)
+		for (let d = 1; d <= 4; d++) { scDvsReleaseDeck(d); scDvsShowSpeed(d) }
+	}
+	// #537: the speed of the record that holds deck N, for its header (1 = as it was cut); 0 = Engine's own numbers stand. enginex-dvsd works it out
+	// over a turn of the platter, so it changes a few times when the turntable's pitch slider moves and otherwise rests. Display only: Engine's own
+	// tempo stays what the deck's fader says. One property a deck: a header follows its own deck's only.
+	property real scDvsSpeed1: 0
+	property real scDvsSpeed2: 0
+	property real scDvsSpeed3: 0
+	property real scDvsSpeed4: 0
+	function scDvsSpeedOf(d) { return d === 1 ? scDvsSpeed1 : d === 2 ? scDvsSpeed2 : d === 3 ? scDvsSpeed3 : d === 4 ? scDvsSpeed4 : 0 }
+	function scDvsShowSpeed(d) {
+		const st = scDvsAt[d], ds = scDvsSnap[d]
+		const v = !st || !st.engaged ? 0 : ds && ds.active && ds.speed > 0 ? ds.speed : scDvsSpeedOf(d) // the last one stays through a hard scratch
+		if (scDvsSpeedOf(d) !== v) root["scDvsSpeed" + d] = v
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
+	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
+	// plays costs an answer every two seconds and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
+	// stands still meanwhile (#506).
+	property string scDvsLast: ""
+	property real scDvsLostAt: 0 // since when the service answers nothing at all (Date.now()); 0: it answers
 	function scDvsPollStatus() {
 		if (scDvsReq || typeof XMLHttpRequest !== "function") return
 		const x = new XMLHttpRequest()
@@ -1914,9 +1952,13 @@ SERVICES_MAIN = """
 		x.onreadystatechange = function() {
 			if (x.readyState !== XMLHttpRequest.DONE) return
 			root.scDvsReq = null
-			if (x.responseText) {
+			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
+			const text = x.responseText // a copy each time it is read
+			if (text) root.scDvsLostAt = 0
+			else if (!root.scDvsLostAt) root.scDvsLostAt = Date.now()
+			if (text) {
 				try {
-					const obj = JSON.parse(x.responseText)
+					const obj = JSON.parse(text)
 					if (obj && Array.isArray(obj.decks)) {
 						const map = {}
 						for (let i = 0; i < obj.decks.length; i++) {
@@ -1928,7 +1970,7 @@ SERVICES_MAIN = """
 				} catch (e) {}
 			}
 		}
-		x.open("GET", root.scDvsStatusUrl, true)
+		x.open("GET", root.scDvsStatusUrl + (root.scDvsLast ? "?last=" + root.scDvsLast : ""), true)
 		x.send()
 	}
 	// The record holds the deck (jog touch held, ticks from the timecode) only while its timecode is heard. A DVS
@@ -1952,12 +1994,12 @@ SERVICES_MAIN = """
 		scDvsReleaseDeck(d)
 	}
 	function scDvsDriveDeck(d, now) {
-		const mode = scDvsModeFor(d)
-		if (!root.scHasDvs || mode === "off") { scDvsReleaseDeck(d); return }
+		if (!root.scHasDvs || !root.scDvsOn[d]) { scDvsReleaseDeck(d); return }
 		const st = scDvsDeckProps(d)
 		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
 		const ds = scDvsSnap[d]
-		const heard = scDvsHeard(ds)
+		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
+		const heard = !(root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000) && scDvsHeard(ds)
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) return
 		if (st.engaged && !heard && !(now - (st.heardAt || 0) < root.scDvsHandBackMs)) { scDvsHandBack(d); return }
@@ -1967,11 +2009,13 @@ SERVICES_MAIN = """
 		}
 		const srVal = st.sr ? st.sr.value : 0
 		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
+		const held = st.engaged
 		if (!st.engaged) {
 			st.prevEnable = st.en ? !!st.en.state : false
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
 			st.engaged = true
+			root.scDvsTellHold(d, true)
 			st.frameAt = now
 			st.rem = 0
 			st.targetMs = posMs
@@ -1984,12 +2028,29 @@ SERVICES_MAIN = """
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
 		}
+		// DVS off and on, or a decoder that started anew, counts from 0 again: without this its first needle drop was taken for the old one with that
+		// number, after one drop before (#506).
+		if ((ds.needleSeq || 0) < st.lastNeedleSeq) st.lastNeedleSeq = ds.needleSeq || 0
 		if (ds.locked && ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq) {
 			st.lastNeedleSeq = ds.needleSeq
 			const len = st.len ? st.len.unnormalized : 0
 			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
 				const lenMs = len / srVal * 1000
-				const target = Math.max(0, Math.min(ds.needleMs, Math.max(0, lenMs - 100)))
+				// #506: a vinyl has a lead-in (leadMs; none on a CD): put down in its first seconds ("Track start", 10 if nobody chose) the needle is at the
+				// start of the track, and the first beat can be scrubbed there; further in, the track is that much behind the record. It is read here and
+				// nowhere else: another choice while a record plays counts from the next needle that is put down. Engine takes no position before the start,
+				// but the record can be turned back past it. since: how far the record went on until this line had its turn; a busy unit was late by that much.
+				const since = ds.positionMs >= 0 && Math.abs(ds.positionMs - ds.needleMs) < 2000 ? ds.positionMs - ds.needleMs : 0
+				const vinyl = ds.leadMs > 0, lead = vinyl ? root.scDvsStartOf(d) * 1000 : 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
+				let goal = Math.max(0, ds.needleMs - lead) + since
+				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
+				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
+				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
+				// Nor is posMs known while Engine is still on its way after the last one.
+				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos)
+					goal = now - st.seekAt < 500 || Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
+				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
+				st.needleApart = target - rec
 				st.seek.value = target / lenMs
 				st.seekAt = now
 				st.frameAt = now
@@ -2058,7 +2119,7 @@ SERVICES_MAIN = """
 		onTriggered: {
 			root.scDvsPollStatus()
 			const now = Date.now()
-			for (let d = 1; d <= 4; d++) root.scDvsDriveDeck(d, now)
+			for (let d = 1; d <= 4; d++) { root.scDvsDriveDeck(d, now); root.scDvsShowSpeed(d) }
 		}
 	}
 	// #55: retain the saved preference, but fail closed until a bounded native
@@ -8294,9 +8355,13 @@ SERVICES_MAIN = """
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "dvsDeck1" || key === "dvs_deck1") scDvsDeck1 = scDvsNormalize(val)
+			else if (key === "dvsStart1") scDvsStart1 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck2" || key === "dvs_deck2") scDvsDeck2 = scDvsNormalize(val)
+			else if (key === "dvsStart2") scDvsStart2 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck3" || key === "dvs_deck3") scDvsDeck3 = scDvsNormalize(val)
+			else if (key === "dvsStart3") scDvsStart3 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck4" || key === "dvs_deck4") scDvsDeck4 = scDvsNormalize(val)
+			else if (key === "dvsStart4") scDvsStart4 = scDvsStartNormalize(val)
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
 				if (scHasMixer && !scHasHardwareFaderFxButtons && scTransitionFxView && !!scTransitionFxView.enabled !== on)
@@ -8887,9 +8952,13 @@ SERVICES_MAIN = """
 		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
 		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
 		if (v.dvsDeck1 !== undefined) scDvsDeck1 = scDvsNormalize(v.dvsDeck1)
+		if (v.dvsStart1 !== undefined) scDvsStart1 = scDvsStartNormalize(v.dvsStart1)
 		if (v.dvsDeck2 !== undefined) scDvsDeck2 = scDvsNormalize(v.dvsDeck2)
+		if (v.dvsStart2 !== undefined) scDvsStart2 = scDvsStartNormalize(v.dvsStart2)
 		if (v.dvsDeck3 !== undefined) scDvsDeck3 = scDvsNormalize(v.dvsDeck3)
+		if (v.dvsStart3 !== undefined) scDvsStart3 = scDvsStartNormalize(v.dvsStart3)
 		if (v.dvsDeck4 !== undefined) scDvsDeck4 = scDvsNormalize(v.dvsDeck4)
+		if (v.dvsStart4 !== undefined) scDvsStart4 = scDvsStartNormalize(v.dvsStart4)
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
 		if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true
 		scAutoAnalyze = !!v.autoAnalyze
@@ -9151,6 +9220,7 @@ SERVICES_MAIN = """
 		root.scDvsDeck2 = "off"
 		root.scDvsDeck3 = "off"
 		root.scDvsDeck4 = "off"
+		root.scDvsStart1 = root.scDvsStart2 = root.scDvsStart3 = root.scDvsStart4 = 10
 		root.scHotCueParameterStems = false
 		root.scStemsFx = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
@@ -9201,9 +9271,13 @@ SERVICES_MAIN = """
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "dvs_deck1") root.scDvsDeck1 = root.scDvsNormalize(val)
+			else if (key === "dvs_start1") root.scDvsStart1 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck2") root.scDvsDeck2 = root.scDvsNormalize(val)
+			else if (key === "dvs_start2") root.scDvsStart2 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck3") root.scDvsDeck3 = root.scDvsNormalize(val)
+			else if (key === "dvs_start3") root.scDvsStart3 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck4") root.scDvsDeck4 = root.scDvsNormalize(val)
+			else if (key === "dvs_start4") root.scDvsStart4 = root.scDvsStartNormalize(val)
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -12889,12 +12963,28 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			onSelected: function(index) { root.scCall("dvsDeck1=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart1"
+			text: "Track start"
+			visible: root.scDvsDecks >= 1 && root.scDvsDeck1 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart1)
+			currentValue: root.scDvsStart1 + " s"
+			onSelected: function(index) { root.scCall("dvsStart1=" + parseInt(values[index])) }
+		},
+		EntryBase.ListEntry {
 			text: "DVS Deck 2"
 			visible: root.scDvsDecks >= 2
 			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
 			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck2))]
 			onSelected: function(index) { root.scCall("dvsDeck2=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart2"
+			text: "Track start"
+			visible: root.scDvsDecks >= 2 && root.scDvsDeck2 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart2)
+			currentValue: root.scDvsStart2 + " s"
+			onSelected: function(index) { root.scCall("dvsStart2=" + parseInt(values[index])) }
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 3"
@@ -12905,12 +12995,37 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			onSelected: function(index) { root.scCall("dvsDeck3=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart3"
+			text: "Track start"
+			visible: root.scDvsDecks >= 3 && root.scDvsDeck3 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart3)
+			currentValue: root.scDvsStart3 + " s"
+			onSelected: function(index) { root.scCall("dvsStart3=" + parseInt(values[index])) }
+		},
+		EntryBase.ListEntry {
 			text: "DVS Deck 4"
 			visible: root.scDvsDecks >= 4
 			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
 			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck4))]
 			onSelected: function(index) { root.scCall("dvsDeck4=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart4"
+			text: "Track start"
+			visible: root.scDvsDecks >= 4 && root.scDvsDeck4 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart4)
+			currentValue: root.scDvsStart4 + " s"
+			onSelected: function(index) { root.scCall("dvsStart4=" + parseInt(values[index])) }
+		},
+		Text {
+			visible: root.scDvsAnyActive
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: "Track start: the first seconds of a control vinyl are the start of the track, so there is a safe place for the needle. Choose more if your record's outer edge is hard to hit. A control CD has no such part."
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
@@ -16203,6 +16318,41 @@ def rest_hidden_waveforms(text: str) -> str:
             raise ValueError(f"SlipWaveform.qml: {need} is missing")
     end = text.rfind("}")
     return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
+
+
+# #506: Engine draws the beats of a deck closer together the faster the deck's own tempo is (its fader), so that two decks in step show their beats
+# equally far apart. A deck that follows a control record plays at the record's speed, and its beats were drawn as the fader said. Engine writes that tempo
+# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsSpeedOf, the calm number of
+# the header), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
+RECORD_ZOOM_LINE = "onZoomChanged: if (slipWaveform.scRecordSpeed > 0) slipWaveform.scBeatWidth(@WAVE@) // the fader was moved"
+RECORD_ZOOM = """
+    // #506: the speed of the control record that holds the deck, 0: none (record_zoom).
+    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0
+    function scBeatWidth(wave) {
+        const own = Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
+        const zoom = scRecordSpeed > 0 ? scRecordSpeed : own && own.translator ? 1 + own.translator.unnormalized / 100 : 1
+        if (zoom > 0 && Math.abs(wave.zoom - zoom) > 0.0001) wave.zoom = zoom
+    }
+    onScRecordSpeedChanged: { scBeatWidth(originalWaveView); scBeatWidth(slipModeWaveView) }
+"""
+
+
+def record_zoom(text: str) -> str:
+    """Let both deck Waveforms of SlipWaveform.qml follow the control record's speed (#506)."""
+    n = len(re.findall(r"(?m)^\s*zoomItem: slipWaveform\.zoomItem$", text))
+    if n != 2:
+        raise ValueError(f"SlipWaveform.qml: expected 2 zoomItem bindings, found {n}")
+    if re.search(r"(?m)^\s*(?:zoom|onZoomChanged):", text):
+        raise ValueError("SlipWaveform.qml: stock sets zoom itself")
+    for wave in ("originalWaveView", "slipModeWaveView"):
+        text, n = re.subn(r"(?m)^(\s*)id: " + wave + r"\n", lambda m: m.group(0) + m.group(1) + RECORD_ZOOM_LINE.replace("@WAVE@", wave) + "\n", text)
+        if n != 1:
+            raise ValueError(f"SlipWaveform.qml: expected one {wave}, found {n}")
+    for need in (r"(?m)^    id: slipWaveform$", r"(?m)^    property int deckIndex\b", r"(?m)^    readonly property bool isRemoteDeck\b"):
+        if not re.search(need, text):
+            raise ValueError(f"SlipWaveform.qml: {need} is missing")
+    end = text.rfind("}")
+    return text[:end] + RECORD_ZOOM.lstrip("\n") + text[end:]
 
 
 # Perf wave 2, item 2: the Control Center's EngineX rows are built per page, the first time the page is shown. Stock creates every
@@ -20508,6 +20658,17 @@ def edits(dev: bool):
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
         '    property var pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        # #506: a control record holds the deck (scDvsTellHold in EmbeddedMain.qml). The page makes these after this file is read.
+        '    property var pRecordHolds: []\n'
+        '    function scFindRecordHolds() {\n'
+        '        if (scGlobalConfig.pRecordHolds.length === 4) return\n'
+        '        const p = [1, 2, 3, 4].map(d => Planck.getProperty("/GUI/Scripted/EngineXRecordHolds" + d))\n'
+        '        if (p.every(x => x && x.translator)) scGlobalConfig.pRecordHolds = p\n'
+        '    }\n'
+        '    function scRecordHolds(deck) {\n'
+        '        const p = scGlobalConfig.pRecordHolds[parseInt(deck) - 1]\n'
+        '        return !!(p && p.translator && p.translator.state)\n'
+        '    }\n'
         '    property int scLiveStemsMask: 0\n'
         '    function scSyncLiveStemsMaskFromState() {\n'
         '        if (!scGlobalConfig.pLiveStemsMask || !scGlobalConfig.pLiveStemsMask.translator)\n'
@@ -20627,6 +20788,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
         '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
+        '            scGlobalConfig.scFindRecordHolds()\n'
         '        }\n'
         '    }\n'
         '    Timer {\n'
@@ -20680,10 +20842,23 @@ def edits(dev: bool):
     ]
     # #213: per-deck jog wheel inversion using stock HighSpeedJogWheelAssignment.invert
     # (and swapped Shift+Jog track-search targets on models with hasTrackSearch).
+    # #506: while a control record holds the deck, neither the touch of its own platter nor the release of it reaches Engine. Only another output does that
+    # (as stock's AutoLoopKnob.qml has two). An ActionOutput keeps the property of its last touch and gives it every release that comes, also while the
+    # assignment is switched off and while its path names another property (real JC11 Engine).
     scaled["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"] = [
         ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
          '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
-         '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'),
+         '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
+         '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'
+         '    // The hand went down on the deck of the other layer and comes off here, where a record holds the deck: that other deck is let go.\n'
+         '    function scLetOtherGo() {\n'
+         '        const other = deckConfig.passiveDeckIndex, p = other ? Planck.getProperty("/Engine/Deck%1/ExternalScratchWheelTouch".arg(other)) : null\n'
+         '        if (p && p.translator && p.translator.state && !globalConfig.scRecordHolds(other)) p.translator.state = false\n'
+         '    }\n'),
+        ('        output: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n',
+         '        output: module.scRecordHolds ? scNoTouch : scTouch\n'
+         '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) { if (!value) module.scLetOtherGo() } }\n'
+         '        readonly property QtObject scTouch: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'),
         ('        master: device\n',
          '        master: device\n        invert: module.scReverseJogActive\n'),
         ('                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekBackward"\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekForward"\n                }\n',
@@ -21761,6 +21936,10 @@ def edits(dev: bool):
     scaled[bj + "Deck/DeckItem/SpeedInfo.qml"] = [
         ("    Text {\n        id: speedRangeText\n",
          '    readonly property int scDeckIdx: typeof deckPerformanceDataContent !== "undefined" && deckPerformanceDataContent && deckPerformanceDataContent.deckView && deckPerformanceDataContent.deckView.deckData ? deckPerformanceDataContent.deckView.deckData.deckIndex : (typeof deckTrackDataContent !== "undefined" && deckTrackDataContent ? deckTrackDataContent.deckIndex : (typeof scDisplay !== "undefined" && scDisplay ? scDisplay.deck : 0))\n'
+         # #537: a deck that follows a control record: the record's %, not the fader's.
+         '    readonly property int scRecordDeck: scDeckIdx > 0 ? scDeckIdx : typeof deckSharedItems !== "undefined" && deckSharedItems && deckSharedItems.deckData ? deckSharedItems.deckData.deckIndex : typeof control !== "undefined" && control && control.deckData ? control.deckData.deckIndex : 0\n'
+         '    readonly property real scRecord: typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(scRecordDeck) : 0\n'
+         '    readonly property real scShownSpeed: scRecord > 0 ? (scRecord - 1) * 100 : speedState\n'
          '    readonly property var scFineDeckProp: scDeckIdx > 0 ? Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + scDeckIdx) : null\n'
          '    readonly property real scFineDeckVal: scFineDeckProp && scFineDeckProp.translator ? scFineDeckProp.translator.value : 0\n'
          '    TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }\n'
@@ -21777,6 +21956,8 @@ def edits(dev: bool):
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
          "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"
          "        Layout.maximumWidth: speedRangeTextWidth > 0 ? Number.POSITIVE_INFINITY : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"),
+        ("    readonly property bool isPositiveSpeed: speedState > 0\n", "    readonly property bool isPositiveSpeed: scShownSpeed > 0\n"),
+        ("${speedState.toFixed(Math.abs(speedState) === 100 ? 0 : 2)}%`", "${scShownSpeed.toFixed(Math.abs(scShownSpeed) === 100 ? 0 : 2)}%`"),
         ("        Layout.minimumWidth: speedStateTextWidth\n        Layout.maximumWidth: speedStateTextWidth\n",
          "        Layout.minimumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"
          "        Layout.maximumWidth: speedStateTextWidth > 0 ? speedStateTextWidth : Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))\n"),
@@ -21903,6 +22084,8 @@ def edits(dev: bool):
         ("if (songAnalyzed && pCurrentBPM && pCurrentBPM.translator)",
          'const peer = !externalBpm && typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" && bpmPropertyName === "CurrentBPM" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(bpm.decimalPlaces).split(".")\n'
+         '        const record = typeof root !== "undefined" && root && root.scDvsSpeedOf && !externalBpm && bpmPropertyName === "CurrentBPM" ? root.scDvsSpeedOf(deckIndex) : 0\n'
+         '        if (record > 0 && songAnalyzed && scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0) return (scOrigBpm.translator.unnormalized * record).toFixed(bpm.decimalPlaces).split(".")\n'
          "        if (songAnalyzed)"),
         ("    text: deckLoaded && currentBPMSplitValid ? currentBPMSplit[0] + fractionSeparator : emptyIntegral\n",
          "    readonly property bool scCalculating: (deckLoaded || scSongLoading) && !songAnalyzed && !currentBPMSplitValid && bpmPropertyName === \"CurrentBPM\"\n"
@@ -22475,6 +22658,10 @@ def edits(dev: bool):
          "        if (!bpmInfoView || (!loaded && !loading)) return null\n"
          '        const peer = typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(dec).split(".")\n'
+         # #537: a deck that follows a control record plays at the record's speed, whatever its own fader says.
+         '        const record = typeof root !== "undefined" && root && root.scDvsSpeedOf && typeof deckIndex !== "undefined" ? root.scDvsSpeedOf(deckIndex) : 0\n'
+         "        if (record > 0 && scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0 && scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state)\n"
+         '            return (scOrigBpm.translator.unnormalized * record).toFixed(dec).split(".")\n'
          "        if (scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state\n"
          "            && scBpm && scBpm.translator && scBpm.translator.unnormalized > 0)\n"
          '            return dec === 1 ? null : scBpm.translator.unnormalized.toFixed(2).split(".")\n'
@@ -25604,7 +25791,7 @@ def main():
     rel = ROOT + "Views/Common/Waveform/SlipWaveform.qml"
     if (a.qrc / rel).is_file():
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
-        base[rel] = rest_hidden_waveforms(hint_layer(text))
+        base[rel] = record_zoom(rest_hidden_waveforms(hint_layer(text)))
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)

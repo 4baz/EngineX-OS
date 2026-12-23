@@ -303,6 +303,15 @@ static int check_trigger(void) {
     return 0;
 }
 
+/* With SBX_RECORDS_LATE: how many frames of the record have been heard, for whoever looks at the unit (dvs_ask.py). A busy host plays slower than its clock. */
+static void say_heard(void) {
+    static int fd = -2;
+    if (!records_late()) return;
+    if (fd == -2) fd = open("/tmp/records-at", O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    const uint64_t at = scen_pos;
+    if (fd >= 0 && pwrite(fd, &at, sizeof at, 0) < 0) fd = -1;
+}
+
 static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
 /* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
  * shows which capture channels Engine really uses. */
@@ -494,6 +503,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (rc <= 0 || !buf) return rc;
 
     int32_t *out = (int32_t *)buf;
+    say_heard();
     if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
     if (mixer_on()) { mixer_capture(out, (unsigned long)rc); return rc; }
     unsigned pair = env_uint("SBX_DVS_PAIR", 0u);

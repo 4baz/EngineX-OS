@@ -214,6 +214,7 @@ static void rt_mixer_inputs(int frames) {
     MI_SET(mi.want, k >= 2u && k < 7u);
     MI_SET(mi.sound, k != 1u && k != 6u);
     MI_SET(mi.anew, k == 4u);
+    if (at == 1u || k == 0u) { mi.rise = MI_LOW; MI_SET(mi.rising, 1); } /* and on the slow way up after it */
     assert(snd_pcm_readi(&rt_mi_in, rt_mi_take, (unsigned long)frames) == frames);
     for (long done = 0; done < frames;) {
         const long n = snd_pcm_writei(&rt_mi_out, rt_mi_play + done * MI_CH, (unsigned long)(frames - done));

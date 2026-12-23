@@ -12,7 +12,7 @@
   if (has('empty')) sessions = [];
   const ui = {version: '5.4.0.5', board: 'PRIME4PLUS', language: 'en', quality: 'flac', performanceMode: has('ultra') ? 'ultra' : has('club') ? 'club' : 'standard', safeMode: has('safe'), settingsUnsaved: has('full'),
     outputEq: true, outputEqLow: 5, outputEqMid: 0, outputEqHigh: -4, micFx: 'echo', micFxAmount: 35, micFxBeats: '0.5', masterLimiter: true, trackGain: 'off', trackGainLive: !has('gainoff'), loudnessOnDrive: true,
-    analyzer: 'beatgridx', stemsTarget: 'lan', stemsQuality: 'standard', dvsDeck1: 'serato', colorFxAvailable: !has('stopped'), colorFxSlot: 'all', pioneerFx: 'dub_echo', upfaderEcho: true, driveProtect: true,
+    analyzer: 'beatgridx', stemsTarget: 'lan', stemsQuality: 'standard', dvsDeck1: 'serato', dvsStart1: 17, dvsStart2: 10, dvsStart3: 10, dvsStart4: 10, colorFxAvailable: !has('stopped'), colorFxSlot: 'all', pioneerFx: 'dub_echo', upfaderEcho: true, driveProtect: true,
     sdHighSpeed: true, sdHighSpeedPending: true, bootFilm: true, readOnlyMedia: 'ask', phonoA: 'line', phonoB: 'line', beatFxNames: has('stopped') ? [] : ['Echo', 'Delay', 'Roll', 'Reverb'], beatFxHidden: ['Delay'],
     keyboardLayouts: ['en_US', 'ru_RU'], cloudAvailable: ['onedrive', 'googledrive'], featuresOff: [],
     capabilities: {outputEq: true, outputEqBooth: true, micFx: true, mixer: true, trackGain: true, remoteStems: true, dvs: true, dvsDecks: 4, jogWheel: true, stemsEq: true, apfsShadow: true}};
@@ -201,7 +201,7 @@
       if (e.matches('button,a[href],input,select,summary')) {
         const boxes = [r, ...[e.closest('label'), e.matches('.over') && e.parentElement].filter(Boolean).map(x => x.getBoundingClientRect())], by = e.getAttribute('aria-labelledby');
         if (Math.max(...boxes.map(x => x.width)) < 43.5 || Math.max(...boxes.map(x => x.height)) < 43.5) add('too small for a finger', e, Math.round(r.width) + ' x ' + Math.round(r.height));
-        if (![e.getAttribute('aria-label'), by && document.getElementById(by).textContent, ...[...e.labels || []].map(l => l.textContent), !e.matches('input,select') && says, ...[...e.querySelectorAll('img')].map(i => i.alt)].some(n => n && n.trim())) add('without a name', e);
+        if (![e.getAttribute('aria-label'), by && by.split(' ').map(i => document.getElementById(i).textContent).join(' '), ...[...e.labels || []].map(l => l.textContent), !e.matches('input,select') && says, ...[...e.querySelectorAll('img')].map(i => i.alt)].some(n => n && n.trim())) add('without a name', e);
       }
     }
     // Words set in the page's own letters, against the shape they stand on: a stripe bends away at two thirds of a phone, an arch leaves its middle half.
