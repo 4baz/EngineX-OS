@@ -7,6 +7,9 @@ Cases (all by default, in this order; each can run alone):
   plain      load a TIDAL track, tap Stems on its row, watch the row until the render ends, load the track again: the deck has Stems
   version    the same for a track with a version and two artists, not loaded before
   encrypted  Stems on a track TIDAL sends encrypted: the notice, and its file is never asked for
+  small      a track TIDAL sends as AAC in an MP4, which has no title: with its Stems the deck shows the song and its artist, not the file's name
+  marks      the list shows which TIDAL tracks have Stems: the icon comes after the render, in every list, only on those rows, and stays
+             over a restart; the row is swiped and loaded as before
   loads      the same playlist, no Stems tapped: a TIDAL track loaded with Deezer open and a Deezer row loaded with TIDAL open, by touch and
              by what the LOAD button triggers, each put its own song on the deck (the file Engine plays is compared, not only the title)
   elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
@@ -198,7 +201,7 @@ def rendered(name, seen):
 
 
 def stemmed_after_load(name, number, title):
-    v = load(name, lambda v: v["loaded"] and v["stemmed"])
+    v = load(name, lambda v: v["loaded"] and v["stemmed"] and v["song"].startswith(title))
     ok = bool(v and v["loaded"] and v["stemmed"] and v["song"].startswith(title))
     shot("%s-deck-%s" % (a.board, name.split()[0].lower()))
     check(ok, "%s: loaded again, the deck has its Stems" % name, v)
@@ -250,6 +253,55 @@ def case_encrypted():
     clear()
 
 
+def case_small():
+    rendered("Small File Track", stems("Small File Track"))
+    v = load("Small File Track", lambda v: v["loaded"] and v["stemmed"])
+    names = until(lambda: js("['SongName', 'ArtistName', 'AlbumName'].map(k => { const t = Planck.getProperty('/Engine/Deck1/Track/' + k); return t && t.translator ? String(t.translator.string) : null })"),
+                  lambda n: n[0] == "Small File Track", 10)
+    shot("%s-deck-small" % a.board)
+    check(bool(v and v["loaded"] and v["stemmed"]) and names[:2] == ["Small File Track", "Mock Artist"], "Small File Track: with its Stems the deck shows its title and artist", [names, v])
+    back_to_list()
+
+
+def marked(name):
+    return js("(() => { const r = row(%s); return !!r && find(o => o.objectName === 'StemsIcon', r).some(shown) })()" % quote(name))
+
+
+def case_marks():
+    check(not marked("Second Plain Track") and not marked("Encrypted Track"), "marks: rows without Stems have no icon")
+    if not marked("Plain Track"):
+        rendered("Plain Track", stems("Plain Track"))
+    began = time.time()
+    check(until(lambda: marked("Plain Track"), bool, 60), "marks: the row has the Stems icon once its Stems exist")
+    check(time.time() - began < 15, "marks: and that soon after the render", "%.1f s" % (time.time() - began))
+    check(not marked("Second Plain Track") and not marked("Encrypted Track"), "marks: the other rows still have none")
+    shot("%s-marks" % a.board)
+    labels = swipe("Plain Track", -96)
+    check(len([t for t in labels if "stem" in t.lower()]) == 1 and labels[0].startswith(("Deck", "Layer")), "marks: the row is swiped as before", labels)
+    js("close('Plain Track')")
+    until(lambda: js("actions('Plain Track')"), lambda v: v and not v["state"], 5)
+    stemmed_after_load("Plain Track", 77640617, "Plain Track")
+    restart_engine()
+    open_service("tidal")
+    if check(open_list("Mock Set", "Plain Track"), "marks: after a restart TIDAL's playlist opens"):
+        check(until(lambda: marked("Plain Track"), bool, 60) and not marked("Second Plain Track"), "marks: after a restart the icon is there again")
+    # Another service's rows, and a local list with the same track in it.
+    open_service("deezer")
+    if check(open_list("Mock Chart", "Deezer Song"), "marks: Deezer's list opens"):
+        time.sleep(1)
+        check(not any(marked(n) for n in ("Deezer Song", "Charted Track")), "marks: Deezer's rows have no icon")
+        seed((("Plain Track", "Mock Artist", "streaming://TIDAL/Track/77640617"), ("Plain Track", "Another Artist", "streaming://TIDAL/Track/77640699"),
+              ("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620")), "Marked Set")
+        v = open_local("CollectionNameCraylist", "Marked Set")
+        got = until(lambda: js("rowItems().map(r => [String(r.modelData.song), String(r.modelData.artist), find(o => o.objectName === 'StemsIcon', r).some(shown)])"),
+                    lambda g: any(r[2] for r in g), 45)
+        shot("%s-marks-local" % a.board)
+        check(sorted(got) == [["Plain Track", "Another Artist", False], ["Plain Track", "Mock Artist", True], ["Second Plain Track", "Other Artist", False]],
+              "marks: in a playlist on the drive, with Deezer open, the same track has it, one of the same name does not", got)
+    open_service("tidal")
+    open_list("Mock Set", "Plain Track")
+
+
 def seed_lists():
     """A playlist with a TIDAL track and the open Deezer list's rows."""
     deezer = {r["song"]: r["uri"] for r in js("rows()")["rows"]}
@@ -268,6 +320,10 @@ def seed(tracks, name="Local Set", drive="STICK", restart=True):
     last = db.execute("SELECT max(coalesce(max(id), 0), coalesce(max(originTrackId), 0)) FROM Track").fetchone()[0]  # Engine keeps its streamed tracks here too
     ids = []
     for n, (title, artist, uri) in enumerate(tracks, 1):
+        have = db.execute("SELECT id FROM Track WHERE path = ?", (uri,)).fetchone()  # Engine has it here since the deck played it
+        if have:
+            ids.append(have[0])
+            continue
         row = {"playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
                "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1, "isMetadataOfPackedTrackChanged": 0, "isPerfomanceDataOfPackedTrackChanged": 0,
                "isMetadataImported": 1, "pdbImportKey": 0, "streamingSource": "Tidal", "uri": uri, "isBeatGridLocked": 0, "streamingFlags": 1, "explicitLyrics": 0,
@@ -597,7 +653,7 @@ def case_twins():
     check(load_own(58, 1, "LOAD") == number, "after a restart of Engine the row loads under its new number")
 
 
-CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins, "soak": case_soak}
+CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins, "soak": case_soak}
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)

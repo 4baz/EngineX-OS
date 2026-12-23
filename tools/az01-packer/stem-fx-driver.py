@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import queue
+import random
 import shutil
 import sys
 import threading
@@ -237,15 +238,25 @@ def setting(on):
     return v == [bool(on)] * 2
 
 
-panel = a.board == "JP21"  # the board's own controller assignments get the note from controller-seq-fixture.c
+# The board's own controller file gets the notes from controller-seq-fixture.c: the MIDI channel of deck 1, the note before pad 1 and the
+# note of Shift on that channel (None: Shift is elsewhere).
+panel = {"JP21": (4, 14, 28), "JC11": (4, 14, 28), "JC11S": (4, 14, 28), "NH08": (2, 14, 28), "NH10": (2, 14, 28), "JP07": (0, 31, 26), "JP11": (2, 14, None)}.get(a.board)
+
+
+def note(n, vel):
+    urllib.request.urlopen("http://127.0.0.1:8098/note?ch=%d&note=%d&vel=%d" % (panel[0], n, vel), timeout=5).read()
 
 
 def press(n, shift=False, how=None):
     """Pad n: down and up. Returns the recording's length just before it."""
     at = frames()
-    if panel and how != "qml" and not shift:
-        for vel in (127, 0):
-            urllib.request.urlopen("http://127.0.0.1:8098/note?ch=4&note=%d&vel=%d" % (14 + n, vel), timeout=5).read()
+    if panel and how != "qml" and not (shift and panel[2] is None):
+        if shift:
+            note(panel[2], 127)
+        note(panel[1] + n, 127)
+        note(panel[1] + n, 0)
+        if shift:
+            note(panel[2], 0)
     else:
         js("[pad(%d, 1.0, %s), pad(%d, 0.0, false)]" % (n, "true" if shift else "false", n))
     return at
@@ -445,6 +456,319 @@ def case_echo():
         check([x for x in labels if x.endswith(" FX")][:4] == ["Vocal FX", "Melody FX", "Bass FX", "Drums FX"], "the screen names the FX pads", labels)
     echoes("key lock", PARTS)
     check(js("parts()") == [True] * 4, "the normal pads bring the parts back", js("parts()"))
+
+
+@case
+def case_pads():
+    """Every press switches its part, whatever came before: the pad itself, another one, two at once, the FX pad. A Mixstream Pro Go with r4:
+    "sometimes a stem won't mute when pressing a single pad" (#513)."""
+    check(setting(1), "the setting reaches the screen and the controller")
+    ready()
+    say("INFO", "the deck", [js("deck(1)"), js("get('/Engine/Deck1/Track/TrackPosition')"), js("parts()")])
+    say("INFO", "what Engine calls a pad", js("[1, 2].map(n => { const t = tr('/Engine/Deck1/Pads/Pad' + n + '/Action'); return [String(t), t ? t.valueType : '', t ? t.state : ''] })"))
+    want, wrong, count = [True] * 4, [], 0
+
+    def step(name, *presses):
+        nonlocal count
+        for kind, n in presses:
+            if kind == "fx":
+                fx(PARTS[n - 1])
+            elif kind == "both" and panel:  # this pad and the next, down together
+                for v in (127, 0):
+                    note(panel[1] + n, v)
+                    note(panel[1] + n + 1, v)
+                want[n] = not want[n]
+            else:
+                press(n)
+            want[n - 1] = not want[n - 1]
+            count += 1
+            got = until(lambda: js("parts()"), lambda v: v == want, 1.5, 0.05)
+            if got != want:
+                wrong.append("%s: %s pad %d, heard %s instead of %s" % (name, kind, n, got, want))
+                want[:] = got
+
+    for n in (1, 2, 3, 4):
+        step("plain twice", ("plain", n), ("plain", n))
+        step("FX, then plain", ("fx", n), ("plain", n))
+        step("plain, then FX", ("plain", n), ("fx", n))
+        step("FX twice", ("fx", n), ("fx", n))
+        step("plain after FX twice", ("plain", n), ("plain", n))
+    for n in (1, 2, 3):
+        step("two at once", ("both", n), ("both", n))
+        step("one after two at once", ("plain", n), ("plain", n))
+    r = random.Random(513)
+    step("mixed", *[(r.choice(("plain", "plain", "fx")), r.randint(1, 4)) for _ in range(120)])
+    check(not wrong, "every one of %d presses switches its part" % count, "%d did not: %s" % (len(wrong), "; ".join(wrong[:6])))
+    all_on()
+
+
+# Engine's own state of a deck's parts (StemAccessSource, engine_ui_hook.c ls_sas_*): what is played now and next (0 the plain track, 1 its
+# parts), the four switches, and the place and the end the choice between the two goes by.
+SAS = {"gen1": 0x2c905a8 - 8, "gen2": 0x2d11d60 - 8}  # its class table in the two 32-bit builds
+
+
+def engine_parts():
+    """The addresses of the decks' StemAccessSource objects in the running Engine."""
+    with open(a.root + "/proc/%d/maps" % a.engine) as f:
+        maps = [l.split() for l in f]
+    base = min(int(m[0].split("-")[0], 16) for m in maps if m[-1].endswith("/usr/Engine/Engine"))
+    want, found = base + SAS["gen2" if a.board in ("JP21", "JC11S", "NH10") else "gen1"], []
+    with open(a.root + "/proc/%d/mem" % a.engine, "rb", 0) as f:
+        for m in maps:
+            if not m[1].startswith("rw") or (len(m) > 5 and m[5].startswith("/")):
+                continue
+            lo, hi = (int(x, 16) for x in m[0].split("-"))
+            try:
+                f.seek(lo)
+                b = np.frombuffer(f.read((hi - lo) & ~3), dtype="<u4")
+            except (OSError, ValueError):
+                continue
+            found += [lo + 4 * int(i) for i in np.flatnonzero(b == want)]
+    return found
+
+
+def engine_part_state(at):
+    with open(a.root + "/proc/%d/mem" % a.engine, "rb", 0) as f:
+        f.seek(at)
+        b = f.read(0x300)
+    u, i = np.frombuffer(b, dtype="<u4"), np.frombuffer(b, dtype="<i4")
+    g = np.frombuffer(b, dtype="<f4")
+    return {"now": int(u[25]), "next": int(u[26]), "readers": [int(u[27]) != 0, int(u[28]) != 0], "on": [bool(x) for x in b[20:24]], "end": int(i[126]),
+            "place": int(i[127]), "stems": int(u[128]), "ready": b[516], "silent": b[517], "gain": [round(float(g[k]), 3) for k in (0xc4 // 4, 0xf4 // 4, 0x124 // 4, 0x154 // 4)]}
+
+
+@case
+def case_mutes():
+    """After a pad, are the parts really what is played? Engine takes a part's gain down at once, but it only changes from the whole track to the
+    parts if the start of the Stems is in memory at that moment, and it does not ask again before the next pad. It holds 104 pieces of 0.3 s and
+    takes the first one that is free; the start is kept, also while Stems FX reads along with the deck (#513)."""
+    ready()
+    press(1)
+    time.sleep(0.5)
+    mine = [x for x in engine_parts() if engine_part_state(x)["on"] != [True] * 4 and engine_part_state(x)["stems"] == 1]
+    if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
+        return
+    sas = mine[0]
+    for on in (1, 0):
+        check(setting(on) or not on, "Stems FX %s" % ("on" if on else "off"))
+        for how, rest in [("right away", 1.0)] * 3 + [("after 40 seconds of the whole track", 40.0)] * int(os.environ.get("SFX_LONG", "2")):
+            all_on()
+            seek(0.03)
+            time.sleep(rest)
+            before, t, pad = engine_part_state(sas), time.time(), 1 + int(rest) % 4
+            press(pad)
+            v = until(lambda: engine_part_state(sas), lambda v: v["now"] == 1 and v["on"] != [True] * 4, 2.0, 0.005)
+            took, then = int(1000 * (time.time() - t)), ""
+            if v["now"] != 1:
+                press(pad % 4 + 1)
+                w = until(lambda: engine_part_state(sas), lambda v: v["now"] == 1, 2.0, 0.005)
+                then = "; the next pad, and %s" % ("both are out" if w["now"] == 1 else "still the whole track")
+                press(pad % 4 + 1)
+            check(v["now"] == 1 and v["on"][[0, 3, 1, 2][pad - 1]] is False, "Stems FX %s, a pad %s: the part goes out" % ("on" if on else "off", how),
+                  "%d ms" % took if v["now"] == 1 else "%s, before it %s%s" % (v, before, then))
+    setting(0)
+
+
+@case
+def case_rendered():
+    """A track that is on the deck, playing, while its Stems are made: afterwards every pad is heard at once, without loading it again (#513)."""
+    pads_mode("STEMS")
+    for on in (0, 1):
+        setting(on)
+        n = 3 + on
+        js("load('/media/STICK/music/parts-%d.wav', 1)" % n)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and not v["stemmed"] and abs((v["bpm"] or 0) - 126.85) < 0.1, 40, 0.5)
+        if not check(v["loaded"] and not v["stemmed"] and abs((v["bpm"] or 0) - 126.85) < 0.1, "a track without Stems is on the deck", v):
+            return
+        play()
+        seek(0.1)
+        time.sleep(3)
+        have = browse()
+        track = max(have, key=lambda r: int(r[0]))[0]
+        js("render(%s)" % json.dumps(track))
+        v = until(lambda: js("deck(1)"), lambda v: v["stemmed"], 60, 0.1)
+        at = js("get('/Engine/Deck1/Track/TrackPosition')")["string"]
+        if not check(v["stemmed"], "its Stems are made while it plays", [v, rows()]):
+            return
+        until(rows, lambda r: any(x[0] == track and x[1] == 3 for x in r), 60, 0.5)
+        mine = [x for x in engine_parts() if engine_part_state(x)["stems"] and engine_part_state(x)["readers"] == [True, True]]
+        say("INFO", "Stems FX %d: Stems there at %s, now at %s" % (on, at, js("get('/Engine/Deck1/Track/TrackPosition')")["string"]), [engine_part_state(x) for x in mine])
+        if len(mine) != 1:
+            return
+        sas = mine[0]
+        for i, rest in enumerate((1.0, 5.0, 12.0, 20.0, 5.0, 20.0)):
+            all_on()
+            time.sleep(rest)
+            before, t, pad = engine_part_state(sas), time.time(), 1 + i % 4
+            press(pad)
+            v = until(lambda: engine_part_state(sas), lambda v: v["now"] == 1 and v["on"] != [True] * 4, 2.0, 0.005)
+            took, then = int(1000 * (time.time() - t)), ""
+            if v["now"] != 1:
+                press(pad % 4 + 1)
+                w = until(lambda: engine_part_state(sas), lambda v: v["now"] == 1, 2.0, 0.005)
+                then = "; the next pad, and %s" % ("both are out" if w["now"] == 1 else "still the whole track")
+                press(pad % 4 + 1)
+            check(v["now"] == 1, "Stems FX %d, %d s after the last pad: the part goes out" % (on, rest), "%d ms" % took if v["now"] == 1 else "%s, before it %s%s" % (v, before, then))
+    setting(0)
+
+
+KNOBS = {"JP21": 0, "JC11": 0, "JC11S": 0, "NH08": 0, "NH10": 0}  # the MIDI channel of mixer channel 1; high 4, mid 6, low 8
+
+
+def knob(cc, value):
+    urllib.request.urlopen("http://127.0.0.1:8098/cc?ch=%d&cc=%d&val=%d" % (KNOBS[a.board], cc, value), timeout=5).read()
+
+
+@case
+def case_knobs():
+    """Pads and EQ knobs together: a knob that trembles by one step does not undo a pad, in EQ mode and in Stems EQ mode (#513)."""
+    if a.board not in KNOBS:
+        return say("INFO", "no EQ knobs on this board")
+    for on in (0, 1):
+        ready()
+        ui("stemsEqMode=%d" % on)
+        mode = until(lambda: js("(function () { const t = tr('/Engine/Mixer/Channel1/ChannelStrip/Mode'); return t ? [t.index, t.string] : null })()"), lambda v: v and v[0] == on, 10)
+        check(bool(mode) and mode[0] == on, "Stems EQ Mode %s" % ("on" if on else "off"), mode)
+        for cc in (4, 6, 8):
+            knob(cc, 64)
+        time.sleep(1)
+        all_on()
+        want, wrong, r = [True] * 4, [], random.Random(5)
+        for n in range(48):
+            pad = r.randint(1, 4)
+            shake = [(cc, v) for cc in (4, 6, 8) for v in (r.choice((63, 65)), 64)]
+            r.shuffle(shake)
+            if n % 3 == 0:
+                for cc, v in shake[:3]:
+                    knob(cc, v)
+            press(pad)
+            want[pad - 1] = not want[pad - 1]
+            for cc, v in shake:
+                knob(cc, v)
+            time.sleep(0.35)
+            got = js("parts()")
+            if got != want:
+                wrong.append("press %d, pad %d: %s instead of %s" % (n, pad, got, want))
+                want = list(got)
+        check(not wrong, "Stems EQ Mode %s: 48 pads with trembling knobs" % ("on" if on else "off"), "%d wrong: %s" % (len(wrong), "; ".join(wrong[:6])))
+        for cc in (4, 6, 8):
+            knob(cc, 64)
+        all_on()
+        if on:  # a knob turned down and up again takes its part along
+            seen_ = []
+            for cc in (4, 6, 8):
+                row = [cc]
+                for v in (64, 40, 0, 20, 64, 90, 64):
+                    knob(cc, v)
+                    time.sleep(0.25)
+                    row.append((v, js("parts()"), [round(x, 2) for x in gains()]))
+                seen_.append(row)
+            for row in seen_:
+                say("INFO", "knob %d" % row[0], row[1:])
+    ui("stemsEqMode=0")
+
+
+def gains():
+    for x in engine_parts():
+        v = engine_part_state(x)
+        if v["stems"] == 1 and v["readers"] == [True, True]:
+            return v["gain"]
+    return []
+
+
+@case
+def case_monkey():
+    """Pads among everything else a DJ does, in random order: after each press the lights, Engine's switches and what is played agree (#513)."""
+    seed, end = int(os.environ.get("SFX_SEED", "1")), time.time() + int(os.environ.get("SFX_MONKEY", "200"))
+    r = random.Random(seed)
+    ready()
+    mine = [x for x in engine_parts() if engine_part_state(x)["stems"] == 1 and engine_part_state(x)["readers"] == [True, True]]
+    if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
+        return
+    sas, log, wrong, presses, fx_now, lock, order = mine[0], [], [], 0, False, True, [0, 2, 3, 1]  # Engine: vocal, bass, drums, melody
+
+    def look():
+        v, lights = engine_part_state(sas), js("parts()")
+        on = [v["on"][0], v["on"][3], v["on"][1], v["on"][2]]
+        gain = [v["gain"][0], v["gain"][3], v["gain"][1], v["gain"][2]]
+        if lights != on:
+            return "the lights say %s, Engine %s" % (lights, on), lights
+        if not all(on) and v["now"] != 1:
+            return "%s, but the whole track plays: %s" % (on, v), lights
+        if [g > 0 for g in gain] != on:
+            return "%s, but the parts are at %s" % (on, gain), lights
+        return "", lights
+
+    def pads_(kind):
+        nonlocal presses
+        before = js("parts()")
+        n = r.randint(1, 4)
+        what = "%s %d" % (kind, n)
+        want = list(before)
+        want[n - 1] = not want[n - 1]
+        if kind == "FX pad":
+            fx(PARTS[n - 1])
+        elif kind == "two pads" and n < 4:
+            for v in (127, 0):
+                note(panel[1] + n, v)
+                note(panel[1] + n + 1, v)
+            want[n] = not want[n]
+        else:
+            press(n)
+        presses += 1
+        problem = ""
+        for _ in range(12):  # until it settles, 1.2 s at most
+            time.sleep(0.1)
+            problem, got = look()
+            if not problem and got == want:
+                break
+        if problem or got != want:
+            wrong.append("%s after %s: %s%s" % (what, " / ".join(log[-4:]), problem, "" if got == want else "; %s instead of %s" % (got, want)))
+        log.append(what)
+
+    ui("stemsEqMode=%d" % (seed % 2))
+    while time.time() < end and js("deck(1)")["loaded"]:
+        what = r.choice(("pad",) * 8 + ("FX pad",) * 3 + ("two pads",) * 2 + ("jump", "loop", "beat jump", "lock", "stop", "FX setting", "wait", "knob", "speed"))
+        if what in ("pad", "two pads") or (what == "FX pad" and fx_now):
+            pads_(what)
+            continue
+        if what == "FX pad":
+            continue
+        log.append(what)
+        if what == "jump":
+            seek(r.uniform(0.02, 0.8))
+        elif what == "loop":
+            js("act('Track/AutoLoopEnable')")
+            time.sleep(r.uniform(0.1, 1.5))
+        elif what == "beat jump":
+            js("act('Track/BeatJump/JumpForward')")
+        elif what == "lock":
+            lock = not lock
+            key_lock(lock)
+        elif what == "stop":
+            play(False)
+            time.sleep(r.uniform(0.1, 0.6))
+            play()
+            time.sleep(0.2)
+        elif what == "FX setting":
+            fx_now = not fx_now
+            setting(int(fx_now))
+        elif what == "wait":
+            time.sleep(r.uniform(1, 9))
+        elif what == "knob" and a.board in KNOBS and not seed % 2:
+            knob(r.choice((4, 6, 8)), r.choice((0, 30, 64, 64, 100)))
+        elif what == "speed":
+            js("(tr('/Engine/Deck1/Speed').value = %.3f, 1)" % r.uniform(0.2, 0.8))
+        at = js("get('/Engine/Deck1/Track/TrackPosition')")["unnormalized"]
+        if at and at > 0.85 * 48000 * 120:  # never into the end of the track
+            seek(0.05)
+            play()
+    say("INFO", "seed %d: %d presses among %d actions" % (seed, presses, len(log)))
+    for x in wrong[:8]:
+        say("INFO", "wrong", x)
+    check(not wrong, "every pad does what it shows", "%d of %d presses did not" % (len(wrong), presses))
+    ui("stemsEqMode=0"), setting(0), key_lock(True)
+    js("(tr('/Engine/Deck1/Speed').value = 0.5, 1)")
 
 
 @case
@@ -769,7 +1093,8 @@ def case_probe():
     mark("pad 1", "parts()", 1)
 
 
-order = [c for c in CASES if c not in ("ready", "probe", "cost")]  # off, settings, echo, free, ends, load, tempo, loop, live
+# off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "monkey")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -782,6 +1107,9 @@ try:
     if analysed_deck() if a.cases == ["live"] else stemmed_deck():
         play()
         time.sleep(1)
+        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey"):  # nothing is measured in the sound: only what Engine says
+            CASES[a.cases[0]]()
+            raise SystemExit
         time.sleep(2)
         track_beat, at, tones = BEAT, frames() - 90000, {}
         for main_pair in range(a.channels // 2):
@@ -806,6 +1134,8 @@ try:
             CASES[name]()
             say("INFO", "case %s took %d s" % (name, time.time() - began), js("get('/Engine/Deck1/Track/TrackPosition')"))
         check(os.path.exists(a.root + "/proc/%d" % a.engine), "Engine is still running")
+except SystemExit:
+    pass
 except Exception as e:  # a board that hangs or crashes is a FAIL with its reason, not a traceback in a log nobody reads
     say("FAIL", "the run stopped", repr(e))
 for f in glob.glob(a.root + "/tmp/sfx*.bin"):  # what a trace library wrote (SFX_PRELOAD)

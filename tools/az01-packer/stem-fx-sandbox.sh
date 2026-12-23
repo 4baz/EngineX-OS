@@ -4,7 +4,7 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S (32-bit second generation), JP24 (64-bit: only the case `live`, the FX pads
+# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S NH10 (32-bit second generation), JP24 (64-bit: only the case `live`, the FX pads
 # there are Engine's own). The SYSTEM ONE runs the same Engine file as JP24, but gives no sound in this sandbox.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
 # The work directory keeps the unpacked rootfs images, the programs, the pack and the rendered Stems, so a second run starts at once.
@@ -16,6 +16,7 @@
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
+#   SFX_TRACK_SECONDS (default 120) how long the test track is; a work directory keeps the one it was made with
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=${SFX_REPO:-$(cd "$HERE/../.." && pwd)}
@@ -33,6 +34,7 @@ board_spec() {
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|8|2|1280x800' ;;
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|JC11S|8|2|1280x800' ;;
+        NH10) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROGO|NH10|8|2|1280x800' ;;
         JP24) echo 'az04|fw-5.4.0-gen2/PRIME4G2|JP24|8|8|1280x800' ;;
         *) echo "unsupported board $1" >&2; return 1 ;;
     esac
@@ -54,7 +56,7 @@ if [ "${2:-}" != --inner ]; then
     }
     hook() { CROSS=$2 OUT=$W/$1/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$W/$1-hook.log" 2>&1; }
     suite() { (go_env "$2"; cd "$REPO"; go build -trimpath -ldflags="-s -w" -o "$W/$1/enginex-suite" ./cmd/enginex-suite); }
-    parts() { (go_env "$2"; go build -trimpath -o "$W/$1/stem-fx-parts" "$HERE/stem-fx-parts.go"; "$W/$1/stem-fx-parts" wav "$W/parts.wav" 120; "$W/$1/stem-fx-parts" other "$W/other.wav" 60); }
+    parts() { (go_env "$2"; go build -trimpath -o "$W/$1/stem-fx-parts" "$HERE/stem-fx-parts.go"; "$W/$1/stem-fx-parts" wav "$W/parts.wav" "${SFX_TRACK_SECONDS:-120}"; "$W/$1/stem-fx-parts" other "$W/other.wav" 60); }
     fixtures64() { fixtures bin64 gcc; }
     hook64() { hook bin64 ''; }
     suite64() { suite bin64 arm64; }
@@ -131,12 +133,13 @@ mount --bind /dev/dri "$R/dev/dri"
 for d in class devices bus; do mkdir -p "$R/sys/$d"; mount --bind -o ro "/sys/$d" "$R/sys/$d"; done
 mount -t tmpfs tmpfs "$R/sys/class/power_supply" # mains power and a full battery, or a PRIME GO powers off
 mkdir -p "$R/sys/class/power_supply/az01-ac-power" "$R/sys/class/power_supply/sbs-3-000b"
-echo 1 > "$R/sys/class/power_supply/az01-ac-power/online"
+echo Mains > "$R/sys/class/power_supply/az01-ac-power/type"; echo 1 > "$R/sys/class/power_supply/az01-ac-power/online"
+echo Battery > "$R/sys/class/power_supply/sbs-3-000b/type"; echo Full > "$R/sys/class/power_supply/sbs-3-000b/status"
 echo 1 > "$R/sys/class/power_supply/sbs-3-000b/present"
 echo 100 > "$R/sys/class/power_supply/sbs-3-000b/capacity"
 lower=$(echo "$b" | tr A-Z a-z)
 printf '%s\0' "$b" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-second=; case "$b" in JP21) second='inmusic,az05\0' ;; JC11S) second='inmusic,az01\0' ;; esac
+second=; case "$b" in JP21 | NH10) second='inmusic,az05\0' ;; JC11S) second='inmusic,az01\0' ;; esac
 soc=rk3288; [ "$kind" != az04 ] || soc=rk3588
 printf "inmusic,$lower\0${second}rockchip,$soc\0" > "$R/sys/firmware/devicetree/base/compatible"
 mount -t proc proc "$R/proc"
@@ -161,7 +164,11 @@ for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the s
 done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
-[ "$b" != JP21 ] || preload=$preload:/mnt/ex/ctlseq.so # its panel's MIDI: the pads are pressed as notes
+panel=
+if [ "$kind" != az04 ]; then # the panel's MIDI: the board's own controller file gets the pads as notes
+    preload=$preload:/mnt/ex/ctlseq.so
+    panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
+fi
 if [ -n "${SFX_PRELOAD:-}" ]; then cp "$SFX_PRELOAD" "$R/mnt/ex/extra.so"; preload=$preload:/mnt/ex/extra.so; fi
 if [ "$kind" != gen1 ]; then
     mkdir -p "$R/content" "$R/secure-media"; mount -t tmpfs tmpfs "$R/content"; mount -t tmpfs tmpfs "$R/secure-media"
@@ -189,7 +196,7 @@ chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mn
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!

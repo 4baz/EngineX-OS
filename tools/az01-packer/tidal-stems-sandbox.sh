@@ -7,7 +7,7 @@
 # Boards: JP07 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
-#   TIDAL_CASES='rows plain encrypted loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
+#   TIDAL_CASES='rows plain encrypted small marks loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
 #                         'twins' runs only when it is named: it plugs in a second drive, CARD. So does 'soak': TIDAL_LOADS streamed
 #                         loads in a row, measured by ui-soak-trace.c, which TIDAL_TRACE=1 puts in (<board>/soak.tsv and qt.tsv)
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
@@ -54,8 +54,9 @@ if [ "${2:-}" != --inner ]; then
     for b in "$@"; do board_spec "$b" > /dev/null; done
     mkdir -p "$W/bin"
     song() { # name, pitch: TIDAL's, and another one for Deezer
-        [ ! -f "$W/$1.flac" ] || return 0
+        [ ! -f "$W/$1.flac" ] || [ ! -f "$W/$1.mp4" ] || return 0
         python3 -I "$HERE/tidal-stems-tone.py" "$W/$1.wav" $SONG "$2"
+        ffmpeg -loglevel error -y -i "$W/$1.wav" -map_metadata -1 -c:a aac -b:a 256k -movflags +faststart "$W/$1.mp4"
         ffmpeg -loglevel error -y -i "$W/$1.wav" -c:a flac "$W/$1.part.flac"
         mv "$W/$1.part.flac" "$W/$1.flac"
     }

@@ -34,7 +34,9 @@ TRACKS = {
     77640618: ("Versioned Track", "Extended Mix", ["Mock Artist", "Second Artist"], "NONE"),
     77640619: ("Encrypted Track", None, ["Mock Artist"], "CENC_CENC"),
     77640620: ("Second Plain Track", None, ["Other Artist"], "NONE"),
+    77640622: ("Small File Track", None, ["Mock Artist"], "NONE"),
 }
+AAC = {77640622}  # sent as AAC in an MP4 without a title, as TIDAL sends its smaller files
 WRONG = ("Wrong Song", None, ["Wrong Artist"], "NONE")
 PLAYLIST = "5c5a0f61-0000-4000-8000-000000000513"
 DEEZER = {7001: ("Deezer Song", "Deezer Artist"), 7002: ("Charted Track", "Deezer Artist")}  # the deck holds the file of 7002
@@ -42,6 +44,8 @@ NOW = "2026-12-22T00:00:00.000+0000"
 
 port, flac_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 flac = open(flac_path, "rb").read()
+aac_path = re.sub(r"flac$", "mp4", flac_path)
+aac = open(aac_path, "rb").read() if os.path.exists(aac_path) else flac  # browse-storm.sh has no such file
 duration = int(float(sys.argv[4]))
 lock = threading.Lock()
 log = []
@@ -117,14 +121,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def media(self, name):
         time.sleep(float(os.environ.get("TIDAL_MEDIA_DELAY") or 0))  # a slow line: every answer of the media host comes this late
-        data = flac if name == "plain.flac" else b"\0" * 4096
+        data = {"plain.flac": flac, "plain.mp4": aac}.get(name, b"\0" * 4096)
         start, end = 0, len(data) - 1
         m = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range", ""))
         if m:
             start, end = int(m[1]), min(int(m[2] or end), end)
         self.note(206 if m else 200)
         self.send_response(206 if m else 200)
-        self.send_header("Content-Type", "audio/flac")
+        self.send_header("Content-Type", "audio/mp4" if name.endswith("mp4") else "audio/flac")
         self.send_header("Accept-Ranges", "bytes")
         if m:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
@@ -205,8 +209,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(track_json(number))
             if rest.startswith("/playbackinfopostpaywall"):
                 encryption = track(number)[3]
-                name = "plain.flac" if encryption == "NONE" else "encrypted.bin"
-                manifest = {"mimeType": "audio/flac", "codecs": "flac", "encryptionType": encryption,
+                name = "encrypted.bin" if encryption != "NONE" else "plain.mp4" if number in AAC else "plain.flac"
+                manifest = {"mimeType": "audio/mp4" if number in AAC else "audio/flac", "codecs": "mp4a.40.2" if number in AAC else "flac", "encryptionType": encryption,
                             "urls": ["http://127.0.0.1:%d/media/%s?track=%d" % (port, name, number)]}
                 if encryption != "NONE":
                     manifest["keyId"] = "c2FuZGJveA=="
