@@ -8823,7 +8823,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_buf_site = 0x1a9ab58,
      .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
-     .tt_save = {0xf11d40}, .tt_invoker = 0xac,
+     .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -8893,7 +8893,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_buf_site = 0x1b1f82c,
      .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
-     .tt_save = {0xf23370}, .tt_invoker = 0xac,
+     .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -15629,11 +15629,12 @@ static tt_run_fn tt_bpm_orig, tt_task_orig;
 static uintptr_t tt_save[2];
 static size_t tt_invoker;
 static uint64_t tt_turn;
+static int tt_waiting;
 
 static void tt_in_turn(tt_run_fn run, void *job) {
-    const uint64_t mine = sc_turn_take(&tt_turn);
+    const uint64_t mine = sc_turn_wait(&tt_turn, &tt_waiting);
     run(job);
-    sc_turn_give(&tt_turn, mine);
+    if (mine) sc_turn_give(&tt_turn, mine);
 }
 
 static void tt_bpm_run(void *job) { tt_in_turn(tt_bpm_orig, job); }

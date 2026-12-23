@@ -173,8 +173,21 @@ int main(void) {
     run_task((void *)loading_artwork);
     assert(other_ran && tt_turn == mine);
 
+    // One job is stuck at its drive and quick loads bring more and more of them: three wait, and the next ones go on at once, so Engine's
+    // eight threads never all wait here and a load finds one.
+    pthread_t crowd[SC_TURN_WAITING];
+    for (int i = 0; i < SC_TURN_WAITING; i++) assert(!pthread_create(&crowd[i], NULL, run_bpm, NULL));
+    while (__atomic_load_n(&tt_waiting, __ATOMIC_ACQUIRE) < SC_TURN_WAITING) ms(1);
+    save_done = 0;
+    const uint64_t came = sc_turn_now();
+    run_task((void *)saving_track);
+    assert(save_done && sc_turn_now() - came < 50000000u && tt_waiting == SC_TURN_WAITING);
+    for (int i = 0; i < SC_TURN_WAITING; i++) pthread_join(crowd[i], NULL);
+    assert(!tt_waiting && !tt_turn);
+
     // A job that never gives its turn back (an exception went through) holds up the next one for the limit, no longer, and only that one.
     save_done = 0;
+    const uint64_t again = sc_turn_take(&tt_turn);
     const uint64_t start = sc_turn_now();
     assert(!pthread_create(&thread, NULL, run_task, (void *)saving_track));
     ms(100);
@@ -186,6 +199,7 @@ int main(void) {
     // Its late give frees nobody else's turn.
     const uint64_t next = sc_turn_take(&tt_turn);
     sc_turn_give(&tt_turn, mine);
+    sc_turn_give(&tt_turn, again);
     assert(tt_turn == next);
     sc_turn_give(&tt_turn, next);
     assert(!tt_turn);

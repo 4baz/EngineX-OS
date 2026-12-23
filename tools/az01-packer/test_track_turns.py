@@ -15,7 +15,7 @@ import legacy_names as legacy
 HOOK = Path(__file__).resolve().parents[1] / "ui-mod/engine_ui_hook.c"
 ENGINES = {"5.4.0": "gen1", "5.4.0-sclive4": "sclive4", "5.4.0-az04": "az04"}
 # The code of each place that makes a job of this name, one for each function in tt_save.
-MADE = {"5.4.0": [(0xf2c2d8, 0xf2c480)], "5.4.0-sclive4": [(0xf39760, 0xf39908)],
+MADE = {"5.4.0": [(0xf2c2d8, 0xf2c480), (0x1d2cbc0, 0x1d2cca8)], "5.4.0-sclive4": [(0xf39760, 0xf39908), (0x1d94338, 0x1d94420)],
         "5.4.0-az04": [(0xfff4e8, 0xfff700), (0x1bc2280, 0x1bc2400)]}
 NAME = b"Saving track\0"
 
@@ -83,6 +83,21 @@ class Engine:
                 out.add(reg[w & 15] + pc + 8 & 0xffffffff)
         return out
 
+    def naming(self, text):
+        """Every place of the program that makes the address of text (32 bits: ldr + add pc)."""
+        want = {v + m.start() - o for m in re.finditer(re.escape(text), self.d) for v, o, n in self.load if o <= m.start() < o + n}
+        out = []
+        for a, o, n in self.load:
+            words, reg = struct.unpack_from("<%dI" % (n // 4), self.d, o), {}
+            for i, w in enumerate(words):
+                if w & 0xffff0000 == 0xe59f0000:
+                    j = i + 2 + ((w & 0xfff) >> 2)
+                    reg[w >> 12 & 15] = words[j] if j < len(words) else 0
+                elif w & 0xffff0ff0 == 0xe08f0000 and reg.get(w & 15) is not None:
+                    if reg[w & 15] + a + 4 * i + 8 & 0xffffffff in want:
+                        out.append(a + 4 * i)
+        return out
+
     def loads(self, start, end):
         """The places in an object the code reads: ldr rX, [rY, #place], or on 64 bits also through add xZ, xY, #part."""
         part, out = {}, set()
@@ -116,6 +131,10 @@ class TrackTurnsSites(unittest.TestCase):
                 # The jobs' base class has the same entry for Task (run); the BPM job does its work in one further on.
                 self.assertNotEqual(e.pointer(bpm + task_slot), task_fn)
                 self.assertEqual(len(save), len(MADE[name]))
+                if not e.wide:  # no other place makes a job of that name; the one in 0xc... only shows the words while a song is moved
+                    places = [pc for pc in e.naming(NAME) if not any(a <= pc < b for a, b in MADE[name])]
+                    self.assertEqual(len(places), 1, [hex(pc) for pc in places])
+                    self.assertFalse(e.named(places[0] - 0x60, places[0] + 0x100) & set(save))
                 for function, (start, end) in zip(save, MADE[name]):
                     names = e.named(start, end)
                     self.assertTrue([v for v in names if any(a <= v < a + n for a, _, n in e.load)
