@@ -3,7 +3,9 @@
 # and with Shift, with a track on two decks, once with the stock QML files and once with the UI pack. Engine loads the board's controller file as on a
 # deck (fx-led-sandbox.sh, panel_identity.py). PASS: Engine lives to the end both times and the run with the pack has no message
 # that the run with the stock files does not have. About three minutes a board.
-#   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: every board fx-led-sandbox.sh can run)
+#   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: the nine boards below)
+# Not JP14: its panel also reports the firmware of the platter motor, which the stand-in does not, and Engine quits to update it.
+# Nor JC11S and the other Gen-2 boards with an image of their own by default: name them where the lab has the image.
 # Run it before a release and after a change of a file under ControlSurfaceModules/ or airAssignments/, in the build host's
 # enginex-run sandbox slot. PANEL_SWEEP_PACKS=<build_packs output> takes a pack that is already built.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
@@ -15,7 +17,7 @@ W=$(realpath -m "${1:?new private sandbox directory required}")
 shift
 [ ! -e "$W" ] || { echo "refusing existing $W" >&2; exit 1; }
 boards=("$@")
-[ $# -gt 0 ] || boards=(JC11 JC16 NH08 JP07 JP08 JP11 JP13 JP14 JP20 JP21)
+[ $# -gt 0 ] || boards=(JC11 JC16 NH08 JP07 JP08 JP11 JP13 JP20 JP21)
 mkdir -p "$W"
 packs=${PANEL_SWEEP_PACKS:-}
 if [ -z "$packs" ]; then
