@@ -57,11 +57,11 @@ func streamedTrackWithoutAFile(t *testing.T, theirStick bool) {
 	recv := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer recv.Close()
 	recv.shadow.dataRoot, recv.shadow.mediaRoot, recv.shadow.peerPort = t.TempDir(), recvMedia, port
-	jumps := 0
+	jumps, analysed := 0, false
 	step := func(net string) deckState {
 		t.Helper()
 		jumps++
-		body := fmt.Sprintf(`[{"deck":1,"net":%q,"title":"Plain Track","artist":"Mock Artist","bpm":125,"currentBpm":125,"durationMs":396000,"playing":true,"positionMs":%d,"jumps":%d,"analysed":true}]`, net, 1000*jumps, jumps)
+		body := fmt.Sprintf(`[{"deck":1,"net":%q,"title":"Plain Track","artist":"Mock Artist","bpm":125,"currentBpm":125,"durationMs":396000,"playing":true,"positionMs":%d,"jumps":%d,"analysed":%t}]`, net, 1000*jumps, jumps, analysed)
 		resp, err := http.Post(web.URL+"/v1/enginex/decks", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
@@ -90,6 +90,7 @@ func streamedTrackWithoutAFile(t *testing.T, theirStick bool) {
 	if !d.DisplayOnly || d.Key == "" || d.Title != "Plain Track" || d.Path != "" {
 		t.Fatalf("the peer's lane of a streamed track without a file: %+v, want it shown by the display renderer", d)
 	}
+	analysed = true // the lane was there while Engine still worked on the track
 	waitFor(t, "the lane's waveform", func() bool { return step(uri).DisplayDetail })
 	first := d.Key
 	if d = step(uri); d.Loading || d.Key != first || !d.Playing {

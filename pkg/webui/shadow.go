@@ -998,8 +998,8 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				if d.Title == "" {
 					d.Title, d.Artist = st.title, st.artist
 				}
-				// Without a row here the deck must know the track itself: loaded, analysed, with a title.
-				knows := !d.SongLoading && d.Title != "" && d.Analysed != nil && *d.Analysed
+				// Without a row here the deck must know the track itself: loaded, with a title, analysed or at it.
+				knows := !d.SongLoading && d.Title != "" && d.Analysed != nil
 				if noFile = st.path == "" && (st.noFile || knows); noFile && s.tidal != nil {
 					_, _, _, ours := s.tidal.streamedMeta(np) // a row of ours: its file is known to us or on its way
 					noFile = !ours
