@@ -269,7 +269,8 @@ func blankQML(data []byte) []byte {
 const qmlSpaces = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 // overlayTiles lists the tiles of these Mods (sorted by ID) in the order the page shows them. owner is
-// target file -> Mod ID after every Mod is staged: a tile whose file another Mod wrote over is left out.
+// target file -> Mod ID after every Mod is staged: a tile whose file another Mod wrote over is left out. Two Mods can write one
+// path in two spellings; the last by ID is the one whose file is there.
 func overlayTiles(active []Mod, owner map[string]string) []Tile {
 	type placed struct {
 		Tile
@@ -279,13 +280,13 @@ func overlayTiles(active []Mod, owner map[string]string) []Tile {
 	for _, mod := range active {
 		for _, t := range mod.Tiles {
 			dst := mod.QMLFiles[t.File]
-			taken := ""
+			taken := mod.ID
 			for f, id := range owner {
-				if id != mod.ID && filepath.Clean(f) == filepath.Clean(dst) {
-					taken = id
+				if filepath.Clean(f) == filepath.Clean(dst) {
+					taken = max(taken, id)
 				}
 			}
-			if taken != "" {
+			if taken != mod.ID {
 				log.Printf("mods: tile %s of %s left out: %s has a file in its place", t.File, mod.ID, taken)
 				continue
 			}

@@ -208,6 +208,27 @@ func TestATileAnotherModWroteOverIsLeftOut(t *testing.T) {
 	}
 }
 
+// The other way round: the owner of the tile comes later, so its own file is the one in the overlay.
+func TestATileWhoseOwnFileIsInPlaceStays(t *testing.T) {
+	for _, dst := range []string{"EngineXMods/one/A.qml", "EngineXMods/one//A.qml", "./EngineXMods/one/A.qml"} {
+		m := NewManager("", filepath.Join(t.TempDir(), "ui"))
+		other := fmt.Sprintf(`{"id":"aaa","version":"1.0.0","qmlFiles":{"x.qml":%q}}`, dst)
+		if _, err := m.InstallArchive(bytes.NewReader(tileArchive(t, other, map[string]string{"x.qml": "Item { y: 1 }"}))); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetModEnabled("aaa", true); err != nil {
+			t.Fatal(err)
+		}
+		tileMod(t, m, "one", "1.0.0", 1, map[string]string{"A.qml": "Item { x: 7 }"})
+		if got, err := os.ReadFile(filepath.Join(m.uiDir, "mods-overlay/EngineXMods/one/A.qml")); err != nil || string(got) != "Item { x: 7 }" {
+			t.Fatalf("%s: in the overlay is %q, %v", dst, got, err)
+		}
+		if got := tileNames(m.ControlCenterTiles()); got != "one/A.qml" {
+			t.Fatalf("%s: the owner's file is in place, tiles: %q", dst, got)
+		}
+	}
+}
+
 func TestExampleTileMod(t *testing.T) {
 	files := map[string]string{}
 	for _, name := range []string{"mod.json", "Tile.qml"} {
