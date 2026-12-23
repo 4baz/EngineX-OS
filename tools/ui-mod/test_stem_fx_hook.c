@@ -685,6 +685,16 @@ static void s_load_low(unsigned d, struct song *s) { down(d, s); play(d, s, 40 *
 static uint32_t set_after; /* Engine puts every level back, and sets the knob's again so many blocks later, where the knob still stands */
 static void s_load_and_down(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, set_after * READ, READ); knob(d, turned, -40.0f); play(d, s, 2 * BEAT, READ); }
 static void s_down_standing(unsigned d, struct song *s) { play(d, s, P, READ); sfx_ticks += 90; cc_now = 64; for (int cc = 63; cc >= 0; cc -= 7) knob(d, turned, cc_db(cc)); sfx_ticks += 900; play(d, s, 3 * BEAT, READ); }
+static void s_pause_low(unsigned d, struct song *s) { /* full before the pause, turned down in it, and after a moment of Play to the bottom */
+    play(d, s, P, READ);
+    if (single) for (int i = 0; i < 9000; i++) { float out[2]; (hooked ? hook_ls_single : engine_single)(at_now[d], sas[d], 2, out); }
+    else sfx_ticks += 90;
+    cc_now = 64;
+    for (int cc = 60; cc >= 20; cc -= 8) knob(d, turned, cc_db(cc_now = cc));
+    play(d, s, 20 * READ, READ);
+    turn(d, s, 0, 5);
+    play(d, s, 3 * BEAT, READ);
+}
 static void s_pad_after_knob(unsigned d, struct song *s) { cc_now = 64; play(d, s, P - 10 * READ, READ); turn(d, s, 30, 9); play(d, s, READ, READ); fx_pad(d, VOCAL); play(d, s, 3 * BEAT, READ); }
 static void test_knobs(void) {
     static float clean[LONG];
@@ -731,16 +741,23 @@ static void test_knobs(void) {
     }
     both(s_down_standing);
     CHECK(same(0, heard.n), "turned down on a deck that stands: an echo at the next Play");
+    both(s_pause_low);
+    CHECK(same(0, heard.n), "turned down in a pause, and to the bottom after it: an echo as loud as before the pause (%.3f)", most(0, heard.n));
     only(BASS);
     both(s_other_out);
     CHECK(same(0, heard.n), "a knob gives the part an echo that a pad took out before");
     only(-1);
-    /* a slow turn is a fade: its echo is no louder than the part was about a second before it was gone. */
-    turn_blocks = 350; /* four seconds */
+    /* A quick turn leaves an echo, a slow one is a fade: nothing of the part comes back. Between them lies how loud the part was about a second before
+     * it was gone, half or not, on every model, however long its output blocks are. */
     for (ticks_a_block = 1; ticks_a_block < 5; ticks_a_block++) {
+        turn_blocks = 125; /* a second and a half: just above the limit */
         both(s_turn);
         g = match(VOCAL, pressed_at + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
-        CHECK(g > powf(10.0f, cc_db(12) / 20) && g < powf(10.0f, cc_db(18) / 20), "a turn of four seconds, %u output blocks a read: the echo is %.3f of the part", ticks_a_block, g);
+        CHECK(g >= SFX_QUICK && g < 0.7f, "a turn of 1.5 seconds, %u output blocks a read: the echo is %.3f of the part", ticks_a_block, g);
+        for (turn_blocks = 175; turn_blocks <= 350; turn_blocks += 175) { /* two seconds: just below; and four */
+            both(s_turn);
+            CHECK(same(0, heard.n), "a turn of %.0f seconds, %u output blocks a read: an echo of a part that was faded out (%.3f)", turn_blocks * READ / 48000.0, ticks_a_block, most(0, heard.n));
+        }
     }
     ticks_a_block = 2;
     turn_blocks = 20;
@@ -748,7 +765,7 @@ static void test_knobs(void) {
     both(s_pad_after_knob);
     g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
     CHECK(fabsf(g - powf(10.0f, cc_db(30) / 20)) < 0.01f, "an FX pad with the knob half down: %.3f of the part, not %.3f", g, powf(10.0f, cc_db(30) / 20));
-    printf("EQ knobs on the Stems%s: down leaves the pad's echo, a slow turn a quiet one, a trembling end starts none, up ends it\n", single ? ", without key lock" : "");
+    printf("EQ knobs on the Stems%s: a quick turn down leaves the pad's echo, a slow one and a trembling end start none, up ends it\n", single ? ", without key lock" : "");
 }
 
 static void test_never(void) {
@@ -964,7 +981,8 @@ static void test_four_decks_and_blocks(void) {
 }
 
 /* A part goes out while the whole track plays: Engine is told where the deck will be in a second, so that the Stems are there when it comes (#513). */
-static void main_thread(void) { if (stems_wanted) stems_ahead(); } /* QQuickItem::update */
+static void update(void) { if (stems_wanted) stems_ahead(); } /* QQuickItem::update */
+static void main_thread(void) { update(); sfx_ticks++; stems_test_ms += 5; update(); } /* two pictures, and an output block between them */
 static void *other_thread(void *nothing) { stems_ahead(); return nothing; }
 static void test_ahead(void) {
     for (int fx = 1; fx >= 0; fx--) for (int lock = 1; lock >= 0; lock--) {
@@ -1029,6 +1047,66 @@ static void test_ahead(void) {
     single = 0;
     stem_fx_settings(1);
     puts("Stems ahead of the deck");
+}
+
+/* The same for an EQ knob that takes a part out while the whole track plays: once, when it is down. */
+static void test_knob_ahead(void) {
+    for (int lock = 1; lock >= 0; lock--) {
+        const char *how = lock ? "" : ", no key lock";
+        struct song s = song();
+        engine_starts();
+        single = lock ? 0 : 1.0;
+        go(1, track_at + 3 * BEAT);
+        memset(&kept, 0, sizeof kept);
+        stems_wanted = 0;
+        play(1, &s, P, READ);
+        const int64_t at = lock ? line[1] - READ : head[1];
+        knob(1, 1u << VOCAL, -9.0f);
+        CHECK(!stems_wanted, "asked before the knob is down%s", how);
+        knob(1, 1u << VOCAL, -40.0f);
+        CHECK(!kept.n && stems_wanted == 2, "the knob's own thread writes Engine's table, or nothing is asked (%u)%s", stems_wanted, how);
+        main_thread();
+        CHECK(kept.n == 1 && kept.sas == sas[1] && kept.place == at + 48000 && kept.entry == 1, "a knob takes a part out: %d times, place %d%s", kept.n, kept.place, how);
+        for (int i = 0; i < 6; i++) { knob(1, 1u << VOCAL, i & 1 ? -40.0f : cc_db(1)); main_thread(); }
+        CHECK(kept.n == 1, "it trembles at its end: %d times%s", kept.n, how); /* each time would put the place off */
+        play(1, &s, 4 * READ, READ);
+        knob(1, 1u << DRUMS, -9.0f); knob(1, 1u << DRUMS, -40.0f); main_thread();
+        CHECK(kept.n == 1 && !stems_wanted, "the parts are what plays: %d times%s", kept.n, how);
+        stem_fx_settings(0);
+        knob(1, 1u << BASS, -9.0f); knob(1, 1u << BASS, -40.0f);
+        CHECK(!stems_wanted, "the setting is off%s", how);
+        stem_fx_settings(1);
+        stems_keep = NULL; /* another Engine */
+        knob(1, 1u << MELODY, -9.0f); knob(1, 1u << MELODY, -40.0f);
+        CHECK(!stems_wanted, "without that function%s", how);
+        free(s.x); free(s.pos); free(s.at);
+    }
+    single = 0;
+    puts("Stems ahead of the deck for an EQ knob: once, when it is down");
+}
+
+/* Engine quits: the last output block is over, and the decks go. Nothing of theirs may be used then, however recently one played. */
+static void test_quitting(void) {
+    for (int looked = 2; looked >= 0; looked--) { /* 0: the main thread looks for the first time after that; 1: it had looked; 2: it looks all the time */
+        struct song s = song();
+        engine_starts();
+        go(1, track_at + 3 * BEAT);
+        memset(&kept, 0, sizeof kept);
+        play(1, &s, P, READ);
+        stems_wanted = 0;
+        stems_test_ms += 120;
+        if (looked) { press(1, VOCAL, 0); main_thread(); CHECK(kept.n == 1, "a playing deck: %d times", kept.n); stems_test_ms += looked == 1 ? 120 : 0; }
+        else sfx_ticks++; /* some block since then */
+        PUT(sas[1], build->ls_sas_active_src_off, uint32_t, 0);
+        if (looked == 2) for (int i = 0; i < 20; i++) { stems_ahead(); stems_test_ms += 5; } /* looked at all along, with nothing to do */
+        press(1, BASS, 0);
+        for (int i = 0; i < 5; i++) { update(); stems_test_ms += 3; }
+        CHECK(kept.n == !!looked, "after the last output block Engine is still told about a deck (%d)", looked);
+        main_thread(); /* it was only a pause of the sound card: what was asked for is done now */
+        CHECK(kept.n == !!looked + 1 && !stems_wanted, "the output runs again: %d times, %u left", kept.n - !!looked, stems_wanted);
+        free(s.x); free(s.pos); free(s.at);
+    }
+    puts("while Engine quits no deck is used");
 }
 
 /* The line in the deck's log, when that did not help. */
@@ -1222,6 +1300,8 @@ int main(int argc, char **argv) {
     test_live();
     test_four_decks_and_blocks();
     test_ahead();
+    test_knob_ahead();
+    test_quitting();
     test_watch();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);
