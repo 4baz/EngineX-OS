@@ -33,124 +33,6 @@
     ["Linux x86_64", `EngineX-Installer-${V}-linux-amd64.tar.gz`],
   ].map(([name, file]) => ({ name, file, url: INSTALLER_BASE + file }));
 
-  const HOME = {
-    lead: L(
-      "基于 Engine OS 5.4.0 的定制系统，支持 16 款 Denon DJ、Numark 与 Rane 独立设备。",
-      "基於 Engine OS 5.4.0 的客製系統，支援 16 款 Denon DJ、Numark 與 Rane 獨立設備。",
-      "Custom system on Engine OS 5.4.0 for 16 Denon DJ, Numark & Rane standalone units."
-    ),
-    cta: {
-      dl: L(`下载 ${V}`, `下載 ${V}`, `Download ${V}`),
-      docs: L("使用指南", "使用指南", "User Guide"),
-    },
-    shot: {
-      name: "12-4deck-shadow.png",
-      alt: L("EngineX OS 四轨同屏波形主界面", "EngineX OS 四軌同螢幕波形主畫面", "EngineX OS 4-deck waveforms on a standalone DJ deck"),
-    },
-    features: [
-      {
-        href: "#stems",
-        shot: "01-deck-stems-official-pads.png",
-        t: L("实时 4 轨 Stems 分轨", "即時 4 軌 Stems 分軌", "Real-time 4-part Stems"),
-        d: L(
-          "曲目左滑即可拆出人声、旋律、贝斯与鼓组，打碟时直接用打击垫或 EQ 控制。",
-          "曲目左滑即可拆出人聲、旋律、貝斯與鼓組，演出時直接用打擊墊或 EQ 控制。",
-          "Swipe left on any track to split Vocals, Melody, Bass, and Drums for pad or EQ control."
-        ),
-      },
-      {
-        href: "#streaming",
-        shot: "03-sources-5-streaming-platforms.png",
-        t: L("7 大流媒体与扫码登录", "7 大串流與掃碼登入", "7 streaming services & QR login"),
-        d: L(
-          "手机扫码即可登录 TIDAL、网易云、Spotify、Deezer、SoundCloud、Beatport 与 Apple Music。",
-          "手機掃碼即可登入 TIDAL、網易雲、Spotify、Deezer、SoundCloud、Beatport 與 Apple Music。",
-          "Scan with your phone to browse TIDAL, NetEase, Spotify, Deezer, SoundCloud, Beatport, and Apple Music."
-        ),
-      },
-      {
-        href: "#rekordbox",
-        shot: "29-rekordbox-folder-stems.png",
-        t: L("Rekordbox U 盘与联机", "Rekordbox 隨身碟與連線", "Rekordbox USB & Pro DJ Link"),
-        d: L(
-          "插上 rekordbox U 盘秒开歌单与热标，也能用网线直接联机 CDJ-3000 与 XDJ-AZ。",
-          "插上 rekordbox 隨身碟秒開歌單與熱標，也能以網路線直接連線 CDJ-3000 與 XDJ-AZ。",
-          "Plug in rekordbox USB sticks for instant playback, or link over Ethernet with CDJ-3000 and XDJ-AZ."
-        ),
-      },
-      {
-        href: "#readonly",
-        icon: "usb-lock",
-        t: L("只读 U 盘保护", "唯讀隨身碟保護", "Read-only USB protection"),
-        d: L(
-          "播放借来或备份用的 U 盘时不写入任何数据，保持原有曲库与 Cue 完好无损。",
-          "播放借來或備份用的隨身碟時不寫入任何資料，保持原有曲庫與 Cue 完好無損。",
-          "Play borrowed or backup USB drives safely without writing cues, analysis, or library changes."
-        ),
-      },
-      {
-        href: "#views",
-        shot: "22-paired-player.png",
-        t: L("联机双轨与四轨视图", "連線雙軌與四軌檢視", "Linked 4-deck & paired views"),
-        d: L(
-          "同屏查看联机碟机的实时波形，并可保存 5 组常用界面布局与缩放比例。",
-          "同螢幕檢視連線播放機的即時波形，並可儲存 5 組常用版面配置與縮放比例。",
-          "See your partner deck's live waveforms on screen, with 5 saved layout views and UI scale."
-        ),
-      },
-      {
-        href: "#fx",
-        shot: "33-profile-playback-color-fx.png",
-        t: L("先锋风格 Color FX 与音质保护", "先鋒風格 Color FX 與音質保護", "Color FX & audio protection"),
-        d: L(
-          "17 种 Color FX 风格可选，搭配主输出防破音软限幅与拔盘保护。",
-          "17 種 Color FX 風格可選，搭配主輸出防破音軟限幅與拔碟保護。",
-          "Pick from 17 Pioneer-style Color FX, unlock Beat FX, and keep your master output clean."
-        ),
-      },
-      {
-        href: "#fx-trackgain",
-        shot: "16-profile-playback.png",
-        t: L("载入曲目增益", "載入曲目增益", "Track Gain on Load"),
-        d: L(
-          "切歌自动平衡响度、保留原曲动态，全系 16 款机型通用。",
-          "切歌自動平衡響度、保留原曲動態，全系 16 款機型通用。",
-          "Automatically balances loudness on load while keeping dynamics across all 16 models."
-        ),
-      },
-      {
-        href: "#controls",
-        shot: "08-control-center.png",
-        t: L("控制中心与四语切换", "控制中心與四語切換", "Control Center & 4 languages"),
-        d: L(
-          "下拉快捷切换波形样式与智能同步，支持简中、繁中、英语与西班牙语实时切换。",
-          "下拉快捷切換波形樣式與智慧同步，支援繁中、簡中、英語與西班牙語即時切換。",
-          "Switch waveform styles and Smart Sync in one tap, with live 4-language menu switching."
-        ),
-      },
-      {
-        href: "#webui",
-        shot: "14-webui-console.png",
-        t: L("网页控制台与 Wi-Fi 传歌", "網頁主控台與 Wi-Fi 傳歌", "Web Console & Wi-Fi drop"),
-        d: L(
-          "在手机或电脑浏览器里无线传歌、管理 Stems，或直接开启直播推流。",
-          "在手機或電腦瀏覽器裡無線傳歌、管理 Stems，或直接開啟直播推流。",
-          "Use your phone or laptop browser to drop tracks over Wi-Fi, manage Stems, or stream live."
-        ),
-      },
-      {
-        href: "#update",
-        shot: "06-preferences-enginex-github-update.png",
-        t: L("屏幕一键更新与扩展 Mod", "螢幕一鍵更新與擴充 Mod", "On-deck updates & Mod Hub"),
-        d: L(
-          "碟机连网即可一键升级到最新版本，还能按需安装 DMX 控灯等社区 Mod。",
-          "播放機連網即可一鍵升級至最新版本，還能依需求安裝 DMX 控燈等社群 Mod。",
-          "Update EngineX straight from the deck over Wi-Fi, and add optional Mods like DMX lighting."
-        ),
-      },
-    ],
-  };
-
   const SECTIONS = [
     /* ───────────── 1. Install ───────────── */
     {
@@ -263,12 +145,12 @@
           L("**DVS 在 PRIME 4 G2 与 SYSTEM ONE 上可以使用了**：PRIME 4 G2 可以用两台唱机，接 CH3 和 CH4；SYSTEM ONE 可以在 AUX 接一台。以前 DVS 在这两款机型上听的是麦克风输入，所以一直用不了。尚未在实机上验证。",
             "**DVS 在 PRIME 4 G2 與 SYSTEM ONE 上可以使用了**：PRIME 4 G2 可以用兩台唱盤，接 CH3 和 CH4；SYSTEM ONE 可以在 AUX 接一台。以前 DVS 在這兩款機型上聽的是麥克風輸入，所以一直用不了。尚未在實機上驗證。",
             "**DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX. Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit."),
-          L("**PRIME 4 与 PRIME 4+ 在 CH3 上使用 DVS 的限制大大减少**：为其他碟轨开关 DVS 时，正在跟随唱片的碟轨会继续播放；`自动增益` 可以保持开启；**ZONE** 也能正常使用，开启期间 DVS 只使用 CH4。Deck 4 以外的碟轨使用 DVS 时，各碟轨的音量仍低 6 dB。开启前请先阅读 <a href=\"#fx-tuning\">DVS 时间码控盘</a>。",
-            "**PRIME 4 與 PRIME 4+ 在 CH3 上使用 DVS 的限制大幅減少**：為其他碟軌開關 DVS 時，正在跟隨唱片的碟軌會繼續播放；`自動增益` 可以保持開啟；**ZONE** 也能正常使用，開啟期間 DVS 只使用 CH4。Deck 4 以外的碟軌使用 DVS 時，各碟軌的音量仍低 6 dB。開啟前請先閱讀 <a href=\"#fx-tuning\">DVS 時間碼控盤</a>。",
-            "**DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter. Please read <a href=\"#fx-tuning\">DVS timecode control</a> before you switch it on."),
-          L("**DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。",
-            "**DVS 只出現在真正能用的機型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 與 Mixstream 系列不再顯示這項設定。它們的軟體收不到單獨的唱盤訊號；在 PRIME GO、PRIME GO+ 與 PRIME 2 上，開啟 DVS 還會讓錄音和直播沒有聲音。我們以前說這些機型也能用，這是錯的。以前開啟過的設定會被忽略。",
-            "**DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored."),
+          L("**PRIME 4 与 PRIME 4+ 在 CH3 上使用 DVS 的限制大大减少**：为其他碟轨开关 DVS 时，正在跟随唱片的碟轨会继续播放；`自动增益` 可以保持开启；**ZONE** 也能正常使用，开启期间 DVS 只使用 CH4。Deck 4 以外的碟轨使用 DVS 时，各碟轨的音量仍低 6 dB。开启前请先阅读 <a href=\"#dvs\">DVS 时间码控盘</a>。",
+            "**PRIME 4 與 PRIME 4+ 在 CH3 上使用 DVS 的限制大幅減少**：為其他碟軌開關 DVS 時，正在跟隨唱片的碟軌會繼續播放；`自動增益` 可以保持開啟；**ZONE** 也能正常使用，開啟期間 DVS 只使用 CH4。Deck 4 以外的碟軌使用 DVS 時，各碟軌的音量仍低 6 dB。開啟前請先閱讀 <a href=\"#dvs\">DVS 時間碼控盤</a>。",
+            "**DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter. Please read <a href=\"#dvs\">DVS timecode control</a> before you switch it on."),
+          L("**DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。SC LIVE 4 与 SYSTEM ONE 只有一个唱机输入，所以只为 Deck 1 提供这项设置。",
+            "**DVS 只出現在真正能用的機型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 與 Mixstream 系列不再顯示這項設定。它們的軟體收不到單獨的唱盤訊號；在 PRIME GO、PRIME GO+ 與 PRIME 2 上，開啟 DVS 還會讓錄音和直播沒有聲音。我們以前說這些機型也能用，這是錯的。以前開啟過的設定會被忽略。SC LIVE 4 與 SYSTEM ONE 只有一個唱盤輸入，所以只為 Deck 1 提供這項設定。",
+            "**DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored. SC LIVE 4 and SYSTEM ONE offer it for Deck 1 only, because they have one input for a turntable."),
           L("**SC5000 与 SC6000 可以直接输出 48 kHz**：`配置 → 播放 → 输出重采样器` 新增第三个选项 `48 kHz 直出`。Engine 内部以 48 kHz 工作，选它之后到输出端不再做任何转换。默认不开启，切换会重启 Engine。还没有真实播放器运行过：如果没有声音、变慢或有杂音，请换回 `5.4 Sinc`。",
             "**SC5000 與 SC6000 可以直接輸出 48 kHz**：`設定檔 → 播放 → 輸出重取樣器` 新增第三個選項 `48 kHz 直出`。Engine 內部以 48 kHz 工作，選它之後到輸出端不再做任何轉換。預設不開啟，切換會重新啟動 Engine。還沒有實體播放機執行過：如果沒有聲音、變慢或有雜音，請換回 `5.4 Sinc`。",
             "**48 kHz straight out on SC5000 and SC6000**: `Profile → Playback → Output Resampler` has a third choice, `48 kHz Direct`. Engine works at 48 kHz inside, and with this choice nothing is converted on the way to the outputs. It is off by default and restarts Engine. No real player has run it yet: if the sound is missing, slow or noisy, choose `5.4 Sinc` again."),
@@ -278,6 +160,69 @@
           L("**PRIME 4 G2 与 SYSTEM ONE 的分轨打击垫也及时生效**：分轨从 U 盘或存储卡载入较慢时，打击垫已经变暗，对应的分轨却还在响。其他机型已在 r5 修复。",
             "**PRIME 4 G2 與 SYSTEM ONE 的分軌打擊墊也及時生效**：分軌從隨身碟或記憶卡載入較慢時，打擊墊已經變暗，對應的分軌卻還在響。其他機型已在 r5 修復。",
             "**Stems pads in time on PRIME 4 G2 and SYSTEM ONE too**: when Stems loaded slowly from a stick or card, a pad could go dark while its part was still heard. r5 fixed this on the other models."),
+          L("**`分轨 EQ 模式`**：每次载入歌曲后，三个 EQ 旋钮都会控制 Stems；以前偶尔会一直是普通 EQ，直到载入下一首歌。",
+            "**`分軌 EQ 模式`**：每次載入歌曲後，三個 EQ 旋鈕都會控制 Stems；以前偶爾會一直是普通 EQ，直到載入下一首歌。",
+            "**`Stems EQ Mode`**: the three EQ knobs work on the Stems after every load; now and then they stayed a normal EQ until the next song."),
+          L("**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**：网络慢时，如果登录正好在后台续期，而你离开了列表或载入了别的歌，登录就会丢失，只能重新配对。现在不会了。",
+            "**SoundCloud、Beatport 與 Spotify 不會再自己登出**：網路慢時，如果登入正好在背景續期，而你離開了清單或載入了別的歌，登入就會遺失，只能重新配對。現在不會了。",
+            "**SoundCloud, Beatport and Spotify stay signed in**: when you left a list or loaded another track on a slow line at the moment the sign-in was being renewed, the sign-in was lost and you had to pair again."),
+          L("**TIDAL 登录不再丢失**：TIDAL 的登录服务器偶尔繁忙时，登录会保留并稍后重试；以前所有 TIDAL 列表都会失败，直到你退出并重新登录。",
+            "**TIDAL 登入不再遺失**：TIDAL 的登入伺服器偶爾忙碌時，登入會保留並稍後重試；以前所有 TIDAL 清單都會失敗，直到你登出並重新登入。",
+            "**TIDAL stays signed in** when its login server is busy for a moment. Until now every TIDAL list failed until you signed out and in again."),
+          L("**断一下 Wi-Fi，曲目照样载入完**：SoundCloud、Beatport、网易云和你自己的服务器会等网络恢复（最多 7 秒），再从断开的地方继续，不再直接报错。",
+            "**斷一下 Wi-Fi，曲目照樣載入完**：SoundCloud、Beatport、網易雲和你自己的伺服器會等網路恢復（最多 7 秒），再從斷開的地方繼續，不再直接報錯。",
+            "**A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing."),
+          L("**你自己的服务器（WebDAV）**：Mac 在歌曲旁留下的隐藏文件和服务器自己的文件夹，不再显示为歌曲和歌单。",
+            "**你自己的伺服器（WebDAV）**：Mac 在歌曲旁留下的隱藏檔案和伺服器自己的資料夾，不再顯示為歌曲和歌單。",
+            "**Your own server over WebDAV**: the invisible files a Mac leaves beside your songs, and the server's own folders, no longer show up as songs and playlists."),
+          L("**搜索失败会直接告诉你**：流媒体服务太慢或繁忙时，搜索会显示“搜索失败”并提示重试，不再是一个空列表，让人以为没有这首歌。",
+            "**搜尋失敗會直接告訴你**：串流服務太慢或忙碌時，搜尋會顯示「搜尋失敗」並提示重試，不再是一個空清單，讓人以為沒有這首歌。",
+            "**A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist."),
+          L("**流媒体列表**：SoundCloud、Spotify 等服务的歌曲在列表里重新显示自己的图标、速度和调性（Engine 5.4.0 起丢失）；“点赞的歌曲”这类列表的名称也会跟随你的语言。",
+            "**串流清單**：SoundCloud、Spotify 等服務的歌曲在清單裡重新顯示自己的圖示、速度和調性（Engine 5.4.0 起遺失）；「按讚的歌曲」這類清單的名稱也會跟隨你的語言。",
+            "**Streaming lists**: songs of SoundCloud, Spotify and the other services show their own mark, tempo and key in the list again (missing since Engine 5.4.0), and lists such as your liked songs have their name in your language."),
+          L("**热标改动会写回每一首 rekordbox 曲目**：如果曲目里有循环或 Cue 比歌曲结尾稍微晚一点，之后在播放器上改的热标以前写不回 U 盘。现在可以了。",
+            "**熱標改動會寫回每一首 rekordbox 曲目**：如果曲目裡有循環或 Cue 比歌曲結尾稍微晚一點，之後在播放機上改的熱標以前寫不回隨身碟。現在可以了。",
+            "**Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick."),
+          L("**很长的 Cue 备注**（例如中文或韩文）不再因为你在碟机上修改同一首歌的其他 Cue 而在 rekordbox 里被截断。",
+            "**很長的 Cue 備註**（例如中文或韓文）不再因為你在播放機上修改同一首歌的其他 Cue 而在 rekordbox 裡被截斷。",
+            "**Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck."),
+          L("**rekordbox U 盘已满时**，如果改动无法保存，不会再在盘上留下隐藏的副本文件。",
+            "**rekordbox 隨身碟已滿時**，如果改動無法儲存，不會再在碟上留下隱藏的副本檔案。",
+            "**A full rekordbox stick** no longer collects hidden copies when your changes cannot be saved to it."),
+          L("**rekordbox U 盘上的 Apple 无损曲目**：ALAC（.m4a）曲目的放大波形能显示了，5.4.0.4 r4 起它一直是空的。",
+            "**rekordbox 隨身碟上的 Apple 無損曲目**：ALAC（.m4a）曲目的放大波形能顯示了，5.4.0.4 r4 起它一直是空的。",
+            "**Apple Lossless on rekordbox sticks**: the zoomed waveform of ALAC (.m4a) tracks is there; it stayed empty since 5.4.0.4 r4."),
+          L("**载入需要重新分析的歌曲**：载入过程中，它的小波形不再被重画上千次。",
+            "**載入需要重新分析的歌曲**：載入過程中，它的小波形不再被重畫上千次。",
+            "**Loading a song that is analysed again**: its small waveform is no longer drawn anew about a thousand times during the load."),
+          L("**手指滑动列表更顺畅**：在屏幕上滑动列表时，读盘的后台工作会让路，和用旋钮浏览时一样。",
+            "**手指滑動清單更順暢**：在螢幕上滑動清單時，讀碟的背景工作會讓路，和用旋鈕瀏覽時一樣。",
+            "**Smoother lists under your finger**: while you flick through a list on the touch screen, background work on the drive waits, as it already did for the knob."),
+          L("**播放和推动变速推子时，屏幕的工作量更小**。",
+            "**播放和推動變速推桿時，螢幕的工作量更小**。",
+            "**Less work for the screen** while decks play and while you move the pitch fader."),
+          L("**刚载入的歌曲，分析速度和官方系统一样快**：以前所有分析都在后台运行，机器忙的时候一首歌要花两倍时间；现在碟机正在等的那首歌优先。",
+            "**剛載入的歌曲，分析速度和官方系統一樣快**：以前所有分析都在背景執行，機器忙的時候一首歌要花兩倍時間；現在播放機正在等的那首歌優先。",
+            "**Songs you have just loaded are analysed as fast as on the official software**: until now every analysis ran in the background, and on a busy deck a song took twice as long. The song a deck waits for comes first now."),
+          L("**联机播放器不再重新载入流媒体曲目**：以前在流媒体曲目上设置或删除热标，另一台会把它重新载入一次，波形也重新画。",
+            "**連線播放機不再重新載入串流曲目**：以前在串流曲目上設定或刪除熱標，另一台會把它重新載入一次，波形也重新畫。",
+            "**Linked players keep a streamed track loaded** when you set or delete a hot cue on it; until now the other player loaded it again and drew its waveform anew each time."),
+          L("**联机碟机上的 TIDAL 歌曲**：用你自己的 TIDAL 账号播放的歌曲，现在也会显示在另一台碟机上（歌名、小波形、节拍和位置）；Engine 5.4.0 起那个碟位一直是空的。",
+            "**連線播放機上的 TIDAL 歌曲**：用你自己的 TIDAL 帳號播放的歌曲，現在也會顯示在另一台播放機上（歌名、小波形、節拍和位置）；Engine 5.4.0 起那個碟位一直是空的。",
+            "**TIDAL tracks on linked players**: a track of your own TIDAL account now shows on the other player too, with title, small waveform, beats and position. Since Engine 5.4.0 that deck stayed empty."),
+          L("**PRIME 4 G2 与 SYSTEM ONE 的打击垫模式键**：给其中一个键换了功能后，其他键按第二下又能进入第二个模式（已存循环、滤波滚奏）了。",
+            "**PRIME 4 G2 與 SYSTEM ONE 的打擊墊模式鍵**：替其中一個鍵換了功能後，其他鍵按第二下又能進入第二個模式（已存循環、濾波滾奏）了。",
+            "**Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job."),
+          L("**PRIME 4 G2 与 SYSTEM ONE**：开机后 Fader FX 和官方系统一样是关闭的，不再出现按键没亮、效果却已经待命的情况；SYSTEM ONE 的打击垫小屏在 Beat Jump 模式下显示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
+            "**PRIME 4 G2 與 SYSTEM ONE**：開機後 Fader FX 和官方系統一樣是關閉的，不再出現按鍵沒亮、效果卻已經待命的情況；SYSTEM ONE 的打擊墊小螢幕在 Beat Jump 模式下顯示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
+            "**PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`."),
+          L("**Beat Jump 打击垫**：按亮着的模式键会从 Beat Jump 回到它自己的模式，不再跳到第二个模式。",
+            "**Beat Jump 打擊墊**：按亮著的模式鍵會從 Beat Jump 回到它自己的模式，不再跳到第二個模式。",
+            "**Beat Jump pads**: the lit pad mode button brings you back from Beat Jump to its own mode, not on to its second one."),
+          L("**`互换循环 / 节拍跳跃` 与 `Pitch Bend 按键改为 Beat Jump`**：打开或关闭后立即生效，不再要等最多十秒。",
+            "**`互換循環 / 節拍跳躍` 與 `Pitch Bend 按鍵改為 Beat Jump`**：開啟或關閉後立即生效，不再要等最多十秒。",
+            "**`Swap Loop / Beat Jump` and `Pitch Bend → Beat Jump`** work at once after you switch them, not up to ten seconds later."),
           L("**可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。",
             "**可以關閉開機動畫**：網頁主控台 **碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。",
             "**The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film."),
@@ -335,9 +280,9 @@
           L("**DVS 能认出每张时间码唱片**：r4 会把第一代 Traktor 时间码唱片误认成第二代，碟轨一直不动。现在无论怎样开始都能认出：唱针放好再启动唱机、手动落针、先有音乐或噪声；翻面或换另一家的唱片也不用再动设置。输出较弱的唱头也能读取。",
             "**DVS 能認出每張時間碼唱片**：r4 會把第一代 Traktor 時間碼唱片誤認成第二代，碟軌一直不動。現在無論怎樣開始都能認出：唱針放好再啟動唱盤、手動落針、先有音樂或雜訊；翻面或換另一家的唱片也不用再動設定。輸出較弱的唱頭也能讀取。",
             "**DVS recognises every timecode record**: r4 took a first-generation Traktor record for a second-generation one, and the deck stood still. Records are now recognised however you begin: needle down and then START, the needle put down by hand, music or noise first. Turn the record over or put on another maker's without touching the settings. Quiet cartridges are read as well."),
-          L("**PRIME 4 与 PRIME 4+ 可以用两台唱机做 DVS**：以前只有 CH4 能用，现在 CH3 也可以。CH3 控制 Deck 3，CH4 控制 Deck 4；在 Deck 1 和 Deck 2 上也能使用。只要 Deck 4 以外的碟轨开启了 DVS，各碟轨的音量就会低 6 dB。见 <a href=\"#fx-tuning\">DVS 时间码控盘</a>。",
-            "**PRIME 4 與 PRIME 4+ 可以用兩台唱盤做 DVS**：以前只有 CH4 能用，現在 CH3 也可以。CH3 控制 Deck 3，CH4 控制 Deck 4；在 Deck 1 和 Deck 2 上也能使用。只要 Deck 4 以外的碟軌開啟了 DVS，各碟軌的音量就會低 6 dB。見 <a href=\"#fx-tuning\">DVS 時間碼控盤</a>。",
-            "**Two turntables with DVS on PRIME 4 and PRIME 4+**: until now only CH4 worked, now CH3 does too. CH3 drives Deck 3 and CH4 drives Deck 4; Deck 1 and Deck 2 can use them as well. While a deck other than Deck 4 has DVS on, the decks play 6 dB quieter. See <a href=\"#fx-tuning\">DVS timecode control</a>."),
+          L("**PRIME 4 与 PRIME 4+ 可以用两台唱机做 DVS**：以前只有 CH4 能用，现在 CH3 也可以。CH3 控制 Deck 3，CH4 控制 Deck 4；在 Deck 1 和 Deck 2 上也能使用。只要 Deck 4 以外的碟轨开启了 DVS，各碟轨的音量就会低 6 dB。见 <a href=\"#dvs\">DVS 时间码控盘</a>。",
+            "**PRIME 4 與 PRIME 4+ 可以用兩台唱盤做 DVS**：以前只有 CH4 能用，現在 CH3 也可以。CH3 控制 Deck 3，CH4 控制 Deck 4；在 Deck 1 和 Deck 2 上也能使用。只要 Deck 4 以外的碟軌開啟了 DVS，各碟軌的音量就會低 6 dB。見 <a href=\"#dvs\">DVS 時間碼控盤</a>。",
+            "**Two turntables with DVS on PRIME 4 and PRIME 4+**: until now only CH4 worked, now CH3 does too. CH3 drives Deck 3 and CH4 drives Deck 4; Deck 1 and Deck 2 can use them as well. While a deck other than Deck 4 has DVS on, the decks play 6 dB quieter. See <a href=\"#dvs\">DVS timecode control</a>."),
           L("**Traktor 导入能读取真实文件**：Traktor 写入 MP3 的 Hot Cue、Loop 与网格会被导入，不再全部显示为“tag-damaged”而跳过；读不出时，网页控制台与日志会写明原因。",
             "**Traktor 匯入能讀取真實檔案**：Traktor 寫入 MP3 的 Hot Cue、Loop 與網格會被匯入，不再全部顯示為「tag-damaged」而略過；讀不出時，網頁主控台與記錄檔會寫明原因。",
             "**The Traktor import reads real files**: the hot cues, loops and grids Traktor stores in MP3 files are imported instead of all being skipped as \"tag-damaged\". If something cannot be read, the Web Console and the log say what."),
@@ -493,7 +438,7 @@
           L("**性能模式与更流畅的默认浏览**：`设置 → 设备 → 性能模式` 提供 `标准` / `俱乐部` / `精简` / `极速` 四挡（替代纯粹俱乐部演出模式 Mod）。详见 <a href=\"#controls-perf\">性能模式与碟机偏好</a>。", "**效能模式與更流暢的預設瀏覽**：`設定 → 裝置 → 效能模式` 提供 `標準` / `俱樂部` / `精簡` / `極速` 四段（取代純粹俱樂部演出模式 Mod）。詳見 <a href=\"#controls-perf\">效能模式與播放機偏好</a>。", "**Performance Mode & snappier browsing**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` under `Settings → Device → Performance Mode` (replacing Minimal Club Mode). See <a href=\"#controls-perf\">Performance Mode & preferences</a>."),
           L("**全碟轨即时 Stems 与载入曲目增益**：`设置 → 服务 → 即时 Stems` 支持多轨同时实时分轨；`配置 → 播放 → 载入曲目增益` 支持全系 16 款机型自动平衡响度。详见 <a href=\"#stems-instant\">即时 Stems</a> 与 <a href=\"#fx-trackgain\">载入曲目增益</a>。", "**全碟軌即時 Stems 與載入曲目增益**：`設定 → 服務 → 即時 Stems` 支援多軌同時即時分軌；`設定檔 → 播放 → 載入曲目增益` 支援全系 16 款機型自動平衡響度。詳見 <a href=\"#stems-instant\">即時 Stems</a> 與 <a href=\"#fx-trackgain\">載入曲目增益</a>。", "**Instant Stems on every deck & Track Gain on Load**: `Settings → Services → Instant Stems` across all 2/4 decks and `Profile → Playback → Track Gain on Load` across all 16 models. See <a href=\"#stems-instant\">Instant Stems</a> and <a href=\"#fx-trackgain\">Track Gain on Load</a>."),
           L("**碟机只读 U 盘、64 位 APFS 与加载配置提示**：`配置 → 曲库 → 只读媒体`（含 10 秒插盘询问弹窗）、`APFS 驱动器（只读，实验性）` 与 `设置 → 设备 → 加载配置提示`。详见 <a href=\"#readonly\">只读 U 盘</a>。", "**播放機唯讀隨身碟、64 位元 APFS 與載入設定檔提示**：`設定檔 → 曲庫 → 唯讀媒體`（含 10 秒插碟詢問彈窗）、`APFS 磁碟（唯讀，實驗性）` 與 `設定 → 裝置 → 載入設定檔提示`。詳見 <a href=\"#readonly\">唯讀隨身碟</a>。", "**On-deck Read-only media, AZ04 APFS & Load Profile Prompt**: `Profile → Library → Read-only media` (with a 10 s insert popup), `APFS drives (read-only, experimental)` on AZ04, and `Settings → Device → Load Profile Prompt`. See <a href=\"#readonly\">Read-only USB</a>."),
-          L("**DVS 时间码、播放器音频/转盘微调与效果修复**：`DVS 碟轨 1–4`、`Line 1.228 V / 0.316 V`、`输出重采样器`、`混响关闭尾音`、`转盘微调曲线 / 最大弯音`、RGB 切 3-Band 波形修复与 SC LIVE 4 效果灯同步。详见 <a href=\"#fx-tuning\">DVS 与音质微调</a>。", "**DVS 時間碼、播放機音訊/轉盤微調與效果修復**：`DVS 碟軌 1–4`、`Line 1.228 V / 0.316 V`、`輸出重取樣器`、`混響關閉尾音`、`轉盤微調曲線 / 最大彎音`、RGB 切 3-Band 波形修復與 SC LIVE 4 效果燈同步。詳見 <a href=\"#fx-tuning\">DVS 與音質微調</a>。", "**DVS timecode, player tuning & FX fixes**: `DVS Deck 1–4`, `Line 1.228 V / 0.316 V`, `Output Resampler`, `Reverb Off Tail`, `Jog Nudge Curve / Max Bend`, RGB → 3-Band overview fix, and SC LIVE 4 FX LED alignment. See <a href=\"#fx-tuning\">DVS & player tuning</a>."),
+          L("**DVS 时间码、播放器音频/转盘微调与效果修复**：`DVS 碟轨 1–4`、`Line 1.228 V / 0.316 V`、`输出重采样器`、`混响关闭尾音`、`转盘微调曲线 / 最大弯音`、RGB 切 3-Band 波形修复与 SC LIVE 4 效果灯同步。详见 <a href=\"#dvs\">DVS 与音质微调</a>。", "**DVS 時間碼、播放機音訊/轉盤微調與效果修復**：`DVS 碟軌 1–4`、`Line 1.228 V / 0.316 V`、`輸出重取樣器`、`混響關閉尾音`、`轉盤微調曲線 / 最大彎音`、RGB 切 3-Band 波形修復與 SC LIVE 4 效果燈同步。詳見 <a href=\"#dvs\">DVS 與音質微調</a>。", "**DVS timecode, player tuning & FX fixes**: `DVS Deck 1–4`, `Line 1.228 V / 0.316 V`, `Output Resampler`, `Reverb Off Tail`, `Jog Nudge Curve / Max Bend`, RGB → 3-Band overview fix, and SC LIVE 4 FX LED alignment. See <a href=\"#dvs\">DVS & player tuning</a>."),
           L("**Hot Cue 备注、SoundCloud Go+、自动歌单与全新官方 Mod**：曲目信息直接编辑 `Hot Cue 备注`、控制中心 5% 音量步进、原厂 `SoundCloud` Go+ 并存、`录音时自动生成歌单`，以及 `双系统切换` / `俄语键盘` / `希伯来语键盘` / `rmx-lpd8` 官方 Mod。详见 <a href=\"#webui-nextmods\">自动歌单与新 Mod</a>。", "**Hot Cue 備註、SoundCloud Go+、自動歌單與全新官方 Mod**：曲目資訊直接編輯 `Hot Cue 備註`、控制中心 5% 音量步進、原廠 `SoundCloud` Go+ 並存、`錄音時自動產生歌單`，以及 `雙系統切換` / `俄語鍵盤` / `希伯來語鍵盤` / `rmx-lpd8` 官方 Mod。詳見 <a href=\"#webui-nextmods\">自動歌單與新 Mod</a>。", "**Hot Cue comments, SoundCloud Go+, set tracklist & new Mods**: on-deck `Hot Cue Comments` in Track Info, 5% Sampler/Bluetooth volume steppers, stock `SoundCloud` for Go+ beside `SoundCloud (EngineX)`, `Auto Tracklist on Record`, and `Dual OS Switch` / keyboard / `rmx-lpd8` Mods. See <a href=\"#webui-nextmods\">Set tracklist & new Mods</a>."),
         ] },
         { k: "p", x: L(
@@ -504,7 +449,71 @@
       ],
     },
 
-    /* ───────────── 5. Stems ───────────── */
+    /* ───────────── 5. Turntables (DVS) ───────────── */
+    {
+      id: "dvs",
+      title: L("时间码唱机（DVS）", "時間碼唱盤（DVS）", "Timecode turntables (DVS)"),
+      nav: L("时间码唱机（DVS）", "時間碼唱盤（DVS）", "Turntables (DVS)"),
+      blocks: [
+        { k: "p", x: L(
+          "接上自己的唱机，放上时间码唱片，碟轨就跟着唱片走：落针、变速、搓碟、停盘都会跟随。支持 Serato、Traktor 等时间码唱片和 CD，设备会自己找到输入，也会自己认出唱片种类。时间码在到达输出端之前就被静音，不会从主输出、Booth 或耳机漏出。",
+          "接上自己的唱盤，放上時間碼唱片，碟軌就跟著唱片走：落針、變速、搓碟、停盤都會跟隨。支援 Serato、Traktor 等時間碼唱片和 CD，設備會自己找到輸入，也會自己認出唱片種類。時間碼在到達輸出端之前就被靜音，不會從主輸出、Booth 或耳機漏出。",
+          "Connect your own turntables, put on a timecode record, and the deck follows it: needle down, pitch, scratch, stop. Serato, Traktor and other timecode records and CDs work; the unit finds the input and the kind of record by itself. The timecode is muted before it can reach Master, Booth or headphones."
+        ) },
+        { k: "rec", name: "dvs", cap: L("PRIME 4：两台唱机，两条碟轨", "PRIME 4：兩台唱盤，兩條碟軌", "PRIME 4: two turntables, two decks") },
+        { k: "h", id: "models", x: L("哪些机型可以用", "哪些機型可以用", "Models and inputs") },
+        { k: "table",
+          head: [L("机型", "機型", "Model"), L("唱机", "唱盤", "Turntables"), L("接口", "接口", "Input"), L("碟轨", "碟軌", "Decks")],
+          rows: [
+            [L("PRIME 4、PRIME 4+、PRIME 4 G2", "PRIME 4、PRIME 4+、PRIME 4 G2", "PRIME 4, PRIME 4+, PRIME 4 G2"), "2", L("CH3 与 CH4，机背开关拨到 PHONO", "CH3 與 CH4，機背開關撥到 PHONO", "CH3 and CH4, rear switches on PHONO"), L("`DVS 碟轨 1`–`4`", "`DVS 碟軌 1`–`4`", "`DVS Deck 1`–`4`")],
+            ["SC LIVE 4", "1", L("AUX（线路输入，需要唱头放大器）", "AUX（線路輸入，需要唱頭放大器）", "AUX (a line input, so it needs a phono preamp)"), L("`DVS 碟轨 1`", "`DVS 碟軌 1`", "`DVS Deck 1`")],
+            ["SYSTEM ONE", "1", L("AUX（需要唱头放大器），Bluetooth/AUX 开关拨到 AUX", "AUX（需要唱頭放大器），Bluetooth/AUX 開關撥到 AUX", "AUX (with a phono preamp), Bluetooth/AUX switch on AUX"), L("`DVS 碟轨 1`", "`DVS 碟軌 1`", "`DVS Deck 1`")],
+          ] },
+        { k: "p", x: L(
+          "PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2、Mixstream 系列与独立播放器没有这项设置：它们的软件收不到单独的唱机信号。",
+          "PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2、Mixstream 系列與獨立播放機沒有這項設定：它們的軟體收不到單獨的唱盤訊號。",
+          "PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2, the Mixstreams and the players do not have the setting: no turntable signal reaches their software by itself."
+        ) },
+        { k: "note", x: L(
+          "已有 PRIME 4 用户在真机上用两台唱机打碟；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。第一次开启前，请先把 MASTER 调小。",
+          "已有 PRIME 4 使用者在實機上用兩台唱盤打碟；PRIME 4 G2 與 SYSTEM ONE 還沒有人在實機上試過。第一次開啟前，請先把 MASTER 調小。",
+          "A PRIME 4 owner plays with two turntables on the real unit; on PRIME 4 G2 and SYSTEM ONE nobody has tried it yet. Turn MASTER down before you switch DVS on for the first time."
+        ) },
+        { k: "h", id: "start", x: L("接线与开启", "接線與開啟", "Connect and switch on") },
+        { k: "steps", items: [
+          {
+            t: L("把唱机接到上表中的输入。PRIME 4、PRIME 4+ 与 PRIME 4 G2 的通道输入选 USB / `Engine`，不要选 LINE。", "把唱盤接到上表中的輸入。PRIME 4、PRIME 4+ 與 PRIME 4 G2 的通道輸入選 USB / `Engine`，不要選 LINE。", "Connect the turntable to the input in the table. On PRIME 4, PRIME 4+ and PRIME 4 G2 leave the channel on USB / `Engine`, not on LINE."),
+          },
+          {
+            t: L("打开 `配置 → 播放 → DVS 碟轨 1`–`4`，为要用唱片控制的碟轨选择 `自动`。也可以直接指定 `Serato`、`Traktor` 或 `Pioneer`；网页控制台里有同样的设置。", "開啟 `設定檔 → 播放 → DVS 碟軌 1`–`4`，為要用唱片控制的碟軌選擇 `自動`。也可以直接指定 `Serato`、`Traktor` 或 `Pioneer`；網頁主控台裡有同樣的設定。", "Open `Profile → Playback → DVS Deck 1`–`4` and choose `Auto` for the deck the record should control. You can also name the record: `Serato`, `Traktor` or `Pioneer`. The Web Console has the same setting."),
+            shot: "41-profile-playback-dvs.png",
+            cap: L("配置 → 播放：每条碟轨一个 DVS 开关（PRIME 4 G2）", "設定檔 → 播放：每條碟軌一個 DVS 開關（PRIME 4 G2）", "Profile → Playback: one DVS setting per deck (PRIME 4 G2)"),
+          },
+          {
+            t: L("把曲目载入这条碟轨，放下唱针。", "把曲目載入這條碟軌，放下唱針。", "Load a track on that deck and put the needle down."),
+            d: L("用两台唱机时，Deck 3 和 Deck 1 先用 CH3，Deck 4 和 Deck 2 先用 CH4；听不到唱片的碟轨会自己去另一路找。", "用兩台唱盤時，Deck 3 和 Deck 1 先用 CH3，Deck 4 和 Deck 2 先用 CH4；聽不到唱片的碟軌會自己去另一路找。", "With two turntables Deck 3 and Deck 1 start with CH3, Deck 4 and Deck 2 with CH4; a deck that hears no record looks for one on the other input."),
+          },
+        ] },
+        { k: "h", id: "know", x: L("使用前请知道", "使用前請知道", "Good to know") },
+        { k: "ul", x: [
+          L("**PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时**：各碟轨在所有输出上低 6 dB（如果为此调大了 MASTER，关闭 DVS 前请先调回来），Booth 播放主输出的声音，录音里的麦克风和 LINE 通道大 6 dB；开始和结束时声音会停顿约十分之一秒。此时 `自动增益` 暂停工作。只为 Deck 4 开启 DVS 时，以上都不会发生。",
+            "**PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時**：各碟軌在所有輸出上低 6 dB（如果為此調大了 MASTER，關閉 DVS 前請先調回來），Booth 播放主輸出的聲音，錄音裡的麥克風和 LINE 通道大 6 dB；開始和結束時聲音會停頓約十分之一秒。此時 `自動增益` 暫停工作。只為 Deck 4 開啟 DVS 時，以上都不會發生。",
+            "**PRIME 4 and PRIME 4+ while a deck other than Deck 4 uses DVS**: the decks play 6 dB quieter on every output (if you turn MASTER up for it, turn it down again before you switch DVS off), Booth plays the master, and microphones and LINE channels are 6 dB louder in recordings. The sound pauses for about a tenth of a second when this begins and ends. `Auto-Gain` rests meanwhile. With DVS on Deck 4 only, none of this happens."),
+          L("**ZONE 开启时**（PRIME 4 与 PRIME 4+），DVS 只使用 CH4；关闭后 CH3 恢复。", "**ZONE 開啟時**（PRIME 4 與 PRIME 4+），DVS 只使用 CH4；關閉後 CH3 恢復。", "**While ZONE is on** (PRIME 4 and PRIME 4+), DVS uses CH4 only; CH3 comes back when you switch it off."),
+          L("**在 PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 上**，被 DVS 占用的输入也听不到音乐；要用它放音乐，请把 DVS 设为 `关`。", "**在 PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 上**，被 DVS 佔用的輸入也聽不到音樂；要用它放音樂，請把 DVS 設為 `關`。", "**On PRIME 4 G2, SC LIVE 4 and SYSTEM ONE** an input that a deck uses for DVS is silent for music too: to play music there, set DVS to `Off`."),
+          L("**BPM 和速度数字**显示的是歌曲本身的速度和变速推子，不是唱片的转速。请用耳朵和波形对拍。", "**BPM 和速度數字**顯示的是歌曲本身的速度和變速推桿，不是唱片的轉速。請用耳朵和波形對拍。", "**The BPM and speed numbers** show the track's own tempo and the pitch fader, not the speed of the record. Match by ear and by the waveforms."),
+          L("**没有时间码时，转盘归你**：碟轨开了 DVS 却没有唱片信号，机身转盘照常搓碟和松手。", "**沒有時間碼時，轉盤歸你**：碟軌開了 DVS 卻沒有唱片訊號，機身轉盤照常搓碟和放手。", "**Without timecode the platter is yours**: a deck with DVS on but no record coming in scratches and lets go on the unit's own platter as usual."),
+        ] },
+        { k: "h", id: "help", x: L("碟轨不动时", "碟軌不動時", "If the deck does not move") },
+        { k: "p", x: L(
+          "打开网页控制台的 DVS 设置：那里显示正在使用的输入、电平、识别出的唱片，以及某个输入不能用的原因。没有电平时，先检查 PHONO / AUX 开关和接线；PRIME 系列请确认通道没有设为 LINE。",
+          "開啟網頁主控台的 DVS 設定：那裡顯示正在使用的輸入、電平、識別出的唱片，以及某個輸入無法使用的原因。沒有電平時，先檢查 PHONO / AUX 開關和接線；PRIME 系列請確認通道沒有設為 LINE。",
+          "Open the DVS settings in the Web Console: they show the input in use, its level, the record it recognised, and why an input can't be used. If there is no level, check the PHONO / AUX switch and the cables first, and on the PRIME models that the channel is not set to LINE."
+        ) },
+      ],
+    },
+
+    /* ───────────── 6. Stems ───────────── */
     {
       id: "stems",
       title: L("4 轨 Stems 分轨", "4 軌 Stems 分軌", "4-Part Stems"),
@@ -549,10 +558,10 @@
           ],
         },
         { k: "h", id: "instant", x: L("全碟轨即时 Stems", "全碟軌即時 Stems", "Instant Stems on every deck") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器` 且外部渲染电脑在线后，可在碟机 `设置 → 服务 → 即时 Stems`（或网页控制台 `实时 Stems 分轨（滑块即听）`）开启即时分轨。全系 16 款机型按碟轨数量自动分配缓存，所有 2 轨或 4 轨同时载入都能顺畅运行；纯本机离线仍使用 `本机分轨` 预渲染。",
-          "5.4.0.3 r5 新增：將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器` 且外部渲染電腦在線後，可在播放機 `設定 → 服務 → 即時 Stems`（或網頁主控台 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌。全系 16 款機型依碟軌數量自動分配快取，所有 2 軌或 4 軌同時載入都能順暢運行；純本機離線仍使用 `本機分軌` 預渲染。",
-          "Added in 5.4.0.3 r5: when `Stems Processing` is set to `Auto`, `LAN Computer`, or `Server` with an external renderer online, toggle `Settings → Services → Instant Stems` (or **Real-time Stems (Instant)** in the Web Console). Buffer slots scale across all 16 models so every deck on 2-deck and 4-deck units gets Instant Stems simultaneously; offline separation still uses `On Deck` pre-rendering."
+        { k: "p", x: L(
+          "把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器`，并让负责分轨的电脑在线，就能在 `设置 → 服务 → 即时 Stems`（网页控制台里叫 `实时 Stems 分轨（滑块即听）`）开启即时分轨：曲目载入后马上可以控制各分轨。全系 16 款机型、所有碟轨都能同时使用。没有电脑或服务器时，请像上面那样先用 `本机分轨` 分好。",
+          "將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器`，並讓負責分軌的電腦在線，就能在 `設定 → 服務 → 即時 Stems`（網頁主控台裡叫 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌：曲目載入後馬上可以控制各分軌。全系 16 款機型、所有碟軌都能同時使用。沒有電腦或伺服器時，請像上面那樣先用 `本機分軌` 分好。",
+          "Set `Stems Processing` to `Auto`, `LAN Computer` or `Server`, have the computer that separates online, and switch on `Settings → Services → Instant Stems` (**Real-time Stems (Instant)** in the Web Console): the parts can be used right after a track is loaded. It works on all 16 models and on every deck at the same time. Without a computer or server, separate tracks beforehand with `On Deck` as above."
         ) },
         { k: "h", id: "manager", x: L("在网页控制台批量管理", "在網頁主控台批次管理", "Manage Stems in the Web Console") },
         { k: "p", x: L(
@@ -564,7 +573,7 @@
       ],
     },
 
-    /* ───────────── 6. Streaming & Cloud ───────────── */
+    /* ───────────── 7. Streaming & Cloud ───────────── */
     {
       id: "streaming",
       title: L("流媒体与云端音源", "串流與雲端音源", "Streaming & Cloud"),
@@ -592,10 +601,10 @@
         { k: "h", id: "spotify", x: L("Spotify 浏览与匹配播放", "Spotify 瀏覽與比對播放", "Spotify browsing & matched playback") },
         { k: "note", x: L("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务：在碟机登录 Spotify 后可浏览歌单、收藏与搜索，播放新曲目时会自动从你已登录的其他服务匹配音频。Apple Music 保留原厂入口并新增 `Apple Music (EngineX)`。", "Spotify 暫停原生音訊，保留登入瀏覽並比對其他已登入服務：在播放機登入 Spotify 後可瀏覽歌單、收藏與搜尋，播放新曲目時會自動從你已登入的其他服務比對音訊。Apple Music 保留原廠入口並新增 `Apple Music (EngineX)`。", "Spotify native audio is paused; sign in to browse playlists, likes, and search, and play new tracks matched from another signed-in service. Stock `Apple Music` stays available alongside `Apple Music (EngineX)`.") },
         { k: "note", x: L("在 Web 控制台 → 音乐 → **Spotify 音源**（与碟机 `设置 → 服务 → Spotify 音源` 同步）可选择优先匹配的平台。", "在 Web 主控台 → 音樂 → **Spotify 音源**（與播放機 `設定 → 服務 → Spotify 音源` 同步）可選擇優先比對的平台。", "Pick your preferred match provider under Web console → Music → **Spotify audio source** (synced with `Settings → Services → Spotify Audio Source`).") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：原厂 `SoundCloud`（通过 inMusic 账号登录，原生支持 SoundCloud Go+）将与 `SoundCloud (EngineX)` 并存显示，同时改进了令牌校验与碟机错误提示，并修复了 `Apple Music` 切到 `Beatport` 的闪退以及 `Beatport` 我的歌单与榜单混排问题。",
-          "5.4.0.3 r5 新增：原廠 `SoundCloud`（透過 inMusic 帳號登入，原生支援 SoundCloud Go+）將與 `SoundCloud (EngineX)` 並存顯示，同時改進了權杖校驗與播放機錯誤提示，並修復了 `Apple Music` 切到 `Beatport` 的閃退以及 `Beatport` 我的歌單與榜單混排問題。",
-          "Added in 5.4.0.3 r5: stock Engine `SoundCloud` (via inMusic SSO, supporting SoundCloud Go+ natively) returns alongside `SoundCloud (EngineX)` with clearer deck error banners, plus fixes for the Apple Music → Beatport crash and Beatport playlist/chart browsing."
+        { k: "p", x: L(
+          "原厂 `SoundCloud`（用 inMusic 账号登录，支持 SoundCloud Go+）与 `SoundCloud (EngineX)` 并排显示，可以按需要选用。搜索时如果服务太慢或繁忙，会显示“搜索失败”，请再试一次。",
+          "原廠 `SoundCloud`（用 inMusic 帳號登入，支援 SoundCloud Go+）與 `SoundCloud (EngineX)` 並排顯示，可以依需要選用。搜尋時如果服務太慢或忙碌，會顯示「搜尋失敗」，請再試一次。",
+          "Engine's own `SoundCloud` (signed in through inMusic, with SoundCloud Go+) stands next to `SoundCloud (EngineX)`; use whichever suits you. When a service is too slow or busy, a search shows `Search failed`: just try again."
         ) },
         { k: "shot", name: "24b-spotify-source-console.png", cap: L("网页控制台：Spotify 匹配音源设置", "網頁主控台：Spotify 比對音源設定", "Web Console: Spotify audio source setting") },
         { k: "h", id: "cloud", x: L("WebDAV、NAS 与跨机复制登录", "WebDAV、NAS 與跨機複製登入", "WebDAV, NAS & copy logins") },
@@ -607,7 +616,7 @@
       ],
     },
 
-    /* ───────────── 7. Rekordbox & Pro DJ Link ───────────── */
+    /* ───────────── 8. Rekordbox & Pro DJ Link ───────────── */
     {
       id: "rekordbox",
       title: L("Rekordbox U 盘与 Pro DJ Link", "Rekordbox 隨身碟與 Pro DJ Link", "Rekordbox & Pro DJ Link"),
@@ -652,15 +661,15 @@
           { name: "30-profile-library-analysis-engine.png", cap: L("配置 → 曲库：选择 Engine 或 BeatGridX", "設定檔 → 曲庫：選擇 Engine 或 BeatGridX", "Profile → Library: choose Engine or BeatGridX") },
           { name: "36-webui-analyze-library.png", cap: L("网页控制台：按文件夹或歌单批量分析", "網頁主控台：依資料夾或歌單批次分析", "Web Console: batch-analyze folders or playlists") },
         ] },
-        { k: "note", x: L(
-          "5.4.0.3 r5 改进：BeatGridX 首次载入速度更快、概览波形随解码实时铺满、分析中显示本地化「计算中」而非占位 120 BPM，并修复了从 RGB 切到 3-Band 后概览与列表小波形空白的问题（可写盘自动修复，只读盘即刻零写入显示）。",
-          "5.4.0.3 r5 改進：BeatGridX 首次載入速度更快、概覽波形隨解碼即時鋪滿、分析中顯示在地化「計算中」而非佔位 120 BPM，並修復了從 RGB 切到 3-Band 後概覽與清單小波形空白的問題（可寫碟自動修復，唯讀碟即刻零寫入顯示）。",
-          "Added in 5.4.0.3 r5: faster first-load BeatGridX with progressive overview waveforms and localized “Calculating” pending BPM, plus a fix so switching from RGB to 3-Band preserves and recovers 3-Band overviews (with zero-write fallback on read-only media)."
+        { k: "p", x: L(
+          "用 BeatGridX 第一次载入曲目时，总览波形会边分析边显示，BPM 在算出之前显示“计算中”。",
+          "用 BeatGridX 第一次載入曲目時，總覽波形會邊分析邊顯示，BPM 在算出之前顯示「計算中」。",
+          "When BeatGridX analyses a track at its first load, the overview waveform fills in as it goes, and the BPM reads “Calculating” until it is known."
         ) },
       ],
     },
 
-    /* ───────────── 8. Read-only USB ───────────── */
+    /* ───────────── 9. Read-only USB ───────────── */
     {
       id: "readonly",
       title: L("只读 U 盘", "唯讀隨身碟", "Read-only USB"),
@@ -671,18 +680,15 @@
           "使用朋友的隨身碟、備份碟或不想被改動的演出碟時，可以開啟唯讀模式：播放機照常讀歌播放，不會把 Cue、分析結果或曲庫修改寫回磁碟。",
           "Use read-only mode when playing from a borrowed stick or backup drive. Tracks load and play normally while cues, analysis, and library edits are never written back to the drive."
         ) },
-        { k: "h", id: "console", x: L("方式一：全局只读（网页控制台）", "方式一：全域唯讀（網頁主控台）", "Option 1: All drives (Web Console)") },
-        { k: "steps", items: [
-          {
-            t: L("在手机或电脑浏览器打开碟机网页控制台（`http://<碟机IP>:8080`）。", "在手機或電腦瀏覽器開啟播放機網頁主控台（`http://<播放機IP>:8080`）。", "Open the deck's Web Console in your browser at `http://<deck-ip>:8080`."),
-          },
-          {
-            t: L("进入 **设置 → 媒体 / 曲库 → 只读媒体**，打开开关。", "進入 **設定 → 媒體 / 曲庫 → 唯讀媒體**，開啟開關。", "Go to **Settings → Media / Library → Read-only media** and turn it on."),
-          },
-          {
-            t: L("先安全**弹出** U 盘/SD 卡再**重新插入**，设置随即生效。", "先安全**退出**隨身碟/SD 卡再**重新插入**，設定隨即生效。", "**Eject** and **re-insert** your USB/SD drive for the change to take effect."),
-          },
+        { k: "h", id: "console", x: L("方式一：在设备上设置", "方式一：在設備上設定", "Option 1: The setting on the unit") },
+        { k: "p", x: L("`配置 → 曲库 → 只读媒体` 有三个选项，网页控制台里也有同一项设置：", "`設定檔 → 曲庫 → 唯讀媒體` 有三個選項，網頁主控台裡也有同一項設定：", "`Profile → Library → Read-only media` has three choices; the Web Console has the same setting:") },
+        { k: "ul", x: [
+          L("`插入时询问`（默认）：插入磁盘时，屏幕会询问 10 秒是否以只读方式使用，在 Engine 读取磁盘之前生效。", "`插入時詢問`（預設）：插入磁碟時，螢幕會詢問 10 秒是否以唯讀方式使用，在 Engine 讀取磁碟之前生效。", "`Ask when inserted` (default): when you plug in a drive, the screen asks for 10 seconds whether to use it read-only, before Engine touches it."),
+          L("`始终只读`：任何磁盘都不会被写入。rekordbox 磁盘的 Hot Cue 备注仍可保存，保存在碟机里。", "`始終唯讀`：任何磁碟都不會被寫入。rekordbox 磁碟的 Hot Cue 備註仍可儲存，儲存在播放機裡。", "`Always read-only`: no drive is ever written. Hot cue comments of rekordbox drives can still be saved; they are kept on the unit."),
+          L("`始终正常`：和官方系统一样，不询问。", "`始終正常`：和官方系統一樣，不詢問。", "`Always normal`: as on the official system, without asking."),
         ] },
+        { k: "p", x: L("修改设置后，请先**弹出**磁盘再重新插入。", "修改設定後，請先**退出**磁碟再重新插入。", "After a change, **Eject** the drive and plug it in again.") },
+        { k: "shot", name: "30-profile-library-analysis-engine.png", cap: L("配置 → 曲库：只读媒体", "設定檔 → 曲庫：唯讀媒體", "Profile → Library: Read-only media") },
         { k: "h", id: "perdrive", x: L("方式二：只保护某一个 rekordbox U 盘", "方式二：只保護某一個 rekordbox 隨身碟", "Option 2: Single rekordbox drive") },
         { k: "steps", items: [
           {
@@ -696,14 +702,14 @@
           },
         ] },
         { k: "note", x: L(
-          "5.4.0.3 r5 新增：碟机屏幕 `配置 → 曲库 → 只读媒体`（与网页控制台同步）提供三挡选项：`插入时询问`（默认，插盘弹出 10 秒非阻塞询问「以只读方式使用…？」并在挂载前生效）、`始终只读`、`始终正常`；旧版 v3.4 或无 Engine 曲库的只读 U 盘现可零写入正常读取播放。`PRIME 4 G2` 与 `SYSTEM ONE` 还新增默认关闭的 `配置 → 曲库 → APFS 驱动器（只读，实验性）` 以只读挂载未加密单卷 Mac APFS 磁盘。",
-          "5.4.0.3 r5 新增：播放機螢幕 `設定檔 → 曲庫 → 唯讀媒體`（與網頁主控台同步）提供三段選項：`插入時詢問`（預設，插碟彈出 10 秒非阻塞詢問「以唯讀方式使用…？」並在掛載前生效）、`始終唯讀`、`始終正常`；舊版 v3.4 或無 Engine 曲庫的唯讀隨身碟現可零寫入正常讀取播放。`PRIME 4 G2` 與 `SYSTEM ONE` 另新增預設關閉的 `設定檔 → 曲庫 → APFS 磁碟（唯讀，實驗性）` 以唯讀掛載未加密單卷 Mac APFS 磁碟。",
-          "Added in 5.4.0.3 r5: `Profile → Library → Read-only media` (synced with the Web Console) adds three modes — `Ask when inserted` (default, with a 10 s non-modal “Use <drive> read-only?” popup applied before Engine touches the drive), `Always read-only`, and `Always normal` — and fixes zero-write playback for older v3.4 or no-library sticks. `PRIME 4 G2` and `SYSTEM ONE` also gain an off-by-default `Profile → Library → APFS drives (read-only, experimental)` switch for unencrypted single-volume Mac APFS drives."
+          "Mac 的 APFS 磁盘一直以只读方式读取。`PRIME 4 G2` 与 `SYSTEM ONE` 需先开启 `配置 → 曲库 → APFS 驱动器（只读，实验性）`，支持未加密、单卷的磁盘。",
+          "Mac 的 APFS 磁碟一直以唯讀方式讀取。`PRIME 4 G2` 與 `SYSTEM ONE` 需先開啟 `設定檔 → 曲庫 → APFS 磁碟（唯讀，實驗性）`，支援未加密、單一卷宗的磁碟。",
+          "Mac APFS drives are always read-only. On `PRIME 4 G2` and `SYSTEM ONE` switch on `Profile → Library → APFS drives (read-only, experimental)` first; it reads unencrypted drives with a single volume."
         ) },
       ],
     },
 
-    /* ───────────── 9. Views & Layout ───────────── */
+    /* ───────────── 10. Views & Layout ───────────── */
     {
       id: "views",
       title: L("联机视图与界面布局", "連線檢視與版面配置", "Views & Linked Decks"),
@@ -736,7 +742,7 @@
       ],
     },
 
-    /* ───────────── 10. FX & Sound ───────────── */
+    /* ───────────── 11. FX & Sound ───────────── */
     {
       id: "fx",
       title: L("效果与音质保护", "效果與音質保護", "FX & Sound"),
@@ -754,10 +760,10 @@
           },
         ] },
         { k: "h", id: "ownfx", x: L("输出 EQ、麦克风效果与分轨效果打击垫", "輸出 EQ、麥克風效果與分軌效果打擊墊", "Output EQ, Mic FX & Stems FX Pads") },
-        { k: "note", x: L(
-          "5.4.0.4 r4 新增：EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
-          "5.4.0.4 r4 新增：EngineX 自己的效果，用於沒有對應原廠功能的機型。全部預設關閉，關閉時不改變任何聲音。",
-          "New in 5.4.0.4 r4: EngineX's own effects, for models where Engine does not offer them. All are off by default and change nothing while they are off."
+        { k: "p", x: L(
+          "EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
+          "EngineX 自己的效果，用於沒有對應原廠功能的機型。全部預設關閉，關閉時不改變任何聲音。",
+          "EngineX's own effects, for models where Engine does not offer them. All are off by default and change nothing while they are off."
         ) },
         { k: "ul", x: [
           L("**输出 EQ（一体机）**：`设置 → 混音台 → 输出 EQ` 为主输出加入低频、中频、高频三段（各 ±12 dB），PRIME 4 还可用于监听音箱（Booth）；耳机输出不受影响。",
@@ -776,10 +782,10 @@
           { name: "40-profile-playback-stems-fx.png", cap: L("配置 → 播放：分轨效果打击垫", "設定檔 → 播放：分軌效果打擊墊", "Profile → Playback: Stems FX Pads") },
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
-          "5.4.0.3 r5 新增：全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
-          "Added in 5.4.0.3 r5 for all 16 models: mixers apply channel trim (your trim knob still adjusts on top), and standalone players (SC5000 / SC5000M / SC6000 / SC6000M) apply per-deck digital gain."
+        { k: "p", x: L(
+          "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
+          "全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
+          "Works on all 16 models: all-in-ones set the channel trim (your trim knob still adjusts on top), and the players (SC5000 / SC5000M / SC6000 / SC6000M) apply it digitally on each deck."
         ) },
         { k: "steps", items: [
           {
@@ -794,22 +800,9 @@
             t: L("如需提前测完本地曲库，可在 `配置 → 播放 → 分析响度` 或网页控制台点击 **分析响度**（后台空闲时自动测量，碟机播放或载入时自动暂停，不改动 Engine 曲库）。", "如需提前測完本機曲庫，可在 `設定檔 → 播放 → 分析響度` 或網頁主控台點擊 **分析響度**（背景空閒時自動測量，播放機播放或載入時自動暫停，不改動 Engine 曲庫）。", "To pre-measure local drives, tap `Profile → Playback → Analyze loudness` or click **Analyze loudness** in the Web Console — it runs quietly in the background, pauses whenever a deck plays or loads, and never writes to your Engine library."),
           },
         ] },
-        { k: "h", id: "tuning", x: L("DVS 时间码、播放器输出与效果微调", "DVS 時間碼、播放機輸出與效果微調", "DVS, player audio & FX tuning") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：涵盖带唱机输入机型的 DVS 时间码控盘、独立播放器电平与重采样选项，以及 32 位一体机混响尾音与效果旋钮增强。",
-          "5.4.0.3 r5 新增：涵蓋帶唱盤輸入機型的 DVS 時間碼控盤、獨立播放機電平與重取樣選項，以及 32 位元一體機殘響尾音與效果旋鈕增強。",
-          "Added in 5.4.0.3 r5: DVS timecode deck control on models with a turntable input, output level and resampler choices on standalone players, plus Reverb Off Tail and Beat FX fixes on 32-bit consoles."
-        ) },
+        { k: "h", id: "tuning", x: L("播放器输出与效果微调", "播放機輸出與效果微調", "Player outputs & FX tuning") },
         { k: "ul", x: [
-          L("**DVS 时间码控盘（PRIME 4、PRIME 4+、PRIME 4 G2、SC LIVE 4、SYSTEM ONE）**：在 `配置 → 播放 → DVS 碟轨 1`–`4`（也在网页控制台）选择 `自动`、`Serato`、`Traktor` 或 `Pioneer`，就能用时间码唱片控制碟轨，`关` 则停用。时间码在到达输出端之前就被静音，不会从主输出、监听或耳机漏出。SC LIVE 4 与 SYSTEM ONE 可接一台唱机，接到 AUX（线路输入，需要唱头放大器），控制 Deck 1；SYSTEM ONE 还要把 Bluetooth/AUX 开关拨到 AUX。在 PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 上，被 DVS 占用的输入也听不到音乐；要用它放音乐，请把 DVS 设为 `关`。网页控制台显示正在使用的输入、电平、识别出的唱片，以及某个输入不能用的原因。PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2、Mixstream 系列与独立播放器没有这项设置：它们的软件收不到单独的唱机信号。",
-            "**DVS 時間碼控盤（PRIME 4、PRIME 4+、PRIME 4 G2、SC LIVE 4、SYSTEM ONE）**：在 `設定檔 → 播放 → DVS 碟軌 1`–`4`（也在網頁主控台）選擇 `自動`、`Serato`、`Traktor` 或 `Pioneer`，就能用時間碼唱片控制碟軌，`關` 則停用。時間碼在到達輸出端之前就被靜音，不會從主輸出、監聽或耳機漏出。SC LIVE 4 與 SYSTEM ONE 可接一台唱盤，接到 AUX（線路輸入，需要唱頭放大器），控制 Deck 1；SYSTEM ONE 還要把 Bluetooth/AUX 開關撥到 AUX。在 PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 上，被 DVS 佔用的輸入也聽不到音樂；要用它放音樂，請把 DVS 設為 `關`。網頁主控台顯示正在使用的輸入、電平、識別出的唱片，以及某個輸入無法使用的原因。PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2、Mixstream 系列與獨立播放機沒有這項設定：它們的軟體收不到單獨的唱盤訊號。",
-            "**DVS timecode control (PRIME 4, PRIME 4+, PRIME 4 G2, SC LIVE 4, SYSTEM ONE)**: play a deck from a timecode record with `Profile → Playback → DVS Deck 1`–`4` (`Off`, `Auto`, `Serato`, `Traktor`, `Pioneer`, also in the Web Console). The timecode is muted before it can reach Master, Booth or headphones. SC LIVE 4 and SYSTEM ONE take one turntable, on AUX (a line input, so it needs a phono preamp), for Deck 1. On SYSTEM ONE, set the Bluetooth/AUX switch to AUX. On PRIME 4 G2, SC LIVE 4 and SYSTEM ONE an input that a deck uses for DVS is silent for music too: to play music there, set DVS to `Off`. The Web Console shows the input in use, its level, the record it recognised, and why an input can't be used. PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2, the Mixstreams and the players do not have the setting: no turntable signal reaches their software by itself."),
-          L("**两台唱机（PRIME 4、PRIME 4+、PRIME 4 G2）**：接到 CH3 和 CH4，机背开关拨到 PHONO，通道输入选 USB / `Engine`，不要选 LINE。Deck 3 和 Deck 1 先用 CH3，Deck 4 和 Deck 2 先用 CH4，听不到唱片的碟轨会自己去另一路找。还没有真机试过两台唱机，第一次开启前请先把 MASTER 调小。",
-            "**兩台唱盤（PRIME 4、PRIME 4+、PRIME 4 G2）**：接到 CH3 和 CH4，機背開關撥到 PHONO，通道輸入選 USB / `Engine`，不要選 LINE。Deck 3 和 Deck 1 先用 CH3，Deck 4 和 Deck 2 先用 CH4，聽不到唱片的碟軌會自己去另一路找。還沒有實機試過兩台唱盤，第一次開啟前請先把 MASTER 調小。",
-            "**Two turntables (PRIME 4, PRIME 4+, PRIME 4 G2)**: connect them to CH3 and CH4, with the rear switches on PHONO and the channels on USB / `Engine`, not on LINE. Deck 3 and Deck 1 start with CH3, Deck 4 and Deck 2 with CH4, and a deck that hears no record looks for one on the other input. No real unit has tried two turntables yet, so turn MASTER down before you switch it on for the first time."),
-          L("**PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时**：各碟轨在所有输出上低 6 dB（如果为此调大了 MASTER，关闭 DVS 前请先调回来），Booth 播放主输出的声音，录音里的麦克风和 LINE 通道大 6 dB；开始和结束时声音会停顿约十分之一秒。此时 `自动增益` 暂停工作；**ZONE** 开启时，DVS 只使用 CH4，关闭后 CH3 恢复。只为 Deck 4 开启 DVS 时，以上都不会发生。",
-            "**PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時**：各碟軌在所有輸出上低 6 dB（如果為此調大了 MASTER，關閉 DVS 前請先調回來），Booth 播放主輸出的聲音，錄音裡的麥克風和 LINE 通道大 6 dB；開始和結束時聲音會停頓約十分之一秒。此時 `自動增益` 暫停工作；**ZONE** 開啟時，DVS 只使用 CH4，關閉後 CH3 恢復。只為 Deck 4 開啟 DVS 時，以上都不會發生。",
-            "**PRIME 4 and PRIME 4+ while a deck other than Deck 4 uses DVS**: the decks play 6 dB quieter on every output (if you turn MASTER up for it, turn it down again before you switch DVS off), Booth plays the master, and microphones and LINE channels are 6 dB louder in recordings. The sound pauses for about a tenth of a second when this begins and ends. `Auto-Gain` rests meanwhile. While **ZONE** is on, DVS uses CH4 only; CH3 comes back when you switch it off. With DVS on Deck 4 only, none of this happens."),
+          L("**DVS 时间码控盘**：接线、机型与注意事项见 <a href=\"#dvs\">时间码唱机（DVS）</a>。", "**DVS 時間碼控盤**：接線、機型與注意事項見 <a href=\"#dvs\">時間碼唱盤（DVS）</a>。", "**DVS timecode control** has its own page: <a href=\"#dvs\">Timecode turntables (DVS)</a>."),
           L("**独立播放器平直 Line 电平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `配置 → 播放 → Layer A 输出模式` / `Layer B 输出模式` 新增 `Line 1.228 V`（+4 dBu）与 `Line 0.316 V`（-10 dBV）平直电平（无 RIAA 均衡），适配老式模拟混音台。", "**獨立播放機平直 Line 電平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `設定檔 → 播放 → Layer A 輸出模式` / `Layer B 輸出模式` 新增 `Line 1.228 V`（+4 dBu）與 `Line 0.316 V`（-10 dBV）平直電平（無 RIAA 均衡），適配老式類比混音器。", "**Flat Line output levels (players)**: `Profile → Playback → Layer A Output` / `Layer B Output` on SC5000/SC6000 models add flat `Line 1.228 V` (+4 dBu) and `Line 0.316 V` (-10 dBV) levels with no RIAA EQ for older analog mixers."),
           L("**独立播放器输出重采样器**：在 `配置 → 播放 → 输出重采样器` 可选 `5.4 Sinc`（默认）、`5.3 Cubic`（经典 4 点三次重采样）与 `48 kHz 直出`，切换需重启 Engine。Engine 内部以 48 kHz 工作，再转换为 96 kHz 输出；选 `48 kHz 直出` 后不做任何转换。还没有真实播放器运行过 `48 kHz 直出`：如果没有声音、变慢或有杂音，请换回 `5.4 Sinc`。", "**獨立播放機輸出重取樣器**：在 `設定檔 → 播放 → 輸出重取樣器` 可選 `5.4 Sinc`（預設）、`5.3 Cubic`（經典 4 點三次重取樣）與 `48 kHz 直出`，切換需重新啟動 Engine。Engine 內部以 48 kHz 工作，再轉換為 96 kHz 輸出；選 `48 kHz 直出` 後不做任何轉換。還沒有實體播放機執行過 `48 kHz 直出`：如果沒有聲音、變慢或有雜音，請換回 `5.4 Sinc`。", "**Output Resampler (players)**: pick `5.4 Sinc` (default), `5.3 Cubic` or `48 kHz Direct` under `Profile → Playback → Output Resampler` (restarts Engine). Engine works at 48 kHz inside and converts to 96 kHz for the outputs; with `48 kHz Direct` nothing is converted. No real player has run `48 kHz Direct` yet: if the sound is missing, slow or noisy, choose `5.4 Sinc` again."),
           L("**混响关闭尾音、PX 效果旋钮与 SC LIVE 4 效果灯**：32 位一体机新增 `配置 → 播放 → 混响关闭尾音`（`关`、`5-8 秒`、`8-12 秒`、`跟随旋钮`）并完整接通 PX Beat FX 的频段 / 反馈 / 速率旋钮；开启 `配置 → 播放 → 载入时关闭效果` 后，SC LIVE 4、SC LIVE 2 与 PRIME GO 载入曲目时会像按下效果键一样关闭效果，效果灯不再一直闪烁；SC LIVE 4 的 `设置 → 设备 → 打击垫亮度` 按面板实际支持的三级亮度区分（100%、80–60%、50–20%）。", "**混響關閉尾音、PX 效果旋鈕與 SC LIVE 4 效果燈**：32 位元一體機新增 `設定檔 → 播放 → 混響關閉尾音`（`關`、`5-8 秒`、`8-12 秒`、`跟隨旋鈕`）並完整接通 PX Beat FX 的頻段 / 回授 / 速率旋鈕；開啟 `設定檔 → 播放 → 載入時關閉效果` 後，SC LIVE 4、SC LIVE 2 與 PRIME GO 載入曲目時會像按下效果鍵一樣關閉效果，效果燈不再一直閃爍；SC LIVE 4 的 `設定 → 裝置 → 打擊墊亮度` 依面板實際支援的三級亮度區分（100%、80–60%、50–20%）。", "**Reverb Off Tail, PX Beat FX knobs & SC LIVE 4 FX LEDs**: 32-bit consoles gain `Profile → Playback → Reverb Off Tail` (`Off`, `5-8 s`, `8-12 s`, `Follow Knob`) and wired PX Beat FX Bands/Feedback/Rate knobs; with `Profile → Playback → FX Off on Track Load` on, SC LIVE 4, SC LIVE 2 and PRIME GO switch the effect off on load exactly like the FX button, so the LED stops flashing; SC LIVE 4 `Settings → Device → Pad LED Brightness` uses the three levels the panel really has (100%, 80–60%, 50–20%)."),
@@ -817,8 +810,8 @@
         { k: "h", id: "sound", x: L("音质与现场安全保护", "音質與現場安全保護", "Audio & booth protection") },
         { k: "ul", x: [
           L("**0dB 防破音软限幅与自动增益**：在 `配置 → 播放` 开启，大音量演出不削波破音，曲目响度更一致。", "**0dB 防破音軟限幅與自動增益**：在 `設定檔 → 播放` 開啟，大音量演出不削波破音，曲目響度更一致。", "**Master Soft Clipper & Auto-Gain**: keeps loud sets clean without clipping and balances track levels (`Profile → Playback`)."),
-          L("**推子回音与 Mixstream 扩展效果**：一体机支持推子回音（Fader Echo）；Mixstream Pro 系列解锁全部 26 种 Beat FX 并恢复 `Reverb` 滤波效果。", "**推桿回音與 Mixstream 擴充效果**：一體機支援推桿回音（Fader Echo）；Mixstream Pro 系列解鎖全部 26 種 Beat FX 並恢復 `Reverb` 濾波效果。", "**Fader Echo & Mixstream FX**: smooth echo tails when pulling channel faders down; Mixstream Pro unlocks all 26 Beat FX plus `Reverb` Sweep FX."),
-          L("**设备拔出保护**：在 `配置 → 安全` 开启后，哪怕演出时误拔 U 盘，正在播放的已缓存曲目也会继续播完。", "**儲存裝置拔除保護**：在 `設定檔 → 安全` 開啟後，哪怕演出時誤拔隨身碟，正在播放的已快取曲目也會繼續播完。", "**Drive Removal Protection**: keeps the playing cached track going even if a USB stick is accidentally pulled (`Profile → Safety`)."),
+          L("**推子回音与 Mixstream 扩展效果**：一体机支持 `推子回音`（`设置 → 混音台`，网页控制台里也有）；PRIME 4 G2 与 SYSTEM ONE 有自己的 Fader FX 按键，所以没有这一项。Mixstream Pro 系列解锁全部 26 种 Beat FX 并恢复 `Reverb` 滤波效果。", "**推桿回音與 Mixstream 擴充效果**：一體機支援 `推桿回音`（`設定 → 混音器`，網頁主控台裡也有）；PRIME 4 G2 與 SYSTEM ONE 有自己的 Fader FX 按鍵，所以沒有這一項。Mixstream Pro 系列解鎖全部 26 種 Beat FX 並恢復 `Reverb` 濾波效果。", "**Fader Echo & Mixstream FX**: smooth echo tails when pulling channel faders down (`Settings → Mixer → Fader Echo`, also in the Web Console; PRIME 4 G2 and SYSTEM ONE do not have this row, because they have their own Fader FX buttons); Mixstream Pro unlocks all 26 Beat FX plus `Reverb` Sweep FX."),
+          L("**设备拔出保护**（`配置 → 安全`，默认开启）：哪怕演出时误拔 U 盘，正在播放的已缓存曲目也会继续播完。", "**儲存裝置拔除保護**（`設定檔 → 安全`，預設開啟）：哪怕演出時誤拔隨身碟，正在播放的已快取曲目也會繼續播完。", "**Drive Removal Protection**: keeps the playing cached track going even if a USB stick is accidentally pulled (`Profile → Safety`, on by default)."),
         ] },
         { k: "shots", items: [
           { name: "16-profile-playback.png", cap: L("配置 → 播放：防破音软限幅与自动增益", "設定檔 → 播放：防破音軟限幅與自動增益", "Profile → Playback: Soft Clipper & Auto-Gain") },
@@ -827,7 +820,7 @@
       ],
     },
 
-    /* ───────────── 11. Controls & Languages ───────────── */
+    /* ───────────── 12. Controls & Languages ───────────── */
     {
       id: "controls",
       title: L("控制中心、操控与语言", "控制中心、操控與語言", "Controls & Languages"),
@@ -846,6 +839,9 @@
         { k: "ul", x: [
           L("**联动跳拍与 Loop 长度**：在 `配置 → Cue / Loop` 可开启 `Link Beat Jump / Loop Size Controls`，并完整保留原厂智能 Loop（stock Smart Loops）。", "**連動跳拍與 Loop 長度**：在 `設定檔 → Cue / Loop` 可開啟 `Link Beat Jump / Loop Size Controls`，並完整保留原廠智慧 Loop（stock Smart Loops）。", "**Linked Beat Jump & Loops**: turn on `Link Beat Jump / Loop Size Controls` under `Profile → Cues / Loops` alongside stock Smart Loops."),
           L("**关闭 Sync 时恢复原 BPM**：`Restore BPM on Sync Off` 只在速度推子居中时生效——推子居中关 Sync 即平滑回到原速，推子不在中间则保持同步速度。", "**關閉 Sync 時還原原 BPM**：`Restore BPM on Sync Off` 只在速度推桿置中時生效——推桿置中關 Sync 即平滑回到原速，推桿不在中間則維持同步速度。", "**Restore BPM on Sync Off**: only works with the pitch fader at the centre — turning Sync off returns to the track's original BPM when centered, or keeps the synced tempo if moved."),
+          L("**打击垫跳拍**：先开启 `布局 → 节拍跳跃打击垫`（默认关闭），再按 `Shift + LOOP`（SYSTEM ONE 上是 `Shift + ROLL`）进入：打击垫 1 向后跳拍，打击垫 2 向前跳拍。Mixstream 系列在屏幕上多出一页跳拍打击垫。",
+            "**打擊墊跳拍**：先開啟 `版面 → 節拍跳躍打擊墊`（預設關閉），再按 `Shift + LOOP`（SYSTEM ONE 上是 `Shift + ROLL`）進入：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍。Mixstream 系列在螢幕上多出一頁跳拍打擊墊。",
+            "**Beat jump on the pads**: switch on `Layout → Beat Jump Pad Bank` (off by default), then press `Shift + LOOP` (`Shift + ROLL` on SYSTEM ONE): pad 1 jumps back, pad 2 jumps forward. The Mixstreams get an extra bank of beat jump pads on the screen."),
           L("**自定义打击垫模式与蓝牙音频**：支持自定义 4 个打击垫模式键、隐藏 Roll 三连音，并支持蓝牙输入与输出到蓝牙音箱。", "**自訂打擊墊模式與藍牙音訊**：支援自訂 4 個打擊墊模式鍵、隱藏 Roll 三連音，並支援藍牙輸入與輸出至藍牙喇叭。", "**Custom Pad Modes & Bluetooth**: remap Pad Mode buttons, hide Roll triplets, and stream Bluetooth audio in or out."),
         ] },
         { k: "shots", items: [
@@ -858,11 +854,6 @@
           L("**SoundSwitch 快速访问（`设置 → 服务 → SoundSwitch 快速访问`，默认关闭）**：在支持 SoundSwitch 的机型上，灯光开启时顶部时钟旁会出现 SoundSwitch 按钮，点一下即可打开与控制中心磁贴相同的灯光界面。SC LIVE 2 / SC LIVE 4 自带实体灯光键，因此不显示此选项。", "**SoundSwitch 快速存取（`設定 → 服務 → SoundSwitch 快速存取`，預設關閉）**：在支援 SoundSwitch 的機型上，燈光開啟時頂部時鐘旁會出現 SoundSwitch 按鈕，點一下即可開啟與控制中心磁貼相同的燈光畫面。SC LIVE 2 / SC LIVE 4 自帶實體燈光鍵，因此不顯示此選項。", "**SoundSwitch quick access (`Settings → Services → SoundSwitch Quick Access`, off by default)**: on models with SoundSwitch, a SoundSwitch button appears next to the clock while Lighting is on and opens the same lighting view as the Control Center tile. SC LIVE 2 and SC LIVE 4 have a hardware lighting button, so the option is hidden there."),
         ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：内置四挡性能模式替代旧版俱乐部 Mod，并加入碟机 Hot Cue 备注、加载配置提示、5% 音量步进与转盘微调。",
-          "5.4.0.3 r5 新增：內建四段效能模式取代舊版俱樂部 Mod，並加入播放機 Hot Cue 備註、載入設定檔提示、5% 音量步進與轉盤微調。",
-          "Added in 5.4.0.3 r5: built-in 4-level Performance Mode (replacing Minimal Club Mode), on-deck Hot Cue comments, Load Profile Prompt, 5% volume steppers, and player jog tuning."
-        ) },
         { k: "ul", x: [
           L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。切换到 `俱乐部`、`精简` 或 `极速` 前会先确认并列出将暂停的功能，被暂停的功能会显示「已被性能模式暂停」。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。切換到 `俱樂部`、`精簡` 或 `極速` 前會先確認並列出將暫停的功能，被暫停的功能會顯示「已被效能模式暫停」。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart). Switching to `Club`, `Minimal` or `Ultra` asks first and lists what will pause, and paused features show “Paused by Performance Mode”."),
           L("**加载配置提示（`设置 → 设备 → 加载配置提示`）**：可选 `每次询问`（默认）、`始终确认`（仅导入应用设置，保留曲库与播放历史）或 `始终拒绝`。", "**載入設定檔提示（`設定 → 裝置 → 載入設定檔提示`）**：可選 `每次詢問`（預設）、`始終確認`（僅匯入應用設定，保留曲庫與播放紀錄）或 `始終拒絕`。", "**Load Profile Prompt (`Settings → Device → Load Profile Prompt`)**: choose `Ask Every Time` (default), `Always Yes` (imports application settings only, keeping playlists and history), or `Always No`."),
@@ -872,7 +863,7 @@
       ],
     },
 
-    /* ───────────── 12. Web Console & Mods ───────────── */
+    /* ───────────── 13. Web Console & Mods ───────────── */
     {
       id: "webui",
       title: L("网页控制台与 Mod 插件", "網頁主控台與 Mod 外掛", "Web Console & Mods"),
@@ -892,23 +883,21 @@
         { k: "h", id: "features", x: L("常用功能与 Mod 扩展", "常用功能與 Mod 擴充", "What you can do") },
         { k: "ul", x: [
           L("**Wi-Fi 拖拽传歌**：直接把手机或电脑里的音乐拖进浏览器，无需拔插 U 盘。", "**Wi-Fi 拖曳傳歌**：直接把手機或電腦裡的音樂拖進瀏覽器，無須拔插隨身碟。", "**Wi-Fi Music Drop**: drag audio files straight onto your deck's USB or internal drive over Wi-Fi."),
-          L("**直播推流与曲库工具**：一键向 Icecast / Shoutcast 直播内录音频，或批量重定位丢失曲目、导出下载日志。", "**直播推流與曲庫工具**：一鍵向 Icecast / Shoutcast 直播內錄音訊，或批次重新定位遺失曲目、下載日誌。", "**Live Stream & library tools**: broadcast your master output to Icecast/Shoutcast, relocate missing tracks, or download logs."),
-          L("**开关开机动画**：**碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入；下次启动起生效。",
-            "**開關開機動畫**：**碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入；下次啟動起生效。",
-            "**Start-up film on or off**: **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready; it counts from the next start."),
+          L("**直播推流（一体机）**：在 `设置 → 服务 → 直播推流` 或网页控制台开启。同一网络里的人可以直接打开 `http://<碟机IP>:8080/live.wav` 收听；也可以推到自己的服务器：Icecast（WAV）或 Shoutcast（AAC）。音乐和麦克风都能听到。",
+            "**直播推流（一體機）**：在 `設定 → 服務 → 直播推流` 或網頁主控台開啟。同一網路裡的人可以直接開啟 `http://<播放機IP>:8080/live.wav` 收聽；也可以推到自己的伺服器：Icecast（WAV）或 Shoutcast（AAC）。音樂和麥克風都聽得到。",
+            "**Live Stream (all-in-ones)**: switch it on under `Settings → Services → Live Stream` or in the Web Console. Anyone in your network can listen at `http://<deck-ip>:8080/live.wav`, or you send it to your own server: Icecast (WAV) or Shoutcast (AAC). Music and microphone are both on air."),
+          L("**曲库工具与日志**：批量找回被移动或改名的曲目，或下载日志。", "**曲庫工具與日誌**：批次找回被移動或改名的曲目，或下載日誌。", "**Library tools and logs**: find tracks whose files were moved or renamed, or download the logs."),
+          L("**开关开机动画**：**碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入；默认开启，下次启动起生效。不想等时，点一下屏幕就能跳过动画。",
+            "**開關開機動畫**：**碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入；預設開啟，下次啟動起生效。不想等時，點一下螢幕就能跳過動畫。",
+            "**Start-up film on or off**: **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and a change counts from the next start; a touch skips the film."),
           L("**SSH 终端访问**：在 **远程与直播 → SSH 终端访问** 启用 SSH，添加公钥或设置 root 密码（碟机只保存其哈希，全部 16 款机型）；公钥比密码更安全。", "**SSH 終端存取**：在 **遠端與直播 → SSH 終端存取** 啟用 SSH，新增公鑰或設定 root 密碼（播放機只保存其雜湊，全部 16 款機型）；公鑰比密碼更安全。", "**SSH access**: turn SSH on under **Remote & live → SSH access** and add a public key or a root password (the deck keeps only a hash; all 16 models); a public key is safer."),
-          L("**安装扩展 Mod**：在 <a href=\"#mods\">Mod 社区</a> 下载 DMX 控灯、Tailscale 远程访问、俱乐部纯净模式等 `.tar.gz` 插件包，再到网页控制台上传安装。", "**安裝擴充 Mod**：在 <a href=\"#mods\">Mod 社群</a> 下載 DMX 控燈、Tailscale 遠端存取、俱樂部純淨模式等 `.tar.gz` 外掛包，再到網頁主控台上傳安裝。", "**Optional Mods**: download Mods (DMX Studio, Tailscale Remote, Minimal Club Mode, and more) from <a href=\"#mods\">Mod Hub</a> and upload the `.tar.gz` package in the Web Console."),
+          L("**安装扩展 Mod**：在 <a href=\"#mods\">Mod 社区</a> 下载 DMX 控灯、Tailscale 远程访问、键盘等 `.tar.gz` 插件包，再到网页控制台上传安装。", "**安裝擴充 Mod**：在 <a href=\"#mods\">Mod 社群</a> 下載 DMX 控燈、Tailscale 遠端存取、鍵盤等 `.tar.gz` 外掛包，再到網頁主控台上傳安裝。", "**Optional Mods**: download Mods (DMX Studio, Tailscale Remote, keyboards and more) from <a href=\"#mods\">Mod Hub</a> and upload the `.tar.gz` package in the Web Console."),
         ] },
         { k: "shots", items: [
           { name: "15-webui-wifi-drop.png", cap: L("网页控制台：Wi-Fi 传歌与碟机设置", "網頁主控台：Wi-Fi 傳歌與播放機設定", "Web Console: Wi-Fi drop & deck settings") },
           { name: "37-webui-community-mods.png", cap: L("网页控制台：浏览与管理 Mod 插件", "網頁主控台：瀏覽與管理 Mod 外掛", "Web Console: browse and manage Mods") },
         ] },
         { k: "h", id: "nextmods", x: L("自动歌单记录与全新官方 Mod", "自動歌單記錄與全新官方 Mod", "Set tracklist & new official Mods") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：加入演出自动歌单记录与多个官方扩展 Mod（旧版「纯粹俱乐部演出模式」Mod 将由内置性能模式替代）。",
-          "5.4.0.3 r5 新增：加入演出自動歌單記錄與多個官方擴充 Mod（舊版「純粹俱樂部演出模式」Mod 將由內建效能模式取代）。",
-          "Added in 5.4.0.3 r5: automatic live set tracklists and new official Mods (built-in Performance Mode replaces Minimal Club Mode)."
-        ) },
         { k: "ul", x: [
           L("**演出自动歌单（`设置 → 服务 → 录音时自动生成歌单`）**：一体机直播或使用原厂录音时自动记录主输出真正出声的曲目；独立碟机（无内置混音台）通过 `设置 → 服务 → 直播推流` 记录双机合并歌单，均可在 `:8080` **演出曲目表** 导出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**演出自動歌單（`設定 → 服務 → 錄音時自動產生歌單`）**：一體機直播或使用原廠錄音時自動記錄主輸出真正出聲的曲目；獨立播放機（無內建混音器）透過 `設定 → 服務 → 直播推流` 記錄雙機合併歌單，皆可在 `:8080` **演出曲目表** 匯出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**Automatic set tracklist (`Settings → Services → Auto Tracklist on Record`)**: on all-in-ones, records audible master tracks during Live Stream or stock recording; on linked standalone players (no internal mixer), `Settings → Services → Live Stream` records one shared set tracklist — export `.txt`, `.cue`, Mixcloud, JSON, or `/live/nowplaying.txt` (OBS) under **Set tracklist** in `:8080`."),
           L("**官方双系统切换 Mod（`dual-os-switch`）**：在控制中心、网页控制台或可选开机界面间切换到你自行安装于 `/data/enginex/rkb/` 的备用运行时，退出或异常时自动回到 Engine OS（本 Mod 不包含任何第三方固件或密钥）。", "**官方雙系統切換 Mod（`dual-os-switch`）**：在控制中心、網頁主控台或選用開機畫面間切換至你自行安裝於 `/data/enginex/rkb/` 的備用執行時期，退出或異常時自動回到 Engine OS（本 Mod 不包含任何第三方韌體或金鑰）。", "**Official Dual OS Switch Mod (`dual-os-switch`)**: switch from Control Center, the Web Console, or an optional boot choice to a user-installed alternate runtime under `/data/enginex/rkb/` with guaranteed return to Engine OS (ships no third-party firmware or keys)."),
@@ -917,13 +906,17 @@
       ],
     },
 
-    /* ───────────── 13. FAQ ───────────── */
+    /* ───────────── 14. FAQ ───────────── */
     {
       id: "faq",
       title: L("常见问题", "常見問題", "FAQ"),
       nav: L("常见问题", "常見問題", "FAQ"),
       blocks: [
         { k: "faq", items: [
+          {
+            q: L("能用唱机和时间码唱片打碟吗？", "能用唱盤和時間碼唱片打碟嗎？", "Can I use turntables with timecode records?"),
+            a: L("可以。PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机，SC LIVE 4 与 SYSTEM ONE 可接一台，支持 Serato、Traktor 等时间码唱片。接线和开启方法见 <a href=\"#dvs\">时间码唱机（DVS）</a>。", "可以。PRIME 4、PRIME 4+ 與 PRIME 4 G2 可接兩台唱盤，SC LIVE 4 與 SYSTEM ONE 可接一台，支援 Serato、Traktor 等時間碼唱片。接線和開啟方法見 <a href=\"#dvs\">時間碼唱盤（DVS）</a>。", "Yes: two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2, one on SC LIVE 4 and SYSTEM ONE, with Serato, Traktor and other timecode records. See <a href=\"#dvs\">Timecode turntables (DVS)</a>."),
+          },
           {
             q: L("支持哪些机型？", "支援哪些機型？", "Which models are supported?"),
             a: L("支持 16 款 Denon DJ、Numark 与 Rane 独立设备：SC5000 / SC5000M / SC6000 / SC6000M / PRIME 4 / PRIME 2 / PRIME GO / Mixstream Pro（一代），以及 SC LIVE 4 / SC LIVE 2 / PRIME 4+ / PRIME GO+ / Mixstream Pro+ / Mixstream Pro Go / PRIME 4 G2 / Rane SYSTEM ONE（二代）。完整下载列表见 <a href=\"#downloads\">下载页</a>。", "支援 16 款 Denon DJ、Numark 與 Rane 獨立設備：SC5000 / SC5000M / SC6000 / SC6000M / PRIME 4 / PRIME 2 / PRIME GO / Mixstream Pro（一代），以及 SC LIVE 4 / SC LIVE 2 / PRIME 4+ / PRIME GO+ / Mixstream Pro+ / Mixstream Pro Go / PRIME 4 G2 / Rane SYSTEM ONE（二代）。完整下載清單見 <a href=\"#downloads\">下載頁</a>。", "All 16 Denon DJ, Numark, and Rane standalone units: SC5000, SC5000M, SC6000, SC6000M, PRIME 4, PRIME 2, PRIME GO, Mixstream Pro (Gen 1), plus SC LIVE 4, SC LIVE 2, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro Go, PRIME 4 G2, and Rane SYSTEM ONE (Gen 2). See <a href=\"#downloads\">Downloads</a>."),
@@ -953,5 +946,5 @@
     },
   ];
 
-  window.DOCS = { version: V, tag: TAG, base: BASE, models: MODELS, installers: INSTALLERS, sections: SECTIONS, home: HOME };
+  window.DOCS = { version: V, tag: TAG, base: BASE, models: MODELS, installers: INSTALLERS, sections: SECTIONS };
 })();

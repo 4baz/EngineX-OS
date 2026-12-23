@@ -1,0 +1,629 @@
+/* The introduction of EngineX OS: one text for the website and for GitHub.
+ * The home page (app.js) draws itself from it; tools/site/readme_intro.py writes the same text into the three READMEs,
+ * docs/llms.txt and the part of docs/index.html that search engines read. After a change here run
+ *     python3 tools/site/readme_intro.py
+ * tools/az01-packer/test_site_intro_sync.py fails when they differ. Everything after the "=" is strict JSON:
+ * s = Simplified Chinese, t = Traditional Chinese, e = English; {v} = the version; `x` = a name as the unit shows it.
+ * "recordings" lists the clips that exist in docs/assets/videos (<name>.mp4, .jpg, .webp); a feature whose clip is not
+ * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. "small": a list of settings, not shown large.
+ * "caption" stands under the clip, not under the screenshot. */
+window.ENGINEX_INTRO = {
+  "banner": "docs/assets/hero-banner.svg",
+  "recordings": {
+    "dvs": {"w": 1280, "h": 800, "sound": true},
+    "console": {"w": 780, "h": 1688, "sound": false}
+  },
+  "moving_on_github": ["fourdecks", "dvs", "stems", "streaming", "rekordbox"],
+  "tagline": {
+    "s": "用你手上的设备，玩转时间码唱机、Stems 分轨、流媒体和 rekordbox U 盘。",
+    "t": "用你手上的設備，玩轉時間碼唱盤、Stems 分軌、串流和 rekordbox 隨身碟。",
+    "e": "Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you already own."
+  },
+  "lead": {
+    "s": "**EngineX OS {v}** 是一套免费的开源系统，支持 Denon DJ、Numark 与 Rane 的 16 款独立设备。它在官方 Engine OS 5.4.0 的基础上增加功能，不改动你的音乐和曲库。",
+    "t": "**EngineX OS {v}** 是一套免費的開源系統，支援 Denon DJ、Numark 與 Rane 的 16 款獨立設備。它在官方 Engine OS 5.4.0 的基礎上增加功能，不更動你的音樂和曲庫。",
+    "e": "**EngineX OS {v}** is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are."
+  },
+  "cta": {
+    "download": { "s": "下载 {v}", "t": "下載 {v}", "e": "Download {v}" },
+    "guide": { "s": "使用指南", "t": "使用指南", "e": "User guide" }
+  },
+  "hero": {
+    "video": "fourdecks",
+    "shot": "12-4deck-shadow.png",
+    "alt": {
+      "s": "EngineX OS 演出画面：四条碟轨与四条波形",
+      "t": "EngineX OS 演出畫面：四條碟軌與四條波形",
+      "e": "EngineX OS on the unit's screen: four decks with their waveforms"
+    }
+  },
+  "recorded": {
+    "s": "视频录自 EngineX {v} 的真实屏幕画面，在测试台上录制。",
+    "t": "影片錄自 EngineX {v} 的真實螢幕畫面，在測試台上錄製。",
+    "e": "The videos are recorded from EngineX {v}'s own screen on a test bench."
+  },
+  "what": {
+    "title": { "s": "它是什么", "t": "它是什麼", "e": "What it is" },
+    "items": [
+      {
+        "t": { "s": "免费、开源", "t": "免費、開源", "e": "Free and open source" },
+        "d": {
+          "s": "源代码、每个版本和每处改动都公开在 GitHub 上，采用 GPL-3.0-or-later 许可证。",
+          "t": "原始碼、每個版本和每處更動都公開在 GitHub 上，採用 GPL-3.0-or-later 授權。",
+          "e": "The code, every version and every change are public on GitHub, under GPL-3.0-or-later."
+        }
+      },
+      {
+        "t": { "s": "官方系统还在下面", "t": "官方系統還在底層", "e": "The official system stays underneath" },
+        "d": {
+          "s": "碟轨、打击垫、曲库和原厂菜单照旧工作，EngineX 的设置就放在它们旁边，新增的效果默认关闭。",
+          "t": "碟軌、打擊墊、曲庫和原廠選單照舊運作，EngineX 的設定就放在它們旁邊，新增的效果預設關閉。",
+          "e": "Decks, pads, library and the menus you know keep working. EngineX's settings sit next to them, and its effects are off until you switch them on."
+        }
+      },
+      {
+        "t": { "s": "音乐和曲库保持原样", "t": "音樂和曲庫保持原樣", "e": "Your music stays as it is" },
+        "d": {
+          "s": "升级会保留音乐、歌单、Cue 和设置。只有原厂二代机第一次解锁会清空内置存储，请先备份。",
+          "t": "升級會保留音樂、歌單、Cue 和設定。只有原廠二代機第一次解鎖會清空內建儲存空間，請先備份。",
+          "e": "Updates keep your music, playlists, cues and settings. Only the first unlock of a stock second-generation unit erases its internal storage, so back that up first."
+        }
+      },
+      {
+        "t": { "s": "随时可以换回官方系统", "t": "隨時可以換回官方系統", "e": "You can go back at any time" },
+        "d": {
+          "s": "二代机在网页控制台点一下即可，一代机用安装器附带的还原工具。",
+          "t": "二代機在網頁主控台點一下即可，一代機用安裝器附帶的還原工具。",
+          "e": "One click in the Web Console on second-generation units, the restore tool of the installer on first-generation ones."
+        }
+      }
+    ]
+  },
+  "features_title": { "s": "它能做什么", "t": "它能做什麼", "e": "What it can do" },
+  "works_on": { "s": "适用机型", "t": "適用機型", "e": "Works on" },
+  "guide_link": { "s": "在指南中查看", "t": "在指南中查看", "e": "Read the guide" },
+  "features": [
+    {
+      "id": "dvs",
+      "href": "#dvs",
+      "video": "dvs",
+      "shot": "41-profile-playback-dvs.png",
+      "caption": {
+        "s": "PRIME 4，两台唱机：CH3 的唱片控制 Deck 3，CH4 的唱片控制 Deck 4；Deck 4 搓碟时，Deck 3 继续播放。",
+        "t": "PRIME 4，兩台唱盤：CH3 的唱片控制 Deck 3，CH4 的唱片控制 Deck 4；Deck 4 搓碟時，Deck 3 繼續播放。",
+        "e": "PRIME 4 with two turntables: the record on CH3 plays Deck 3, the one on CH4 plays Deck 4. While Deck 4 is scratched, Deck 3 plays on."
+      },
+      "nav": { "s": "DVS", "t": "DVS", "e": "DVS" },
+      "t": { "s": "用时间码唱机打碟（DVS）", "t": "用時間碼唱盤打碟（DVS）", "e": "Turntables with timecode records (DVS)" },
+      "d": {
+        "s": "接上自己的唱机，放上时间码唱片，设备里的曲目就跟着唱片走：落针、变速、搓碟、停盘，手上怎么动，它就怎么走。",
+        "t": "接上自己的唱盤，放上時間碼唱片，設備裡的曲目就跟著唱片走：落針、變速、搓碟、停盤，手上怎麼動，它就怎麼走。",
+        "e": "Connect your own turntables, put on a timecode record, and the track in the unit follows it: needle down, pitch, scratch, stop."
+      },
+      "points": [
+        {
+          "s": "支持 Serato、Traktor 等时间码唱片和 CD，自己找到输入，也自己认出唱片种类。时间码的声音不会进入任何输出。",
+          "t": "支援 Serato、Traktor 等時間碼唱片和 CD，自己找到輸入，也自己認出唱片種類。時間碼的聲音不會進入任何輸出。",
+          "e": "Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output."
+        },
+        {
+          "s": "PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机（CH3 和 CH4）；SC LIVE 4 与 SYSTEM ONE 可接一台（AUX，需要唱头放大器）。",
+          "t": "PRIME 4、PRIME 4+ 與 PRIME 4 G2 可接兩台唱盤（CH3 和 CH4）；SC LIVE 4 與 SYSTEM ONE 可接一台（AUX，需要唱頭放大器）。",
+          "e": "Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4). One on SC LIVE 4 and SYSTEM ONE (AUX, with a phono preamp)."
+        },
+        {
+          "s": "默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 只有碟轨 1）。",
+          "t": "預設關閉，按碟軌開啟：`設定檔 → 播放 → DVS 碟軌 1` 至 `4`（SC LIVE 4 與 SYSTEM ONE 只有碟軌 1）。",
+          "e": "Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 only on SC LIVE 4 and SYSTEM ONE)."
+        }
+      ],
+      "quote": {
+        "q": "Tested & working perfectly on both decks.",
+        "by": { "s": "一位 PRIME 4 用户，两台唱机", "t": "一位 PRIME 4 使用者，兩台唱盤", "e": "A PRIME 4 owner, two turntables" }
+      },
+      "note": {
+        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
+        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2 與 SYSTEM ONE 還沒有人在實機上試過。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
+        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or SYSTEM ONE on a real unit yet. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
+      },
+      "on": { "s": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "t": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "e": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE" }
+    },
+    {
+      "id": "stems",
+      "href": "#stems",
+      "video": "stems",
+      "shot": "40-profile-playback-stems-fx.png",
+      "nav": { "s": "Stems", "t": "Stems", "e": "Stems" },
+      "t": { "s": "Stems 四轨分离", "t": "Stems 四軌分離", "e": "Stems in four parts" },
+      "d": {
+        "s": "把人声、旋律、贝斯或鼓组从曲目里拿掉，再放回来，用打击垫，或者用 EQ 旋钮。",
+        "t": "把人聲、旋律、貝斯或鼓組從曲目裡拿掉，再放回來，用打擊墊，或者用 EQ 旋鈕。",
+        "e": "Take the vocals, the melody, the bass or the drums out of a track and bring them back, on the pads or on the EQ knobs."
+      },
+      "points": [
+        {
+          "s": "在列表里把曲目向左滑，点 `Stems`。本地文件、rekordbox 曲目和流媒体曲目都可以；受保护的音频流除外。",
+          "t": "在清單裡把曲目向左滑，點 `Stems`。本機檔案、rekordbox 曲目和串流曲目都可以；受保護的音訊串流除外。",
+          "e": "Swipe a track to the left in any list and tap `Stems`: local files, rekordbox tracks and streaming tracks. Protected streams are left alone."
+        },
+        {
+          "s": "可以在设备上直接分轨，也可以交给同一网络里的电脑或你自己的服务器，音质更高。",
+          "t": "可以在設備上直接分軌，也可以交給同一網路裡的電腦或你自己的伺服器，音質更高。",
+          "e": "The unit separates them itself, or a computer in your network or your own server does it in higher quality."
+        },
+        {
+          "s": "`分轨效果打击垫` 去掉一个分轨，并留下按拍重复的回声（默认关闭；在 PRIME 4 G2 与 SYSTEM ONE 上，Stems FX 是官方系统自己的功能，EngineX 不改动它）。",
+          "t": "`分軌效果打擊墊` 拿掉一個分軌，並留下按拍重複的回聲（預設關閉；在 PRIME 4 G2 與 SYSTEM ONE 上，Stems FX 是官方系統自己的功能，EngineX 不更動它）。",
+          "e": "`Stems FX Pads` take a part out and leave its echo on the beat (off by default; on PRIME 4 G2 and SYSTEM ONE Stems FX is a function of the official system, which EngineX leaves alone)."
+        }
+      ],
+      "on": { "s": "全部 16 款；EQ 旋钮控制适用于所有一体机", "t": "全部 16 款；EQ 旋鈕控制適用於所有一體機", "e": "All 16 models; on the EQ knobs on every all-in-one" }
+    },
+    {
+      "id": "streaming",
+      "href": "#streaming",
+      "video": "streaming",
+      "shot": "03-sources-5-streaming-platforms.png",
+      "nav": { "s": "流媒体", "t": "串流", "e": "Streaming" },
+      "t": { "s": "七个流媒体服务，加上你的网盘和 NAS", "t": "七個串流服務，加上你的雲端硬碟和 NAS", "e": "Seven streaming services, your cloud and your NAS" },
+      "d": {
+        "s": "TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Music 列在同一页，大多数用手机扫码就能登录。",
+        "t": "TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Music 列在同一頁，大多數用手機掃碼就能登入。",
+        "e": "TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Music in one list. For most of them you sign in by scanning a code with your phone."
+      },
+      "points": [
+        {
+          "s": "歌单、收藏和搜索都在设备自己的浏览界面里。放过的曲目会留在设备上，没有网络也能再放。",
+          "t": "歌單、收藏和搜尋都在設備自己的瀏覽畫面裡。播過的曲目會留在設備上，沒有網路也能再播。",
+          "e": "Playlists, likes and search in the unit's own browser. Tracks you have played stay on the unit and play again without a network."
+        },
+        {
+          "s": "Spotify 用来浏览和搜索；播放时，声音来自你已登录的另一个服务。",
+          "t": "Spotify 用來瀏覽和搜尋；播放時，聲音來自你已登入的另一個服務。",
+          "e": "Spotify is there for browsing and searching; the sound comes from another service you are signed in to."
+        },
+        {
+          "s": "WebDAV、NAS、OneDrive 与 Google Drive 就排在它们旁边。",
+          "t": "WebDAV、NAS、OneDrive 與 Google Drive 就排在它們旁邊。",
+          "e": "WebDAV, a NAS, OneDrive and Google Drive appear right next to them."
+        }
+      ],
+      "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
+    },
+    {
+      "id": "rekordbox",
+      "href": "#rekordbox",
+      "video": "rekordbox",
+      "shot": "30-profile-library-analysis-engine.png",
+      "nav": { "s": "rekordbox", "t": "rekordbox", "e": "rekordbox" },
+      "t": { "s": "rekordbox U 盘与 Pro DJ Link", "t": "rekordbox 隨身碟與 Pro DJ Link", "e": "rekordbox sticks and Pro DJ Link" },
+      "d": {
+        "s": "插上用 rekordbox 5、6 或 7 准备好的 U 盘，歌单、Cue、Loop、网格、封面和波形都在，不用重新分析。",
+        "t": "插上用 rekordbox 5、6 或 7 準備好的隨身碟，歌單、Cue、Loop、網格、封面和波形都在，不用重新分析。",
+        "e": "Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, covers and waveforms are there, and nothing is analysed again."
+      },
+      "points": [
+        {
+          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER，并看到对方的波形。",
+          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟、交接 MASTER，並看到對方的波形。",
+          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms."
+        },
+        {
+          "s": "Pro DJ Link 默认关闭，在 `设置 → 服务 → Pro DJ Link` 开启。",
+          "t": "Pro DJ Link 預設關閉，在 `設定 → 服務 → Pro DJ Link` 開啟。",
+          "e": "Pro DJ Link is off by default: `Settings → Services → Pro DJ Link`."
+        }
+      ],
+      "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
+    },
+    {
+      "id": "fourdecks",
+      "href": "#views",
+      "shot": "12-4deck-shadow.png",
+      "nav": { "s": "四轨", "t": "四軌", "e": "4 decks" },
+      "t": { "s": "四条碟轨与联机碟机", "t": "四條碟軌與連線播放機", "e": "Four decks and linked players" },
+      "d": {
+        "s": "两台联机的播放器会在自己的屏幕上显示对方的曲目、波形、Cue 和 Loop，一直实时跟随。",
+        "t": "兩台連線的播放機會在自己的螢幕上顯示對方的曲目、波形、Cue 和 Loop，一直即時跟隨。",
+        "e": "Two linked players show each other's tracks, waveforms, cues and loops on their own screens, live."
+      },
+      "points": [
+        {
+          "s": "SC5000 与 SC6000 系列：`布局 → 显示联机碟机`，可选两轨或四轨、两条或四条波形。",
+          "t": "SC5000 與 SC6000 系列：`版面 → 顯示聯機碟機`，可選兩軌或四軌、兩條或四條波形。",
+          "e": "SC5000 and SC6000 models: `Layout → Show Linked Player`, with two or four decks and two or four waveforms."
+        },
+        {
+          "s": "PRIME 4、PRIME 4+、PRIME 4 G2 与 SC LIVE 4 可以在设为 LINE 的通道上显示联机的播放器或 CDJ：`布局 → 联机视图 → 线路输入`。",
+          "t": "PRIME 4、PRIME 4+、PRIME 4 G2 與 SC LIVE 4 可以在設為 LINE 的通道上顯示連線的播放機或 CDJ：`版面 → 聯機視圖 → 線路輸入`。",
+          "e": "PRIME 4, PRIME 4+, PRIME 4 G2 and SC LIVE 4 show a linked player or CDJ on a channel set to LINE: `Layout → Linked View → Line In`."
+        }
+      ],
+      "on": { "s": "SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4", "t": "SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4", "e": "SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4" }
+    },
+    {
+      "id": "effects",
+      "href": "#fx",
+      "small": true,
+      "shot": "33-profile-playback-color-fx.png",
+      "nav": { "s": "效果", "t": "效果", "e": "Effects" },
+      "t": { "s": "旋钮和打击垫上的更多效果", "t": "旋鈕和打擊墊上的更多效果", "e": "More effects under your hands" },
+      "d": {
+        "s": "滤波旋钮有 17 种 Color FX 可选，从 `Dub Echo`、`Space` 到 `Mobius Saw`，可以全局使用，也可以给每个按键各配一种。",
+        "t": "濾波旋鈕有 17 種 Color FX 可選，從 `Dub Echo`、`Space` 到 `Mobius Saw`，可以全域使用，也可以給每個按鍵各配一種。",
+        "e": "17 Color FX for the filter knob, from `Dub Echo` and `Space` to `Mobius Saw`: one for everything, or a different one on each button."
+      },
+      "points": [
+        {
+          "s": "Beat FX 列表里多了六种 PX 效果：Spiral、Pitch Echo、Slip Roll、Dub Echo、Space 与 Jet Flanger。",
+          "t": "Beat FX 清單裡多了六種 PX 效果：Spiral、Pitch Echo、Slip Roll、Dub Echo、Space 與 Jet Flanger。",
+          "e": "Six PX effects in the Beat FX list: Spiral, Pitch Echo, Slip Roll, Dub Echo, Space and Jet Flanger."
+        },
+        {
+          "s": "一体机的主输出有自己的三段 `输出 EQ`；SC LIVE 4 与 SC LIVE 2 的麦克风可加混响或跟拍回声。",
+          "t": "一體機的主輸出有自己的三段 `輸出 EQ`；SC LIVE 4 與 SC LIVE 2 的麥克風可加殘響或跟拍回聲。",
+          "e": "A three-band `Output EQ` for the main output of the all-in-ones; reverb or an echo in time for the microphone of SC LIVE 4 and SC LIVE 2."
+        },
+        {
+          "s": "Color FX、输出 EQ 与麦克风效果默认关闭。",
+          "t": "Color FX、輸出 EQ 與麥克風效果預設關閉。",
+          "e": "Color FX, Output EQ and Mic FX are off until you choose them."
+        }
+      ],
+      "on": { "s": "所有一体机；各效果的适用机型见下表", "t": "所有一體機；各效果的適用機型見下表", "e": "Every all-in-one; which effect on which model is in the table below" }
+    },
+    {
+      "id": "screen",
+      "href": "#controls",
+      "video": "settings",
+      "shot": "08-control-center.png",
+      "nav": { "s": "屏幕", "t": "螢幕", "e": "Screen" },
+      "t": { "s": "按你的习惯布置屏幕", "t": "依你的習慣佈置螢幕", "e": "A screen set up your way" },
+      "d": {
+        "s": "波形可选 Denon、RGB 或 3-Band 配色，界面可缩放 75–110%，五组视图随时切换，重启后仍是上次用的那一组。",
+        "t": "波形可選 Denon、RGB 或 3-Band 配色，介面可縮放 75–110%，五組視圖隨時切換，重新啟動後仍是上次用的那一組。",
+        "e": "Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart."
+      },
+      "points": [
+        {
+          "s": "常用开关都在下拉的控制中心里。",
+          "t": "常用開關都在下拉的控制中心裡。",
+          "e": "What you need during a set is in the Control Center that you pull down."
+        },
+        {
+          "s": "简体中文、繁體中文、English 与 Español，切换立即生效。",
+          "t": "繁體中文、简体中文、English 與 Español，切換立即生效。",
+          "e": "English, Simplified Chinese, Traditional Chinese and Spanish, switched at once."
+        }
+      ],
+      "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
+    },
+    {
+      "id": "console",
+      "href": "#webui",
+      "video": "console",
+      "shot": "35-webui-stems-manager.png",
+      "nav": { "s": "控制台", "t": "主控台", "e": "Console" },
+      "t": { "s": "网页控制台、Wi-Fi 传歌与 Mod", "t": "網頁主控台、Wi-Fi 傳歌與 Mod", "e": "Web Console, Wi-Fi drop and Mods" },
+      "d": {
+        "s": "用手机或电脑打开设备自己的页面：无线传歌、管理 Stems、修改设置、下载日志。",
+        "t": "用手機或電腦開啟設備自己的頁面：無線傳歌、管理 Stems、修改設定、下載日誌。",
+        "e": "Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs."
+      },
+      "points": [
+        {
+          "s": "一体机可以把演出直播到局域网，或推到你的 Icecast 或 Shoutcast 服务器，并自动生成歌单。",
+          "t": "一體機可以把演出直播到區域網路，或推到你的 Icecast 或 Shoutcast 伺服器，並自動產生歌單。",
+          "e": "All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play."
+        },
+        {
+          "s": "不是人人都需要的功能做成 Mod，按需安装：DMX 灯光、远程访问、更多键盘等。",
+          "t": "不是人人都需要的功能做成 Mod，按需安裝：DMX 燈光、遠端存取、更多鍵盤等。",
+          "e": "What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards."
+        }
+      ],
+      "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
+    },
+    {
+      "id": "safe",
+      "href": "#readonly",
+      "small": true,
+      "shot": "25-profile-safety.png",
+      "nav": { "s": "保护", "t": "保護", "e": "Safe & fast" },
+      "t": { "s": "保护你的磁盘，演出时反应更快", "t": "保護你的磁碟，演出時反應更快", "e": "Careful with your drives, quick on stage" },
+      "d": {
+        "s": "借来的 U 盘可以用只读方式打开：照常播放，盘上什么都不会写入。插盘时设备会问你一次。",
+        "t": "借來的隨身碟可以用唯讀方式開啟：照常播放，碟上什麼都不會寫入。插碟時設備會問你一次。",
+        "e": "Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in."
+      },
+      "points": [
+        {
+          "s": "`设备拔出保护`（默认开启）：U 盘被误拔，正在播放的曲目也会继续。",
+          "t": "`儲存裝置拔除保護`（預設開啟）：隨身碟被誤拔，正在播放的曲目也會繼續。",
+          "e": "`Drive Removal Protection`, on from the start, keeps the playing track going when a stick is pulled by mistake."
+        },
+        {
+          "s": "`载入曲目增益` 让每首歌一样响，`0dB 防破音软限幅` 防止主输出破音（两者默认关闭）。",
+          "t": "`載入曲目增益` 讓每首歌一樣響，`0dB 防破音軟限幅` 防止主輸出破音（兩者預設關閉）。",
+          "e": "`Track Gain on Load` brings tracks to the same loudness and `Master Soft Clipper` keeps the main output from clipping (both off by default)."
+        },
+        {
+          "s": "大文件夹打开快得多；`性能模式` 可以暂停演出时用不到的功能。",
+          "t": "大資料夾開啟快得多；`效能模式` 可以暫停演出時用不到的功能。",
+          "e": "Big folders open much faster, and `Performance Mode` pauses what you do not need during a set."
+        }
+      ],
+      "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
+    }
+  ],
+  "measured": {
+    "title": { "s": "实测", "t": "實測", "e": "Measured" },
+    "head": [
+      { "s": "测试项目", "t": "測試項目", "e": "In our tests" },
+      { "s": "官方 Engine OS 5.4.0", "t": "官方 Engine OS 5.4.0", "e": "Official Engine OS 5.4.0" },
+      { "s": "`EngineX OS {v}`", "t": "`EngineX OS {v}`", "e": "`EngineX OS {v}`" }
+    ],
+    "rows": [
+      [
+        { "s": "开机后第一次打开有 632 首曲目的文件夹（PRIME 4+ 软件，测试台）", "t": "開機後第一次開啟有 632 首曲目的資料夾（PRIME 4+ 軟體，測試台）", "e": "A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench)" },
+        { "s": "等 56 秒", "t": "等 56 秒", "e": "a wait of 56 s" },
+        { "s": "**等 5 秒**", "t": "**等 5 秒**", "e": "**a wait of 5 s**" }
+      ],
+      [
+        { "s": "波形缩到最小时能看到的音乐长度（一体机）", "t": "波形縮到最小時能看到的音樂長度（一體機）", "e": "How much music the waveform shows, zoomed out all the way (all-in-ones)" },
+        { "s": "10 秒的音乐", "t": "10 秒的音樂", "e": "10 seconds of it" },
+        { "s": "**30 秒的音乐**", "t": "**30 秒的音樂**", "e": "**30 seconds of it**" }
+      ]
+    ]
+  },
+  "all": {
+    "title": { "s": "全部功能一览", "t": "全部功能一覽", "e": "Everything at a glance" },
+    "groups": [
+      {
+        "t": { "s": "打碟", "t": "打碟", "e": "Playing" },
+        "items": [
+          { "s": "用时间码唱片和 CD 控制碟轨（DVS）", "t": "用時間碼唱片和 CD 控制碟軌（DVS）", "e": "Decks controlled by timecode records and CDs (DVS)" },
+          { "s": "智能同步：按小节、按拍或只按速度", "t": "智慧同步：按小節、按拍或只按速度", "e": "Smart Sync by bar, by beat or by tempo only" },
+          { "s": "同步保护容差：速度差太大时不同步", "t": "同步保護容差：速度差太大時不同步", "e": "Sync Guard: no sync across too large a tempo gap" },
+          { "s": "关闭 Sync 后回到曲目原来的 BPM", "t": "關閉 Sync 後回到曲目原來的 BPM", "e": "Back to the track's own BPM when Sync goes off" },
+          { "s": "Loop 长度与跳拍长度联动", "t": "Loop 長度與跳拍長度連動", "e": "Loop size and beat jump size linked" },
+          { "s": "四个打击垫模式键可自选，可隐藏 Roll 三连音", "t": "四個打擊墊模式鍵可自選，可隱藏 Roll 三連音", "e": "Pad mode buttons of your choice, Roll without triplets" },
+          { "s": "用打击垫跳拍；Mixstream 可精细调速", "t": "用打擊墊跳拍；Mixstream 可精細調速", "e": "Beat jump on the pads, fine tempo on the Mixstreams" },
+          { "s": "播放器：转盘微调曲线与最大弯音", "t": "播放機：轉盤微調曲線與最大彎音", "e": "Jog nudge curve and range on the players" },
+          { "s": "PRIME 4 G2 可用 LC6000 控制 Deck 3 / 4", "t": "PRIME 4 G2 可用 LC6000 控制 Deck 3 / 4", "e": "LC6000 for Deck 3 and 4 on PRIME 4 G2" },
+          { "s": "推子回音与交叉推子反转", "t": "推桿回音與交叉推桿反轉", "e": "Fader Echo and crossfader reverse" }
+        ]
+      },
+      {
+        "t": { "s": "屏幕", "t": "螢幕", "e": "Screen" },
+        "items": [
+          { "s": "联机视图：实时看到另一台播放器的碟轨", "t": "聯機視圖：即時看到另一台播放機的碟軌", "e": "Linked View: the other player's decks, live" },
+          { "s": "播放器上也能显示联机一体机的碟轨", "t": "播放機上也能顯示連線一體機的碟軌", "e": "A linked all-in-one's decks on a player" },
+          { "s": "五组自定义视图，界面缩放 75–110%", "t": "五組自訂視圖，介面縮放 75–110%", "e": "Five saved views, screen scale 75–110 %" },
+          { "s": "Denon、RGB、3-Band 三种波形样式", "t": "Denon、RGB、3-Band 三種波形樣式", "e": "Waveforms in Denon, RGB or 3-Band style" },
+          { "s": "双栏浏览：左歌单、右曲目", "t": "雙欄瀏覽：左歌單、右曲目", "e": "Browser in two columns: playlists and tracks" },
+          { "s": "热标拍数倒数", "t": "熱標拍數倒數", "e": "Countdown in beats to the next hot cue" },
+          { "s": "在曲目信息里编辑八个 Hot Cue 的备注", "t": "在曲目資訊裡編輯八個 Hot Cue 的備註", "e": "Comments for all eight hot cues, edited on screen" },
+          { "s": "适配 SYSTEM ONE 的竖屏布局", "t": "適配 SYSTEM ONE 的直向版面", "e": "Upright layout for SYSTEM ONE" },
+          { "s": "时钟旁的 SoundSwitch 灯光按钮", "t": "時鐘旁的 SoundSwitch 燈光按鈕", "e": "SoundSwitch lighting button next to the clock" },
+          { "s": "四种语言实时切换", "t": "四種語言即時切換", "e": "Four languages, switched at once" }
+        ]
+      },
+      {
+        "t": { "s": "Stems", "t": "Stems", "e": "Stems" },
+        "items": [
+          { "s": "四轨分离，用打击垫控制（全部机型）", "t": "四軌分離，用打擊墊控制（全部機型）", "e": "Four parts on the pads, on every model" },
+          { "s": "用 EQ 旋钮控制分轨（一体机）", "t": "用 EQ 旋鈕控制分軌（一體機）", "e": "Parts on the EQ knobs on the all-in-ones" },
+          { "s": "分轨效果：去掉分轨并留下回声", "t": "分軌效果：拿掉分軌並留下回聲", "e": "Stems FX: a part goes, its echo stays" },
+          { "s": "在设备、局域网电脑或自己的服务器上分轨", "t": "在設備、區域網路電腦或自己的伺服器上分軌", "e": "Separated on the unit, a computer or your server" },
+          { "s": "即时 Stems：载入后马上可用（需要电脑或服务器）", "t": "即時 Stems：載入後馬上可用（需要電腦或伺服器）", "e": "Instant Stems while you load (with a computer or server)" },
+          { "s": "流媒体曲目也能分轨，列表会标出已分轨的曲目", "t": "串流曲目也能分軌，清單會標出已分軌的曲目", "e": "Stems for streaming tracks, marked in the list" },
+          { "s": "在设备或网页上管理、重做、删除 Stems", "t": "在設備或網頁上管理、重做、刪除 Stems", "e": "Manage, redo and delete Stems on the unit or in the browser" }
+        ]
+      },
+      {
+        "t": { "s": "音乐来源", "t": "音樂來源", "e": "Music sources" },
+        "items": [
+          { "s": "TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport、Apple Music", "t": "TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport、Apple Music", "e": "TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport, Apple Music" },
+          { "s": "原厂的 SoundCloud、Apple Music 与 Amazon Music 仍可使用", "t": "原廠的 SoundCloud、Apple Music 與 Amazon Music 仍可使用", "e": "Engine's own SoundCloud, Apple Music and Amazon Music stay" },
+          { "s": "WebDAV、NAS、OneDrive、Google Drive", "t": "WebDAV、NAS、OneDrive、Google Drive", "e": "WebDAV, NAS, OneDrive, Google Drive" },
+          { "s": "离线曲库：放过的曲目断网也能放", "t": "離線曲庫：播過的曲目斷網也能播", "e": "Offline Library: played tracks without a network" },
+          { "s": "音质可选 FLAC 或 320 kbps", "t": "音質可選 FLAC 或 320 kbps", "e": "FLAC or 320 kbps" },
+          { "s": "一次搜索同时查 U 盘和流媒体（OmniSource）", "t": "一次搜尋同時查隨身碟和串流（OmniSource）", "e": "One search over drives and streaming (OmniSource)" },
+          { "s": "把登录信息复制到第二台设备", "t": "把登入資訊複製到第二台設備", "e": "Sign-ins copied to a second unit" },
+          { "s": "蓝牙输入与输出", "t": "藍牙輸入與輸出", "e": "Bluetooth audio in and out" }
+        ]
+      },
+      {
+        "t": { "s": "曲库与磁盘", "t": "曲庫與磁碟", "e": "Library and drives" },
+        "items": [
+          { "s": "直接使用 rekordbox 5、6、7 的 U 盘", "t": "直接使用 rekordbox 5、6、7 的隨身碟", "e": "rekordbox 5, 6 and 7 sticks as they are" },
+          { "s": "通过 Pro DJ Link 连接 CDJ、XDJ-AZ 与电脑上的 rekordbox", "t": "透過 Pro DJ Link 連接 CDJ、XDJ-AZ 與電腦上的 rekordbox", "e": "Pro DJ Link with CDJs, XDJ-AZ and rekordbox on a computer" },
+          { "s": "导入 Traktor 写在 MP3 里的 Cue、Loop、网格与调性", "t": "匯入 Traktor 寫在 MP3 裡的 Cue、Loop、網格與調性", "e": "Cues, loops, grid and key that Traktor saved in MP3 files" },
+          { "s": "只读媒体：插入时询问、始终只读或始终正常", "t": "唯讀媒體：插入時詢問、始終唯讀或始終正常", "e": "Read-only media: ask, always or never" },
+          { "s": "FAT32、exFAT、NTFS、Mac HFS+；APFS 只读（PRIME 4 G2 与 SYSTEM ONE 需先开启）", "t": "FAT32、exFAT、NTFS、Mac HFS+；APFS 唯讀（PRIME 4 G2 與 SYSTEM ONE 需先開啟）", "e": "FAT32, exFAT, NTFS, Mac HFS+; APFS read-only (a switch on PRIME 4 G2 and SYSTEM ONE)" },
+          { "s": "曲目列表显示波形，点击波形即可试听", "t": "曲目清單顯示波形，點擊波形即可試聽", "e": "Waveforms in the track list, tap one to preview" },
+          { "s": "分析引擎可选 Engine 或 BeatGridX", "t": "分析引擎可選 Engine 或 BeatGridX", "e": "Track analysis by Engine or BeatGridX" },
+          { "s": "找回被移动或改名的曲目文件", "t": "找回被移動或改名的曲目檔案", "e": "Finds tracks whose files were moved or renamed" }
+        ]
+      },
+      {
+        "t": { "s": "声音与效果", "t": "聲音與效果", "e": "Sound and effects" },
+        "items": [
+          { "s": "17 种 Color FX，可按键分别指定", "t": "17 種 Color FX，可按鍵分別指定", "e": "17 Color FX, one for all buttons or one each" },
+          { "s": "六种 PX Beat FX，时间可用拍或毫秒设定", "t": "六種 PX Beat FX，時間可用拍或毫秒設定", "e": "Six PX Beat FX, timed in beats or milliseconds" },
+          { "s": "Mixstream：全部 26 种 Beat FX、10 种 Touch FX 与 Reverb", "t": "Mixstream：全部 26 種 Beat FX、10 種 Touch FX 與 Reverb", "e": "All 26 Beat FX, 10 Touch FX and Reverb on the Mixstreams" },
+          { "s": "隐藏从来不用的 Beat FX", "t": "隱藏從來不用的 Beat FX", "e": "Beat FX you never use can be hidden" },
+          { "s": "主输出的输出 EQ，麦克风效果", "t": "主輸出的輸出 EQ，麥克風效果", "e": "Output EQ for the main output, Mic FX" },
+          { "s": "混响关闭后的尾音长度可选", "t": "殘響關閉後的尾音長度可選", "e": "Length of the reverb tail after it goes off" },
+          { "s": "载入曲目增益，提前分析响度", "t": "載入曲目增益，提前分析響度", "e": "Track Gain on Load, loudness measured in advance" },
+          { "s": "自动增益与主输出软限幅", "t": "自動增益與主輸出軟限幅", "e": "Auto-Gain and a soft clipper for the main output" },
+          { "s": "播放器：固定线路电平、重采样方式与 48 kHz 直出", "t": "播放機：固定線路電平、重取樣方式與 48 kHz 直出", "e": "Players: fixed line levels, resampler, 48 kHz direct" }
+        ]
+      },
+      {
+        "t": { "s": "网页控制台与网络", "t": "網頁主控台與網路", "e": "Web Console and network" },
+        "items": [
+          { "s": "手机或电脑打开的控制页面，用访问码保护", "t": "手機或電腦開啟的控制頁面，用存取碼保護", "e": "The unit's page on phone or computer, with an access code" },
+          { "s": "Wi-Fi 传歌：拖进来就存到 U 盘", "t": "Wi-Fi 傳歌：拖進來就存到隨身碟", "e": "Wi-Fi Music Drop onto a stick or the internal drive" },
+          { "s": "一体机直播：局域网收听，或推到 Icecast、Shoutcast", "t": "一體機直播：區域網路收聽，或推到 Icecast、Shoutcast", "e": "Live stream from the all-in-ones: your network, Icecast or Shoutcast" },
+          { "s": "录音或直播时自动生成歌单", "t": "錄音或直播時自動產生歌單", "e": "Tracklist written while you record or stream" },
+          { "s": "局域网远程加载曲目（需先开启）", "t": "區域網路遠端載入曲目（需先開啟）", "e": "Load tracks from your network (off by default)" },
+          { "s": "复制设置到第二台设备，下载日志，SSH", "t": "複製設定到第二台設備，下載日誌，SSH", "e": "Settings copied to a second unit, logs, SSH" },
+          { "s": "Mod：DMX 灯光、远程访问、键盘、主题等", "t": "Mod：DMX 燈光、遠端存取、鍵盤、主題等", "e": "Mods: DMX lighting, remote access, keyboards, themes" }
+        ]
+      },
+      {
+        "t": { "s": "系统", "t": "系統", "e": "System" },
+        "items": [
+          { "s": "在屏幕上联网升级，更新包经过签名校验", "t": "在螢幕上連網升級，更新檔經過簽章驗證", "e": "Updates on the screen, with a checked signature" },
+          { "s": "性能模式：标准、俱乐部、精简、极速", "t": "效能模式：標準、俱樂部、精簡、極速", "e": "Performance Mode: Standard, Club, Minimal, Ultra" },
+          { "s": "设备拔出保护", "t": "儲存裝置拔除保護", "e": "Drive Removal Protection" },
+          { "s": "切换 U 盘不重启", "t": "切換隨身碟不重新啟動", "e": "No restart when you change drives" },
+          { "s": "加载配置前先询问，或固定选择是 / 否", "t": "載入設定檔前先詢問，或固定選擇是 / 否", "e": "Profile of a drive: ask, always or never" },
+          { "s": "开机动画，可关闭", "t": "開機動畫，可關閉", "e": "Start-up film, can be switched off" },
+          { "s": "连续启动失败时自动回到原厂界面", "t": "連續啟動失敗時自動回到原廠介面", "e": "Back to the official screens after repeated failed starts" },
+          { "s": "可换回官方系统", "t": "可換回官方系統", "e": "The way back to the official system" }
+        ]
+      }
+    ]
+  },
+  "models": {
+    "title": { "s": "哪款机型有什么", "t": "哪款機型有什麼", "e": "Which model can do what" },
+    "text": {
+      "s": "全部 16 款都有：打击垫 Stems、流媒体、rekordbox U 盘、Pro DJ Link、只读媒体、载入曲目增益、网页控制台与 Mod。下表是各机型不同的地方。",
+      "t": "全部 16 款都有：打擊墊 Stems、串流、rekordbox 隨身碟、Pro DJ Link、唯讀媒體、載入曲目增益、網頁主控台與 Mod。下表是各機型不同的地方。",
+      "e": "All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-only media, Track Gain, the Web Console and Mods. The table shows where they differ."
+    },
+    "model": { "s": "机型", "t": "機型", "e": "Model" },
+    "cols": [
+      { "id": "dvs", "t": { "s": "DVS 唱机", "t": "DVS 唱盤", "e": "DVS turntables" } },
+      { "id": "decks", "t": { "s": "碟轨", "t": "碟軌", "e": "Decks" } },
+      { "id": "linked", "t": { "s": "联机视图", "t": "聯機視圖", "e": "Linked View" } },
+      { "id": "stemseq", "t": { "s": "EQ 旋钮控制 Stems", "t": "EQ 旋鈕控制 Stems", "e": "Stems on EQ knobs" } },
+      { "id": "stemsfx", "t": { "s": "Stems 效果", "t": "Stems 效果", "e": "Stems FX" } },
+      { "id": "colorfx", "t": { "s": "Color FX", "t": "Color FX", "e": "Color FX" } },
+      { "id": "px", "t": { "s": "PX Beat FX", "t": "PX Beat FX", "e": "PX Beat FX" } },
+      { "id": "outeq", "t": { "s": "输出 EQ", "t": "輸出 EQ", "e": "Output EQ" } },
+      { "id": "micfx", "t": { "s": "麦克风效果", "t": "麥克風效果", "e": "Mic FX" } }
+    ],
+    "rows": [
+      { "m": ["PRIME 4", "PRIME 4+"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
+      { "m": ["PRIME 4 G2"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["SC LIVE 4"], "c": { "dvs": 1, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
+      { "m": ["SYSTEM ONE"], "c": { "dvs": 1, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["SC LIVE 2"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
+      { "m": ["PRIME 2", "PRIME GO", "PRIME GO+"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
+      { "m": ["Mixstream Pro", "Mixstream Pro+", "Mixstream Pro Go"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["SC5000", "SC5000M", "SC6000", "SC6000M"], "c": { "dvs": 0, "decks": "2+2", "linked": "full", "stemseq": false, "stemsfx": true, "colorfx": false, "px": false, "outeq": false, "micfx": false } }
+    ],
+    "words": {
+      "yes": { "s": "有", "t": "有", "e": "Yes" },
+      "no": { "s": "无", "t": "無", "e": "No" },
+      "line": { "s": "LINE 通道", "t": "LINE 通道", "e": "On LINE" },
+      "full": { "s": "两轨或四轨", "t": "兩軌或四軌", "e": "2 or 4 decks" },
+      "engine": { "s": "官方功能", "t": "官方功能", "e": "Official" }
+    },
+    "note": {
+      "s": "2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。",
+      "t": "2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。「官方功能」：由官方系統提供，EngineX 不更動。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。",
+      "e": "2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there."
+    }
+  },
+  "news": {
+    "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
+    "items": [
+      {
+        "s": "**DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。",
+        "t": "**DVS 用上了更多機型**：PRIME 4 G2 可接兩台唱盤，SYSTEM ONE 可接一台；PRIME 4 與 PRIME 4+ 上，為一條碟軌開關 DVS 時，另一條繼續播放。",
+        "e": "**DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another."
+      },
+      {
+        "s": "**EQ 旋钮也能留下回声**：快速拧到底，分轨消失，回声留在拍子上（带混音台的机型，PRIME 4 G2 与 SYSTEM ONE 除外）。",
+        "t": "**EQ 旋鈕也能留下回聲**：快速轉到底，分軌消失，回聲留在拍子上（帶混音器的機型，PRIME 4 G2 與 SYSTEM ONE 除外）。",
+        "e": "**Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE)."
+      },
+      {
+        "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。还没有真实播放器试过。",
+        "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。還沒有實體播放機試過。",
+        "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. No real player has tried it yet."
+      },
+      {
+        "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
+        "t": "**SoundCloud、Beatport 與 Spotify 不會再自己登出**，網路慢的時候也一樣。",
+        "e": "**SoundCloud, Beatport and Spotify stay signed in**, on a slow line too."
+      },
+      {
+        "s": "**直播能同时听到音乐和麦克风**（SC LIVE 2 与 Mixstream 系列）。",
+        "t": "**直播能同時聽到音樂和麥克風**（SC LIVE 2 與 Mixstream 系列）。",
+        "e": "**Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams."
+      },
+      {
+        "s": "**只读的 rekordbox U 盘**可以保存 Hot Cue 备注，Mac（APFS）磁盘也会显示曲目、Cue 与波形。",
+        "t": "**唯讀的 rekordbox 隨身碟**可以儲存 Hot Cue 備註，Mac（APFS）磁碟也會顯示曲目、Cue 與波形。",
+        "e": "**Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms."
+      },
+      {
+        "s": "**开机动画可以关闭**，关闭后会更快进入演出画面。",
+        "t": "**開機動畫可以關閉**，關閉後會更快進入演出畫面。",
+        "e": "**The start-up film can be switched off**, and the decks are there sooner."
+      }
+    ],
+    "more": { "s": "全部更新内容", "t": "全部更新內容", "e": "All changes" }
+  },
+  "install": {
+    "title": { "s": "三步安装", "t": "三步安裝", "e": "Install in three steps" },
+    "steps": [
+      {
+        "t": { "s": "下载适合你机型的文件", "t": "下載適合你機型的檔案", "e": "Download the file for your model" },
+        "d": {
+          "s": "每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 安装器。",
+          "t": "每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 安裝器。",
+          "e": "One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer."
+        }
+      },
+      {
+        "t": { "s": "写入设备", "t": "寫入設備", "e": "Put it on the unit" },
+        "d": {
+          "s": "一代机：复制到 U 盘，打开 `设置 → 关于 / 更新 → 固件更新模式 → 选项 → USB/SD`。二代机：先升级到官方 Engine OS 5.4.0，拔掉 U 盘和 SD 卡，再连接电脑运行安装器，它会解锁并写入。第一次解锁会清空内置存储，请先备份。",
+          "t": "一代機：複製到隨身碟，開啟 `設定 → 關於 / 更新 → 韌體更新模式 → 選項 → USB/SD`。二代機：先升級到官方 Engine OS 5.4.0，拔掉隨身碟和 SD 卡，再連接電腦執行安裝器，它會解鎖並寫入。第一次解鎖會清空內建儲存空間，請先備份。",
+          "e": "First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up."
+        }
+      },
+      {
+        "t": { "s": "以后在屏幕上升级", "t": "以後在螢幕上升級", "e": "Update on the screen from then on" },
+        "d": {
+          "s": "连上网络，点 `设置 → 关于 / 更新 → 更新`。音乐、曲库和设置都会保留。",
+          "t": "連上網路，點 `設定 → 關於 / 更新 → 更新`。音樂、曲庫和設定都會保留。",
+          "e": "Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept."
+        }
+      }
+    ],
+    "pick": { "s": "选择你的机型", "t": "選擇你的機型", "e": "Choose your model" },
+    "gen1": { "s": "一代机：U 盘直接安装", "t": "一代機：隨身碟直接安裝", "e": "First generation: installs from a USB stick" },
+    "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
+    "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
+    "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
+    "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
+    "back": {
+      "s": "二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：运行安装器文件夹里的 `Restore-Official-Firmware`。",
+      "t": "二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：執行安裝器資料夾裡的 `Restore-Official-Firmware`。",
+      "e": "Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder."
+    }
+  },
+  "support": {
+    "title": { "s": "帮助与支持", "t": "協助與支持", "e": "Help and support" },
+    "text": {
+      "s": "遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。如果 EngineX 对你有用，也欢迎支持它的开发。",
+      "t": "遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。如果 EngineX 對你有用，也歡迎支持它的開發。",
+      "e": "If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. If EngineX is useful to you, you can support its development."
+    },
+    "issues": { "s": "报告问题", "t": "回報問題", "e": "Report a problem" },
+    "sponsor": { "s": "支持开发", "t": "支持開發", "e": "Support EngineX" },
+    "licence": {
+      "s": "GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。",
+      "t": "GPL-3.0-or-later。EngineX OS 是獨立的開源專案，與 inMusic Brands、Denon DJ、Numark 或 Rane 沒有關聯。本儲存庫不包含任何官方韌體。",
+      "e": "GPL-3.0-or-later. EngineX OS is an independent open-source project and is not affiliated with inMusic Brands, Denon DJ, Numark or Rane. This repository contains no official firmware."
+    }
+  }
+};
