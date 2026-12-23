@@ -99,7 +99,7 @@ Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, mana
 
 Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in.
 
-- `Drive Removal Protection` keeps the playing track going when a stick is pulled by mistake.
+- `Drive Removal Protection`, on from the start, keeps the playing track going when a stick is pulled by mistake.
 - `Track Gain on Load` brings tracks to the same loudness and `Master Soft Clipper` keeps the main output from clipping (both off by default).
 - Big folders open much faster, and `Performance Mode` pauses what you do not need during a set.
 - Works on: All 16 models

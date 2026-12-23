@@ -770,7 +770,7 @@
         { k: "ul", x: [
           L("**0dB 防破音软限幅与自动增益**：在 `配置 → 播放` 开启，大音量演出不削波破音，曲目响度更一致。", "**0dB 防破音軟限幅與自動增益**：在 `設定檔 → 播放` 開啟，大音量演出不削波破音，曲目響度更一致。", "**Master Soft Clipper & Auto-Gain**: keeps loud sets clean without clipping and balances track levels (`Profile → Playback`)."),
           L("**推子回音与 Mixstream 扩展效果**：一体机支持 `推子回音`（`设置 → 混音台`，网页控制台里也有）；PRIME 4 G2 与 SYSTEM ONE 有自己的 Fader FX 按键，所以没有这一项。Mixstream Pro 系列解锁全部 26 种 Beat FX 并恢复 `Reverb` 滤波效果。", "**推桿回音與 Mixstream 擴充效果**：一體機支援 `推桿回音`（`設定 → 混音器`，網頁主控台裡也有）；PRIME 4 G2 與 SYSTEM ONE 有自己的 Fader FX 按鍵，所以沒有這一項。Mixstream Pro 系列解鎖全部 26 種 Beat FX 並恢復 `Reverb` 濾波效果。", "**Fader Echo & Mixstream FX**: smooth echo tails when pulling channel faders down (`Settings → Mixer → Fader Echo`, also in the Web Console; PRIME 4 G2 and SYSTEM ONE do not have this row, because they have their own Fader FX buttons); Mixstream Pro unlocks all 26 Beat FX plus `Reverb` Sweep FX."),
-          L("**设备拔出保护**：在 `配置 → 安全` 开启后，哪怕演出时误拔 U 盘，正在播放的已缓存曲目也会继续播完。", "**儲存裝置拔除保護**：在 `設定檔 → 安全` 開啟後，哪怕演出時誤拔隨身碟，正在播放的已快取曲目也會繼續播完。", "**Drive Removal Protection**: keeps the playing cached track going even if a USB stick is accidentally pulled (`Profile → Safety`)."),
+          L("**设备拔出保护**（`配置 → 安全`，默认开启）：哪怕演出时误拔 U 盘，正在播放的已缓存曲目也会继续播完。", "**儲存裝置拔除保護**（`設定檔 → 安全`，預設開啟）：哪怕演出時誤拔隨身碟，正在播放的已快取曲目也會繼續播完。", "**Drive Removal Protection**: keeps the playing cached track going even if a USB stick is accidentally pulled (`Profile → Safety`, on by default)."),
         ] },
         { k: "shots", items: [
           { name: "16-profile-playback.png", cap: L("配置 → 播放：防破音软限幅与自动增益", "設定檔 → 播放：防破音軟限幅與自動增益", "Profile → Playback: Soft Clipper & Auto-Gain") },

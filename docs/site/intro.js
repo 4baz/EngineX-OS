@@ -327,9 +327,9 @@ window.ENGINEX_INTRO = {
       },
       "points": [
         {
-          "s": "`设备拔出保护`：U 盘被误拔，正在播放的曲目也会继续。",
-          "t": "`儲存裝置拔除保護`：隨身碟被誤拔，正在播放的曲目也會繼續。",
-          "e": "`Drive Removal Protection` keeps the playing track going when a stick is pulled by mistake."
+          "s": "`设备拔出保护`（默认开启）：U 盘被误拔，正在播放的曲目也会继续。",
+          "t": "`儲存裝置拔除保護`（預設開啟）：隨身碟被誤拔，正在播放的曲目也會繼續。",
+          "e": "`Drive Removal Protection`, on from the start, keeps the playing track going when a stick is pulled by mistake."
         },
         {
           "s": "`载入曲目增益` 让每首歌一样响，`0dB 防破音软限幅` 防止主输出破音（两者默认关闭）。",
