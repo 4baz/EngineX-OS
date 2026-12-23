@@ -93,7 +93,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #333, #506 the waveforms no longer stop every few seconds while DVS is on** | `pkg/webui/ui_settings.go` (`dvsStatusGet`), `build_packs.py` (`scDvsPollStatus`) | 1115 | `99e7c10f5`, `01439ee26` | one record plays for two minutes, then two |
 | **r2: #506 DVS on PRIME 4 / PRIME 4+ goes off without a step of 6 dB** | `mixer_inputs.h`, `engine_ui_hook.c` | 1112 | `73f85250f` | MASTER up by 6 dB, then DVS off |
 | **r2: #506 the unit's own platter leaves a deck alone that a record drives, and its waveform is as wide as the record is fast** | `build_packs.py` (JogWheel, the waveform's `zoom`) | 1113, 1116 | `03e00ad70`, `d35d33243`, `bc9b14ac5` | brush the platter while the record plays; fader at +6 % |
-| **r2: #466 The read-only question is seen, asked only when chosen, and its answer kept** | `build_packs.py` (`USB_PREPARING_BANNER`, `scReadOnlyLook`), `pkg/webui/media_prompt.go`, `ui_settings.go`, `edisksd_hook.c` | 1119, 1120, 1121 | `a0ac5b1a4` | a stick at once by default; with `Ask when inserted` the question, the answer after power-on, the label |
+| **r2: #466 The read-only question is seen, asked only when chosen, and its answer kept** | `build_packs.py` (`USB_PREPARING_BANNER`, `scReadOnlyLook`), `pkg/webui/media_prompt.go`, `ui_settings.go`, `edisksd_hook.c` | 1119, 1120, 1121 | `a0ac5b1a4`, second reader `abc582108`, `b8afdb433`, `ea5244240` | a stick at once by default; with `Ask when inserted` the question, the answer after power-on, the label |
 
 ## 1b. Deferred to the next update
 
