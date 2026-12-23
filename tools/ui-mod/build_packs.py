@@ -21006,7 +21006,7 @@ def edits(dev: bool):
         "                    readonly property string label: module.scBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
         "                        : module.scCustomBeatJumpOn\n"
-        "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"\\u00d71/2\" : model.index === 3 ? \"\\u00d72\" : \"\")\n"
+        "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"x1/2\" : model.index === 3 ? \"x2\" : \"\") // plain ASCII: a SYSTEM ONE pad display shows ? for anything else\n"
         "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\") + (scFxPad && pLabel && pLabel.translator && pLabel.translator.string ? \" FX\" : \"\")\n",
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"

@@ -21821,6 +21821,14 @@ console.log('ok');
         ap = self.gen["ActionPads.qml"]
         self.assertIn('model.index === 0 ? "JUMP -" : model.index === 1 ? "JUMP +" : ""', ap)
         self.assertIn("invertDisplay: !module.scBeatJumpOn &&", ap)
+        # Engine's converter sends "?" for every character that is not ASCII: the custom Beat Jump mode showed "?1/2" and "?2".
+        label = ap[ap.index("readonly property string label:"):ap.index("readonly property QObjProperty pFlash")]
+        texts = re.findall(r'"([^"\n]*)"', label)
+        self.assertIn("x1/2", texts)
+        self.assertIn("x2", texts)
+        for text in texts:
+            self.assertRegex(text, r"^[ -~]*$")
+            self.assertNotIn("\\u", text)
         # PRIME 4 G2 (JP24): QuadPads XY & Quadrant modes and QuadPadRGBLed support Beat Jump pad mode.
         for name in ("private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml"):
             self.assertIn("scBeatJumpOn", self.gen[name], name)
