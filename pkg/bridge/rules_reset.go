@@ -566,9 +566,9 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 	// The legacy trim is only a hypothesis. migrateKept must verify the
 	// old render against the recorded digest AND the grid in SQLite.
 	rt.StartOffsetSamples = info.RekordboxOffset()
-	// On-demand mount repair runs in the deck hook window. Preserve source
-	// coordinates here; Rules 9 reconversion is reserved for the background
-	// import and must not extend a UI-facing mount request.
+	// The encoder of the load that filled the row, as in 5.4.0.3 and before: a steady
+	// grid in whole milliseconds is straight in both renders. Rules 9's fits must not
+	// extend a UI-facing mount request.
 	old, err = enginedb.EncodePerformanceOnDemand(rt, a)
 	if err != nil {
 		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred

@@ -119,27 +119,68 @@ func sourceBeatMS(b rekordbox.Beat) float64 {
 // de-jittering for a genuinely straight grid but do not average out a hand
 // edit (even if every BPM label is identical).
 func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
-	if len(beats) < 2 || !(beats[0].BPM > 0) || !finiteFloat(beats[0].BPM) {
+	if len(beats) < 2 || !(beats[0].BPM > 0) || !finiteFloat(beats[0].BPM) || !steadyLabels(beats) {
 		return exactBeatPositions(beats, sampleRate, offsetSamples)
 	}
-	first := float64(beats[0].TimeMS)
-	step := 60000 / beats[0].BPM
-	span := float64(len(beats) - 1)
-	last := float64(beats[len(beats)-1].TimeMS)
-	if math.Abs(first+step*span-last) > 1 {
-		step = (last - first) / span
-	}
-	for i, b := range beats {
-		if b.SubUS != 0 || b.BPM != beats[0].BPM ||
-			math.Abs(first+float64(i)*step-float64(b.TimeMS)) > 1 {
+	for _, b := range beats {
+		if b.SubUS != 0 {
 			return exactBeatPositions(beats, sampleRate, offsetSamples)
 		}
 	}
+	step, ok := straightStep(len(beats), func(i int) float64 { return float64(beats[i].TimeMS) }, beats[0].BPM)
+	if !ok {
+		return exactBeatPositions(beats, sampleRate, offsetSamples)
+	}
+	first := float64(beats[0].TimeMS)
 	positions := make([]float64, len(beats))
 	for i := range positions {
 		positions[i] = (first+float64(i)*step)*sampleRate/1000 - offsetSamples
 	}
 	return positions
+}
+
+// steadyLabels reports that the grid names one tempo: every beat the same BPM, or every beat just what its own step of
+// whole milliseconds reads (128.21 and 127.93 for a track of 128.00). The second is how 5.4.0.4 and 5.4.0.5 wrote a grid
+// the DJ had moved on the deck back into rekordbox's files.
+func steadyLabels(beats []rekordbox.Beat) bool {
+	same, steps := true, true
+	for i, b := range beats {
+		same = same && b.BPM == beats[0].BPM
+		next := min(i+1, len(beats)-1) // the last beat has the BPM of the step before it
+		steps = steps && math.Abs(b.BPM-60000/(float64(beats[next].TimeMS)-float64(beats[next-1].TimeMS))) < 0.006
+		if !same && !steps {
+			return false
+		}
+	}
+	return true
+}
+
+// straightStep is the length in ms of every beat of a grid of n whole-ms times that is straight but for their rounding:
+// no beat is further than 1 ms from its place on the line through the first one. A line through the whole ms of one
+// steady tempo, rounded or cut off, is never further away; an edit by hand and a change of tempo are. The step of the
+// BPM label comes first, so that 128.00 stays 128.00; a label that is itself rounded drifts away over a long track, and
+// then the first and the last beat give the step.
+func straightStep(n int, ms func(int) float64, bpm float64) (float64, bool) {
+	if n < 2 {
+		return 0, false
+	}
+	first := ms(0)
+	fits := func(step float64) bool {
+		if !(step > 0) || !finiteFloat(step) {
+			return false
+		}
+		for i := n - 1; i > 0; i-- { // the last beat first: a wrong step shows there
+			if math.Abs(first+float64(i)*step-ms(i)) > 1 {
+				return false
+			}
+		}
+		return true
+	}
+	if step := 60000 / bpm; fits(step) {
+		return step, true
+	}
+	step := (ms(n-1) - first) / float64(n-1)
+	return step, fits(step)
 }
 
 func exactBeatPositions(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
@@ -575,10 +616,12 @@ func BandPeaks(tag string, top [3]byte) [3]float64 {
 	return peaks
 }
 
-// EncodePerformanceOnDemand emits the source beat positions without the Rules 9
-// reconversion. It is used by direct-read/UI paths, where the request may be
-// waiting for this one track. Rules 9 fitting belongs to the background bridge
-// import, which publishes the converted library before the deck reads it.
+// EncodePerformanceOnDemand is the encoder of the direct-read/UI paths, where the
+// request may be waiting for this one track: every source beat keeps its marker
+// and nothing is fitted (Rules 9). A straight grid of whole milliseconds is laid
+// on its line, which costs microseconds (beatPositionsWithOffset): with the
+// rounding left in, 128.00 reads 127.93 and jumps to 128.21. No deck runs the
+// background import that would do it later.
 func EncodePerformanceOnDemand(t rekordbox.Track, a *rekordbox.Analysis) (Performance, error) {
 	return encodePerformance(t, a, false, false)
 }
@@ -636,7 +679,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
 		var positions []float64
-		if !reconvertGrid || len(a.BeatSubUS) == len(a.Beats) {
+		if len(a.BeatSubUS) == len(a.Beats) {
 			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
 			// A residual of zero is just as authoritative as a nonzero one.
 			positions = exactBeatPositions(a.Beats, float64(sr), offset)

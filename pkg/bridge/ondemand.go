@@ -1372,9 +1372,8 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 	}
 
 	tEnc := time.Now()
-	// This request is on the deck's direct-read path. Keep the source grid exact;
-	// Rules 9's dynamic/PQTZ reconversion is performed by the background import
-	// and must never make a QML track request wait for global fitting.
+	// This request is on the deck's direct-read path: the source grid, a steady one in whole
+	// milliseconds on its line. Rules 9's fits never make a QML track request wait.
 	perf, err := enginedb.EncodePerformanceOnDemand(rt, merged)
 	if err != nil {
 		return nil, giveUp(append(missing, fmt.Errorf("encode: %w", err)), "no performance data for "+tr.Key)
