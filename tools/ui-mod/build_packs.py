@@ -167,17 +167,22 @@ def verify_boot_ready_loader(text):
 # menu and deck nobody sees yet, before its first picture. Each such place is a Loader with three rules (later_loader()):
 # built at once when it is shown, at the latest from root.scLater on, and never taken down again. The decks come first, because a loaded
 # track shows them; the views that need a finger first (root.scLast) a little later.
+# Stock's TimeInfo.qml cannot be built in slices: it turns its two sides over blindly, and once a side comes later than the state that asks
+# for it, the side that faces the DJ stays empty for good. Ours can, and says so (root.scOwnTimes). A Mod that brings its own copy (the
+# XDJ-AZ theme does) does not: then nothing is built in slices and nothing waits longer than the first turn of the event loop, as in stock.
 START_LATER = """
     // Engine is unlocked and its event loop runs (no timer fires before that): the rest of the screen is built from here on.
     property bool scLater: false
     property bool scLast: false
+    property bool scOwnTimes: false // set by our TimeInfo.qml, and there are always some in what a start shows
     Timer {
         property int ticks: 0
         interval: 100; repeat: true; running: !root.scLast
         onTriggered: {
             const splash = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
             ticks++
-            if (root.scLater) root.scLast = ticks >= 15
+            if (!root.scOwnTimes) root.scLater = root.scLast = true
+            else if (root.scLater) root.scLast = ticks >= 15
             else if (ticks >= 100 || (splash && splash.viewModel && splash.viewModel.isUnlocked)) { root.scLater = true; ticks = 0 }
         }
     }
@@ -186,10 +191,11 @@ START_LATER = """
 
 def later_loader(shown: str, wanted: str, indent: str, when: str = "scLater") -> str:
     """The lines of a Loader whose content waits for root.scLater (or scLast). shown: it is on the screen now; wanted: stock's own condition for having it at all.
-    Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once."""
+    Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once.
+    With a Mod's own TimeInfo.qml nothing is built in slices (START_LATER)."""
     return (f"{indent}property bool scBuilt: false\n"
             f"{indent}readonly property bool scShown: {shown}\n"
-            f"{indent}asynchronous: !scShown\n"
+            f"{indent}asynchronous: !scShown && typeof root !== \"undefined\" && root.scOwnTimes\n"
             f"{indent}onScShownChanged: if (scShown) scBuilt = true\n"
             f"{indent}active: {wanted} && (scShown || scBuilt || typeof root === \"undefined\" || root.{when})")
 
@@ -23464,7 +23470,7 @@ def edits(dev: bool):
         ("    Loader {\n        width: parent.width\n        height: parent.height\n",
          "    Loader {\n        width: parent.width\n        height: parent.height\n"
          + later_loader("!dialog.scWaits || dialog.shown", "true", " " * 8, "scLast") + "\n"),
-        ("            topMargin: dialog.topMargin\n", "            topMargin: dialog.topMargin\n            scSlices: dialog.scWaits && !dialog.shown\n")]
+        ("            topMargin: dialog.topMargin\n", "            topMargin: dialog.topMargin\n            scSlices: dialog.scWaits && !dialog.shown && root.scOwnTimes\n")]
     # The two parts belong to the dialog's own file, so Qt does not count them to this Loader's slices: each says it itself.
     scaled[ROOT + "Items/Base/OverlayContent.qml"] = [
         ("    property real bottomMargin: 60\n", "    property real bottomMargin: 60\n    property bool scSlices: false\n"),
@@ -23483,7 +23489,8 @@ def edits(dev: bool):
          "            if (front.item) front.item.showing = side === Flipable.Front\n            if (back.item) back.item.showing = side === Flipable.Back\n"
          "            implicitHeight = Qt.binding(_ => (side === Flipable.Front ? front.implicitHeight : back.implicitHeight))\n"
          "            implicitWidth = Qt.binding(_ => (side === Flipable.Front ? front.implicitWidth : back.implicitWidth))\n"),
-        ("            onItemChanged: if (item) item.showing = true\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Front\n"),
+        ("            onItemChanged: if (item) item.showing = true\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Front\n"
+         "            Component.onCompleted: if (typeof root !== \"undefined\" && root.scOwnTimes === false) root.scOwnTimes = true\n"),
         ("            onItemChanged: if (item) item.showing = false\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Back\n"),
     ])
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml"] = [(
