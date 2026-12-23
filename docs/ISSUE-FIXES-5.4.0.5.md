@@ -69,6 +69,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **The Stems EQ knobs work after every load** | `build_packs.py` | 1068 | `5e358441c`, `56e3fa17d` | sixteen loads in a row with Stems EQ Mode on |
 | **#468 FX Off on Track Load is offered only where a channel has its own effect** | `pkg/webui`, `build_packs.py` | 1069 | `b5e72ee5e` | the row on SYSTEM ONE, none on a PRIME 4 |
 | **A load with Track Gain on does not read through the whole library** | `pkg/webui/track_gain.go` | 1070 | `a15746806` | loads from a stick with some ten thousand songs |
+| **#536 A tap in the streaming downloads never takes the playing song off a deck** | `build_packs.py` | 1071 | `1c8245978` | a playing deck with Lock Playing Deck on, D1 in the Offline Library |
 
 ## 1b. Deferred to the next update
 
@@ -122,7 +123,7 @@ Pending; per row in Appendix A.
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.5. Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). Rows 1 to 1018 and the new rows 1019 to 1070 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
+No real unit has run 5.4.0.5. Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). Rows 1 to 1018 and the new rows 1019 to 1071 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
 
 ## 5. Issues commented or closed
 
