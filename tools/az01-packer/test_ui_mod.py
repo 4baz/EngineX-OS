@@ -29950,7 +29950,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     so the platter could never let go of the deck. The record holds a deck only while its timecode is heard; the #333
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
-    NAMES = ("scDvsModeFor", "scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
+    NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -29989,7 +29989,7 @@ function watched(path) {
 var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
 var scDvsStart1 = 10, scDvsStart2 = 10, scDvsStart3 = 10, scDvsStart4 = 10;
 var scDvsAt = {}, scDvsSnap = {};
-const root = { scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
+const root = { get scDvsOn() { return [false, scDvsDeck1, scDvsDeck2, scDvsDeck3, scDvsDeck4].map(m => m !== false && m !== 'off') }, scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
     scDvsHoldRefs: [1, 2, 3, 4], scDvsTellHold: (d, on) => scDvsTellHold(d, on) };
 deck(1, 60000); deck(2, 60000);
 for (let d = 1; d <= 4; d++) props['/GUI/Scripted/EngineXRecordHolds' + d] = tr();
@@ -30121,7 +30121,9 @@ scDvsDeck1 = 'off'; run(50); platter(true); platter(false); assert.equal(touch1.
         self.run_node(poll + r"""
 const asked = []; let open = null;
 class XMLHttpRequest { open(m, url) { this.url = url } send() { asked.push(this.url); open = this } getResponseHeader(n) { return n === 'X-DVS-Last' ? this.last : null }
-    answer(status, text, last) { Object.assign(this, {status, responseText: text, last, readyState: 4}); open = null; this.onreadystatechange() } }
+    get responseText() { copies++; return this.text }
+    answer(status, text, last) { Object.assign(this, {status, text, last, readyState: 4}); open = null; copies = 0; this.onreadystatechange(); assert.equal(copies, 1, 'each look at the text is a copy to throw away') } }
+let copies = 0;
 XMLHttpRequest.DONE = 4;
 globalThis.XMLHttpRequest = XMLHttpRequest;
 Object.assign(root, {scDvsStatusUrl: 'http://x/s', scDvsLast: ''});
@@ -30137,6 +30139,20 @@ scDvsPollStatus(); assert.equal(asked[2], 'http://x/s', 'asked for everything ag
 open.answer(200, '{"decks":[]}', null);
 scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4.0.5 r2: as ever');
 """)
+
+    def test_nothing_is_read_as_text_with_every_picture(self):
+        """#506: a text that QML hands to a script is a copy, thrown away afterwards. The follower read the mode of all four decks with every picture, 240 texts a
+        second on a unit; whether a deck uses DVS is one list that stands until a mode changes."""
+        self.run_node(r"""
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, needleSeq: 1, needleMs: 15000});
+Object.defineProperty(root, 'scDvsOn', {value: [false, true, false, false, false]}); scDvsDeck1 = 'off'; // the list decides, not the text
+run(1000);
+assert.equal(touch1.state, true, 'the record drives the deck');
+""")
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        for name in ("scDvsDriveDeck", "scDvsShowSpeed"):
+            self.assertNotRegex(PrimeGoTidalQRTest.function(main, name), r"scDvsDeck[1-4]|scDvsModeFor", name)
+        self.assertIn('readonly property var scDvsOn: [false, scDvsDeck1 !== "off", scDvsDeck2 !== "off", scDvsDeck3 !== "off", scDvsDeck4 !== "off"]', main)
 
     def test_track_start_is_each_decks_own_choice(self):
         """#333, #506: "Track start", 0 to 30 s: the first N seconds of a control vinyl are the start of the track, further in the track is N seconds behind the

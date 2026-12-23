@@ -3672,7 +3672,7 @@ func (s *Server) dvsStatusGet(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	dvsStatusHold = 400 * time.Millisecond
+	dvsStatusHold = 2 * time.Second // a decoder that is gone is news at once (dvsStatusMaxAge)
 	dvsStatusLook = 12 * time.Millisecond
 )
 

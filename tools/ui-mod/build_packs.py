@@ -1880,9 +1880,8 @@ SERVICES_MAIN = """
 	property var scDvsAt: ({})
 	property var scDvsSnap: ({})
 	property var scDvsReq: null
-	function scDvsModeFor(d) {
-		return d === 1 ? scDvsDeck1 : d === 2 ? scDvsDeck2 : d === 3 ? scDvsDeck3 : d === 4 ? scDvsDeck4 : "off"
-	}
+	// One list for good: the timer below reads it for every deck with every picture, and a text read that often (the modes) is thrown away that often.
+	readonly property var scDvsOn: [false, scDvsDeck1 !== "off", scDvsDeck2 !== "off", scDvsDeck3 !== "off", scDvsDeck4 !== "off"]
 	function scDvsNormalize(v) {
 		const s = String(v || "off").toLowerCase()
 		return !scIsPlayerBoard && ["off", "auto", "serato", "traktor", "pioneer"].indexOf(s) >= 0 ? s : "off"
@@ -1942,7 +1941,7 @@ SERVICES_MAIN = """
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
 	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
-	// plays costs two or three answers a second and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
+	// plays costs an answer every two seconds and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
 	// stands still meanwhile (#506).
 	property string scDvsLast: ""
 	function scDvsPollStatus() {
@@ -1953,9 +1952,10 @@ SERVICES_MAIN = """
 			if (x.readyState !== XMLHttpRequest.DONE) return
 			root.scDvsReq = null
 			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
-			if (x.responseText) {
+			const text = x.responseText // a copy each time it is read
+			if (text) {
 				try {
-					const obj = JSON.parse(x.responseText)
+					const obj = JSON.parse(text)
 					if (obj && Array.isArray(obj.decks)) {
 						const map = {}
 						for (let i = 0; i < obj.decks.length; i++) {
@@ -1991,8 +1991,7 @@ SERVICES_MAIN = """
 		scDvsReleaseDeck(d)
 	}
 	function scDvsDriveDeck(d, now) {
-		const mode = scDvsModeFor(d)
-		if (!root.scHasDvs || mode === "off") { scDvsReleaseDeck(d); return }
+		if (!root.scHasDvs || !root.scDvsOn[d]) { scDvsReleaseDeck(d); return }
 		const st = scDvsDeckProps(d)
 		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
 		const ds = scDvsSnap[d]

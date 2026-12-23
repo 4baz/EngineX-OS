@@ -46,7 +46,7 @@ Item {
     property var taken: null
     function watch(d) { seen = []; watched = d }
     function watchEnd() { watched = 0; return seen }
-    // The decoder's own words, asked for here: the page's copy (scDvsSnap) is up to 0.4 s old while nothing has changed that the page goes by.
+    // The decoder's own words, asked for here: the page's copy (scDvsSnap) is up to 2 s old while nothing has changed that the page goes by.
     property var fresh: ({})
     property var freshReq: null
     property bool quiet: false // dvs-freeze-check.py: what is thrown away here counts as well
