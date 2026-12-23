@@ -107,6 +107,8 @@ type uiCapabilities struct {
 	MicFX         bool `json:"micFx"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
+	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
+	FaderFXKeys bool `json:"faderFxKeys"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -153,6 +155,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		StemsFX:          !isAZ04,
+		FaderFXKeys:      isAZ04,
 	}
 }
 

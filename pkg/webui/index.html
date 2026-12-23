@@ -1329,7 +1329,7 @@ function showUI(v){lastUI=v;
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
  tg('eqModeBadges').closest('.setting').hidden=caps.stemsEq===false||off.includes('stems-eq'); // #463: as the deck's row
  tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
- tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
+ tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(caps.mixer!==undefined?!caps.mixer:!!v.player); // #52: players have no channel faders; some mixers have Fader FX buttons
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
  $('phonoA').closest('.setting').hidden=phonoHide;$('phonoB').closest('.setting').hidden=phonoHide;

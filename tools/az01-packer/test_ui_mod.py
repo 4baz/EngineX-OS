@@ -3136,6 +3136,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn("ControlCenter/Tabs/ControlCenter/Entries/TransitionFxEnable.qml", SRC)
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.UPFADER_ECHO_TILE)
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.PLAYBACK_ENTRIES)
+        self.assertRegex(SRC, r'text: "Fader Echo"\n(?:\\t)+visible: root\.scHasMixer && !root\.scHasHardwareFaderFxButtons\n')
         self.assertIn("scTransitionFxView", SRC)
         self.assertIn("function scSetTransitionFx(", SRC)
         self.assertIn("triggerSourceOptions", SRC)

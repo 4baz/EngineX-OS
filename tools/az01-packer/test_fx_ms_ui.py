@@ -277,7 +277,18 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
     assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
     assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
     assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
-    assert.equal(transitionFx.enabled, true, board + ' Fader Echo active');
+    // PRIME 4 G2 and SYSTEM ONE have Fader FX buttons: a saved Fader Echo armed the effect at every start with the button dark.
+    const ownKeys = ['JP24', 'RMZ2'].includes(board);
+    assert.equal(transitionFx.enabled, !ownKeys, board + (ownKeys ? ' Fader FX start off, as in stock' : ' Fader Echo active'));
+    const kept = [], call = root.scCall;
+    root.scCall = q => kept.push(q);
+    transitionFx.enabled = ownKeys; // the unit's own button, or the stock tile
+    onEnabledChanged();
+    assert.deepEqual(kept, ownKeys ? [] : ['upfaderEcho=0'], board + ' what is kept for the next start');
+    transitionFx.enabled = !ownKeys;
+    onEnabledChanged();
+    assert.deepEqual(kept, ownKeys ? [] : ['upfaderEcho=0', 'upfaderEcho=1'], board);
+    root.scCall = call;
     assert.equal(visible['Stems EQ Mode'](), hasStems, board + ' Stems EQ gate');
     for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, hasStems ? 1 : 0, board + ' Stems EQ state');
     assert.equal(scStemsEqMode, true);
@@ -370,7 +381,7 @@ assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
         props = {}
         for line in bp.SERVICES_MAIN.splitlines():
             m = re.match(r"\s*readonly property \w+ (sc\w+):\s*(.+)$", line)
-            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView"):
+            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
                 props[m.group(1)] = m.group(2).strip()
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
         helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply"))

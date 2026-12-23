@@ -985,7 +985,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true, DVSDecks: 4, OutputEQ: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true, DVSDecks: 4, OutputEQ: true, FaderFXKeys: true,
 			},
 		},
 		{
@@ -1007,7 +1007,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, OutputEQ: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, OutputEQ: true, FaderFXKeys: true,
 			},
 		},
 	}
@@ -1053,6 +1053,22 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 	}
 	if !strings.Contains(indexHTML, "v.buildTag") {
 		t.Fatal("web console missing buildTag display")
+	}
+}
+
+// PRIME 4 G2 and SYSTEM ONE have Fader FX buttons of their own: no Fader Echo switch in the web console.
+func TestFaderEchoSwitchOnlyWithoutFaderFXButtons(t *testing.T) {
+	for board, want := range map[string]bool{"PRIME4G2": true, "SYSTEMONE": true, "PRIME4": false, "PRIME4PLUS": false, "SCLIVE4": false, "SC6000": false, "": false} {
+		if got := boardCapabilities(board).FaderFXKeys; got != want {
+			t.Errorf("%q FaderFXKeys=%v, want %v", board, got, want)
+		}
+	}
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(") {
+		t.Fatal("the web console offers Fader Echo on a unit that has Fader FX buttons")
 	}
 }
 

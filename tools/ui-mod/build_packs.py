@@ -2317,11 +2317,13 @@ SERVICES_MAIN = """
 		? (!!Config.audio.fx.hasTransitionFx && !Config.device.hasHardwareFaderFxButtons && !!scTransitionFxView)
 		: false
 	readonly property bool scHasHardwareFaderFxButtons: typeof Config !== "undefined" && Config && Config.device ? !!Config.device.hasHardwareFaderFxButtons : false
+	// Fader Echo is switched and kept from here only on units without Fader FX buttons. PRIME 4 G2 and SYSTEM ONE have them: Engine starts with
+	// Fader FX off and lights the button itself, and view.enabled written from here arms the effect with the button dark.
 	Connections {
 		target: root.scTransitionFxView
 		ignoreUnknownSignals: true
 		function onEnabledChanged() {
-			if (!root.scUiLoaded || !root.scHasMixer || !root.scTransitionFxView) return
+			if (!root.scUiLoaded || !root.scHasMixer || root.scHasHardwareFaderFxButtons || !root.scTransitionFxView) return
 			const on = !!root.scTransitionFxView.enabled
 			if (on !== root.scUpfaderEcho) {
 				root.scUpfaderEcho = on
@@ -8217,7 +8219,7 @@ SERVICES_MAIN = """
 			else if (key === "dvsDeck4" || key === "dvs_deck4") scDvsDeck4 = scDvsNormalize(val)
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
-				if (scHasMixer && scTransitionFxView && !!scTransitionFxView.enabled !== on)
+				if (scHasMixer && !scHasHardwareFaderFxButtons && scTransitionFxView && !!scTransitionFxView.enabled !== on)
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
@@ -8858,7 +8860,7 @@ SERVICES_MAIN = """
 		scInstantStems = !!v.instantStems
 		const prevUpfaderEcho = scUpfaderEcho
 		scUpfaderEcho = !!v.upfaderEcho
-		if (scHasMixer && scTransitionFxView && (!scUiLoaded || scUpfaderEcho !== prevUpfaderEcho)) {
+		if (scHasMixer && !scHasHardwareFaderFxButtons && scTransitionFxView && (!scUiLoaded || scUpfaderEcho !== prevUpfaderEcho)) {
 			if (!!scTransitionFxView.enabled !== scUpfaderEcho)
 				scTransitionFxView.enabled = scUpfaderEcho
 		}
@@ -18567,7 +18569,7 @@ def edits(dev: bool):
             ("CrossfaderCalibration {}",
              """EntryBase.ListEntry {
 \t\t\t\ttext: "Fader Echo"
-\t\t\t\tvisible: root.scHasMixer
+\t\t\t\tvisible: root.scHasMixer && !root.scHasHardwareFaderFxButtons
 \t\t\t\treadonly property var vfx: PlanckGUI.views.transitionFx
 \t\t\t\tvalues: ["Off", "All Faders", "Upfader Only"]
 \t\t\t\tcurrentValue: vfx ? (!vfx.enabled ? "Off" : (vfx.triggerSource === 1 ? "Upfader Only" : "All Faders")) : (root.scUpfaderEcho ? "Upfader Only" : "Off")
