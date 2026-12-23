@@ -554,6 +554,8 @@ static inline int dvs_pairs_choose(const uint8_t home[4], const uint8_t order[4]
 #define DVS_IPC_SOCK_PATH          "/run/enginex-dvs.sock"
 #define DVS_IPC_MAX_FRAMES         512u
 
+enum { DVS_CH3_USED = 0 /* or nobody needs it */, DVS_CH3_ZONE, DVS_CH3_REFUSED };
+
 struct dvs_ipc_hdr {
     uint32_t magic;
     uint32_t rate;
@@ -565,7 +567,8 @@ struct dvs_ipc_hdr {
     uint8_t  pair[4];         /* physical pair per deck, 1..4; 0 = none */
     uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks */
     uint8_t  heard;           /* bit i: deck i+1's record turned within the last 0.15 s */
-    uint8_t  pad[2];
+    uint8_t  ch3;             /* PRIME 4 / PRIME 4+: why the turntable on CH3 is not used although a deck needs it, DVS_CH3_* */
+    uint8_t  pad[1];
     uint32_t at;              /* frames captured before this packet's; a jump means blocks were lost, not a needle drop */
     uint32_t dropped;         /* ring overruns since the hook loaded */
     uint32_t dup_frames;      /* mmap frames skipped as already tapped */

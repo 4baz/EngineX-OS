@@ -1075,6 +1075,8 @@ static int dvs_ring_memory(void) {
 static struct mixer_inputs mi;
 static struct mi_change mi_change; /* the DVS worker's */
 static int mi_wanted;              /* a deck other than Deck 4 uses DVS, on one of these units */
+static int mi_zone;                /* Zone is on: Engine plays Deck 4 on its Zone channels only, and way 1 has no place for them */
+static uint8_t mi_ch3;             /* DVS_CH3_*: why CH3 is not used although it is wanted */
 static int mi_card;                /* the mixer hardware works as a computer's sound card now, and the decks read their inputs there */
 static uintptr_t mi_out;           /* Engine's output stream to it, eight interleaved channels of 32 bits, */
 static unsigned mi_out_rate;       /* and its rate */
@@ -2271,6 +2273,14 @@ static int mi_engine_says(void *handle, const uchar *e) {
     return hold;
 }
 
+/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. */
+static void mi_engine_zone(const uchar *e) {
+    uint32_t cc[2]; /* ALSA's snd_seq_ev_ctrl_t: the controller, its value */
+    if (e[0] != 10 /* SND_SEQ_EVENT_CONTROLLER */ || e[16] != 15) return;
+    memcpy(cc, e + 20, sizeof cc);
+    if (cc[0] == 0x65u) __atomic_store_n(&mi_zone, cc[1] != 0u, __ATOMIC_RELEASE);
+}
+
 /* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port and no name, so
  * Engine, which hears of new clients, has nothing to look at. */
 static int mi_send(const uchar *body, uint32_t len) {
@@ -2360,6 +2370,7 @@ int snd_seq_event_output_direct(void *handle, void *ev) {
     if (!real) return -ENOSYS;
     if (ev && is_engine() && hf_on(HF_DVS)) {
         if (mi_engine_says(handle, ev)) return SEQ_EV_SIZE;
+        mi_engine_zone(ev);
         mi_lights(real, handle, ev);
     }
     if (!ev || !is_engine() || !hf_on(HF_UI_PACKS)) return real(handle, ev);
@@ -4152,6 +4163,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
         h->pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
         if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
     }
+    h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
     h->drive = (uint8_t)__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
     h->dropped = __atomic_load_n(&dvs_ring.dropped, __ATOMIC_RELAXED);
     h->dup_frames = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
@@ -4189,7 +4201,8 @@ static void mi_tick(uint64_t now_ms) {
     const int set_up = mi_set_up(now_ms);
     pthread_mutex_unlock(&mi_mu);
     const enum mi_state before = mi_change.state;
-    const int tell = mi_step(&mi_change, &mi, __atomic_load_n(&mi_wanted, __ATOMIC_ACQUIRE), streams && set_up, rate ? rate : 44100u, now_ms);
+    const int wanted = __atomic_load_n(&mi_wanted, __ATOMIC_ACQUIRE), zone = __atomic_load_n(&mi_zone, __ATOMIC_ACQUIRE);
+    const int tell = mi_step(&mi_change, &mi, wanted && !zone, streams && set_up, rate ? rate : 44100u, now_ms);
     if (tell != MI_TELL_NONE && !mi_tell(tell == MI_TELL_SECOND ? MI_WAY_CARD : MI_WAY_ENGINE, now_ms))
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware cannot be told\n");
     const int card = mi_change.state == MI_SECOND && !mi_change.stays;
@@ -4208,6 +4221,10 @@ static void mi_tick(uint64_t now_ms) {
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
+    const uint8_t ch3 = !wanted ? DVS_CH3_USED : zone ? DVS_CH3_ZONE : mi_change.state == MI_REFUSED ? DVS_CH3_REFUSED : DVS_CH3_USED;
+    if (ch3 == DVS_CH3_ZONE && mi_ch3 != ch3)
+        fprintf(stderr, "engine-ui-hook: DVS: Zone is on, so CH3 is not used: CH4 is the only input\n");
+    __atomic_store_n(&mi_ch3, ch3, __ATOMIC_RELAXED);
 }
 
 static void *dvs_worker_thread(void *arg) {

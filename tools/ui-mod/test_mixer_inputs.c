@@ -17,6 +17,7 @@
  *     stay silent for it.
  *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
  *  8. When Engine sets the hardware up while the hook is about to ask, Engine's words reach it, all of them.
+ *  9. While Engine has Zone on, CH3 is not asked for, and given back; and the status says so.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -183,6 +184,13 @@ static void engine_lights(int channel, int note, int velocity) {
     uchar e[SEQ_EV_SIZE] = {6};
     e[13] = 1; e[14] = 254; e[15] = 253; e[16] = (uchar)channel; e[17] = (uchar)note; e[18] = (uchar)velocity;
     assert(snd_seq_event_output_direct(&engine_panel, e) == SEQ_EV_SIZE);
+}
+static void engine_zone(int on) { /* zoneOutActivated of JC11*_Mixer_Assignments.qml */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t cc[2] = {0x65, on ? 4 : 0};
+    e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+    memcpy(e + 20, cc, sizeof cc);
+    assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
 }
 static int engine_says(int way) {
     uchar b[11] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x63, 0x00, 0x01, (uchar)way, 0xF7}, e[SEQ_EV_SIZE] = {SEQ_SYSEX, 4, 0, 253};
@@ -614,6 +622,27 @@ static void test_engine_and_hook_at_once(const char *dir) {
     stop();
 }
 
+/* With Zone on, Engine plays Deck 4 on the Zone channels, which only Engine's way of the hardware plays: CH3 has to wait, and is given back. */
+static void test_zone(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    engine_zone(1);
+    dvs_on(1);
+    run(5000);
+    assert(told == 2 && !mi.armed && out.longest == 0 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
+    engine_zone(0);
+    run(1000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && mi_ch3 == DVS_CH3_USED);
+    engine_zone(1);
+    run(1000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
+    no_harm("zone", FADE);
+    dvs_on(8); run(100);
+    assert(mi_ch3 == DVS_CH3_USED); /* Deck 4 alone does not need CH3 */
+    engine_zone(0);
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -663,6 +692,7 @@ int main(void) {
     test_opened_again(dir);
     test_told_again(dir);
     test_engine_and_hook_at_once(dir);
+    test_zone(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
