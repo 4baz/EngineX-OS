@@ -227,6 +227,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **r5: #505 real Traktor tags import** (all of a reporter's 588 tracks were skipped as damaged) | `pkg/traktor/traktor.go`, `pkg/enginedb/traktor_import.go`, `pkg/webui/traktor_import.go` | 1009 | `cfe02fbc4` | the new tests fail on the old reader; eight of the reporter's tags through the whole import; no deck has run it |
 | **r5: #505 a file that the drive or the server does not give is "unreadable", not "tag-damaged"** (a read error was taken for a damaged tag, and its text could put a file name into the log line that names none; found in the review of r5) | `pkg/enginedb/traktor_import.go`, `pkg/enginedb/traktor_streamed.go` | 1009 | `c857ac889` | the new tests fail on the old code; no deck has run it |
 | **r5: a log says which release, model, Performance Mode and Mods it comes from** (it said only `5.4.0.4`, the version of five releases) | `pkg/webui/logs_export.go`, `pkg/mods/mods.go` | 1010 | `3fb0c058c` | Go test, fails without it: the download, the copy for the next boot and the crash copy |
+| **r5: every button, knob and fader of a panel gives no error that the stock files do not give** (release check; nothing changed on the deck: until now no test had loaded the controller file of the PRIME 4 family, the PRIME GO or the players) | `tools/az01-packer/panel-sweep.sh`, `tools/az01-packer/panel_identity.py` | 1012 | `608c0de32` | real 5.4.0 Engine of ten boards, stock files against r5's pack, without and with Shift |
 
 ## 1b. Deferred to the next update
 

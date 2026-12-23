@@ -13,6 +13,8 @@ Item {
         JC11: [28, [4, 5]], JC11S: [28, [4, 5]], JP21: [28, [4, 5]], JC16: [28, [2, 3]], NH08: [28, [2, 3]], JP20: [28, [2, 3]],
         JP11: [8, [4, 15]], JP07: [26, [0]], JP08: [26, [0]], JP13: [26, [0]], JP14: [26, [0]]
     })["@BOARD@"]
+    // The power button of the battery models switches the unit off, as it should.
+    readonly property var power: ({ JP11: [4, 75], JP11S: [4, 75] })["@BOARD@"] || [-1, -1]
     property int stripModes: 0
     Connections { target: probe.tr("/Engine/Mixer/Channel1/ChannelStrip/Mode"); ignoreUnknownSignals: true; function onStateChanged() { probe.stripModes++ } }
     property var events: []
@@ -42,7 +44,7 @@ Item {
     function build(held) {
         const e = held ? shift[1].map(function (ch) { return "/note?ch=" + ch + "&note=" + shift[0] + "&vel=127" }) : []
         for (const ch of [4, 5, 0, 1, 2, 3, 15, 6, 7]) {
-            for (let n = 0; n < 128; n++) { if (n === shift[0] && shift[1].indexOf(ch) >= 0) continue; e.push("/note?ch=" + ch + "&note=" + n + "&vel=127"); e.push("/note?ch=" + ch + "&note=" + n + "&vel=0") }
+            for (let n = 0; n < 128; n++) { if (n === shift[0] && shift[1].indexOf(ch) >= 0 || ch === power[0] && n === power[1]) continue; e.push("/note?ch=" + ch + "&note=" + n + "&vel=127"); e.push("/note?ch=" + ch + "&note=" + n + "&vel=0") }
             for (let c = 0; c < 128; c++) for (const v of [0, 1, 64, 127, 64]) e.push("/cc?ch=" + ch + "&cc=" + c + "&val=" + v)
         }
         return e
