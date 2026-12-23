@@ -47,7 +47,9 @@
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/screenshots/zh-CN/40-profile-playback-stems-fx.png" width="100%" alt="Stems 四轨分离"></a>
+<a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems 四轨分离"></a>
+
+<sub>PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。请打开声音。分轨事先由电脑完成。</sub>
 
 ### Stems 四轨分离
 
@@ -62,7 +64,9 @@
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/screenshots/zh-CN/03-sources-5-streaming-platforms.png" width="100%" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
+<a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
+
+<sub>歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐。</sub>
 
 ### 七个流媒体服务，加上你的网盘和 NAS
 
@@ -79,7 +83,9 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/screenshots/zh-CN/30-profile-library-analysis-engine.png" width="100%" alt="rekordbox U 盘与 Pro DJ Link"></a>
+<a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox U 盘与 Pro DJ Link"></a>
+
+<sub>插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。</sub>
 
 ### rekordbox U 盘与 Pro DJ Link
 
@@ -124,7 +130,9 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-screen"><img src="./docs/assets/screenshots/zh-CN/08-control-center.png" width="100%" alt="按你的习惯布置屏幕"></a>
+<a href="https://enginexdj.com/?lang=s#h-screen"><img src="./docs/assets/videos/settings.webp" width="100%" alt="按你的习惯布置屏幕"></a>
+
+<sub>控制中心、界面缩放、中英文切换，最后是 RGB 波形，全程曲目不停。</sub>
 
 ### 按你的习惯布置屏幕
 
@@ -372,6 +380,8 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 - **PRIME 4 G2 与 SYSTEM ONE**：开机后 Fader FX 和官方系统一样是关闭的，不再出现按键没亮、效果却已经待命的情况；SYSTEM ONE 的打击垫小屏在 Beat Jump 模式下显示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。
 - **Beat Jump 打击垫**：按亮着的模式键会从 Beat Jump 回到它自己的模式，不再跳到第二个模式。
 - **`互换循环 / 节拍跳跃` 与 `Pitch Bend 按键改为 Beat Jump`**：打开或关闭后立即生效，不再要等最多十秒。
+- **`载入时关闭效果`** 不再出现在 PRIME 4、PRIME 4+ 和 PRIME 4 G2 上：这些机型的两个效果器由所有通道共用，这个开关在上面不起作用。
+- **大曲库下的 `载入曲目增益`**：载入歌曲时不再把 U 盘上的整个曲库搜索一遍。
 - **可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。
 - **SC LIVE 2 与 Mixstream 系列的直播推流**：有人对着麦克风说话时，听众只能听到人声，听不到音乐。现在两者都能听到。
 - **`始终只读` 下的 rekordbox 磁盘**：Hot Cue 备注可以保存（保存在碟机里）；Mac（APFS）磁盘的曲目、Cue 与波形现在也能正常显示。磁盘本身不会被写入。

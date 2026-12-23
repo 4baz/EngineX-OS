@@ -47,7 +47,9 @@ Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or S
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/screenshots/en/40-profile-playback-stems-fx.png" width="100%" alt="Stems in four parts"></a>
+<a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems in four parts"></a>
+
+<sub>PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Turn the sound on. A computer had separated the parts beforehand.</sub>
 
 ### Stems in four parts
 
@@ -62,7 +64,9 @@ Take the vocals, the melody, the bass or the drums out of a track and bring them
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/screenshots/en/03-sources-5-streaming-platforms.png" width="100%" alt="Seven streaming services, your cloud and your NAS"></a>
+<a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="Seven streaming services, your cloud and your NAS"></a>
+
+<sub>A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music.</sub>
 
 ### Seven streaming services, your cloud and your NAS
 
@@ -79,7 +83,9 @@ TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Musi
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/screenshots/en/30-profile-library-analysis-engine.png" width="100%" alt="rekordbox sticks and Pro DJ Link"></a>
+<a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox sticks and Pro DJ Link"></a>
+
+<sub>A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there.</sub>
 
 ### rekordbox sticks and Pro DJ Link
 
@@ -124,7 +130,9 @@ Two linked players show each other's tracks, waveforms, cues and loops on their 
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-screen"><img src="./docs/assets/screenshots/en/08-control-center.png" width="100%" alt="A screen set up your way"></a>
+<a href="https://enginexdj.com/?lang=e#h-screen"><img src="./docs/assets/videos/settings.webp" width="100%" alt="A screen set up your way"></a>
+
+<sub>Control Center, screen scale, English to Chinese and back, then the decks in RGB, while the track plays on.</sub>
 
 ### A screen set up your way
 
@@ -372,6 +380,8 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`.
 - **Beat Jump pads**: the lit pad mode button brings you back from Beat Jump to its own mode, not on to its second one.
 - **`Swap Loop / Beat Jump` and `Pitch Bend → Beat Jump`** work at once after you switch them, not up to ten seconds later.
+- **`FX Off on Track Load`** is no longer offered on PRIME 4, PRIME 4+ and PRIME 4 G2, where it could not do anything (their two effect units are shared by all channels).
+- **`Track Gain on Load` with big libraries**: a load no longer searches through the whole library on the drive.
 - **The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
 - **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
 - **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.
