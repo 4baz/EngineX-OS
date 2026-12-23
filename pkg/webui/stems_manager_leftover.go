@@ -118,8 +118,8 @@ func (s *Server) stemsLeftoverToken(lib stemsLibrary, f stems.StemFileInfo, moun
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// stemsFileInUse reports whether a program has the file open or mapped: a deck that still plays its Stems. True as well when
-// that cannot be told.
+// stemsFileInUse reports whether a program has the file open or mapped: a deck that is just loading it (Engine 5.4.0 copies
+// the Stems of a loaded song into /data/inMusicTempFiles and plays that copy). True as well when that cannot be told.
 func stemsFileInUse(path string) bool {
 	want, err := os.Stat(path)
 	if err != nil {

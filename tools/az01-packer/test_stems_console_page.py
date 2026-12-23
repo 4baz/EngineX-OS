@@ -320,6 +320,14 @@ console.log(JSON.stringify({posts,asked,scans,notice:noticeText,ask:t('stemsMgrC
         self.assertEqual(r["notice"], r["done"], r)
         self.assertEqual(r["scans"], 1, r)
 
+    def test_left_over_stems_from_the_desktop_are_warned_about_like_those_of_a_song(self):
+        """Engine uses such a file again once Engine DJ Desktop has put its song back on the drive, and the deck cannot make the same."""
+        r = run_node(self.COMMON + """
+await stemsRequest('delete',[{...left,engine:'desktop'}]);await stemsRequest('delete',[left]);
+await stemsRequest('recalculate',[{...left,engine:'desktop'},song]);
+console.log(JSON.stringify({asked,warn:t('stemsMgrDesktopWarn')}));process.exit(0)""")
+        self.assertEqual([r["warn"] in a for a in r["asked"]], [True, False, False], r)
+
     def test_a_failing_left_over_call_still_lists_what_was_sent_to_the_deck(self):
         r = run_node(self.COMMON + """
 let listed=0;api=async(p,o)=>{if(o&&o.method==='POST'){if(p==='stems/leftovers')throw new Error('link down');return{queued:[1],rejected:[]}}listed++;return{requests:[]}};
