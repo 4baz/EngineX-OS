@@ -6,10 +6,9 @@
 # stock files does not have. About three minutes a board.
 #   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: every board below that the lab has an image of)
 # Not JP14: its panel also reports the firmware of the platter motor, which the stand-in does not, and Engine quits to update it.
-# Not the 64-bit boards: the panel stand-in is a 32-bit library.
 # Run it before a release and after a change of a file under ControlSurfaceModules/ or airAssignments/, in the build host's
 # enginex-run sandbox slot. PANEL_SWEEP_PACKS=<build_packs output> and PANEL_SWEEP_SUITE=<armhf enginex-suite> take what is already
-# built; PANEL_SWEEP_SETTINGS=<settings.conf text> sets other options ("" = EngineX as installed).
+# built (PANEL_SWEEP_SUITE64 and PANEL_SWEEP_HOOK64 the same for the 64-bit boards JP24 and RMZ2); PANEL_SWEEP_SETTINGS=<settings.conf text> sets other options ("" = EngineX as installed).
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
 ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 export ENGINEX_LAB
@@ -21,7 +20,7 @@ shift
 boards=("$@")
 if [ $# = 0 ]; then
     boards=(JC11 JC16 NH08 JP07 JP08 JP11 JP13 JP20 JP21)
-    for b in JC11S:PRIME4PLUS JP11S:PRIMEGOPLUS NH08S:MIXSTREAMPROPLUS NH10:MIXSTREAMPROGO; do
+    for b in JC11S:PRIME4PLUS JP11S:PRIMEGOPLUS NH08S:MIXSTREAMPROPLUS NH10:MIXSTREAMPROGO JP24:PRIME4G2 RMZ2:SYSTEMONE; do
         [ ! -f "$ENGINEX_LAB/fw-5.4.0-gen2/${b#*:}-5.4.0-Update.img" ] || boards+=("${b%%:*}")
     done
 fi
@@ -31,10 +30,20 @@ if [ -z "$packs" ]; then
     packs=$W/packs
     python3 "$REPO/tools/ui-mod/build_packs.py" --qrc "$ENGINEX_LAB/5.4.0/qrc" --out "$packs" > "$W/packs.log"
 fi
-suite=${PANEL_SWEEP_SUITE:-}
-if [ -z "$suite" ]; then
-    suite=$W/enginex-suite
-    (cd "$REPO" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$suite" ./cmd/enginex-suite)
+suite32=${PANEL_SWEEP_SUITE:-} suite64=${PANEL_SWEEP_SUITE64:-} hook64=${PANEL_SWEEP_HOOK64:-}
+case " ${boards[*]} " in *" JP24 "* | *" RMZ2 "*)
+    if [ -z "$suite64" ]; then
+        suite64=$W/enginex-suite64
+        (cd "$REPO" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$suite64" ./cmd/enginex-suite)
+    fi
+    if [ -z "$hook64" ]; then
+        hook64=$W/libengine-ui-hook64.so
+        (cd "$REPO/tools/ui-mod" && CROSS= OUT="$hook64" sh build.sh) > "$W/hook64.log" 2>&1
+    fi ;;
+esac
+if [ -z "$suite32" ] && [ -n "$(printf '%s\n' "${boards[@]}" | grep -vx -e JP24 -e RMZ2)" ]; then
+    suite32=$W/enginex-suite
+    (cd "$REPO" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$suite32" ./cmd/enginex-suite)
 fi
 everything='beat_jump_pads=1
 eq_mode_badges=1
@@ -73,11 +82,12 @@ kinds() {
 bad=0
 for b in "${boards[@]}"; do
     case "$b" in JC11 | JC11S) card="PRIME 4 Audio" ;; JP08 | JP13 | JP14) card=JP07 ;; JP11S) card=JP11 ;; NH08S) card=NH08 ;; *) card=$b ;; esac
-    rootfs=
+    rootfs= suite=$suite32 hook=
+    case "$b" in JP24 | RMZ2) suite=$suite64 hook=$hook64 ;; esac
     for arm in stock pack; do
         (
             if [ "$arm" = stock ]; then export FXLED_STOCK=1; else export FXLED_SUITE=$suite FXLED_SETTINGS=$settings; fi
-            FXLED_BOARD=$b FXLED_CARD=$card FXLED_PACKS=$packs FXLED_ROOTFS=$rootfs FXLED_SECONDS=300 \
+            FXLED_BOARD=$b FXLED_CARD=$card FXLED_PACKS=$packs FXLED_ROOTFS=$rootfs FXLED_HOOK=$hook FXLED_SECONDS=300 \
                 bash "$REPO/tools/az01-packer/fx-led-sandbox.sh" "$W/$b-$arm" "$REPO/tools/az01-packer/panel-sweep-probe.qml" > "$W/$b-$arm.log" 2>&1
         ) || { tail -3 "$W/$b-$arm.log"; }
         rootfs=$W/$b-stock/rootfs.ext2
