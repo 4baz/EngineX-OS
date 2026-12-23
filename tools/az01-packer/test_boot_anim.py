@@ -617,9 +617,11 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         code = re.sub(r"/\*.*?\*/|//[^\n]*", "", code, flags=re.S)
         self.assertNotIn("/dev/dri", code)
         self.assertEqual(set(re.findall(r"\bFBIO\w+", code)), {"FBIOGET_VSCREENINFO", "FBIOGET_FSCREENINFO"})
-        self.assertEqual(re.findall(r"\bmmap\(([^;]*)\)", code), ["NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0"])
+        # Mapped are the shared memory, and the buffer of the picture on the screen where somebody handed us one (a descriptor for just that buffer).
+        self.assertEqual(sorted(re.findall(r"\bmmap\(([^;]*?)\);", code)), ["NULL, f->size, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0", "NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0"])
+        self.assertRegex(code, r"if \(dmabuf >= 0\) \{\s*f->map = mmap\(NULL, f->size")
         self.assertIn("const int fd = open(shm,", code)
-        self.assertIn("f->fd = open(path,", code)
+        self.assertIn("f->fd = dmabuf >= 0 ? dmabuf : open(path, O_RDWR | O_CLOEXEC);", code)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg decodes the clip")
     def test_start_film_begins_with_the_official_start_picture(self):
@@ -866,10 +868,10 @@ assert.equal(r.updates, 10, r.log.join('\n'));
                 with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
                     mnames = set(mtf.getnames())
                 self.assertIn(want_clip, mnames)
-                # The start film (#475) only where /dev/fb0 is the memory of the start picture: the 32-bit second generation.
+                # The start film (#475), for the start picture that lies: not for SYSTEM ONE's upright one.
                 start = {"icons/splash/1280x800/start.mp4", "icons/splash/1280x800/start.ovl"}
-                self.assertEqual(start & mnames, start if prefix == "SCLIVE4" else set())
-                if prefix == "SCLIVE4":
+                self.assertEqual(start & mnames, set() if prefix == "SYSTEMONE" else start)
+                if prefix != "SYSTEMONE":
                     with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
                         self._check_overlay(mtf.extractfile("icons/splash/1280x800/start.ovl").read())
                 self.assertFalse(any(n == drop_dir or n.startswith(drop_dir + "/") for n in mnames))

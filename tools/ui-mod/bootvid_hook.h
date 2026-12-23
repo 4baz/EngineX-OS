@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -517,18 +518,76 @@ static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled
     return bootvid_start(ui_root, on && enabled);
 }
 
-/* In the official Engine, at our first moment of control (enginex_alsa_boot_hook): the start film on the screen, or our still start picture when
- * the film is off. 32-bit second-generation units only: there /dev/fb0 is the memory of the start picture, see start_film.h. The 64-bit
- * ones have a picture service of their own in the way. Returns the player, 0: none, the official picture stays. */
-static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
-    const char *force = getenv("ENGINEX_START_FILM"), *fb = getenv("ENGINEX_START_FILM_FB");
+/* The display's device as the official Engine has it open, and the buffer that is on the screen (64-bit models: the start picture's, see
+ * start_film.h). Only questions are asked and a descriptor for the buffer is made; nothing about the screen changes. -1: not to be had. */
+struct bv_drm_res { uint64_t fbs, crtcs, connectors, encoders; uint32_t n_fbs, n_crtcs, n_connectors, n_encoders, min_w, max_w, min_h, max_h; };
+struct bv_drm_mode { uint32_t clock; uint16_t t[10]; uint32_t vrefresh, flags, type; char name[32]; };
+struct bv_drm_crtc { uint64_t connectors; uint32_t n_connectors, crtc, fb, x, y, gamma, mode_valid; struct bv_drm_mode mode; };
+struct bv_drm_fb { uint32_t fb, w, h, format, flags, handles[4], pitches[4], offsets[4]; uint64_t modifier[4]; };
+struct bv_drm_prime { uint32_t handle, flags; int32_t fd; };
+struct bv_drm_gem { uint32_t handle, pad; };
+#define BV_DRM_RES _IOWR('d', 0xA0, struct bv_drm_res)
+#define BV_DRM_CRTC _IOWR('d', 0xA1, struct bv_drm_crtc)
+#define BV_DRM_FB2 _IOWR('d', 0xCE, struct bv_drm_fb)
+#define BV_DRM_PRIME _IOWR('d', 0x2D, struct bv_drm_prime)
+#define BV_DRM_CLOSE _IOW('d', 0x09, struct bv_drm_gem)
+_Static_assert(sizeof(struct bv_drm_res) == 64 && sizeof(struct bv_drm_crtc) == 104 && sizeof(struct bv_drm_fb) == 104, "the kernel's layouts");
+struct bv_screen { uint32_t w, h, stride; };
+static __attribute__((unused)) int bv_screen_buffer(struct bv_screen *s) {
+    int dev = -1, out = -1;
+    for (int fd = 3; fd < 1024 && dev < 0; fd++) {
+        char link[40], to[64];
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        const ssize_t n = readlink(link, to, sizeof(to) - 1);
+        if (n > 0) { to[n] = 0; if (strstr(to, "/dev/dri/card")) dev = fd; }
+    }
+    if (dev < 0) return -1;
+    uint32_t ids[8] = {0};
+    struct bv_drm_res r = {.crtcs = (uintptr_t)ids, .n_crtcs = 8};
+    if (ioctl(dev, BV_DRM_RES, &r) < 0) return -1;
+    for (uint32_t i = 0; i < r.n_crtcs && i < 8 && out < 0; i++) {
+        struct bv_drm_crtc c = {.crtc = ids[i]};
+        if (ioctl(dev, BV_DRM_CRTC, &c) < 0 || !c.mode_valid || !c.fb || c.x || c.y) continue;
+        struct bv_drm_fb f = {.fb = c.fb};
+        if (ioctl(dev, BV_DRM_FB2, &f) < 0) continue;
+        /* One plane of plain XRGB8888: what the service paints. */
+        if (f.handles[0] && !f.offsets[0] && (f.format == 0x34325258u || f.format == 0x34325241u) && (!(f.flags & 2) || !f.modifier[0])) {
+            struct bv_drm_prime p = {f.handles[0], O_RDWR | O_CLOEXEC, -1};
+            if (ioctl(dev, BV_DRM_PRIME, &p) == 0) { out = p.fd; *s = (struct bv_screen){f.w, f.h, f.pitches[0]}; }
+        }
+        for (int k = 0; k < 4; k++) {
+            int seen = 0;
+            for (int j = 0; j < k; j++) seen |= f.handles[j] == f.handles[k];
+            if (f.handles[k] && !seen) { struct bv_drm_gem g = {f.handles[k], 0}; ioctl(dev, BV_DRM_CLOSE, &g); }
+        }
+    }
+    return out;
+}
+
+/* Which units: the 32-bit second generation, whose /dev/fb0 is the memory of the start picture, and the 64-bit PRIME 4 G2, whose start picture's
+ * buffer can be asked for (see start_film.h). SYSTEM ONE's upright start picture has no film of its own yet. */
+static int bv_start_way(void) { /* 0: none, 1: /dev/fb0, 2: the buffer on the screen */
+    const char *force = getenv("ENGINEX_START_FILM");
+    if (force && force[0] >= '0' && force[0] <= '2' && !force[1]) return force[0] - '0';
 #if defined(__arm__)
-    const int here = !force || force[0] != '0';
+    return 1;
 #else
-    const int here = force && force[0] == '1';
+    char b[16] = "";
+    const int fd = open("/sys/firmware/devicetree/base/inmusic,product-code", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (read(fd, b, sizeof(b) - 1) < 4) b[0] = 0;
+    close(fd);
+    return !strncmp(b, "JP24", 4) ? 2 : 0;
 #endif
-    char ui[200], path[256], clip[256], over[256], bin[256];
-    if (!here || snprintf(ui, sizeof(ui), "%s/ui", custom) >= (int)sizeof(ui)) return 0;
+}
+
+/* In the official Engine, at our first moment of control (enginex_alsa_boot_hook): the start film on the screen, or our still start picture when
+ * the film is off. Returns the player, 0: none, the official picture stays. */
+static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
+    const char *fb = getenv("ENGINEX_START_FILM_FB");
+    const int way = bv_start_way();
+    char ui[200], path[256], clip[256], over[256], bin[256], size[24], stride[16];
+    if (!way || snprintf(ui, sizeof(ui), "%s/ui", custom) >= (int)sizeof(ui)) return 0;
     if (!fb || !fb[0]) fb = "/dev/fb0";
     snprintf(path, sizeof(path), "%s/safe-mode", ui);
     if (access(path, F_OK) == 0) return 0; /* the official software is what starts */
@@ -536,13 +595,27 @@ static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
     if (access(path, F_OK) == 0) return 0;
     snprintf(clip, sizeof(clip), "%s/icons/splash/1280x800/start.mp4", ui);
     snprintf(over, sizeof(over), "%s/icons/splash/1280x800/start.ovl", ui);
-    if (access(clip, R_OK) || access(fb, R_OK | W_OK) || !bv_find_player_bin(bin, sizeof(bin))) {
-        fprintf(stderr, "engine-ui-hook: start: no start film (%s)\n", access(clip, R_OK) ? "no clip" : access(fb, R_OK | W_OK) ? "no frame buffer" : "no player");
+    const char *missing = access(clip, R_OK) ? "no clip" : !bv_find_player_bin(bin, sizeof(bin)) ? "no player" : way == 1 && access(fb, R_OK | W_OK) ? "no frame buffer" : NULL;
+    struct bv_screen s = {0, 0, 0};
+    const int buffer = way == 2 && !missing ? bv_screen_buffer(&s) : -1;
+    if (way == 2 && !missing && buffer < 0) missing = "the start picture's buffer is not to be had";
+    if (missing) {
+        fprintf(stderr, "engine-ui-hook: start: no start film (%s)\n", missing);
         return 0;
     }
     const int film = bv_film_on(ui);
-    char *argv[] = {bin, (char *)"start", clip, (char *)"--overlay", over, (char *)"--fb", (char *)fb, (char *)"--shm", (char *)bv_start_shm(),
-                    (char *)"--sentinel", (char *)bv_sentinel_path(), film ? NULL : (char *)"--still", NULL};
+    char *argv[24] = {bin, (char *)"start", clip, (char *)"--overlay", over, (char *)"--shm", (char *)bv_start_shm(), (char *)"--sentinel", (char *)bv_sentinel_path()};
+    int n = 9;
+    if (way == 2) {
+        snprintf(size, sizeof(size), "%ux%u", s.w, s.h);
+        snprintf(stride, sizeof(stride), "%u", s.stride);
+        char *const more[] = {(char *)"--dmabuf", (char *)"3", (char *)"--fb-size", size, (char *)"--stride", stride};
+        for (int i = 0; i < 6; i++) argv[n++] = more[i];
+    } else {
+        argv[n++] = (char *)"--fb";
+        argv[n++] = (char *)fb;
+    }
+    if (!film) argv[n++] = (char *)"--still";
     const char *stop = getenv("ENGINEX_BOOTVID_STOP_FILE");
     unlink(stop && stop[0] ? stop : BOOTVID_DEFAULT_STOP_FILE);
     unlink(bv_sentinel_path());
@@ -553,10 +626,13 @@ static __attribute__((unused)) pid_t bv_film_start(const char *custom) {
         unsetenv("LD_PRELOAD");
         const int null = open("/dev/null", O_RDWR);
         if (null >= 0) { dup2(null, 0); dup2(null, 1); if (null > 2) close(null); } /* stderr stays: what it says belongs to the journal */
-        for (int fd = 3; fd < 1024; fd++) close(fd); /* above all the screen's device, which the official Engine has open */
+        if (buffer > 3) dup2(buffer, 3);
+        else if (buffer == 3) fcntl(3, F_SETFD, 0);
+        for (int fd = buffer >= 0 ? 4 : 3; fd < 1024; fd++) close(fd); /* above all the screen's device, which the official Engine has open */
         execv(bin, argv);
         _exit(127);
     }
+    if (buffer >= 0) close(buffer);
     fprintf(stderr, pid > 0 ? "engine-ui-hook: start: our %s, player %ld\n" : "engine-ui-hook: start: our %s could not be started (%ld)\n",
             film ? "start film" : "still start picture", (long)pid);
     return pid > 0 ? pid : 0;

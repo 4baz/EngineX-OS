@@ -21,6 +21,7 @@
 #   START_KMS=1        Engine on the real screen of the host's card (a mode is set; alone on the host), START_CARD=card0. Default: offscreen
 #   START_PICTURE=<raw>  /dev/fb0 of the host is the unit's and holds this. "black": as a unit's kernel lets it be read; START_TURN=<degrees>: how the
 #                      device tree says the panel is built in (0 for the host's)
+#   START_SPLASH=<folder>  64-bit models with START_KMS: the unpacked file system of the boot image (its az0x-splash shows the start picture first, as on a unit)
 #   START_CPU=<percent>  the whole unit gets that much of one core: this host is many times faster than a unit, and what the official Engine
 #                      has reached when it is asked to stop depends on that. At 25 the times are about those of a real SC LIVE 4
 #   START_INSIDE=<script>  run inside the unit's name spaces from the start on, with $R the unit's root
@@ -220,6 +221,15 @@ printf '[Journal]\nStorage=volatile\nRateLimitIntervalSec=0\nRuntimeMaxUse=64M\n
       echo 'Environment=QT_QPA_PLATFORM=offscreen'
   fi
   [ -z "${START_ENV:-}" ] || echo "Environment=$START_ENV"; } > "$E/engine.service.d/zz-sandbox.conf"
+if [ -n "${START_SPLASH:-}" ]; then
+    mkdir -p "$D/splash" "$D/upper/splash-up" "$D/upper/splash-work"
+    mount -t overlay overlay -o "lowerdir=$(realpath "$START_SPLASH"),upperdir=$D/upper/splash-up,workdir=$D/upper/splash-work" "$D/splash"
+    mkdir -p "$D"/splash/{proc,sys,dev,run}
+    for n in proc sys dev run; do mount --rbind "$R/$n" "$D/splash/$n"; done
+    chroot "$D/splash" /usr/bin/az0x-splash --debug > "$D/splash.txt" 2>&1 &
+    for _ in $(seq 100); do [ -S "$R/run/az0x-splash-control" ] && break; sleep 0.05; done
+    sleep 0.3
+fi
 until_re=${START_UNTIL:-engine-ui-hook: .*packs/.*: [0-9]+ files}
 (
     set +e

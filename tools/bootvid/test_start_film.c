@@ -330,6 +330,43 @@ int main(void) {
     assert(end() == 0 && !strstr(text, " 0 left out"));
     film.ms = 0;
 
+    /* PRIME 4 G2: the buffer of the picture on the screen, handed over as descriptor 3, with lines longer than the picture. It can be read, so it must be
+     * the film's first picture; black is not, whatever the device tree says. */
+    for (int way = 0; way < 2; way++) {
+        enum { LINE = 3328 };
+        static uint8_t wide[1280 * LINE], now[1280 * LINE];
+        turned(0, 270, want);
+        memset(wide, 0x5A, sizeof wide);
+        for (int y = 0; y < 1280; y++) { if (way) memset(wide + y * LINE, 0, 3200); else memcpy(wide + y * LINE, want + y * 800, 3200); }
+        save(names[5], wide, sizeof wide);
+        setenv("ENGINEX_BOOTVID_DTB_ROTATION", "270", 1);
+        char *argv[] = {"t", "start", "clip", "--dmabuf", "3", "--fb-size", "800x1280", "--stride", "3328", "--group", names[4], "--stop-file", names[1], NULL};
+        unlink(names[1]);
+        const int p = fork();
+        int status, n = -1;
+        if (!p) {
+            dup2(open("/dev/null", O_WRONLY), 2);
+            const int fd = open(names[5], O_RDWR);
+            if (fd != 3) { dup2(fd, 3); close(fd); }
+            _exit(run_start(13, argv));
+        }
+        if (way) assert(waitpid(p, &status, 0) == p && WEXITSTATUS(status) == 3);
+        else {
+            for (int k = 0; k < 400 && n < 5; k++, nap(10)) {
+                const int fd = open(names[5], O_RDONLY);
+                assert(read(fd, now, sizeof now) == (ssize_t)sizeof now && close(fd) == 0);
+                for (int lx = 150, i = 0; i < FRAMES; i++, lx += 4) if (now[(1279 - lx) * LINE + 150 * 4] > 200) { n = i; break; }
+            }
+            assert(n >= 5);
+            for (int y = 0; y < 1280; y++) assert(now[y * LINE + 3200] == 0x5A && now[y * LINE + LINE - 1] == 0x5A); /* what lies beside the picture is not ours */
+            kill(p, SIGUSR1);
+            assert(waitpid(p, &status, 0) == p && status == 0);
+        }
+        const int fd = open(names[5], O_RDONLY);
+        assert(read(fd, now, sizeof now) == (ssize_t)sizeof now && close(fd) == 0 && !memcmp(now, wide, sizeof now));
+        unsetenv("ENGINEX_BOOTVID_DTB_ROTATION");
+    }
+
     /* No room for the shared memory (a folder that is not there): the film plays, and ends when Engine draws. */
     save(names[0], before, sizeof before);
     {
@@ -372,7 +409,7 @@ int main(void) {
     }
 
     { /* for the log: what one picture costs */
-        struct start_fb f = {.fd = -1, .w = 800, .h = 1280, .stride = 3200, .size = 4096000, .px = malloc(4096000)};
+        struct start_fb f = {.fd = -1, .w = 800, .h = 1280, .stride = 3200, .size = 4096000, .px = malloc(4096000), .was = NULL};
         static uint8_t slot[START_SLOT];
         const uint64_t a = now_ns();
         for (int i = 0; i < 50; i++) start_turn(&f, 270, slot, 0);

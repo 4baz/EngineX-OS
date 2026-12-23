@@ -1626,7 +1626,8 @@ def default_boot_clip(prefix):
 
 
 def start_film_files(src, members):
-    """The start film (#475) of the 32-bit second-generation units, which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it."""
+    """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. All second-generation units but
+    SYSTEM ONE, whose start picture stands upright."""
     clip = SPLASH_CLIPS_DIR / 'gen2-start.mp4'
     pictures = {m.name.lstrip('./'): m for m in members}
     new, badge = (pictures.get(f'icons/splash/{n}') for n in ('1280x800/version_new.png', 'version.png'))
@@ -1645,7 +1646,7 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
     When prefix is set and the pack includes icons/splash/, drops opposite-orientation
     splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
     az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4;
-    the 32-bit models get their start film too (start_film_files).
+    all but SYSTEM ONE get their start film too (start_film_files).
     """
     with tarfile.open(path) as src:
         members = src.getmembers()
@@ -1696,7 +1697,7 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 info = tarfile.TarInfo(clip_arc)
                 info.size, info.mode = len(clip_bytes), 0o644
                 dst.addfile(info, io.BytesIO(clip_bytes))
-            for name, data in (start_film_files(src, members) if prefix and has_splash and prefix not in AZ04 else {}).items():
+            for name, data in (start_film_files(src, members) if prefix and has_splash and prefix != 'SYSTEMONE' else {}).items():
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = len(data), 0o644
                 dst.addfile(info, io.BytesIO(data))

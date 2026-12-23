@@ -15,8 +15,14 @@
  * board. Where the picture can be read (another kernel, a build host) it must be the one the film begins with, or the screen is left
  * alone, as with a panel that is not 800 x 1280 or 1280 x 800, or an unknown turn.
  *
+ * 64-bit PRIME 4 G2: there the start picture belongs to a service of the boot image (az0x-splash). It paints it into a plain buffer, puts that on
+ * the screen, gives the display up (DROP_MASTER) and keeps the buffer. The official Engine, which has the display's device open when we
+ * get control, hands us that buffer (bv_screen_buffer in bootvid_hook.h): it is mapped, written to, and that is all. It can be read, so there
+ * the picture on the screen must be the film's first.
+ *
  * The film has one clock. Every frame goes to the shared memory that Engine's splash reads (bootvid_hook.h) as well, so it goes on there
  * where it was. */
+#include <linux/dma-buf.h>
 #include <stdarg.h>
 
 #define START_W 1280
@@ -41,6 +47,7 @@ static void start_say(const char *fmt, ...) {
 /* ---- the picture's memory */
 struct start_fb {
     int fd;
+    uint8_t *map;      /* a buffer handed to us (--dmabuf): mapped; else NULL, and fd is written to */
     uint32_t w, h, stride;
     off_t at;          /* of the part that is on the panel */
     size_t size;
@@ -49,12 +56,18 @@ struct start_fb {
     uint8_t *px;       /* the film's first picture, turned: the same picture */
 };
 
-static int start_fb_open(struct start_fb *f, const char *path, uint32_t file_w, uint32_t file_h) {
+/* A mapped buffer may lie in the processor's cache: the kernel is told before and after. */
+static void start_map_sync(const struct start_fb *f, uint64_t flags) {
+    struct dma_buf_sync s = {flags};
+    while (ioctl(f->fd, DMA_BUF_IOCTL_SYNC, &s) < 0 && (errno == EINTR || errno == EAGAIN)) {}
+}
+
+static int start_fb_open(struct start_fb *f, const char *path, uint32_t file_w, uint32_t file_h, int dmabuf, uint32_t stride) {
     memset(f, 0, sizeof *f);
-    f->fd = open(path, O_RDWR | O_CLOEXEC);
+    f->fd = dmabuf >= 0 ? dmabuf : open(path, O_RDWR | O_CLOEXEC);
     if (f->fd < 0) { start_say("%s: %s", path, strerror(errno)); return -1; }
     if (file_w) { /* a plain file in its place (tests) */
-        f->w = file_w; f->h = file_h; f->stride = file_w * 4;
+        f->w = file_w; f->h = file_h; f->stride = stride ? stride : file_w * 4;
     } else {
         struct fb_var_screeninfo v;
         struct fb_fix_screeninfo x;
@@ -76,6 +89,15 @@ static int start_fb_open(struct start_fb *f, const char *path, uint32_t file_w, 
     f->was = malloc(f->size);
     f->px = calloc(1, f->size);
     if (!f->was || !f->px) return -1;
+    if (dmabuf >= 0) {
+        f->map = mmap(NULL, f->size, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0);
+        if (f->map == MAP_FAILED) { f->map = NULL; start_say("the picture's buffer cannot be mapped: %s", strerror(errno)); return -1; }
+        start_map_sync(f, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+        memcpy(f->was, f->map, f->size);
+        start_map_sync(f, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+        start_say("the start picture's own buffer: %ux%u, %u bytes a line", f->w, f->h, f->stride);
+        return 0;
+    }
     for (size_t n = 0; n < f->size;) {
         const ssize_t r = pread(f->fd, f->was + n, f->size - n, f->at + (off_t)n);
         if (r <= 0) { start_say("the start picture cannot be read: %s", r ? strerror(errno) : "too short"); return -1; }
@@ -99,6 +121,12 @@ static int start_panel_turn(void) {
 }
 
 static int start_fb_put(const struct start_fb *f, const uint8_t *px, size_t at, size_t size) {
+    if (f->map) {
+        start_map_sync(f, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+        memcpy(f->map + at, px, size);
+        start_map_sync(f, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+        return 0;
+    }
     for (size_t n = 0; n < size;) {
         const ssize_t r = pwrite(f->fd, px + n, size - n, f->at + (off_t)(at + n));
         if (r < 0 && errno == EINTR) continue;
@@ -295,8 +323,8 @@ static void start_leave_group(const char *procs) {
 static int run_start(int argc, char **argv) {
     const char *clip = argc > 2 ? argv[2] : NULL, *over = NULL, *fb = "/dev/fb0", *shm = NULL, *sentinel = NULL, *stop = BOOTVID_DEFAULT_STOP_FILE;
     const char *procs = "/sys/fs/cgroup/cgroup.procs";
-    uint32_t file_w = 0, file_h = 0;
-    int still = 0, threads = 1;
+    uint32_t file_w = 0, file_h = 0, stride = 0;
+    int still = 0, threads = 1, dmabuf = -1;
     double max_sec = 120, quick = 1;
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -305,6 +333,8 @@ static int run_start(int argc, char **argv) {
         else if (!strcmp(a, "--overlay")) over = argv[++i];
         else if (!strcmp(a, "--fb")) fb = argv[++i];
         else if (!strcmp(a, "--fb-size") && sscanf(v, "%ux%u", &file_w, &file_h) == 2) i++;
+        else if (!strcmp(a, "--dmabuf")) dmabuf = atoi(argv[++i]); /* an open descriptor; with --fb-size and --stride */
+        else if (!strcmp(a, "--stride")) stride = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(a, "--shm")) shm = argv[++i];
         else if (!strcmp(a, "--sentinel")) sentinel = argv[++i];
         else if (!strcmp(a, "--stop-file")) stop = argv[++i];
@@ -323,7 +353,7 @@ static int run_start(int argc, char **argv) {
 
     struct start_fb f;
     struct decoder_ctx dec;
-    if (start_fb_open(&f, fb, file_w, file_h) < 0) return 3; /* what is left is the kernel's to clean up, here and in the next line */
+    if ((dmabuf >= 0 && !file_w) || start_fb_open(&f, fb, file_w, file_h, dmabuf, stride) < 0) return 3; /* what is left is the kernel's to clean up, here and in the next line */
     if (decoder_open(&dec, clip, threads) < 0) return 1;
     if (over && start_over_load(over) < 0) { start_over.n = 0; start_say("the version cannot be laid over the film: %s", over); }
 
@@ -369,7 +399,7 @@ static int run_start(int argc, char **argv) {
             }
             start_say("the start picture is on the screen, turned by %d (%.2f away)", f.rot, best);
         } else {
-            f.rot = start_panel_turn();
+            f.rot = f.map ? -1 : start_panel_turn(); /* a buffer that is on the screen can be read: a black one is not the start picture's */
             if (f.rot < 0 || (f.rot % 180 == 0) != (f.w > f.h)) {
                 start_say("it cannot be read what the screen shows, and how the panel is turned is not known (%d): left alone", f.rot);
                 rc = 3;
@@ -469,6 +499,7 @@ out:
     }
     else free(mem);
     decoder_close(&dec);
+    if (f.map) munmap(f.map, f.size);
     close(f.fd);
     free(f.was); free(f.px); free(lasting); free(start_over.file);
     return rc;
