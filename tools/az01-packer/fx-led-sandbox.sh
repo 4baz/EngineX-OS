@@ -10,6 +10,8 @@
 # FXLED_SUITE=<armhf enginex-suite> runs its stream-sync in the sandbox on 127.0.0.1:8080 (log: <arm>/stream-sync.log).
 # FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav, stick-b.wav and
 # "stick #2 ?take 100%.wav" (names /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
+# FXLED_MUSIC=<dir>: its .wav files are in /data/music too. FXLED_METER='<program> <arguments>' reads every sample the sound card is given
+# (S32_LE, all channels) from its standard input; what it prints is <arm>/levels.tsv.
 # FXLED_CARD names the null sound card (default the board; PRIME 4 loads tracks only on "PRIME 4 Audio").
 # FXLED_BOARD (JP21 default; every board but JP14), FXLED_ROOTFS=<rootfs.ext2> and FXLED_PACKS=<build_packs
 # output> reuse earlier extractions, FXLED_HOOK=<libengine-ui-hook.so> the hook (default: the repository's; the 64-bit boards JP24 and RMZ2
@@ -171,6 +173,7 @@ fi
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@BOARD@/$BOARD/g; s/@ARM@/$arm/g; s/@OFFONLOAD@/${FXLED_OFFONLOAD:-1}/g; s/@LOADS@/${FXLED_LOADS:-30}/g" "$W/probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 cp "$W/music/"*.wav "$R/data/music/"
+[ -z "${FXLED_MUSIC:-}" ] || cp "$FXLED_MUSIC/"*.wav "$R/data/music/"
 if [ -n "${FXLED_MEDIA:-}" ]; then
     mount -t tmpfs tmpfs "$R/media"
     mkdir -p "$R/media/$FXLED_MEDIA"
@@ -203,12 +206,18 @@ if [ "$BOARD" = RMZ2 ]; then # the screen stands upright
     printf '{"screens":[{"name":"panel","x":0,"y":0,"width":800,"height":1280,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/screen.json"
     platform=offscreen:configfile=/tmp/screen.json
 fi
+pcm=()
+if [ -n "${FXLED_METER:-}" ]; then
+    mkfifo "$R/tmp/pcm"
+    ${FXLED_METER} < "$R/tmp/pcm" > "$W/$arm/levels.tsv" &
+    pcm=(SBX_PCM=/tmp/pcm)
+fi
 rc=0
 # The probe ends with "<TAG> DONE|": stop Engine then (timeout passes the TERM on) instead of waiting FXLED_SECONDS.
 timeout --kill-after=5s "${FXLED_SECONDS:-150}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/qt/lib LD_PRELOAD="$preload" QT_QPA_PLATFORM=$platform QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
     SBX_CARD="${FXLED_CARD:-$BOARD}" SBX_OUT="${FXLED_OUT:-8}" SBX_IN=2 SBX_CLOCK_HZ=48000 \
-    QT_LOGGING_RULES="${FXLED_LOGGING_RULES:-}" CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" \
+    QT_LOGGING_RULES="${FXLED_LOGGING_RULES:-}" CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" "${pcm[@]}" \
     /usr/Engine/Engine -d0 > "$W/$arm/engine.log" 2>&1 &
 engine=$!
 pulled=
