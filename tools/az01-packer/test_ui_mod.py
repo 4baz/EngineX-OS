@@ -13902,6 +13902,17 @@ assert.equal(activeWait.aborted, true);
 """
         subprocess.run(["node", "-e", script], check=True)
 
+    def test_no_page_of_ours_reads_a_file_itself(self):
+        """Engine's Qt answers a page's request for a file with nothing (QML_XHR_ALLOW_FILE_READ is not set on a player, and must not be). The
+        sandboxes set it for their eval harness, so what reads a file works there and nowhere else (#466)."""
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        reads = r""".*\.open\([^)\n]*(?:file:|qrc:).*"""
+        start = source.index('\nDEV_HARNESS = """')
+        end = source.index('"""', start + 20)
+        self.assertEqual(len(re.findall(reads, source[start:end])), 1, "the harness, which --dev adds")
+        pages = source[:start] + source[end:] + "".join(f.read_text(encoding="utf-8") for f in BUILD_PACKS.parent.glob("*.qml"))
+        self.assertEqual(re.findall(reads, pages), [])
+
     @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
     def test_the_player_that_holds_a_read_only_drive_says_so_466(self):
@@ -13913,37 +13924,34 @@ assert.equal(activeWait.aborted, true);
             bp.ROOT = "Skins/Embedded/"
             for old, new in bp.edits(False).get(rel, []):
                 qml = bp.patch(qml, old, new, rel)
+            the_list = "".join(new for _, new in bp.edits(False)[rel.replace("ConnectedSourceDelegate", "ConnectedSource")])
         finally:
             bp.ROOT = old_root
         self.assertNotIn("text: model.iconText", qml)
         self.assertIn("Component.onCompleted: root.scReadOnlyLook()", qml)
+        self.assertIn("onVisibleChanged: if (visible) root.scReadOnlyLook()", the_list)
         text = re.search(r"readonly property string scIconText: (.*)", qml)[1]
         shown = re.search(r"text: connectedSourceDelegate\.scIconText\n(?:.*\n){1,4}?\s*visible: (.*)", qml)[1]
         fn = lambda name: extract_qml_js_block(bp.SERVICES_MAIN, "function " + name + "(")  # noqa: E731
         subprocess.run(["node", "-e", r"""
 const assert = require("node:assert/strict");
-const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
-31 22 179:9 / /data rw,nosuid - ext4 /dev/mmcblk1p9 rw
-40 22 8:1 / /media/LOCKED ro,nosuid,nodev shared:7 - vfat /dev/sda1 ro,utf8
-41 40 179:9 /enginex/hfs-libraries/x /media/LOCKED/Engine\\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
-42 22 8:17 / /media/MY\\040USB\\0402 rw,nosuid master:3 - exfat /dev/sdb1 ro
-43 22 8:33 / /media/NORMAL rw,nosuid - vfat /dev/sdc1 rw
-44 22 8:49 / /media/TWICE ro - vfat /dev/sdd1 ro
-45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
-46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
-short line`;
-const files = {"file:///proc/self/mountinfo": mounts};
+// What the service answers is tested with the mounts themselves (TestReadOnlyDrivesFromTheKernelsList). A file is refused, as Engine's Qt does on a player:
+// until 5.4.0.6 the page read /proc/self/mountinfo itself, which only the sandbox's own switch allows, and the player said nothing.
+let answer = JSON.stringify({drives: ["/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス"]}), status = 200;
 let looks = 0;
 class XMLHttpRequest {
     open(m, u) { this.readyState = 1; this.url = u; }
-    send() { looks++; this.readyState = 4; this.responseText = files[this.url]; this.onreadystatechange(); }
+    send() {
+        looks++; this.readyState = 4; this.status = 0; this.responseText = "";
+        if (this.url === "http://127.0.0.1:8080/v1/enginex/media/read-only") { this.status = status; this.responseText = answer; }
+        this.onreadystatechange();
+    }
 }
 let scReadOnlyDrives = [];
 const scT = t => "<" + t + ">";
-function scReadOnlyMounts(text) """ + fn("scReadOnlyMounts") + r"""
 function scReadOnlyLook() """ + fn("scReadOnlyLook") + r"""
 function scReadOnlyText(text, id) """ + fn("scReadOnlyText") + r"""
-const root = {scSourceNameRole: 257, scReadOnlyMounts, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
+const root = {scSourceNameRole: 257, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
 const row = (id, iconText, more) => {
     const model = {iconText, isDemoDevice: false, isSamplerDemoDevice: false, ...more}, modelIndex = 0, progressBar = {visible: false};
     const ListView = {view: {model: {data: (i, role) => role === 257 ? id : undefined}}};
@@ -13964,6 +13972,14 @@ const kept = scReadOnlyDrives;
 scReadOnlyLook();
 assert.equal(scReadOnlyDrives, kept, "nothing new: no line of the list is drawn again");
 assert.equal(looks, 2);
+for (const bad of [[503, answer], [200, "<html>"], [200, "{}"], [0, ""]]) {  // the service is just starting, or an older one: nothing changes
+    [status, answer] = bad;
+    scReadOnlyLook();
+    assert.equal(scReadOnlyDrives, kept, String(bad));
+}
+[status, answer] = [200, '{"drives":[]}'];
+scReadOnlyLook();
+assert.equal(row("/media/LOCKED", ""), "", "pulled, and in again as normal");
 """], check=True)
 
     def test_fx_only_for_loaded_channel(self):

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +347,148 @@ func TestMediaPromptWithoutAnAnswerIsAsTheLastTime(t *testing.T) {
 	}
 	if view, _ := (<-seen)["prompt"].(map[string]any); view["last"] != "ro" || view["drive"] != "USB" {
 		t.Errorf("the question does not say what happens without an answer: %v", view)
+	}
+}
+
+// Two drives go in together: the hook of the second waits from then on, 12 s at most, and mounts the drive. Its question promised 10 s of its own.
+func TestMediaPromptOfASecondDrivePromisesNoTimeTheHookDoesNotGive(t *testing.T) {
+	b := &mediaPromptBroker{}
+	question := func(drive string, ago time.Duration) *mediaPromptEntry {
+		return &mediaPromptEntry{id: drive, drive: drive, last: "ro", asked: time.Now().Add(-ago), choice: make(chan string, 1)}
+	}
+	first, second := question("A", 4*time.Second), question("B", 4*time.Second)
+	b.active, b.queue = first, []*mediaPromptEntry{second}
+	b.mu.Lock()
+	b.removeLocked(first) // answered after 4 s
+	view := b.currentViewLocked()
+	b.mu.Unlock()
+	if view == nil || view.Drive != "B" || view.TimeoutMs > 8000 || view.TimeoutMs < 7000 {
+		t.Fatalf("the hook gives up in 8 s: %+v", view)
+	}
+	// Nobody touched the first for 10 s: a question for the last moment helps nobody, the drive goes in as the last time.
+	b = &mediaPromptBroker{waiters: 1}
+	b.active = question("A", 10*time.Second)
+	type answer struct{ choice, reason string }
+	got := make(chan answer, 2)
+	for _, drive := range []string{"B", "C"} {
+		go func() {
+			choice, reason := b.ask(t.Context(), nil, drive, "ro")
+			got <- answer{choice, reason}
+		}()
+	}
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		n := len(b.queue)
+		b.mu.Unlock()
+		if n == 2 {
+			break
+		}
+	}
+	b.mu.Lock()
+	for _, e := range b.queue {
+		e.asked = b.active.asked
+	}
+	b.removeLocked(b.active)
+	view = b.currentViewLocked()
+	b.mu.Unlock()
+	for range 2 {
+		select {
+		case a := <-got:
+			if a != (answer{"ro", "timeout"}) {
+				t.Errorf("no time left: %v", a)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a drive still waits for its turn")
+		}
+	}
+	if view != nil {
+		t.Errorf("a question nobody can answer in time: %+v", view)
+	}
+}
+
+// What the page was told is taken is taken, however late it came.
+func TestMediaPromptAnswerAsTheTimeRunsOut(t *testing.T) {
+	b := &mediaPromptBroker{waiters: 1, timeout: time.Millisecond}
+	taken := 0
+	for i := range 3000 {
+		type answer struct{ choice, reason string }
+		got := make(chan answer, 1)
+		go func() {
+			choice, reason := b.ask(t.Context(), nil, "USB", "normal")
+			got <- answer{choice, reason}
+		}()
+		id := ""
+		for id == "" && len(got) == 0 {
+			b.mu.Lock()
+			if b.active != nil {
+				id = b.active.id
+			}
+			b.mu.Unlock()
+		}
+		for at := time.Now(); time.Since(at) < time.Duration(900+i%200)*time.Microsecond; {
+		}
+		ok := b.reply(id, "ro")
+		if a := <-got; ok != (a == answer{"ro", "reply"}) {
+			t.Fatalf("round %d: the page was told %v, the drive got %v", i, ok, a)
+		}
+		if ok {
+			taken++
+		}
+	}
+	if taken == 0 {
+		t.Fatal("no answer in time at all")
+	}
+}
+
+// The service starts anew while a question is on the screen: a tap on that must not answer for the drive that is asked about next.
+func TestMediaPromptOfAnEarlierStartAnswersNothing(t *testing.T) {
+	ask := func() (*mediaPromptBroker, string) {
+		b := &mediaPromptBroker{waiters: 1}
+		go b.ask(t.Context(), nil, "USB", "normal")
+		for {
+			b.mu.Lock()
+			if b.active != nil {
+				defer b.mu.Unlock()
+				return b, b.active.id
+			}
+			b.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	}
+	_, old := ask()
+	b, now := ask()
+	if old == now || b.reply(old, "ro") {
+		t.Fatalf("the question %s of the service before is the same as %s", old, now)
+	}
+}
+
+// #466: Engine's Qt opens no file for a page, so the page asks which drives are mounted read-only.
+func TestReadOnlyDrivesFromTheKernelsList(t *testing.T) {
+	const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
+31 22 179:9 / /data rw,nosuid - ext4 /dev/mmcblk1p9 rw
+40 22 8:1 / /media/LOCKED ro,nosuid,nodev shared:7 - vfat /dev/sda1 ro,utf8
+41 40 179:9 /enginex/hfs-libraries/x /media/LOCKED/Engine\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
+42 22 8:17 / /media/MY\040USB\0402 rw,nosuid master:3 - exfat /dev/sdb1 ro
+43 22 8:33 / /media/NORMAL rw,nosuid - vfat /dev/sdc1 rw
+44 22 8:49 / /media/TWICE ro - vfat /dev/sdd1 ro
+45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
+46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
+47 22 8:65 / /media/back\134slash ro shared:9 master:2 - vfat /dev/sdf1 ro
+48 22 8:66 / /media/cut ro - vfat
+short line`
+	want := []string{"/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス", `/media/back\slash`}
+	if got := readOnlyDrives(mounts); !slices.Equal(got, want) {
+		t.Errorf("read-only: %q, want %q", got, want)
+	}
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	for _, h := range []http.Handler{s, newTidalGateway(s)} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/v1/enginex/media/read-only", nil)
+		req.RemoteAddr = "127.0.0.1:50000" // the deck's own page
+		h.ServeHTTP(rec, req)
+		if body := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || !strings.HasPrefix(body, `{"drives":[`) {
+			t.Errorf("answer %d %s", rec.Code, body)
+		}
 	}
 }

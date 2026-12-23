@@ -758,6 +758,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
 	g.mux.HandleFunc("GET /v1/enginex/media/prompt/wait", s.handleMediaPromptWait)
 	g.mux.HandleFunc("POST /v1/enginex/media/prompt/reply", s.handleMediaPromptReply)
+	g.mux.HandleFunc("GET /v1/enginex/media/read-only", s.handleMediaReadOnly)
 	g.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
 	g.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/priority", s.handleRekordboxPriority)

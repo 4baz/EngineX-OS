@@ -24,6 +24,7 @@
 - Setting `"headless": "1280x800"` in `/usr/Engine/ScreenConfiguration/Default/ScreenConfiguration.json` activates `QEglFSKmsGbmDevice::createHeadlessScreen()` in Qt 6.7.2 (`libQt6EglFsKmsGbmSupport.so.6.7.2`), which creates a 1280×800 GBM surface on `/dev/dri/card0` without acquiring DRM master (`drmModeSetCrtc` / `drmModePageFlip`).
 - Both instances `A` and `B` render simultaneously with Mesa `llvmpipe` (LLVM 19 JIT) and pace `_ZN19QEGLPlatformContext11swapBuffersEP16QPlatformSurface` at 60 Hz (`SBX_HEADLESS_VSYNC=1`).
 - Screenshots grab `root.parent` (`QQuickRootItem`), capturing both `EmbeddedMainWindow` and `QQuickOverlay` (Control Center drawer, `Layout → View`, `Preferences → Display`, and modal dialogs).
+- **The units' panels stand on their side** (every model but SYSTEM ONE): `SHADOW_TWIN_PANEL=270` (players, SC LIVE, PRIME GO) or `90` (PRIME 4, PRIME 2, Mixstream Pro, PRIME 4 G2) gives both instances such a panel, 800x1280, and Engine turns its picture back. Only there it shows that something is placed by the window (`root`) and not by the picture (`#466`). `grabToImage` draws an item once more, upright and whole; `panel_shot.c` takes the frame the panel really gets (`check_read_only_drive.py` uses both).
 - Every screenshot is saved with the active development line and commit hash in its filename (`<name>-<line_slug>-<commit>-<side>.png`) and a bottom-right corner overlay (`<line> @ <commit> | <side> (role <role>) | mode=<mode> | <name>`).
 
 ### Audio Playback Clock Evaluation (`alsa_null_fixture.c`)
@@ -168,4 +169,14 @@ Plays both players as a DJ does, from a seed: loads from the own and the other p
 SHADOW_TWIN_WORK=/var/tmp/<fresh> python3 tools/shadow-twin/twin.py build --local
 SHADOW_TWIN_WORK=<same> enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --minutes 20 --seed 1 --stream   # --stock: the official software
 SHADOW_TWIN_WORK=<same> SHADOW_TWIN_NO_DRAW=0 enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --stream --only stream-lane   # with pictures
+```
+
+---
+
+## 6. A drive used read-only (`check_read_only_drive.py`)
+
+Two linked players on panels that stand on their side. A USB drive goes in at a drive service on the system bus, Engine asks for the mount, the mount hook asks "Use <drive> read-only?" on the screen, a finger answers. Then: what both players say under the drive, what happens when the player is switched on with the drive in, what going to TIDAL says, and whether one byte of the drive changed. About 6 minutes, `--reuse` afterwards.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/row enginex-run sandbox -- python3 tools/shadow-twin/check_read_only_drive.py --shots
 ```

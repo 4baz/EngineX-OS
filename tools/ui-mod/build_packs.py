@@ -69,7 +69,7 @@ WAITING = (
     ("art",),  # covers, from the service's own server
 )
 AT_ONCE = ("analyzer/deck-state", "art/gen", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
-           "load-row", "login/qr", "media/prompt/reply", "mic-fx/tempo", "rekordbox/nav", "remote-load", "shadow/display",
+           "load-row", "login/qr", "media/prompt/reply", "media/read-only", "mic-fx/tempo", "rekordbox/nav", "remote-load", "shadow/display",
            "shadow/position-feed", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
 SERVICE = "http://127.0.0.1:8080/v1/enginex/"
 OWN_ADDRESS = {path: f"http://127.0.1.{n}:8080/v1/enginex/" for n, kind in enumerate(WAITING, 1) for path in kind}
@@ -2688,24 +2688,15 @@ SERVICES_MAIN = """
 	// #466: Engine writes "Read-only" under a drive it cannot save to. The library of a rekordbox drive that is used read-only lies on the deck, so
 	// Engine can save, and the player that holds the drive did not say it, while the linked player did. It is said of the drive: nothing goes there.
 	property var scReadOnlyDrives: []
-	function scReadOnlyMounts(text) { // a line: "36 25 8:1 / /media/MY\\040USB ro,nosuid shared:1 - vfat /dev/sda1 ro,utf8". Of two at one place the last lies on top
-		const on = {}
-		for (const line of text.split("\\n")) {
-			const f = line.split(" "), dash = f.indexOf("-")
-			if (dash < 6 || !/^\\/media\\/[^\\/]+$/.test(f[4])) continue
-			const drive = f[4].replace(/\\\\([0-7]{3})/g, (m, o) => String.fromCharCode(parseInt(o, 8)))
-			on[drive] = f[5].split(",")[0] === "ro" || String(f[dash + 3] || "").split(",")[0] === "ro"
-		}
-		return Object.keys(on).filter(d => on[d])
-	}
-	function scReadOnlyLook() {
+	function scReadOnlyLook() { // stream-sync looks: Engine's Qt opens no file for a page (only the sandbox's own switch lets it)
 		const x = new XMLHttpRequest()
 		x.onreadystatechange = function() {
-			if (x.readyState !== 4) return
-			const now = root.scReadOnlyMounts(String(x.responseText || ""))
-			if (now.join("\\n") !== root.scReadOnlyDrives.join("\\n")) root.scReadOnlyDrives = now
+			if (x.readyState !== 4 || x.status !== 200) return
+			let now
+			try { now = JSON.parse(x.responseText).drives } catch (e) { return }
+			if (Array.isArray(now) && now.join("\\n") !== root.scReadOnlyDrives.join("\\n")) root.scReadOnlyDrives = now
 		}
-		x.open("GET", "file:///proc/self/mountinfo")
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/media/read-only")
 		x.send()
 	}
 	function scReadOnlyText(text, id) {
@@ -18967,7 +18958,8 @@ def edits(dev: bool):
             ('	label: "Streaming"\n', '	label: "Streaming"\n' + STREAM_SWITCHES),
         ],
         v + "BrowserSource/ConnectedSource.qml": [
-            ("	currentIndex: -1\n", "	currentIndex: -1\n" + SOURCE_FOOTER),
+            # A drive can become writable, or read-only, while it is in the list (#466): look again whenever the list comes up.
+            ("	currentIndex: -1\n", "	currentIndex: -1\n	onVisibleChanged: if (visible) root.scReadOnlyLook()\n" + SOURCE_FOOTER),
             ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbSourceRowBlocked(connectedSource.model.data(modelIndex, root.scSourceNameRole))\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
             # Hidden stock streaming rows (e.g. "Tidal" at index 0, height 0) leave a
             # zero-height first section above "Demo" / "Cloud" sources; ListView then

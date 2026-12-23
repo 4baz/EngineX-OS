@@ -82,8 +82,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: Linked players do less for each other's screens** | `build_packs.py` | 1081 | `c9ca02dc4` | two linked players, an hour, the interface stays quick |
 | **r2: The lane of a new track no longer stays empty** | `pkg/webui/shadow.go` | 1082 | `740540e6c` | two linked players, twenty tracks never analysed |
 | **r2: TIDAL stays signed in when TIDAL is busy at the moment the unit takes over Engine's sign-in** | `pkg/webui/tidal_engine_login.go`, `tidal_auth.go` | 1083 | `68ad61cf3` | a second-generation unit on a bad line |
-| **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084 to 1097 | `eb5e7f638`, `2fc022b1b` | a real iPhone and Android phone, a stream on air, real accounts |
-| **r2: The console asks before a stream is stopped, and is sent packed; broken uploads leave nothing** | `pkg/webui/index.html`, `drop.go`, `server.go` | 1098 to 1100 | `da34f0bcb`, `0bc8986af` | a stream on air |
+| **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097 | `eb5e7f638`, `2fc022b1b` | a real iPhone and Android phone, a stream on air, real accounts |
+| **r2: The console asks before a stream is stopped, and is sent packed; broken uploads leave nothing** | `pkg/webui/index.html`, `drop.go`, `server.go` | 1098, 1099, 1100 | `da34f0bcb`, `0bc8986af` | a stream on air |
 | **r2: #470 Track Gain on Load works for streamed tracks, and for TIDAL's own** | `pkg/webui/track_gain_stream.go`, `stream_overview.go`, `tidal_gateway.go` | 1101 | `a8593b758`, `de65a0b04`, `e581c72c6` | the first and the second load of a Deezer and of a TIDAL track |
 | **r2: A steady track of an older rekordbox stick loads with one tempo** | `pkg/enginedb/performance.go`, `pkg/bridge/rules_reset.go` | 1102 | `d94935668`, `9082ff7fb`, `8a12c7f94` | an older export on a real stick |
 | **r2: A song that was just analysed stays analysed** | `track_turns.h`, `engine_ui_hook.c` (`sqlite-tuning`) | 1103 | `9ff8204f0`, `32ca1a301`, `9483936a3` | twenty new songs, then each once more |
@@ -93,7 +93,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #333, #506 the waveforms no longer stop every few seconds while DVS is on** | `pkg/webui/ui_settings.go` (`dvsStatusGet`), `build_packs.py` (`scDvsPollStatus`) | 1115 | `99e7c10f5`, `01439ee26` | one record plays for two minutes, then two |
 | **r2: #506 DVS on PRIME 4 / PRIME 4+ goes off without a step of 6 dB** | `mixer_inputs.h`, `engine_ui_hook.c` | 1112 | `73f85250f` | MASTER up by 6 dB, then DVS off |
 | **r2: #506 the unit's own platter leaves a deck alone that a record drives, and its waveform is as wide as the record is fast** | `build_packs.py` (JogWheel, the waveform's `zoom`) | 1113, 1116 | `03e00ad70`, `d35d33243`, `bc9b14ac5` | brush the platter while the record plays; fader at +6 % |
-| **r2: #466 The read-only question is seen, asked only when chosen, and its answer kept** | `build_packs.py` (`USB_PREPARING_BANNER`, `scReadOnlyLook`), `pkg/webui/media_prompt.go`, `ui_settings.go`, `edisksd_hook.c` | 1119, 1120, 1121 | `a0ac5b1a4` | a stick at once by default; with `Ask when inserted` the question, the answer after power-on, the label |
+| **r2: #466 The read-only question is seen, asked only when chosen, and its answer kept** | `build_packs.py` (`USB_PREPARING_BANNER`, `scReadOnlyLook`), `pkg/webui/media_prompt.go`, `ui_settings.go`, `edisksd_hook.c` | 1119, 1120, 1121 | `a0ac5b1a4`, second reader `abc582108`, `b8afdb433`, `ea5244240` | a stick at once by default; with `Ask when inserted` the question, the answer after power-on, the label |
 
 ## 1b. Deferred to the next update
 
@@ -203,7 +203,7 @@ All 1062 rows, walked against the runs on the final tree (Appendix A):
 
 ## 4. Physical verification scope
 
-No real unit had run 5.4.0.5 before its release. First report from a real unit: `#536`'s reporter, PRIME 4 G2, 2026-12-23 14:21 UTC, updated, and the playing song stays on its deck (row 1071). Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). Rows 1 to 1018 and the new rows 1019 to 1071 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
+No real unit had run 5.4.0.5 before its release. First report from a real unit: `#536`'s reporter, PRIME 4 G2, 2026-12-23 14:21 UTC, updated, and the playing song stays on its deck (row 1071). Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). The live stream's titles and Auto Tracklist (row 865) are confirmed on a real PRIME GO+ with `v5.4.0.4-r4` (`#531`, 2026-12-23 21:53 UTC). Rows 1 to 1018 and the new rows 1019 to 1071 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
 
 ## 5. Issues commented or closed
 
