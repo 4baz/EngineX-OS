@@ -248,6 +248,16 @@
         pulltwo: [1, function () { return [irand(3)] }, function (d) { add("pull two", 1, function () { for (let i = 0; i < 3; i++) if (i !== d[0]) ask(control + "/pull?d=" + stormDrives[i]) }) }],
         plug: [4, function () { return [pick(stormDrives)] }, function (d) { add("plug", 1, function () { ask(control + "/plug?d=" + d[0]) }) }],
         slow: [hasPack ? 1 : 0, function () { return [pick([0, 0, 0, 1500, 6000, 40000]), rand() < 0.2 ? 1 : 0] }, function (d) { add("slow service", 1, function () { ask(services + "/agent/slow?ms=" + d[0] + "&fail=" + d[1]) }) }],
+        // Playlist Bank: a drive (held in the source menu) or the view on a button, and the buttons in a hurry. Every model has the
+        // properties, only the second generation has the buttons.
+        bank: [12, function () { const r = rand(); return [r < 0.7 ? "Recall" : r < 0.95 ? "Store" : "Remove", pick(["A", "B", "C"]), rand() < 0.5 ? pick(stormDrives) : ""] }, function (d) {
+            if (d[0] === "Store" && d[2]) add("menu", 350, function () {
+                const v = PlanckGUI.views.sourceScreenView, n = sourceIndex(d[2]), t = tr("/GUI/Views/BrowserSource/Index")
+                if (!v.visible) v.onQuickSourceButtonClicked()
+                if (t && n >= 0) t.unnormalized = n
+            })
+            add("bank", 1, function () { fire("/Client/Librarian/PlaylistBank/" + d[0] + d[1]) })
+        }],
         // Settings that rebuild the lists or read them again. Every start has its own mix of them (stormMore).
         option: [hasPack ? 1.5 : 0, function () { return [irand(options.length), rand() < 0.6 ? 1 : 0] }, function (d) { add("option", 150, function () { if (typeof root.scCall === "function") root.scCall(options[d[0]] + "=" + d[1]) }) }],
         lang: [hasPack ? 0.4 : 0, function () { return [pick(languages)] }, function (d) { add("lang", 300, function () { setLang(d[0]) }) }]
@@ -264,7 +274,7 @@
         const slides = ["dive", "open", "back", "backbutton", "source", "collection"].indexOf(lastKind) >= 0
         if (lastKind === "dive" && rand() < 0.45) name = "back"
         else if (slides && rand() < (lastKind === "back" ? 0.55 : 0.3)) name = pick(["source", "source", "back", "collection", "eject", "pull", "browser", "filter", hasPack ? "service" : "source"])
-        if (["plug", "pull", "eject", "pulltwo"].indexOf(lastKind) >= 0 && rand() < 0.4) name = "source"
+        if (["plug", "pull", "eject", "pulltwo"].indexOf(lastKind) >= 0 && rand() < 0.4) name = rand() < 0.7 ? "source" : "bank"
         let sum = 0
         for (const k in stormKinds) sum += stormKinds[k][0]
         let r = rand() * sum
