@@ -14,10 +14,13 @@
 #   FROM=<name>        go on with the /data that boot left (after its pulled plug), not with a fresh copy
 #   START_HOOK=<so> START_REPO=<checkout>  this hook, and the boot-activate.sh of this checkout, in place of the bundle's
 #   START_FILES='<source>:<path in the bundle>[:mode] ...'   more files for the bundle
+#   START_DATA='<source>:<path in /data> ...'   files put anywhere in /data
 #   START_CONF='key=value\n...'  lines for ui/settings.conf; START_TOUCH='<path in /data> ...' files to make first (enginex/ui/safe-mode)
 #   START_SECONDS=90   the longest a boot may take; START_UNTIL='<regex>' ends it (default: the hooked Engine's screens are loaded)
 #   START_AFTER=2      seconds it goes on after that; START_CUT=<s> pulls the plug that long after systemd's start, whatever is reached
 #   START_KMS=1        Engine on the real screen of the host's card (a mode is set; alone on the host), START_CARD=card0. Default: offscreen
+#   START_PICTURE=<raw>  /dev/fb0 of the host is the unit's and holds this. "black": as a unit's kernel lets it be read; START_TURN=<degrees>: how the
+#                      device tree says the panel is built in (0 for the host's)
 #   START_CPU=<percent>  the whole unit gets that much of one core: this host is many times faster than a unit, and what the official Engine
 #                      has reached when it is asked to stop depends on that. At 25 the times are about those of a real SC LIVE 4
 #   START_INSIDE=<script>  run inside the unit's name spaces from the start on, with $R the unit's root
@@ -64,12 +67,25 @@ unit_root() {
     mkdir -p "$R/dev/shm" "$R/dev/pts" "$R/dev/dri"
     mount -t tmpfs tmpfs "$R/dev/shm"
     [ -z "${START_KMS:-}" ] || mount --bind /dev/dri "$R/dev/dri"
+    if [ -n "${START_PICTURE:-}" ]; then
+        touch "$R/dev/fb0"; mount --bind /dev/fb0 "$R/dev/fb0"
+        if [ "$START_PICTURE" = black ]; then cat /dev/zero > /dev/fb0 2>/dev/null || :; else cat "$START_PICTURE" > /dev/fb0 2>/dev/null || :; fi
+    fi
+    if [ -n "${START_TURN:-}" ]; then
+        mkdir -p "$R/sys/firmware/devicetree/base/mipi@ff960000/panel@0"
+        python3 -I -c 'import sys; sys.stdout.buffer.write(int(sys.argv[1]).to_bytes(4, "big"))' "$START_TURN" > "$R/sys/firmware/devicetree/base/mipi@ff960000/panel@0/rotation"
+    fi
     mount -t tmpfs tmpfs "$R/run"
     mount -o loop "$data" "$R/data"
     mkdir -p "$R/data/$VARLIB"
     mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/az01-internal"
     install -m 0755 "$W/identity.so" "$R/usr/lib/enginex-sandbox-identity.so"
     echo /usr/lib/enginex-sandbox-identity.so > "$R/etc/ld.so.preload"
+    if [ -n "${START_KMS:-}" ]; then
+        "$CC" -O2 -shared -fPIC -Wall -Wextra -o "$D/screen-format.so" "$HERE/cc-screen-format.c" -ldl
+        install -m 0755 "$D/screen-format.so" "$R/usr/lib/enginex-sandbox-screen-format.so"
+        echo /usr/lib/enginex-sandbox-screen-format.so >> "$R/etc/ld.so.preload"
+    fi
     printf 'true\n' > "$R/usr/Engine/Scripts/setup-screenrotation.sh"
     for n in /usr/Engine/Scripts/setup-prerequisites.sh /usr/Engine/Scripts/encrypt-fs.sh /usr/Engine/Scripts/cleanup "/usr/Engine/Scripts/cleanup-$BOARD.sh" \
              /usr/bin/az01-ethernet-speed /usr/sbin/az01-update /usr/bin/planck-remote-screen /bin/az01-usbmux-switch /usr/sbin/kexec /usr/bin/az0x-reset-bootcount; do
@@ -128,6 +144,7 @@ if [ "$WHAT" = boot ]; then
         install -m 0755 "$D/boot-activate.sh" "$B/boot-activate.sh"
     fi
     for f in ${START_FILES:-}; do IFS=: read -r src dst mode <<< "$f"; mkdir -p "$(dirname "$B/$dst")"; install -m "${mode:-0755}" "$src" "$B/$dst"; done
+    for f in ${START_DATA:-}; do mkdir -p "$(dirname "$D/mnt/${f#*:}")"; cp "${f%%:*}" "$D/mnt/${f#*:}"; done
     if [ -n "${START_CONF:-}" ]; then
         # shellcheck disable=SC2059
         printf "$START_CONF\n" >> "$D/mnt/enginex/ui/settings.conf"

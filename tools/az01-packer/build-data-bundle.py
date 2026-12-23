@@ -15,6 +15,7 @@ Run on the build host after build-release.sh's suite and UI-pack steps:
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -1624,12 +1625,27 @@ def default_boot_clip(prefix):
     return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
 
 
+def start_film_files(src, members):
+    """The start film (#475) of the 32-bit second-generation units, which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it."""
+    clip = SPLASH_CLIPS_DIR / 'gen2-start.mp4'
+    pictures = {m.name.lstrip('./'): m for m in members}
+    new, badge = (pictures.get(f'icons/splash/{n}') for n in ('1280x800/version_new.png', 'version.png'))
+    if not (clip.is_file() and new and badge):
+        return {}
+    spec = importlib.util.spec_from_file_location('start_overlay', Path(__file__).resolve().parents[2] / 'tools/bootvid/start_overlay.py')
+    overlay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(overlay)
+    return {'icons/splash/1280x800/start.mp4': clip.read_bytes(),
+            'icons/splash/1280x800/start.ovl': overlay.build(src.extractfile(new).read(), src.extractfile(badge).read())}
+
+
 def ui_packs_tar(path, prefix=None, boot_clip=None):
     """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/.
 
     When prefix is set and the pack includes icons/splash/, drops opposite-orientation
     splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
-    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4.
+    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4;
+    the 32-bit models get their start film too (start_film_files).
     """
     with tarfile.open(path) as src:
         members = src.getmembers()
@@ -1680,6 +1696,10 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 info = tarfile.TarInfo(clip_arc)
                 info.size, info.mode = len(clip_bytes), 0o644
                 dst.addfile(info, io.BytesIO(clip_bytes))
+            for name, data in (start_film_files(src, members) if prefix and has_splash and prefix not in AZ04 else {}).items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                dst.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
 

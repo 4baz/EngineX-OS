@@ -284,8 +284,8 @@ static int switch_says_off(const char *path) {
     close(fd);
     assert(!memcmp(b, "\x89PNG\r\n\x1a\n", 8) && !memcmp(b + 12, "IHDR", 4));
     const unsigned w = b[19], h = b[23];
-    assert(h == 1 && (w == 1 || w == 2));
-    return w == 2;
+    assert((h == 1 && (w == 1 || w == 2)) || (h == 2 && w == 1));
+    return h == 2 ? 2 : w == 2; /* 0: plays, 1: off, 2: runs already */
 }
 
 /* #475: the Web Console switch "Start-up film". Off (boot_film=0 in settings.conf) starts no video player and tells the
@@ -352,12 +352,118 @@ static void test_film_switch(void) {
     rmdir(root);
 }
 
+/* #475, 32-bit second generation: in the official Engine the hook starts the film on the screen itself, in our Engine it goes on with it. */
+static char fdir[64];
+static const char *fpath(const char *name) { static char b[6][160]; static int i; i = (i + 1) % 6; snprintf(b[i], sizeof(b[i]), "%s/%s", fdir, name); return b[i]; }
+static char *slurp(const char *path) {
+    static char b[2048];
+    int fd = open(path, O_RDONLY);
+    memset(b, 0, sizeof(b));
+    if (fd >= 0) { (void)!read(fd, b, sizeof(b) - 1); close(fd); }
+    return b;
+}
+static void test_start_film(void) {
+    install_mocks();
+    snprintf(fdir, sizeof(fdir), "/tmp/bv-unit-start-%d", (int)getpid());
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "mkdir -p %s/ui/icons/splash/1280x800", fdir);
+    assert(system(cmd) == 0);
+    /* The player: says what it was given and what it has open. */
+    snprintf(cmd, sizeof(cmd), "#!/bin/sh\necho \"$*\" > %s/args.new; ls /proc/$$/fd | wc -l > %s/fds; mv %s/args.new %s/args\n", fdir, fdir, fdir, fdir);
+    write_file(fpath("player"), cmd, 0755);
+    write_file(fpath("fb0"), "x", 0600);
+    setenv("ENGINEX_BOOTVID_BIN", fpath("player"), 1);
+    setenv("ENGINEX_START_FILM_FB", fpath("fb0"), 1);
+    setenv("ENGINEX_START_FILM_SHM", fpath("shm"), 1);
+    setenv("ENGINEX_BOOTVID_SENTINEL", fpath("sentinel.png"), 1);
+    setenv("ENGINEX_BOOTVID_STOP_FILE", fpath("stop"), 1);
+    setenv("ENGINEX_BOOTFILM_SWITCH", fpath("switch.png"), 1);
+    unsetenv("ENGINEX_BOOTVID_CLIP");
+#if !defined(__arm__)
+    unsetenv("ENGINEX_START_FILM");
+    write_file(fpath("ui/icons/splash/1280x800/start.mp4"), "x", 0600);
+    assert(bv_film_start(fdir) == 0); /* the 64-bit models: not there */
+    unlink(fpath("ui/icons/splash/1280x800/start.mp4"));
+#endif
+    setenv("ENGINEX_START_FILM", "1", 1);
+    assert(bv_film_start(fdir) == 0); /* no clip (another model, an older pack) */
+    write_file(fpath("ui/icons/splash/1280x800/start.mp4"), "x", 0600);
+    write_file(fpath("stop"), "", 0600); write_file(fpath("shm"), "", 0600); write_file(fpath("sentinel.png"), "", 0600);
+    for (int still = 0; still < 2; still++) {
+        write_file(fpath("ui/settings.conf"), still ? "boot_film=0\n" : "lang=en\n", 0600);
+        unlink(fpath("args"));
+        const pid_t p = bv_film_start(fdir);
+        int status;
+        assert(p > 0 && waitpid(p, &status, 0) == p && status == 0);
+        assert(access(fpath("stop"), F_OK) && access(fpath("shm"), F_OK) && access(fpath("sentinel.png"), F_OK)); /* nothing of an earlier Engine is taken for this film's */
+        const char *a = slurp(fpath("args"));
+        assert(!strncmp(a, "start ", 6) && strstr(a, "/ui/icons/splash/1280x800/start.mp4 --overlay ") && strstr(a, "--fb ") && strstr(a, "--shm ") && strstr(a, "--sentinel "));
+        assert(!strstr(a, "--still") == !still);
+        assert(atoi(slurp(fpath("fds"))) <= 5); /* the official Engine's screen device is not kept open: 0, 1, 2, the script, ls's own */
+    }
+    write_file(fpath("ui/safe-mode"), "", 0600);
+    assert(bv_film_start(fdir) == 0);
+    unlink(fpath("ui/safe-mode"));
+    write_file(fpath(".base-upgrade-pending"), "", 0600);
+    assert(bv_film_start(fdir) == 0);
+    unlink(fpath(".base-upgrade-pending"));
+    setenv("ENGINEX_START_FILM_FB", fpath("no-fb"), 1);
+    assert(bv_film_start(fdir) == 0);
+
+    /* Our Engine: the running film is taken over, whatever the performance mode, and ends with stop_req, not with a signal to a stranger. */
+    uint32_t s0, s1, sb;
+    const uint32_t total = bootvid_shm_total_bytes(1280, 800, &s0, &s1, &sb);
+    for (int way = 0; way < 5; way++) { /* 0: runs, 1: its player is gone, 2: no sentinel, 3: half written, 4: film switched off meanwhile */
+        write_file(fpath("shm"), "", 0600); write_file(fpath("sentinel.png"), "x", 0600);
+        write_file(fpath("ui/settings.conf"), way == 4 ? "boot_film=0\n" : "lang=en\n", 0600);
+        assert(truncate(fpath("shm"), total) == 0);
+        int fd = open(fpath("shm"), O_RDWR);
+        struct bootvid_shm_hdr *h = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        assert(h != MAP_FAILED);
+        const pid_t other = fork();
+        if (!other) { pause(); _exit(0); }
+        h->version = BOOTVID_SHM_VERSION; h->width = 1280; h->height = 800; h->tex_w = 1280; h->tex_h = 1200; h->slot_bytes = sb; h->slot0_off = s0; h->slot1_off = s1;
+        h->total_bytes = total; h->seq = 7; h->pts_ms = 9100; h->state = BOOTVID_STATE_PLAYING; h->reserved[0] = (uint32_t)other;
+        h->magic = way == 3 ? 0 : BOOTVID_SHM_MAGIC;
+        if (way == 1) { kill(other, SIGKILL); waitpid(other, NULL, 0); }
+        if (way == 2) unlink(fpath("sentinel.png"));
+        memset(&g_bv, 0, sizeof(g_bv));
+        setenv("ENGINEX_BOOTVID_BIN", "/nonexistent", 1);
+        const int runs = bootvid_boot(fpath("ui"), 0);
+        assert(runs == (way == 0));
+        assert(switch_says_off(fpath("switch.png")) == (way == 0 ? 2 : way == 4 ? 1 : 0));
+        if (way == 0) {
+            assert(g_bv.child_pid == 0 && __atomic_load_n(&g_bv_active, __ATOMIC_ACQUIRE) == 1 && access(fpath("sentinel.png"), F_OK) == 0);
+            assert(bootvid_boot(fpath("ui"), 1) == 1 && switch_says_off(fpath("switch.png")) == 2); /* the next resource tree of this Engine */
+            uint8_t px[64] = {0};
+            memcpy(px, bootvid_sentinel_magic_rgba, sizeof(bootvid_sentinel_magic_rgba));
+            bootvid_on_bind_texture(BV_GL_TEXTURE_2D, 42);
+            bootvid_on_tex_image_2d(BV_GL_TEXTURE_2D, 0, 0x1908, (bv_glsizei_t)BOOTVID_SENTINEL_W, (bv_glsizei_t)BOOTVID_SENTINEL_H, 0, 0x1908, BV_GL_UNSIGNED_BYTE, px);
+            assert(g_mock.last_w == 1280 && g_mock.last_h == 1200 && h->display_started == 1);
+            bv_gluint_t id = 42;
+            bootvid_on_delete_textures(1, &id);
+            assert(h->stop_req == 1 && kill(other, 0) == 0 && access(fpath("shm"), F_OK) != 0);
+        } else assert(__atomic_load_n(&g_bv_active, __ATOMIC_ACQUIRE) == 0 && h->stop_req == 0 && !g_bv.hdr);
+        kill(other, SIGKILL);
+        waitpid(other, NULL, 0);
+        munmap(h, total);
+    }
+    memset(&g_bv, 0, sizeof(g_bv));
+    static const char *const names[] = {"ENGINEX_BOOTVID_BIN", "ENGINEX_START_FILM_FB", "ENGINEX_START_FILM_SHM", "ENGINEX_BOOTVID_SENTINEL", "ENGINEX_BOOTVID_STOP_FILE",
+                                        "ENGINEX_BOOTFILM_SWITCH", "ENGINEX_START_FILM"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) unsetenv(names[i]);
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", fdir);
+    assert(system(cmd) == 0);
+}
+
 int main(void) {
+    test_start_film();
     test_film_switch();
     test_sentinel_matching();
     test_fallback_when_missing_or_disabled();
     test_gles_hijack_frame_advance_and_teardown();
     test_egl_swap_touches_fb0_stop_once();
-    printf("PASS test_bootvid_hook (5/5)\n");
+    printf("PASS test_bootvid_hook (6/6)\n");
     return 0;
 }

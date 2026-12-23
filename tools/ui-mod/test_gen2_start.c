@@ -84,6 +84,27 @@ int main(void) {
     start("sleep 1\n" ANSWER("restart"), "300");
     assert(seen.code == 42 && seen.ms >= 300 && seen.ms < 900 && SAYS("too long"));
 
+    /* The start film (bootvid_hook.h): on while EngineX is on its way; the official Engine goes on only after its picture is back. */
+    char mk[192];
+    snprintf(mk, sizeof mk, "mkdir -p %s/ui/icons/splash/1280x800 && : > %s/ui/icons/splash/1280x800/start.mp4 && : > %s/fb0", dir, dir, dir);
+    assert(system(mk) == 0);
+    put("player", "#!/bin/sh\ntrap 'sleep 0.2; echo back > \"$ENGINEX_RUN_DIR/film\"; exit 0' USR1\necho on > \"$ENGINEX_RUN_DIR/film\"\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 0.2; done\n");
+    assert(chmod(in("player"), 0755) == 0);
+    setenv("ENGINEX_START_FILM", "1", 1);
+    setenv("ENGINEX_START_FILM_FB", in("fb0"), 1);
+    setenv("ENGINEX_START_FILM_SHM", in("shm"), 1);
+    setenv("ENGINEX_BOOTVID_BIN", in("player"), 1);
+    for (int stays = 0; stays < 2; stays++) {
+        unlink(in("film"));
+        start(stays ? "sleep 0.5\n" ANSWER("stay") : "sleep 0.5\n" ANSWER("restart"), NULL);
+        assert(seen.code == (stays ? 42 : START_LEAVES) && SAYS("our start film"));
+        char film[8] = "";
+        FILE *f = fopen(in("film"), "r");
+        assert(f && fscanf(f, "%7s", film) == 1 && fclose(f) == 0);
+        assert(!strcmp(film, stays ? "back" : "on"));
+    }
+    unsetenv("ENGINEX_START_FILM");
+
     /* The second time ALSA's files are read, or in our own Engine, nothing is waited for. */
     put("enginex-alsa-reexec.once", "");
     int p = fork(), status;

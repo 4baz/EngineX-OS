@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zlib
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SPLASH_ANIM = REPO_ROOT / "tools/ui-mod/splash_anim.py"
@@ -556,6 +557,87 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         self.assertIn("bootvid_boot(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);", c)
         self.assertNotIn("bootvid_start(UI_ROOT", c)
 
+    def _check_overlay(self, data):
+        self.assertEqual((data[:8], struct.unpack_from("<I", data, 8)[0]), (b"EXSTART1", 2))
+        at, seen = 12, []
+        for _ in range(2):
+            x, y, w, h, *times = struct.unpack_from("<8I", data, at)
+            px = data[at + 32:at + 32 + 2 * w * h]
+            at += 32 + 2 * w * h
+            self.assertEqual(len(px), 2 * w * h)
+            self.assertTrue(0 < w <= 1280 - x and 0 < h <= 800 - y)
+            self.assertTrue(any(px[0::2]) and any(px[1::2]))
+            seen.append((x, times))
+        self.assertEqual(at, len(data))
+        # Beside the official "5.4.0", which the clip has: in with its slide, out when the logo flies off. Then the finale's badge, which stays.
+        self.assertGreaterEqual(seen[0][0], 1210)
+        self.assertEqual(seen[0][1], [1350, 1850, 2600, 3050])
+        self.assertEqual(seen[1][1], [18200, 18700, 0, 0])
+
+    def test_a_film_that_runs_already_goes_on_in_the_splash(self):
+        # #475: on a 32-bit second-generation unit the film starts on the screen 10 to 16 s before Engine draws (start_film.h). The hook
+        # then writes a 1x2 picture: the splash shows that film from where it is, starts none of its own and keeps nobody waiting for its end.
+        sa = _load_mod("test_splash_anim_runs", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        hook = (REPO_ROOT / "tools/ui-mod/bootvid_hook.h").read_text(encoding="utf-8")
+        sizes = {}
+        for name in ("play", "off", "runs"):
+            png = bytes(int(b, 16) for b in re.findall(r"0x[0-9a-f]{2}", re.search(r"bv_film_%s_png\[\] = \{(.*?)\};" % name, hook, re.S)[1]))
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            sizes[name] = struct.unpack(">II", png[16:24])
+            pos = 8
+            while pos < len(png):  # Qt refuses a picture with a wrong checksum
+                n, kind = struct.unpack(">I4s", png[pos:pos + 8])
+                self.assertEqual(zlib.crc32(png[pos + 4:pos + 8 + n]), struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])[0], (name, kind))
+                pos += 12 + n
+
+        class Status:
+            Ready, Error, Null = "Ready", "Error", "Null"
+
+        def says(prop, status, size):
+            expr = self._js(re.search(r"readonly property bool %s: ([^\n]*)" % prop, qml)[1].replace("scBootFilmSwitch.", "sw_"))
+            return bool(eval(expr, {"__builtins__": {}}, {"Image": Status, "sw_status": status, "sw_implicitWidth": size[0], "sw_implicitHeight": size[1]}))
+
+        self.assertEqual({n: (says("filmOff", "Ready", v), says("filmRuns", "Ready", v)) for n, v in sizes.items()},
+                         {"play": (False, False), "off": (True, False), "runs": (False, True)})
+        self.assertFalse(says("filmRuns", "Error", (0, 0)))
+        self.assertIn("sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : (PlanckGUI.views.isPortrait", qml)
+        running = re.search(r"\n\t\t\tComponent \{\n\t\t\t\tid: scBootAnimRunning\n(.*?)\n\t\t\t\}\n", qml, re.S)[1]
+        for of_its_own in ("scPrologue", "scFinale", "scBootTitle", "scBootVersion", "delay"):
+            self.assertNotIn(of_its_own, running)
+        self.assertIn(f'source: "{sa.DEFAULT_VIDEO_SENTINEL_URL}"', running)
+        self.assertIn("bgFailed: scBootRunTex.status === Image.Error", running)  # the player died: the still start picture, and no waiting
+        # Without the video part (its shader is missing) nothing of it is there.
+        self.assertNotIn("filmRuns", sa.build_splash_qml_snippet(include_video=False))
+
+    def test_start_film_player_never_takes_the_screen(self):
+        # What start_film.h promises: it can only write a picture into /dev/fb0. Opening the display's own device, a pan, a mode or a mapping of
+        # the frame buffer (wrong memory behind the display's IOMMU on these kernels) could leave Engine without the screen or worse.
+        code = (REPO_ROOT / "tools/bootvid/start_film.h").read_text(encoding="utf-8")
+        code = re.sub(r"/\*.*?\*/|//[^\n]*", "", code, flags=re.S)
+        self.assertNotIn("/dev/dri", code)
+        self.assertEqual(set(re.findall(r"\bFBIO\w+", code)), {"FBIOGET_VSCREENINFO", "FBIOGET_FSCREENINFO"})
+        self.assertEqual(re.findall(r"\bmmap\(([^;]*)\)", code), ["NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0"])
+        self.assertIn("const int fd = open(shm,", code)
+        self.assertIn("f->fd = open(path,", code)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg decodes the clip")
+    def test_start_film_begins_with_the_official_start_picture(self):
+        # The player draws only when the film's first picture is the one on the panel, and nobody may see the change-over.
+        clip = SPLASH_DIR / "clips/gen2-start.mp4"
+        out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
+                             capture_output=True, check=True).stdout
+        self.assertEqual(len(out), 1280 * 1200)
+        self.assertLess(max(abs(c - 128) for c in out[1280 * 800:]), 3, "the official picture has no colour")
+        st = _load_mod("test_splash_tool_start", SPLASH_TOOL)
+        w, h, px = st.read_png(str(SPLASH_DIR / "1280x800/stock.png"))
+        self.assertEqual((w, h), (1280, 800))
+        shown = [min(255, ((max(0, y - 16) * 149 >> 1) + 32) >> 6) for y in range(256)]  # start_film.h start_line
+        off = [abs(shown[out[i]] - px[4 * i + 1]) for i in range(0, w * h, 7)]
+        self.assertLess(sum(off) / len(off), 0.1)
+        self.assertLess(sum(o > 24 for o in off) / len(off), 0.001)
+        self.assertLess(clip.stat().st_size, 5_000_000, "it shares the bundle's room with intro.mp4")
+
     def test_early_boot_player_service_obeys_the_film_switch(self):
         # #475: enginex-bootvid.service plays the clip before Engine; its ExecCondition is run here as written.
         unit = (REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service").read_text(encoding="utf-8")
@@ -775,15 +857,21 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             # Per-model filtered ui-packs.tar + realistic binaries must fit inside Mode-C 96 MiB ext4 budget!
             bdb = _load_mod("test_bdb_budget", REPO_ROOT / "tools/az01-packer/build-data-bundle.py")
             for prefix, bin_mib, bv_kib, want_clip, drop_dir in (
-                ("SCLIVE4", 38, 1250, "icons/splash/1280x800/intro.mp4", "icons/splash/800x1280"),
-                ("PRIME4G2", 32, 1800, "icons/splash/1280x800/intro.mp4", "icons/splash/800x1280"),
-                ("SYSTEMONE", 32, 1800, "icons/splash/800x1280/intro.mp4", "icons/splash/1280x800"),
+                ("SCLIVE4", 38, 1850, "icons/splash/1280x800/intro.mp4", "icons/splash/800x1280"),
+                ("PRIME4G2", 32, 2400, "icons/splash/1280x800/intro.mp4", "icons/splash/800x1280"),
+                ("SYSTEMONE", 32, 2400, "icons/splash/800x1280/intro.mp4", "icons/splash/1280x800"),
             ):
                 ui_tar = bdb.ui_packs_tar(tar_path, prefix=prefix)
                 import io
                 with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
                     mnames = set(mtf.getnames())
                 self.assertIn(want_clip, mnames)
+                # The start film (#475) only where /dev/fb0 is the memory of the start picture: the 32-bit second generation.
+                start = {"icons/splash/1280x800/start.mp4", "icons/splash/1280x800/start.ovl"}
+                self.assertEqual(start & mnames, start if prefix == "SCLIVE4" else set())
+                if prefix == "SCLIVE4":
+                    with tarfile.open(fileobj=io.BytesIO(ui_tar), mode="r:") as mtf:
+                        self._check_overlay(mtf.extractfile("icons/splash/1280x800/start.ovl").read())
                 self.assertFalse(any(n == drop_dir or n.startswith(drop_dir + "/") for n in mnames))
                 alloc = bdb.check_mode_c_budget(
                     {

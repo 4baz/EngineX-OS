@@ -17157,7 +17157,13 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
         }
         _exit(1);
     }
+    const char *dir = getenv("ENGINEX_CUSTOM");
+    const pid_t film = pid > 0 ? bv_film_start(dir && *dir ? dir : "/data/enginex") : 0;
     if (pid > 0) start_wait(pid, answer, since);
+    if (film > 0) { // the official Engine goes on: its start picture comes back
+        kill(film, SIGUSR1);
+        for (int i = 0; i < 50 && waitpid(film, NULL, WNOHANG) == 0; i++) start_nap();
+    }
     return 0;
 }
 

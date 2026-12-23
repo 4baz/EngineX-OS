@@ -120,7 +120,11 @@ def cmd_check_data(a):
                 bad.append(f"{name}: {e}")
             n += 1
         elif p.stat().st_size == 0 and p.suffix in (".db", ".conf", ".state"):
-            bad.append(f"{name}: empty")
+            rest = p.with_name(p.name + "-journal")
+            if p.suffix == ".db" and rest.exists() and rest.stat().st_size == 0 and abs(rest.stat().st_mtime - p.stat().st_mtime) < 0.01:
+                print("being made for the first time when the plug was pulled:", name)
+            else:
+                bad.append(f"{name}: empty")
     for b in bad:
         print("BAD", b)
     print(f"{n} files read, {len(bad)} bad")

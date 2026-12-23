@@ -11,6 +11,8 @@
  *        Optional early-boot Gen-1 player writing strictly to /dev/fb0 (NEVER opens /dev/dri,
  *        zero DRM-master conflict) with automatic DTB panel rotation and FBIOPAN_DISPLAY.
  *        Off by default until enabled by opt-in flag on a verified physical deck.
+ *   3) start <clip.mp4> [--still] [--overlay F] [--shm F] [--sentinel F] [--stop-file F] ...    see start_film.h
+ *        The start film of the 32-bit second-generation units: on /dev/fb0 until Engine draws, then on in its splash.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -251,10 +253,8 @@ static uint64_t frame_pts_ns(const struct decoder_ctx *d, const AVFrame *f, uint
     return ns > 0 ? (uint64_t)ns : 0ull;
 }
 
-static void tune_shm_scheduler(void) {
-    /* Stay slightly nicer than EMain/SceneGraph and steer off Engine's CPU 1 & CPU 2
-     * on 4+ core decks whenever other CPUs are permitted by the current cpuset. */
-    (void)setpriority(PRIO_PROCESS, 0, 2);
+static void tune_cpus(void) {
+    /* Steer off Engine's CPU 1 & CPU 2 on 4+ core decks whenever other CPUs are permitted by the current cpuset. */
     cpu_set_t cur;
     if (sched_getaffinity(0, sizeof(cur), &cur) == 0 && CPU_COUNT(&cur) >= 4) {
         cpu_set_t pref = cur;
@@ -264,6 +264,11 @@ static void tune_shm_scheduler(void) {
             (void)sched_setaffinity(0, sizeof(pref), &pref);
         }
     }
+}
+
+static void tune_shm_scheduler(void) {
+    (void)setpriority(PRIO_PROCESS, 0, 2); /* slightly nicer than EMain/SceneGraph */
+    tune_cpus();
 }
 
 /* ========================================================================== */
@@ -827,6 +832,12 @@ static int run_fbdev(int argc, char **argv) {
     return rc;
 }
 
+/* ========================================================================== */
+/* Mode 3: the start film of the 32-bit second-generation units               */
+/* ========================================================================== */
+
+#include "start_film.h"
+
 int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
@@ -839,6 +850,9 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "fbdev") == 0) {
         return run_fbdev(argc, argv);
     }
-    fprintf(stderr, "enginex-bootvid: mode must be 'shm' or 'fbdev'\n");
+    if (argc >= 2 && strcmp(argv[1], "start") == 0) {
+        return run_start(argc, argv);
+    }
+    fprintf(stderr, "enginex-bootvid: mode must be 'shm', 'fbdev' or 'start'\n");
     return 2;
 }
