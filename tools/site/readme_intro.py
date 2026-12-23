@@ -54,7 +54,7 @@ class Intro:
         return f"{SITE}?lang={self.lang}{anchor}"
 
     # ---- pictures ----
-    def picture(self, f, width="100%"):
+    def picture(self, f, width="100%", side=False):
         rec = self.d["recordings"].get(f.get("video", ""))
         name, alt = f.get("video"), html.escape(self.plain(f.get("alt") or f["t"]))
         if rec and name in self.d["moving_on_github"]:
@@ -66,11 +66,12 @@ class Intro:
         else:
             return ""
         size = 'height="380"' if rec and rec.get("h", 800) > rec.get("w", 1280) else f'width="{width}"'
-        img = f'<img src="./{src}" {size} alt="{alt}">'
+        beside = ' align="right"' if side else ""
+        img = f'<img src="./{src}"{beside} {size} alt="{alt}">'
         return f'<a href="{self.url("#h-" + f["id"]) if "id" in f else self.url("")}">{img}</a>'
 
-    def caption(self, f):
-        return [f"<sub>{self.t(f['caption'])}</sub>", ""] if f.get("caption") and f.get("video") in self.d["recordings"] else []
+    def caption(self, f, before=""):
+        return [f"<sub>{before}{self.t(f['caption'])}</sub>", ""] if f.get("caption") and f.get("video") in self.d["recordings"] else []
 
     # ---- the blocks of a README ----
     def readme(self):
@@ -93,13 +94,10 @@ class Intro:
         if first.get("quote"):
             o += [f"> “{first['quote']['q']}”<br>", f"> <sub>{t(first['quote']['by'])}</sub>", ""]
         o += self.words(first)
-        o += ["<table>"]
-        for i in range(0, len(rest), 2):
-            o.append("<tr>")
-            for f in rest[i : i + 2]:
-                o += ['<td width="50%" valign="top">', "", self.picture(f), ""] + self.caption(f) + [f"### {t(f['t'])}", "", t(f["d"]), ""] + self.words(f) + ["</td>"]
-            o.append("</tr>")
-        o += ["</table>", "", '<a id="benchmarks"></a>', "", f"### {t(d['measured']['title'])}", ""]
+        for f in rest:
+            # Beside the text on a wide page; a phone is narrower than the picture, so there it stands above, at full width.
+            o += [f"### {t(f['t'])}", "", self.picture(f, "400", side=True), "", t(f["d"]), ""] + self.words(f) + self.caption(f, "► ") + ['<br clear="both">', ""]
+        o += ['<a id="benchmarks"></a>', "", f"### {t(d['measured']['title'])}", ""]
         o += table([t(h) for h in d["measured"]["head"]], [[t(c) for c in r] for r in d["measured"]["rows"]])
         o += ["", f"## {t(d['all']['title'])}", "", "<table>"]
         groups = d["all"]["groups"]

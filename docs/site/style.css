@@ -158,9 +158,9 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
 .home ul{margin:0;padding:0;list-style:none}
 .home code{padding:0;background:none;font:inherit;font-weight:600;color:var(--tx);overflow-wrap:anywhere}
 .hero{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:32px 56px;align-items:end}
-.hero h1{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:24px;line-height:1.2;font-weight:700;letter-spacing:-.01em}
-.h-ver{font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:5px 10px;letter-spacing:0}
-.home .tagline{margin-top:18px;font-size:clamp(30px,4.3vw,50px);line-height:1.1;font-weight:800;letter-spacing:-.034em;text-wrap:balance}
+.hero h1{font-size:24px;line-height:1.2}
+.hero h1 img{display:block}
+.home .tagline{display:block;margin-top:24px;font-size:clamp(30px,4.3vw,50px);line-height:1.1;font-weight:800;letter-spacing:-.034em;text-wrap:balance}
 [lang^=zh] .home .tagline{letter-spacing:-.01em;line-height:1.22;font-size:clamp(28px,3.9vw,46px)}
 .hero-b p{font-size:17px;line-height:1.6;color:var(--dim)}
 .hero-b p b{color:var(--tx)}
@@ -422,13 +422,14 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
   .mob-tabs a.on{color:var(--ac);background:var(--ac-soft);font-weight:600}
   .mob-doc-nav{display:flex;align-items:center;gap:8px;padding:8px 12px}
   body:not([data-view=docs]) .mob-doc-nav{display:none}
+  body:not([data-view=docs]) .mob-tabs{border-bottom:0}
   .mob-menu-btn{flex:none;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);color:var(--tx);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
   #mob-sec{flex:1;min-width:0;height:34px;padding:0 28px 0 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--tx);font:inherit;font-size:13px;appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 14px) 14px,calc(100% - 9px) 14px;background-size:5px 5px;background-repeat:no-repeat}
   html{scroll-padding-top:calc(var(--top) + 120px)}
   .tabs{display:none}
   .home{padding:26px 16px 40px}
-  .hero h1{font-size:19px}
-  .home .tagline{margin-top:12px}
+  .hero h1 img{width:60px;height:60px}
+  .home .tagline{margin-top:18px}
   .hero-b p{font-size:16px}
   .strip-bar{position:static;margin:16px -16px 0;padding:0;overflow-x:auto;scrollbar-width:none;background:#000}
   .strip-bar::-webkit-scrollbar{display:none}
