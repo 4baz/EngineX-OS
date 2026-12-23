@@ -21920,7 +21920,8 @@ console.log('ok');
         entries = bp.BEAT_JUMP_ENTRIES
         self.assertIn('text: "Beat Jump Pad Bank"\n', entries)
         self.assertNotIn("visible: root.scIsMixstream || root.scIsPlayerBoard", entries)
-        self.assertIn('visible: !root.scIsMixstream\n', entries)
+        self.assertIn('visible: !root.scIsMixstream && root.scBoard !== "RMZ2"\n', entries)
+        self.assertIn('visible: root.scBoard === "RMZ2"\n', entries)  # SYSTEM ONE's own button has its own note
         self.assertIn('visible: root.scIsMixstream\n', entries.split("Pitch Bend")[1])  # the Mixstream rows stay Mixstream-only
         sync = self.function(main, "scSyncBeatJumpPads")
         parse = self.function(main, "scParseSettingsConf")
