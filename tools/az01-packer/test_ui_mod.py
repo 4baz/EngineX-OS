@@ -10729,17 +10729,22 @@ assert.equal(result(), true);
     def test_a_shadow_phase_meter_draws_the_sources_phase(self):
         """The copy follows the source, so its own phase offset jumps: lines jumped on green and the needle ran wild off it (2026-11-20)."""
         bp.ROOT = 'Skins/Embedded/'
-        replacement = next(new for old, new in bp.edits(False)['Skins/Embedded/Views/MainView/PhaseMeter.qml'] if 'value:' in new)
+        # What the meter draws comes from two Bindings, one of which `when` lets through: its own phase, or the source's.
+        text = "".join(new for old, new in reversed(bp.edits(False)['Skins/Embedded/Views/MainView/PhaseMeter.qml']))
+        shadow = re.search(r"readonly property bool scShadowPhase: (.*)", text).group(1)
+        own = re.search(r"(?s)when: visible && !scShadowPhase\n\s+property: \"phase\"\n\s+value: ([^\n]*)", text).group(1)
+        source = re.search(r"(?s)when: visible && scShadowPhase\n\s+property: \"scPhaseTarget\"\n\s+value: ([^\n]*)", text).group(1)
         ShadowDisplayTest.js(self, r"""
 globalThis.deckIndex = 2;
 globalThis.controller = {phaseOffset: 0.31};
+globalThis.phaseMeter = {scPhaseTarget: 99};
 let source = {aligned: true, phase: 0};
 globalThis.scShadowHeadOf = () => source;
-const value = () => (EXPRESSION);
+const value = () => (SHADOW) ? (SOURCE) : (OWN);
 assert.equal(value(), 0, 'aligned at the source: its lines at 0');
 source = {aligned: false, phase: -0.18}; assert.equal(value(), -0.18, 'off the lead: the source needle, not the copy');
 source = {}; assert.equal(value(), 0.31, 'an older sender or a local deck: Engine own');
-""".replace('EXPRESSION', replacement.split('value:', 1)[1].strip()))
+""".replace('SHADOW', shadow).replace('SOURCE', source).replace('OWN', own))
 
     def test_the_shadow_header_carries_the_sources_phase_meter(self):
         ShadowDisplayTest.js(self, r"""
@@ -31319,13 +31324,25 @@ console.log(JSON.stringify(out));
         self.assertIn('Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))', block)
         self.assertIn("[waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]", block)
         tick = re.search(r"onTriggered: \{(.*?)\n        \}", block, re.S).group(1)
+        pos_binding = re.search(r"readonly property real scRestPos: (.*)", block).group(1)
+        now_body = re.search(r"function scRestNow\(\) (\{.*\})", block).group(1)
+        own = lambda js: re.sub(r"\b(scRestStill|scRestSeen|scRestPos|scRestPlayPos|scRestNow)\b", r"s.\1", re.sub(r"\bslipWaveform\.", "", js))
         got = self._node(f"""
-const s = {{scRestStill: false, scRestSeen: -1, scRestPos: 0, isRemoteDeck: false}};
-const slipWaveform = s;
+let reads = 0, position = 0;
+const s = {{scRestStill: false, scRestSeen: -1, scRestPos: -1, isRemoteDeck: false,
+    scRestPlayPos: {{translator: {{get value() {{ reads++; return position }} }}}}}};
+s.scRestNow = function () {now_body.replace("scRestPlayPos", "s.scRestPlayPos")};
+const isRemoteDeck = null;
+// The QML engine works a binding out again when something it read has changed; the handler runs when the result has.
+let bound = false; // the binding read the play position the last time
+const evaluate = () => {{ const n = reads, v = {own(pos_binding)}; bound = reads > n; if (v !== s.scRestPos) {{ s.scRestPos = v; {own(pos_handler)} }} }};
+let still = false;
+const settle = () => {{ while (still !== s.scRestStill) {{ still = s.scRestStill; evaluate() }} }};
+evaluate();
 const running = () => !s.scRestStill;           // Timer.running binding
-const tick = () => {{ if (running()) {{ {tick} }} }};
-const move = (p) => {{ s.scRestPos = p; with (s) {{ {pos_handler.replace("scRestStill = false", "s.scRestStill = false")} }} }};
-const load = () => {{ {track_handler.replace("scRestStill", "s.scRestStill").replace("scRestSeen", "s.scRestSeen")} }};
+const tick = () => {{ if (running()) {{ {own(tick).replace("isRemoteDeck", "s.isRemoteDeck")} }} settle() }};
+const move = (p) => {{ position = p; if (bound) evaluate(); settle() }};
+const load = () => {{ {own(track_handler)}; settle() }};
 const out = [];
 tick(); out.push(s.scRestStill);                // first second: position just seen
 tick(); out.push(s.scRestStill);                // a second without movement: still
@@ -31337,9 +31354,12 @@ load(); out.push(s.scRestStill);                // a new track: woken at once
 tick(); tick(); out.push(s.scRestStill);
 s.isRemoteDeck = true; load();                  // a remote deck never rests
 tick(); tick(); tick(); out.push(s.scRestStill);
+s.isRemoteDeck = false; load(); tick(); reads = 0;
+for (let p = 100; p < 160; p++) move(p);        // a second of play: sixty steps of the position, nothing worked out
+out.push(reads);
 console.log(JSON.stringify(out));
 """)
-        self.assertEqual(got, [False, True, False, False, False, True, False, True, False])
+        self.assertEqual(got, [False, True, False, False, False, True, False, True, False, 0])
 
     def test_the_hook_rests_only_hidden_marked_waveforms_through_qquickitem_update(self):
         hook = self.HOOK.read_text()

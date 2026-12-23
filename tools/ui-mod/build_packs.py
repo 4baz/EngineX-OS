@@ -2802,6 +2802,7 @@ SERVICES_MAIN = """
 	property real scGcLastMs: 0
 	property var scGcProps: null
 	property bool scGcIdle: false
+	property bool scGcPlaying: false // a deck plays: nothing to collect, so a look every two seconds will do
 	property var scGcState: ({armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0, pos: [], movedAt: []}) // start-up garbage counts as a stop
 	function scGcCheck() {
 		const now = Date.now(), g = scGcState
@@ -2841,8 +2842,10 @@ SERVICES_MAIN = """
 		if (playing) {
 			g.armed = true; g.quietSince = 0; g.loadAt = 0; g.followAt = 0
 			if (typeof scGcIdle !== "undefined") scGcIdle = false
+			if (typeof scGcPlaying !== "undefined") scGcPlaying = true
 			return false
 		}
+		if (typeof scGcPlaying !== "undefined") scGcPlaying = false
 		if (moving) {
 			g.armed = true; g.quietSince = 0
 			if (typeof scGcIdle !== "undefined") scGcIdle = false
@@ -2868,7 +2871,7 @@ SERVICES_MAIN = """
 		scGcRuns++; scGcLastMs = Date.now() - now
 		return true
 	}
-	Timer { interval: root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }
+	Timer { interval: root.scGcPlaying ? 2000 : root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }
 	// True when e shows exactly what s shows: the peer's 500 ms heartbeats and
 	// steady playback then only move the extrapolation anchor (read imperatively
 	// by the displays) instead of re-running every shadow binding per reply.
@@ -16056,18 +16059,22 @@ REST_WAVEFORM_STILL = """
     property bool scRestStill: false
     property real scRestSeen: -1
     readonly property QObjProperty scRestPlayPos: Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))
-    readonly property real scRestPos: scRestPlayPos && scRestPlayPos.translator ? scRestPlayPos.translator.value : -1
+    function scRestNow() { return scRestPlayPos && scRestPlayPos.translator ? scRestPlayPos.translator.value : -1 }
+    // Bound to the play position only while the deck rests, to wake it: every waveform of a playing deck, shown or not, used to
+    // work this out again on every step of the position (up to eight times a picture).
+    readonly property real scRestPos: scRestStill ? scRestNow() : -1
     readonly property var scRestWake: [waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]
-    onScRestPosChanged: if (scRestStill) scRestStill = false
+    onScRestPosChanged: if (scRestStill && scRestPos !== scRestSeen) scRestStill = false
     onScRestWakeChanged: { scRestStill = false; scRestSeen = -1 }
     Timer {
         interval: 1000
         repeat: true
         running: !slipWaveform.scRestStill
         onTriggered: {
+            const now = slipWaveform.scRestNow()
             if (slipWaveform.isRemoteDeck) slipWaveform.scRestSeen = -1
-            else if (slipWaveform.scRestPos === slipWaveform.scRestSeen) slipWaveform.scRestStill = true
-            else slipWaveform.scRestSeen = slipWaveform.scRestPos
+            else if (now === slipWaveform.scRestSeen) slipWaveform.scRestStill = true
+            else slipWaveform.scRestSeen = now
         }
     }
 """
@@ -21866,6 +21873,11 @@ def edits(dev: bool):
     # Shadow deck waveforms draw the source's active/inactive loop region natively in Engine's Loop / overview items;
     # the copy's own loop transport remains off so copy playback never fights the source's position.
     scaled[v + "Common/Waveform/Waveform.qml"] = [
+        # The playhead in samples is read only by a loop that has one end so far. Stock's own file runs this line as compiled code;
+        # a changed file is interpreted, and every waveform ran it at every picture.
+        ("    property int nowLinePositionInSamples: positionItem ? positionItem.currentPosition : 0\n",
+         "    readonly property bool scNowLineRead: loopRegionCreationIndex >= 0 || (loopStatus !== 0 && (loopStatus & 0x03) !== 0x03)\n"
+         "    property int nowLinePositionInSamples: scNowLineRead && positionItem ? positionItem.currentPosition : 0\n"),
         (
             "    property real currentLoopInPosition: waveformView.deckData\n"
             "        ? waveformView.deckData.loopRegions.currentLoopInPosition\n"
@@ -22029,8 +22041,10 @@ def edits(dev: bool):
         ("    readonly property bool isActive: controller.active\n",
          "    readonly property bool isActive: " + head("deckIndex", "phaseActive", "controller.active") + "\n"),
         # The source's phase: the copy's own offset jumps as the copy follows (lines jumped on green, needle wild off it).
+        # A Binding works its value out whether `when` lets it through or not: with the deck's own offset here, every phase meter
+        # of every local deck ran this on each step of the phase (1.2 ms of the main thread a second, on a CPU four times a unit's).
         ("        value: controller.phaseOffset\n",
-         '        value: typeof root !== "undefined" && root && root.scShadowHeadOf && typeof root.scShadowHeadOf(deckIndex).phase === "number" ? root.scShadowHeadOf(deckIndex).phase : controller.phaseOffset\n'),
+         '        value: typeof root !== "undefined" && root && root.scShadowHeadOf && typeof root.scShadowHeadOf(deckIndex).phase === "number" ? root.scShadowHeadOf(deckIndex).phase : phaseMeter.scPhaseTarget\n'),
         # Shadow deck phase updates arrive on deck posts (~500 ms heartbeat + immediate edges), while local decks
         # get per-frame C++ phaseOffset from TrackDeck. Keep local decks on stock direct Binding, and extrapolate
         # shadow decks forward at the tempo difference (leadBpm - srcBpm) / 60 via native C++ QML animations
@@ -22988,7 +23002,8 @@ def edits(dev: bool):
         "                        Binding {\n"
         "                            target: floatTextItem\n"
         '                            property: "text"\n'
-        '                            value: control.timeInfo ? ".%1".arg(control.timeInfo.milliseconds) : ""\n'
+        # Out of sight it keeps its text (a Binding works its value out also while `when` is false).
+        '                            value: control.visible && showing && control.timeInfo ? ".%1".arg(control.timeInfo.milliseconds) : floatTextItem.text\n'
         "                            when: control.visible && showing\n"
         "                            restoreMode: Binding.RestoreNone\n"
         "                        }\n"

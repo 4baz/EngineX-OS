@@ -867,6 +867,110 @@ for (const packLang of ["en", "zh-Hant"]) {
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
+class PlayingCostsNothingUnseenTest(unittest.TestCase):
+    """Hunt 2026-12-23 (real 5.4.0 Engine, two decks playing): our screens cost the main thread about 30 % more than the official
+    ones, because lines nobody read the result of ran again at every step of the play position: a Binding works its value out
+    whether or not its `when` lets it through, and a line stock runs as compiled code is interpreted in a changed file."""
+
+    @classmethod
+    def setUpClass(cls):
+        old = packs.ROOT
+        try:
+            packs.ROOT = "Skins/Embedded/"
+            cls.edits = packs.edits(False)
+        finally:
+            packs.ROOT = old
+
+    def _new_text(self, rel, needle):
+        found = [new for _, new in self.edits[rel] if needle in new]
+        self.assertEqual(len(found), 1, needle)
+        return found[0]
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_local_decks_phase_meter_reads_its_phase_once(self):
+        new = [n for _, n in self.edits["Skins/Embedded/Views/MainView/PhaseMeter.qml"] if n.startswith("        value: ")]
+        self.assertEqual(len(new), 1)
+        value = new[0].strip()[len("value: "):]
+        got = self._node(f"""
+let reads = 0;
+const controller = {{get phaseOffset() {{ reads++; return 0.25 }}}}, phaseMeter = {{scPhaseTarget: 0.125}};
+const value = (root, deckIndex) => ({value});
+const heads = {{3: {{phase: -0.4}}, 4: {{phase: 0}}}}, root = {{scShadowHeadOf: d => heads[d] || {{}}}};
+console.log(JSON.stringify([value(root, 1), reads, value(root, 3), value(root, 4), value(undefined, 1), reads]));
+""")
+        # No other player's track on the deck: nothing of the phase is read and the target stays; a shadow deck gets the source's phase, also 0.
+        self.assertEqual(got, [0.125, 0, -0.4, 0, 0.125, 0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_milliseconds_out_of_sight_are_not_worked_out(self):
+        text = self._new_text("Skins/Embedded/Items/TimeInfo.qml", "floatTextItem")
+        value = re.search(r"(?m)^\s+value: (.*)$", text).group(1)
+        self.assertIn("when: control.visible && showing", text)
+        got = self._node(f"""
+String.prototype.arg = function (v) {{ return this.replace("%1", v) }};
+let reads = 0;
+const floatTextItem = {{text: ".7"}};
+const at = (visible, showing, info) => {{ const control = {{visible: visible, timeInfo: info && {{get milliseconds() {{ reads++; return 3 }}}}}}; return ({value}) }};
+console.log(JSON.stringify([at(true, true, true), reads, at(false, true, true), at(true, false, true), at(true, true, false), reads]));
+""")
+        self.assertEqual(got, [".3", 1, ".7", ".7", ".7", 1])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_the_playhead_in_samples_is_followed_only_for_a_loop_with_one_end(self):
+        text = self._new_text("Skins/Embedded/Views/Common/Waveform/Waveform.qml", "nowLinePositionInSamples")
+        used = re.search(r"readonly property bool scNowLineRead: (.*)", text).group(1)
+        line = re.search(r"property int nowLinePositionInSamples: (.*)", text).group(1)
+        got = self._node(f"""
+const out = [];
+for (let loopStatus = 0; loopStatus < 8; loopStatus++) for (let loopRegionCreationIndex = -1; loopRegionCreationIndex < 8; loopRegionCreationIndex++) {{
+    const scNowLineRead = {used}, positionItem = {{currentPosition: 4711}}, here = {line};
+    // The stock readers in this file: the loop being set (activeLoop) and a loop region being stored.
+    const show = loopStatus != 0, active = show && (!(loopStatus & 1) || !(loopStatus & 2));
+    const region = loopRegionCreationIndex >= 0 && (!(loopStatus & 1) || !(loopStatus & 2));
+    out.push([active || region, here === 4711]);
+}}
+const without = (function (positionItem, scNowLineRead) {{ return {line} }})(null, true);
+console.log(JSON.stringify({{missed: out.filter(o => o[0] && !o[1]).length, playing: out[0], closed: out[3 * 9], without: without}}));
+""")
+        self.assertEqual(got, {"missed": 0, "playing": [False, False], "closed": [False, False], "without": 0})
+
+    @unittest.skipUnless((Path(legacy.LAB) / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_nothing_else_of_the_stock_waveform_reads_the_playhead_in_samples(self):
+        stock = (Path(legacy.LAB) / "5.4.0/qrc" / "Skins/Embedded/Views/Common/Waveform/Waveform.qml").read_text()
+        self.assertEqual(stock.count("nowLinePositionInSamples"), 5)
+        self.assertEqual(len(re.findall(r"(?s)loopStatus & 0x0[12]\) \{.{0,90}?\} else \{\s+waveformView\.nowLinePositionInSamples", stock)), 2)
+        self.assertEqual(len(re.findall(r"showLoop(?:In|Out) \? parent\.currentLoop(?:In|Out)Position : waveformView\.nowLinePositionInSamples", stock)), 2)
+
+    def test_the_collection_check_looks_every_two_seconds_while_a_deck_plays(self):
+        main = packs.SERVICES_MAIN
+        self.assertIn("Timer { interval: root.scGcPlaying ? 2000 : root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }", main)
+        m = re.search(r"(?m)^\tfunction scGcCheck\(\) \{", main)
+        body = main[m.start():main.index("\n\t}", m.end()) + 3]
+        self.assertEqual(body.count("scGcPlaying = true"), 1)
+        if not shutil.which("node"):
+            return
+        got = self._node(f"""
+const root = globalThis;
+var scGcState = {{armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0}}, scGcProps = null, scGcIdle = false, scGcPlaying = false,
+    scGcLoadSeq = 0, scGcRuns = 0, scGcLastMs = 0, scShadowDisplay = {{}}, scShadowPrev = {{}}, now = 1e6, runs = [], playing = false;
+Date.now = () => now; globalThis.gc = () => runs.push(now);
+const scTr = p => p.endsWith("/PlayState") ? {{get state() {{ return playing }}}} : p.endsWith("/Play") ? {{state: false}} : p.endsWith("/TrackLength") ? {{unnormalized: 9}} : null;
+{body}
+const wait = ms => {{ const end = now + ms; let n = 0; while (now < end) {{ now += scGcPlaying ? 2000 : scGcIdle ? 2000 : 500; n++; scGcCheck() }} return n }};
+wait(20000); const start = runs.length;
+playing = true; wait(4000); const looks = wait(60000); const during = runs.length - start;
+playing = false; const stop = now; wait(8000);
+console.log(JSON.stringify([start, looks, during, runs.length - start, runs[runs.length - 1] - stop]));
+""")
+        self.assertEqual(got[:4], [2, 30, 0, 1])       # start-up collects; 30 looks a minute; never while it plays; once after the stop
+        self.assertLessEqual(got[4], 4000)
+
+
 class Gen1PerfAndModesQmlTest(unittest.TestCase):
     """Gen-1 scene-graph reduction, idle polling, UI-busy yielding, and 4-level Performance Mode QML tests."""
 
