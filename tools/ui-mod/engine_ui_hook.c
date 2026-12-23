@@ -12497,53 +12497,56 @@ static void oa_set_nice(int nice) {
     if (tasks) closedir(tasks);
 }
 
-struct oa_priority {
-    char path[PATH_MAX];
-    pthread_t thread;
+// The analyzer works on one song at a time; "" while it has none, and the watch sleeps then.
+static struct {
     pthread_mutex_t mu;
-    pthread_cond_t ended;
-    int running, done, nice;
-};
+    pthread_cond_t begun;
+    char path[PATH_MAX];
+    int nice, watched;
+} oa_priority = {.mu = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER};
 
-static void oa_priority_look(struct oa_priority *p) {
-    int nice = oa_song_on_deck(p->path) ? OA_URGENT_NICE : OA_BACKGROUND_NICE; // not known: as Engine does it
-    if (nice != p->nice) oa_set_nice(p->nice = nice);
+static void oa_priority_look(void) { // with the lock
+    int nice = oa_song_on_deck(oa_priority.path) ? OA_URGENT_NICE : OA_BACKGROUND_NICE; // not known: as Engine does it
+    if (nice != oa_priority.nice) oa_set_nice(oa_priority.nice = nice);
 }
 
 static void *oa_priority_watch(void *arg) {
-    struct oa_priority *p = arg;
-    pthread_mutex_lock(&p->mu);
-    while (!p->done) {
+    (void)arg;
+    pthread_mutex_lock(&oa_priority.mu);
+    for (;;) {
         struct timespec until;
+        if (!oa_priority.path[0]) {
+            pthread_cond_wait(&oa_priority.begun, &oa_priority.mu);
+            continue;
+        }
         clock_gettime(CLOCK_REALTIME, &until);
         until.tv_nsec += OA_PRIORITY_MS * 1000000L;
         until.tv_sec += until.tv_nsec / 1000000000L;
         until.tv_nsec %= 1000000000L;
-        pthread_cond_timedwait(&p->ended, &p->mu, &until);
-        if (!p->done) oa_priority_look(p);
+        pthread_cond_timedwait(&oa_priority.begun, &oa_priority.mu, &until);
+        if (oa_priority.path[0]) oa_priority_look();
     }
-    pthread_mutex_unlock(&p->mu);
     return NULL;
 }
 
-static void oa_priority_begin(struct oa_priority *p, const struct oa_string *path) {
-    p->running = p->done = 0;
-    if (!hf_on(HF_THREAD_TUNING) || !path || path->size <= 0 || !utf16_to_utf8(path->ptr, path->size, p->path, sizeof p->path)) return;
-    pthread_mutex_init(&p->mu, NULL);
-    pthread_cond_init(&p->ended, NULL);
-    p->nice = 0; // neither of the two: the song before this one may have left either
-    oa_priority_look(p);
-    p->running = !pthread_create(&p->thread, NULL, oa_priority_watch, p);
+static void oa_priority_begin(const struct oa_string *path) {
+    if (!hf_on(HF_THREAD_TUNING) || !path || path->size <= 0) return;
+    pthread_mutex_lock(&oa_priority.mu);
+    if (!utf16_to_utf8(path->ptr, path->size, oa_priority.path, sizeof oa_priority.path)) oa_priority.path[0] = 0;
+    if (oa_priority.path[0]) {
+        oa_priority.nice = 0; // neither of the two: the song before this one may have left either
+        oa_priority_look();
+        if (!oa_priority.watched) start_thread(oa_priority_watch);
+        oa_priority.watched = 1;
+        pthread_cond_signal(&oa_priority.begun);
+    }
+    pthread_mutex_unlock(&oa_priority.mu);
 }
 
-static void oa_priority_end(struct oa_priority *p) {
-    if (p->running) {
-        pthread_mutex_lock(&p->mu);
-        p->done = 1;
-        pthread_cond_signal(&p->ended);
-        pthread_mutex_unlock(&p->mu);
-        pthread_join(p->thread, NULL);
-    }
+static void oa_priority_end(void) {
+    pthread_mutex_lock(&oa_priority.mu);
+    oa_priority.path[0] = 0;
+    pthread_mutex_unlock(&oa_priority.mu);
 }
 
 static void oa_process(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
@@ -12624,10 +12627,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
 }
 
 static void oa_process_song(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
-    struct oa_priority priority;
-    oa_priority_begin(&priority, path);
+    oa_priority_begin(path);
     oa_process(o, path, prefs, overview_size);
-    oa_priority_end(&priority);
+    oa_priority_end();
 }
 
 struct oa_image_info {

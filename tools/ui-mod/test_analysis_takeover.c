@@ -523,6 +523,14 @@ static void nice_song(const char *file, const char *state, const char *later) {
     OA_ENTRY(runner, &path, prefs, 1024);
 }
 
+static int tasks_now(void) {
+    DIR *d = opendir("/proc/self/task");
+    int n = 0;
+    for (struct dirent *e; (e = readdir(d));) n += e->d_name[0] != '.';
+    closedir(d);
+    return n;
+}
+
 static void test_analysis_priority(void) {
     int stop = 0;
     pthread_t helper;
@@ -531,6 +539,7 @@ static void test_analysis_priority(void) {
     snprintf(deck_state_file, sizeof deck_state_file, "/tmp/test-deck-state-nice-%d", (int)getpid());
     assert(!pthread_create(&helper, NULL, nice_helper, &stop));
     while (!__atomic_load_n(&nice_seen.helper, __ATOMIC_ACQUIRE)) usleep(1000);
+    int threads = tasks_now();
     oa_process_fn was = oa_orig;
     oa_orig = nice_job;
     assert(!setpriority(PRIO_PROCESS, 0, 10) && !setpriority(PRIO_PROCESS, (id_t)nice_seen.helper, 10)); // as the constructor leaves them
@@ -554,6 +563,11 @@ static void test_analysis_priority(void) {
     assert(nice_seen.at_once == -5 && nice_seen.later == -5);
     nice_song("/media/USB/Music/New One.mp3", "garbage\n", NULL);
     assert(nice_seen.at_once == -5);
+    // Between two songs nothing is watched and nothing changed; one watch serves them all.
+    write_ds("ts=8\n1 loading 8 Next.mp3\n");
+    usleep(3 * OA_PRIORITY_MS * 1000);
+    assert(getpriority(PRIO_PROCESS, 0) == -5);
+    assert(tasks_now() == threads + 1);
 
     oa_orig = was;
     __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
