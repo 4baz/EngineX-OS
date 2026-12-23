@@ -102,6 +102,9 @@ func cueLabelText(s string) string {
 	return s
 }
 
+// CueLabelText is a cue's name as a row of Engine's holds it.
+func CueLabelText(s string) string { return cueLabelText(s) }
+
 func label(b *bytes.Buffer, s string) {
 	s = cueLabelText(s)
 	b.WriteByte(byte(len(s)))
