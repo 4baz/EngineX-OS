@@ -64,13 +64,18 @@ static void test_board_matrix(void) {
     /* JP21 SC LIVE 4 carries packed AUX<<16 | MIC. */
     assert(dvs_rt_board_mode("JP21") == DVS_BOARD_PACKED_AUX_MIC);
 
-    /* All other all-in-one boards carry standard stereo capture. */
-    const char *stereo[] = {
-        "JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20",
-        "NH08", "NH08S", "NH10", "JP24", "RMZ2"
-    };
+    /* The boards whose software hears a turntable input by itself. */
+    const char *stereo[] = {"JC11", "JC11S", "JP24", "RMZ2"};
     for (size_t i = 0; i < sizeof stereo / sizeof *stereo; i++) {
         assert(dvs_rt_board_mode(stereo[i]) == DVS_BOARD_STEREO);
+    }
+    /* Until 5.4.0.5 these counted as boards with a stereo input. PRIME GO, PRIME GO+ and PRIME 2 capture their finished mix
+     * (muting it silenced their own recordings, and the record was in the speakers all the same), SC LIVE 2 its microphone,
+     * and the Mixstreams have no input for a turntable. */
+    const char *without[] = {"JP11", "JP11S", "JC16", "JP20", "NH08", "NH08S", "NH10"};
+    for (size_t i = 0; i < sizeof without / sizeof *without; i++) {
+        assert(dvs_rt_board_mode(without[i]) == DVS_BOARD_NONE);
+        for (unsigned d = 1u; d <= 4u; d++) assert(dvs_rt_capture_pair_for_board(without[i], d) == DVS_RT_PAIR_INVALID);
     }
     assert(dvs_rt_parse_mode("off") == 0);
     assert(dvs_rt_parse_mode("auto\n") == 1);
@@ -94,11 +99,16 @@ static void test_board_matrix(void) {
             assert(dvs_rt_capture_pair_for_board("JC11", o) != dvs_rt_capture_pair_for_board("JC11", d) ||
                    dvs_rt_capture_pair_for_board("JC11", d) == DVS_RT_PAIR_INVALID);
     }
-    const char *single_pair_boards[] = {"JC16", "JP11", "JP11S", "NH08", "NH08S", "NH10", "JP20", "JP24", "RMZ2"};
+    const char *single_pair_boards[] = {"JP21", "RMZ2"};
     for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
-        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == 0u);
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == i); /* SYSTEM ONE's first pair is its microphones */
         assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 2) == DVS_RT_PAIR_INVALID);
     }
+    /* PRIME 4 G2: CH3 is Deck 3's, CH4 Deck 4's, and Deck 1 and Deck 2 may use them; never the microphones on pair 1. */
+    assert(dvs_rt_capture_pair_for_board("JP24", 3) == 1u && dvs_rt_capture_pair_for_board("JP24", 4) == 2u);
+    uint8_t home[4], order[4];
+    dvs_rt_pairs_for_board("JP24", 3u, home, order);
+    assert(home[2] == 1u && home[3] == 2u && order[0] == 1u && order[1] == 2u && order[2] == DVS_RT_PAIR_INVALID && order[3] == DVS_RT_PAIR_INVALID);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:0") == 1);

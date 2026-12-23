@@ -611,6 +611,70 @@ static void test_config(void) {
         four_deck_settings = UI_ROOT "/settings.conf";
         prepare_config((uintptr_t)image, page);
         puts("4-deck layout unlock: players only: PASS");
+        // #464: src_mode=direct leaves the 48->96 kHz stage out on a player: Engine's own config values, and the one branch that
+        // kept the rate from the sound card. Both or neither, and on the players only.
+        char src_conf[] = "/tmp/src-mode-XXXXXX", src_board[] = "/tmp/src-board-XXXXXX";
+        int sfd = mkstemp(src_conf), sbfd = mkstemp(src_board);
+        assert(sfd >= 0 && sbfd >= 0);
+        close(sfd); close(sbfd);
+        const char *saved_conf = stagelinq_timeout_conf, *saved_board = product_code_path;
+        stagelinq_timeout_conf = src_conf;
+        product_code_path = src_board;
+        char *big = mmap(NULL, 0x1800000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        assert(big != MAP_FAILED);
+        memcpy(big + (build->config_site + 8), &resume, 4);
+        *(uint32_t *)(big + build->config_r2) = 123;
+        *(uint32_t *)(big + build->config_r3) = 456;
+        assert(!mprotect(big + build->config_site / page * page, page, PROT_READ | PROT_EXEC));
+        __builtin___clear_cache(big + build->config_site / page * page, big + (build->config_site / page + 1) * page);
+        const struct { const char *board, *mode; uint32_t site; int direct; } src[] = {
+            {"JP07", "direct", SC_SRC_SAME_RATE_STOCK, 1}, {"JP08", "direct", SC_SRC_SAME_RATE_STOCK, 1},
+            {"JP13", "direct", SC_SRC_SAME_RATE_STOCK, 1}, {"JP14", "direct", SC_SRC_SAME_RATE_NEVER, 1},
+            {"JP07", "direct", 0xe1550001u, 0}, // not the code we know: Engine stays as it is, never half changed
+            {"JP07", "sinc", SC_SRC_SAME_RATE_STOCK, 0}, {"JP07", "cubic", SC_SRC_SAME_RATE_STOCK, 0},
+            {"JC11", "direct", SC_SRC_SAME_RATE_STOCK, 0}, {"JP11", "direct", SC_SRC_SAME_RATE_STOCK, 0}, {"NH08", "direct", SC_SRC_SAME_RATE_STOCK, 0}};
+        for (size_t i = 0; i < sizeof src / sizeof *src; i++) {
+            FILE *f = fopen(src_conf, "w");
+            assert(f && fprintf(f, "lang=en\nsrc_mode=%s\n", src[i].mode) > 0 && !fclose(f));
+            f = fopen(src_board, "w");
+            assert(f && fputs(src[i].board, f) >= 0 && !fclose(f));
+            *(uint32_t *)(big + SC_SRC_OFF_SAME_RATE) = src[i].site;
+            prepare_src_mode();
+            prepare_config((uintptr_t)big, page);
+            assert(src_direct == src[i].direct); // what apply_engine_edits goes by
+            uchar config[0x600];
+            memset(config, 0, sizeof config);
+            *(uint32_t *)(config + 0x84) = 0x11111111;
+            *(uint32_t *)(config + 0x88) = 450;     // audio.bufferSize
+            *(uint32_t *)(config + 0x8c) = 0x22222222;
+            *(uint32_t *)(config + 0x98) = 48000;   // audio.sampleRate
+            *(uint32_t *)(config + 0x9c) = 96000;   // audio.upsamplingRate
+            *(uint32_t *)(config + 0xa0) = 0x33333333;
+            uint32_t out[3];
+            invoke_config(config, (void *)(uintptr_t)config_jump[1], out);
+            assert(*(uint32_t *)(config + 0x88) == (src[i].direct ? 256u : 450u));
+            assert(*(uint32_t *)(config + 0x9c) == (src[i].direct ? 0u : 96000u));
+            assert(*(uint32_t *)(config + 0x98) == 48000 && *(uint32_t *)(config + 0x84) == 0x11111111 &&
+                   *(uint32_t *)(config + 0x8c) == 0x22222222 && *(uint32_t *)(config + 0xa0) == 0x33333333);
+            assert(out[0] == (uintptr_t)config && out[1] == 123 && out[2] == 456); // getConfig's own literals survive the stub
+        }
+        int listed = 0;
+        for (unsigned i = 0; i < build->edit_count; i++) {
+            const struct engine_edit *e = &build->edits[i];
+            if (e->group != EDIT_SRC_DIRECT) continue;
+            const uint32_t stock = SC_SRC_SAME_RATE_STOCK, never = SC_SRC_SAME_RATE_NEVER;
+            assert(e->offset == SC_SRC_OFF_SAME_RATE && e->size == 4 && !memcmp(e->expected, &stock, 4) && !memcmp(e->replacement, &never, 4));
+            listed++;
+        }
+        assert(listed == 1);
+        munmap(big, 0x1800000);
+        unlink(src_conf);
+        unlink(src_board);
+        stagelinq_timeout_conf = saved_conf;
+        product_code_path = saved_board;
+        prepare_src_mode();
+        prepare_config((uintptr_t)image, page);
+        puts("48 kHz output without a resampler: players only, config and rate together or not at all: PASS");
     }
     munmap(image, 0x1700000);
     puts("Common config hook, six input layouts, literal/register replay: PASS");
@@ -1157,7 +1221,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 39); // + #360 Link clock order, + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +3 #464 SRC
+        assert(build->edit_count == 40); // + #360 Link clock order, + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +4 #464 SRC
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.

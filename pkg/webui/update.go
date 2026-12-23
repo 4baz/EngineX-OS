@@ -548,6 +548,11 @@ var noTrackSkipKeyBoards = map[string]bool{
 // az04Boards run the 64-bit AZ04 Engine (Stems stays stock).
 var az04Boards = map[string]bool{"PRIME4G2": true, "SYSTEMONE": true}
 
+// dvsBoards have an input for a turntable that the software hears by itself (tools/ui-mod/dvs_rt.h has the same list).
+// PRIME GO, PRIME GO+ and PRIME 2 mix AUX in after Engine and capture only the finished mix; SC LIVE 2 and the Mixstreams
+// have no such input; the players have none at all.
+var dvsBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true, "SCLIVE4": true, "SYSTEMONE": true}
+
 // motorizedBoards use motorized platters (HighSpeedMotorAssignment / timecode) rather
 // than capacitive jog wheels with HighSpeedJogWheelAssignment.invert (#213).
 var motorizedBoards = map[string]bool{"SC5000M": true, "SC6000M": true, "SYSTEMONE": true}

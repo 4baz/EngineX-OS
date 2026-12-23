@@ -15,7 +15,7 @@
 #
 # Usage (on an ARM build host, "sandbox" class of the host's run queue; SBX_FEEL is a timing run: "exclusive"):
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
-#   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4)
+#   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4), on JC11, JC11S and JP24
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
 #       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
 #   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
@@ -27,7 +27,7 @@
 #   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
-#   SBX_BOARD=JC11|JC11S|JP24 (JP24: the 64-bit Engine, one stereo input, Deck 1), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
+#   SBX_BOARD=JC11|JC11S|JP24|RMZ2 (JP24, RMZ2: the 64-bit Engine, the unit's own inputs on six channels; JP24: CH3 on pair 1, CH4 on pair 2; RMZ2: AUX on pair 1), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
 #   because the hook and enginex-dvsd speak one private protocol), SBX_BG=1 (stream-sync on CPU 3 at idle priority, as
 #   the deck runs it), SBX_REUSE=<earlier work dir> (take its unpacked firmware and builds), SBX_PREP=1 (build everything
 #   and stop: needs no place in the run queue; run it again with SBX_REUSE).
@@ -44,12 +44,12 @@ FIXTURES="${DVS_FIXTURE_CACHE:-/var/cache/enginex-dvs-fixtures}"
 BOARD="${SBX_BOARD:-JC11}"
 DECK="${SBX_DECK:-1}"
 KIND=armhf CC32=arm-linux-gnueabihf-gcc CROSS32=arm-linux-gnueabihf- GOARCH32=arm CARD="PRIME 4 Audio" INS=8 PAIR=2
-[ "$BOARD" != JP24 ] || { KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=JP24 INS=2 PAIR=0; }
+case "$BOARD" in JP24 | RMZ2) KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=$BOARD INS=6 PAIR=1 ;; esac
 FEEL="${SBX_FEEL:-0}"
 TONES="${SBX_TONES:-0}"
 SWITCH="${SBX_SWITCH:-0}"
 MIXER="${SBX_MIXER:-1}"
-[ "$BOARD" != JP24 ] && [ "$TONES" = 0 ] || MIXER=0
+[ "$KIND" != az04 ] && [ "$TONES" = 0 ] || MIXER=0
 ZONE="${SBX_ZONE:-0}"
 KEEP="${SBX_KEEP:-0}"
 [ "$ZONE$KEEP" = 00 ] || [ "$MIXER" = 1 ] || { echo "SBX_ZONE and SBX_KEEP need the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }
@@ -75,7 +75,8 @@ if [ "$INNER" != "--inner" ]; then
         JC11) IMG="${SBX_IMG:-$(ls "$LAB"/release-5.4.0.*/PRIME4-*-JC11-Update.img "$LAB/fw-5.4.0/PRIME4-5.4.0-Update.img" 2>/dev/null | head -1)}" ;;
         JC11S) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img}" ;;
         JP24) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img}" ;;
-        *) echo "SBX_BOARD: JC11, JC11S or JP24" >&2; exit 2 ;;
+        RMZ2) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img}" ;;
+        *) echo "SBX_BOARD: JC11, JC11S, JP24 or RMZ2" >&2; exit 2 ;;
     esac
 
     # Independent builds, all at once; a failed one prints its log and stops the run.
@@ -386,6 +387,7 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
     assert '"deck":4,"mode":"serato","active":true' in status, status
     assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
     assert status.count('"locked":true') >= 2, status
+    env = __import__("os").environ
     assert re.search(r'"deck":3,[^}]*"pair":2,', status) and re.search(r'"deck":4,[^}]*"pair":3,', status), status  # whatever way the mixer hardware works in
     kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
     assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
@@ -393,7 +395,7 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
         assert float(kv[f"ch{c}_1000_db"]) <= -50.0, leak_txt
         assert float(kv[f"ch{c}_2000_db"]) <= -50.0, leak_txt
     assert "accepted pairs=3,4" in eng_log, eng_log
-    print("PASS: JC11 real-Engine two-pair DVS sandbox — deck 3 traktor_a + deck 4 serato_2a, both pairs muted, leakage clean")
+    print(f"PASS: {env.get('SBX_BOARD') or 'JC11'} real-Engine two-pair DVS sandbox — deck 3 traktor_a + deck 4 serato_2a, both pairs muted, leakage clean")
     sys.exit(0)
 
 frames = []
@@ -470,7 +472,7 @@ if max_2k > limit: errs.append(f"2000 Hz leakage detected: {max_2k:.2f} dBFS")
 if errs:
     print("FAIL:", "; ".join(errs), file=sys.stderr)
     sys.exit(1)
-print(f"PASS: JC11 real-Engine DVS sandbox ({scenario}) — speed, +8%, reverse, stop, needle drop, and zero output leakage verified!")
+print(f"PASS: {__import__('os').environ.get('SBX_BOARD') or 'JC11'} real-Engine DVS sandbox ({scenario}) — speed, +8%, reverse, stop, needle drop, and zero output leakage verified!")
 PY
     exit 0
 fi
@@ -538,8 +540,8 @@ for n in null zero full random urandom; do touch "$R/dev/$n"; mount --bind "/dev
 printf '%s\0' "$BOARD" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
 if [ "$BOARD" = JC11S ]; then
     printf 'inmusic,jc11s\0inmusic,az01\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
-elif [ "$BOARD" = JP24 ]; then
-    printf 'inmusic,jp24\0rockchip,rk3588\0' > "$R/sys/firmware/devicetree/base/compatible"
+elif [ "$KIND" = az04 ]; then
+    printf 'inmusic,%s\0rockchip,rk3588\0' "${BOARD,,}" > "$R/sys/firmware/devicetree/base/compatible"
 else
     printf 'inmusic,jc11\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
 fi

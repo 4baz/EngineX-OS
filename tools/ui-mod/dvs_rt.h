@@ -13,9 +13,14 @@
  *    and mask (sample & 0x0000FFFFu) to mute AUX while preserving MIC1/MIC2.
  *  - PRIME 4 / PRIME 4+ (JC11 / JC11S): the internal "PRIME 4 Audio" PCM is
  *    eight-channel S32_LE. Which stereo pair a deck reads is decided off the audio
- *    thread (dvs_pairs_choose) and published in ring->pair. Other all-in-ones use their internal hw:<card>,0 stereo capture
- *    (S32_LE / S16_LE / S24_3LE). Extract every active pair and mute each one
- *    in place so timecode never reaches Engine's mixer or any output.
+ *    thread (dvs_pairs_choose) and published in ring->pair.
+ *  - PRIME 4 G2 / SYSTEM ONE (JP24 / RMZ2): six channels, the unit's own inputs one by one (device tree:
+ *    inmusic,capture-channels = 6), the two microphones on pair 1. Every active pair is extracted and muted in place,
+ *    so timecode never reaches Engine's mixer or any output.
+ *  - The others have no turntable input the software could hear apart: DVS_BOARD_NONE. PRIME GO, PRIME GO+ and PRIME 2 mix
+ *    AUX and the microphones in after Engine, and what they capture is the finished mix, for the recorder
+ *    (Config.audio.canRecordInput, without hasInputProcessing). A record on AUX is in the speakers before Engine sees it,
+ *    and muting that stream silences the unit's own recordings. SC LIVE 2 captures its one microphone.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -95,10 +100,7 @@ static inline int dvs_rt_ascii_eq_ci(const char *a, const char *b) {
 static inline int dvs_rt_board_mode(const char *board_code) {
     if (!board_code || !board_code[0]) return DVS_BOARD_NONE;
     if (dvs_rt_ascii_eq_ci(board_code, "JP21")) return DVS_BOARD_PACKED_AUX_MIC;
-    static const char *const stereo_boards[] = {
-        "JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20",
-        "NH08", "NH08S", "NH10", "JP24", "RMZ2"
-    };
+    static const char *const stereo_boards[] = {"JC11", "JC11S", "JP24", "RMZ2"};
     for (size_t i = 0; i < sizeof stereo_boards / sizeof *stereo_boards; i++) {
         if (dvs_rt_ascii_eq_ci(board_code, stereo_boards[i]))
             return DVS_BOARD_STEREO;
@@ -136,14 +138,19 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
  * (VirtualDJ's manual, and its own program), so while a deck other than Deck 4 uses DVS it is set to that: mixer_inputs.h, and
  * dvs_rt_pairs_for_card below. Pair 2 is Deck 3's place, silent until then. Reading or
  * muting pair 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4
- * to Deck 3 and gave Deck 4 nothing. The other listed all-in-one profiles construct one stereo input path; Engine presents
- * it to the first logical mixer channel, so only Deck 1 can bind pair 0 there. Relevant constructors: FUN_016694c0
- * (JP11/Prime Go), FUN_016707f8/FUN_01670d58 (NH08/NH08S), and FUN_01806f6c (JP24/RMZ2).
+ * to Deck 3 and gave Deck 4 nothing.
+ * PRIME 4 G2 and SYSTEM ONE play their inputs themselves (SBX_BOARD=JP24|RMZ2 SBX_TONES=1 dvs-sandbox.sh). Channel 1 is MIC 1
+ * and channel 2 MIC 2 on both: pair 1, which the first releases took for Deck 1, was the microphones. On the G2 Line In of CH3 is
+ * pair 2 (channels 3/4) and Line In of CH4 pair 3 (5/6), as on the PRIME 4s; on SYSTEM ONE pair 2 is AUX, for Deck 1.
  * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared deinterleave path. */
 static inline unsigned dvs_rt_capture_pair_for_board(const char *board_code, unsigned deck) {
     if (!board_code || deck < 1u || deck > 4u) return DVS_RT_PAIR_INVALID;
     if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S"))
         return deck == 4u ? 2u : deck == 3u ? 1u : DVS_RT_PAIR_INVALID; /* Deck 1 and 2 look for a turntable */
+    if (dvs_rt_ascii_eq_ci(board_code, "JP24"))
+        return deck >= 3u ? deck - 2u : DVS_RT_PAIR_INVALID; /* the same: CH3 is Deck 3's, CH4 Deck 4's */
+    if (dvs_rt_ascii_eq_ci(board_code, "RMZ2"))
+        return deck == 1u ? 1u : DVS_RT_PAIR_INVALID;
     if (dvs_rt_board_mode(board_code) != DVS_BOARD_NONE && deck == 1u)
         return 0u;
     return DVS_RT_PAIR_INVALID;
@@ -160,6 +167,7 @@ static inline void dvs_rt_pairs_for_board(const char *board_code, unsigned capac
         static const uint8_t prime4_order[4] = {2u, 1u, 3u, DVS_RT_PAIR_INVALID};
         for (unsigned k = 0u; k < 4u; k++) order[k] = prime4_order[k] < capacity ? prime4_order[k] : (uint8_t)DVS_RT_PAIR_INVALID;
     }
+    if (board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u) { order[0] = 1u; order[1] = 2u; }
     for (unsigned d = 0u; d < 4u; d++) if (home[d] >= capacity) home[d] = DVS_RT_PAIR_INVALID;
 }
 
@@ -168,8 +176,8 @@ static inline int dvs_rt_is_prime4(const char *board_code) {
 }
 
 /* The same while the PRIME 4s' mixer hardware works as a computer's sound card (mixer_inputs.h, which gives the inputs the places
- * they have otherwise): pair 2 is CH3 and pair 3 is CH4. They are Deck 3's and Deck 4's; Deck 1 starts on the left one and Deck 2
- * on the right one, or on what the other decks leave. active: the decks with DVS on, bit 0 = Deck 1. */
+ * they have otherwise), and always on PRIME 4 G2: pair 2 is CH3 and pair 3 is CH4. They are Deck 3's and Deck 4's; Deck 1 starts
+ * on the left one and Deck 2 on the right one, or on what the other decks leave. active: the decks with DVS on, bit 0 = Deck 1. */
 static inline void dvs_rt_pairs_for_card(uint32_t active, uint8_t home[4], uint8_t order[4]) {
     const uint32_t own = active >> 2 & 3u;
     for (unsigned d = 0u; d < 4u; d++) {

@@ -224,20 +224,20 @@ static void rt_mixer_inputs(int frames) {
 
 static void test_dvs_pair_gate(const char *product_path) {
     FILE *product = fopen(product_path, "w");
-    assert(product && fputs("JC16\n", product) >= 0 && !fclose(product));
+    assert(product && fputs("RMZ2\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     for (unsigned d = 1u; d < 4u; d++) {
         dvs_requested_modes[d] = 3;
-        dvs_refresh_deck_bindings("JC16", 1u);
+        dvs_refresh_deck_bindings("RMZ2", 3u);
         assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 0u);
         assert(dvs_deck_modes[d] == 0 && dvs_deck_refusal[d][0]);
         dvs_requested_modes[d] = 0;
     }
     dvs_requested_modes[0] = 3;
-    dvs_refresh_deck_bindings("JC16", 1u);
+    dvs_refresh_deck_bindings("RMZ2", 3u);
     assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 1u);
     dvs_requested_modes[0] = 0;
-    dvs_refresh_deck_bindings("JC16", 1u);
+    dvs_refresh_deck_bindings("RMZ2", 3u);
     product = fopen(product_path, "w");
     assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);

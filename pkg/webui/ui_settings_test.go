@@ -952,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true, StemsFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true,
 			},
 		},
 		{
@@ -963,7 +963,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, OutputEQ: true, StemsFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true,
 			},
 		},
 		{
@@ -2922,6 +2922,14 @@ func TestSrcModeSetting(t *testing.T) {
 	if copyUISupported("srcMode", "PRIME4") || copyUISupported("srcMode", "SCLIVE4") {
 		t.Fatal("srcMode must be skipped on non-player boards")
 	}
+	// 48 kHz without a resampler (#464) is the third choice.
+	if code, v := uiPost(t, srv.URL, "srcMode=direct"); code != 200 || v.SrcMode != "direct" {
+		t.Fatalf("set direct failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err = os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "src_mode=direct") {
+		t.Fatalf("settings.conf missing src_mode=direct: %q %v", string(conf), err)
+	}
 	// Switching back to stock sinc omits src_mode= from settings.conf.
 	if code, v := uiPost(t, srv.URL, "srcMode=sinc"); code != 200 || v.SrcMode != "sinc" {
 		t.Fatalf("reset to sinc failed: code=%d mode=%q", code, v.SrcMode)
@@ -2946,8 +2954,10 @@ func TestSrcModeSetting(t *testing.T) {
 	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.SrcMode != "sinc" {
 		t.Fatalf("console must clamp srcMode to sinc: code=%d mode=%q", code, v.SrcMode)
 	}
-	if code, _ := uiPost(t, srv2.URL, "srcMode=cubic"); code != 400 {
-		t.Fatalf("console must reject srcMode=cubic with 400, got %d", code)
+	for _, mode := range []string{"cubic", "direct"} {
+		if code, _ := uiPost(t, srv2.URL, "srcMode="+mode); code != 400 {
+			t.Fatalf("console must reject srcMode=%s with 400, got %d", mode, code)
+		}
 	}
 }
 

@@ -29390,11 +29390,18 @@ console.log("OK_PENDING_BPM_460");
         # #464: player-gated QML row for 48->96 kHz Output Resampler (5.4 Sinc / 5.3 Cubic, restarts Engine).
         self.assertIn('objectName: "EngineX_OutputSrc"', bp.PLAYBACK_ENTRIES)
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("src-mode")', bp.PLAYBACK_ENTRIES)
-        self.assertIn('ids: ["sinc", "cubic"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('ids: ["sinc", "cubic", "direct"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('values: ["5.4 Sinc", "5.3 Cubic", "48 kHz Direct"]', bp.PLAYBACK_ENTRIES)
+        # It is off by default and says that nobody has heard it on a real player yet, for as long as it is chosen.
+        note = "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
+        block = bp.PLAYBACK_ENTRIES[:bp.PLAYBACK_ENTRIES.index(note)].rpartition("Text {")[2]
+        self.assertIn('visible: root.scIsPlayerBoard && root.scSrcMode === "direct" && !root.scOff("src-mode")', block)
+        # The page takes the third value from every place it reads the setting (console answer, settings.conf, a push).
+        self.assertNotIn('["sinc", "cubic"].indexOf(', bp.SERVICES_MAIN)
         self.assertIn('root.scRestartCall("srcMode=" + ids[index])', bp.PLAYBACK_ENTRIES)
         self.assertIn('scSrcMode', bp.SERVICES_MAIN)
         d = bp.load_dict()
-        for key in ("Output Resampler", "5.4 Sinc", "5.3 Cubic"):
+        for key in ("Output Resampler", "5.4 Sinc", "5.3 Cubic", "48 kHz Direct", note):
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
 
@@ -29650,6 +29657,11 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
             self.assertIn(f'dvsDeck{deck}=', src)
             self.assertIn(f'DVS Deck {deck}	', tsv)
         self.assertIn('readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs")', src)
+        # Shown on the models of dvs_rt.h's list and no others: elsewhere the software hears the finished mix or a microphone.
+        shown = re.search(r'property bool scHasDvs: .*?(\[[^\]]*\])\.indexOf\(scBoard\)', src)[1]
+        hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
+        listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
+        self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
         self.assertIn('ExternalScratchWheelTouch', src)

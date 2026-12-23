@@ -144,7 +144,7 @@ func boardCapabilities(board string) uiCapabilities {
 		SDHighSpeed:      !isAZ04,
 		TrackGain:        trackGainBoardOn(board),
 		APFSShadow:       isAZ04,
-		DVS:              !isPlayer,
+		DVS:              dvsBoards[board],
 		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
@@ -258,7 +258,7 @@ var (
 	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
-	uiSrcModes            = []string{"sinc", "cubic"}
+	uiSrcModes            = []string{"sinc", "cubic", "direct"}
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
@@ -677,7 +677,8 @@ type uiSettings struct {
 	JogNudgeCurve string `json:"jogNudgeCurve"`
 	JogNudgeMax   string `json:"jogNudgeMax"`
 	// SrcMode (#464): 48->96 kHz ALSA output resampler on standalone players
-	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom;
+	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom,
+	// "direct" = none, the outputs run at Engine's own 48 kHz;
 	// read at Engine startup so changing requires an Engine restart).
 	SrcMode string `json:"srcMode"`
 
@@ -1237,6 +1238,12 @@ func (s *Server) loadUI() uiSettings {
 	}
 	if v.ShareDecks && !playerBoards[imagePrefix(deviceCompatible())] {
 		v.ShareDecks = false // a stored or copied value means nothing on any other board
+	}
+	if dvsAnyActive(v) {
+		if board := imagePrefix(deviceCompatible()); board != "" && !dvsBoards[board] {
+			// Left from a version that offered DVS here (#333): off, and out of the file with the next change.
+			v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4 = uiDVSDefault, uiDVSDefault, uiDVSDefault, uiDVSDefault
+		}
 	}
 	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
@@ -3122,9 +3129,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			board := imagePrefix(deviceCompatible())
-			if mode != uiDVSDefault && playerBoards[board] {
+			if mode != uiDVSDefault && board != "" && !boardCapabilities(board).DVS {
 				s.uiMu.Unlock()
-				s.failUI(w, 400, errors.New("DVS is only supported on all-in-one units"))
+				s.failUI(w, 400, errors.New("this unit has no input for a turntable that Engine hears by itself"))
 				return
 			}
 			*dk.dst = mode

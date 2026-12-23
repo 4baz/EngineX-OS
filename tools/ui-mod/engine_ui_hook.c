@@ -627,15 +627,19 @@ static int alsa_card_index_is_internal_dac(const char *card_num, const char *boa
     return strcmp(card_num, "0") == 0;
 }
 
-/* These product codes are the all-in-one boards whose verified internal
- * hw:<card>,0 capture is the post-codec stereo Master bus. Keep this list
- * explicit because product-code discovery must fail closed and JP21 carries
- * packed AUX|MIC2 samples instead. */
+/* These product codes are the all-in-one boards whose internal hw:<card>,0 capture
+ * is the finished stereo mix: Engine's own Config.audio.canRecordInput, its recorder
+ * reads it. Keep this list explicit because product-code discovery must fail closed.
+ * Where Engine plays the inputs itself (isFullDuplex) the stream is those inputs, and
+ * the live stream stays on the master output, which has the microphones in it. JP20,
+ * NH08, NH08S and NH10 (SC LIVE 2, the Mixstreams) capture their microphone alone, so a
+ * word into it replaced the music on air (#390); JP21 packs AUX|MIC2, JP24 and RMZ2 have
+ * six input channels. */
 static int alsa_capture_board_allowed(void) {
     char board_code[32] = "";
     if (!alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code)) return 0;
     static const char *const allowed[] = {
-        "JC11", "JC16", "JP11", "JP20", "JC11S", "JP11S", "NH08", "NH08S", "NH10", "JP24", "RMZ2"
+        "JC11", "JC16", "JP11", "JC11S", "JP11S"
     };
     for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++)
         if (alsa_ascii_eq_ci(board_code, allowed[i])) return 1;
@@ -1037,7 +1041,8 @@ static void dvs_diag_refusal_file(const char *reason) {
 
 static unsigned dvs_board_pair_capacity(const char *board_code) {
     if (!board_code) return 0u;
-    return (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) ? 4u : 1u;
+    if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) return 4u;
+    return dvs_rt_ascii_eq_ci(board_code, "JP24") || dvs_rt_ascii_eq_ci(board_code, "RMZ2") ? 3u : 1u;
 }
 
 static void dvs_publish_deck_refusals(void) {
@@ -1090,7 +1095,8 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
     if (capacity > 4u) capacity = 4u;
     uint8_t home[4], order[4];
     const int prime4 = board_code && dvs_rt_is_prime4(board_code);
-    if (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE)) {
+    const int g2 = board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u;
+    if (g2 || (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE))) {
         uint32_t asked = 0u;
         for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) asked |= UINT32_C(1) << d;
         dvs_rt_pairs_for_card(asked, home, order);
@@ -4455,7 +4461,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_SRC_DIRECT, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -5329,19 +5335,21 @@ A32_ONLY static void prepare_stagelinq_timeout(void) {
 }
 
 // #464: selectable 48->96 kHz ALSA output resampler on standalone players (settings.conf
-// src_mode=sinc|cubic; default sinc leaves all 3 sites untouched so stock 5.4.0 FFmpegResampler
-// runs unchanged). Read once at startup; changing requires an Engine restart.
-static int src_mode_cubic;
-AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
+// src_mode=sinc|cubic|direct; default sinc leaves all 3 sites untouched so stock 5.4.0 FFmpegResampler
+// runs unchanged; direct runs the outputs at 48 kHz without one, see prepare_config).
+// Read once at startup; changing requires an Engine restart.
+static int src_mode;
+static int src_direct; // direct is on and its site is the one we know: prepare_config and apply_engine_edits do it together, or neither
+AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
 A32_ONLY static void prepare_src_mode(void) {
-    src_mode_cubic = 0;
+    src_mode = SC_SRC_SINC;
     FILE *f = fopen(stagelinq_timeout_conf, "re");
     if (!f) return;
     char line[64];
     while (fgets(line, sizeof line, f)) {
         if (strncmp(line, "src_mode=", 9)) continue;
         line[strcspn(line, "\r\n")] = 0;
-        src_mode_cubic = sc_src_parse_mode(line + 9) == SC_SRC_CUBIC;
+        src_mode = sc_src_parse_mode(line + 9);
     }
     fclose(f);
 }
@@ -8440,6 +8448,28 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         const uint32_t aux[] = {HF_CONFIG(HF_AUX_INPUT, 0xe3a02001), HF_CONFIG(HF_AUX_INPUT, 0xe5c02026), HF_CONFIG(HF_AUX_INPUT, 0xe5c02501u), HF_CONFIG(HF_AUX_INPUT, 0xe3a02000)};
         HF_CONFIG_COPY(HF_AUX_INPUT, code + 9, aux, sizeof aux);
     }
+    src_direct = 0;
+    if (src_mode == SC_SRC_DIRECT && !strcmp(build->name, "5.4.0") && hf_on(HF_SRC_MODE) && player_board()) {
+        const uint32_t site = *(const uint32_t *)(base + SC_SRC_OFF_SAME_RATE);
+        src_direct = site == SC_SRC_SAME_RATE_STOCK || site == SC_SRC_SAME_RATE_NEVER;
+    }
+    if (src_direct) {
+        // #464: no 48->96 kHz stage on a player, as on the all-in-ones (src_mode.h). A stub of its own between the lines above
+        // and getConfig's return, which already has its literals in r2 and r3: every register is kept.
+        const uint32_t direct[] = {
+            HF_CONFIG(HF_SRC_MODE, 0xe52d2004), // push {r2}
+            HF_CONFIG(HF_SRC_MODE, 0xe3a02c01), // mov r2, #256 (SC_SRC_DIRECT_FRAMES)
+            HF_CONFIG(HF_SRC_MODE, 0xe5802000 | SC_SRC_CFG_BUFFER_SIZE), // audio.bufferSize
+            HF_CONFIG(HF_SRC_MODE, 0xe3a02000), // mov r2, #0
+            HF_CONFIG(HF_SRC_MODE, 0xe5802000 | SC_SRC_CFG_UPSAMPLING), // audio.upsamplingRate: none
+            HF_CONFIG(HF_SRC_MODE, 0xe49d2004), // pop {r2}
+            HF_CONFIG(HF_SRC_MODE, 0xe51ff004), // ldr pc, [pc, #-4]
+            HF_CONFIG(HF_SRC_MODE, (uint32_t)(base + build->config_site + 8)),
+        };
+        _Static_assert(SC_SRC_DIRECT_FRAMES == 256u, "the mov above");
+        code[35] = HF_CONFIG(HF_SRC_MODE, (uint32_t)(uintptr_t)rx_code(direct, sizeof direct, page));
+        fprintf(stderr, "engine-ui-hook: outputs at Engine's own 48 kHz, no resampler (#464)\n");
+    }
     config_jump[0] = 0xe51ff004;
     config_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
 }
@@ -8523,7 +8553,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
     HF_JOG_NUDGE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf standalone players only; AZ04 consoles have no player jog-nudge hook")
-    HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
+    HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
     HF_FOUR_DECK, AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow four-deck browse/regrid either; JP24 native 4-deck lanes are console slots and RMZ2 is stock 2-deck")
     HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
 };
@@ -8649,6 +8679,8 @@ static const struct engine_edit edits_540[] = {
     {SC_SRC_OFF_CTOR_TYPE,   "\x03\xc0\xa0\xe3", "\x02\xc0\xa0\xe3", 4, EDIT_SRC_MODE, HF_SRC_MODE},
     {SC_SRC_OFF_INTERL_VMOV, "\x00\x8a\xf6\xee", "\x00\x8a\xf7\xee", 4, EDIT_SRC_MODE, HF_SRC_MODE},
     {SC_SRC_OFF_INTERL_MAX,  "\xff\xff\x7f\x4b", "\xff\xff\xff\x4e", 4, EDIT_SRC_MODE, HF_SRC_MODE},
+    // src_mode=direct: the sound card is told Engine's rate (src_mode.h); goes with the two config fields of prepare_config.
+    {SC_SRC_OFF_SAME_RATE,   "\x49\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_SRC_DIRECT, HF_SRC_MODE},
     // #360 Engine Link clock stream (enginesync ExchangeTimestamps), opened by one of two linked units and again every
     // second while the other does not answer. Stock: StartCall(), first timestamp request, first StartRead(). When the
     // call fails at once (the other unit's network dropped), gRPC's callback thread ends the stream before that read is
@@ -9577,7 +9609,8 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
     ready[EDIT_JOG_NUDGE] = player_board(); // #391: standalone players JP07/JP08/JP13/JP14 only
-    ready[EDIT_SRC_MODE] = player_board() && src_mode_cubic; // #464: 5.3.0 Cubic SRC on players only when opted in
+    ready[EDIT_SRC_MODE] = player_board() && src_mode == SC_SRC_CUBIC; // #464: 5.3.0 Cubic SRC on players only when opted in
+    ready[EDIT_SRC_DIRECT] = src_direct;
     ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381 / Filter Reverb: NH08 on 5.4.0, NH08S / NH10 on 5.4.0-sclive4, nothing else
     for (unsigned i = 0; i < build->edit_count; i++)
         if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
@@ -9847,6 +9880,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_aux(base, page);
     AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 microphones only")
     prepare_mic_fx(base, page);
+    AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
+    prepare_src_mode(); // before prepare_config, which reads it
     AZ04_EXEMPT("stock AZ04: getConfig already provides Stems/SweepFX/StemsEQ (and 4-deck on JP24); Limiter/Zoom30 are in edits_az04")
     prepare_config(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run player-only shadow sync either")
@@ -9857,8 +9892,6 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_jog_nudge(base, page);
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     prepare_stagelinq_timeout();
-    AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
-    prepare_src_mode();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
         AZ04_EXEMPT("stock AZ04: onboard Stems Pro") prepare_stems_feature(base, page);
