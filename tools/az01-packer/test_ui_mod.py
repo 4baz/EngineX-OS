@@ -16628,6 +16628,29 @@ scNoteService(1, 'spotify'); scShadowHead = {2: {service: 'netease'}};
 assert.equal(scSlotIcon('TIDAL', 1), 'file:///data/enginex/ui/icons/spotify.png');
 """)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_a_row_of_engine_5_4_0_says_its_service_tempo_and_key_in_its_label(self):
+        """5.4.0 calls every row of the slot "TIDAL" in providerName and keeps the gateway's text in the row's label (the row's roles, read in
+        the real Engine with a SoundCloud playlist): all rows wore TIDAL's mark, without tempo and key."""
+        rel = "Skins/Embedded/Views/BrowseView/Components/Components/"
+        main, shown = bp.SERVICES_MAIN, {}
+        for part, start in (("BrowseViewBpm.qml", "text: "), ("Key.qml", "text: "), ("ProviderIcon.qml", "readonly property string scMark: ")):
+            line, = [x.strip() for x in self.patched(rel + part).splitlines() if x.strip().startswith(start) and "row.modelData" in x]
+            shown[part] = line[len(start):]
+        labels = re.search(r"readonly property var scRowLabels: \((\{.*?\})\)", main).group(1)
+        names = [n for n in ("scRowLabel", "scPreview", "scListCell", "scIcon", "scOwnService", "scSlotIcon", "scRowIcon") if "function %s(" % n in main]
+        self.run_node(self.PRELUDE + "const scRowLabels = " + labels + ";\n" + self.functions(*names) + """
+Object.assign(root, {scPreview, scListCell, scRowIcon})
+if (typeof scRowLabel !== 'undefined') root.scRowLabel = scRowLabel
+const cells = m => { const row = {modelData: m}; return [%s, %s, %s] }
+const slot = 'qrc:/Skins/UIKit/Icons/SourceTIDAL.png', cloud = 'qrc:/Skins/UIKit/Icons/SourceSoundCloudColored.png'
+scScope = 'soundcloud'
+assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'SoundCloud [130 BPM 6A]', key: ''}), ['130', '6A', cloud])
+assert.deepEqual(cells({providerName: 'SoundCloud [130 BPM 6A]', providerIconUri: slot, key: ''}), ['130', '6A', cloud], 'as Engine 5.3.0 gave it')
+assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'Some Records', bpm: '126', key: '4A'}), ['126', '4A', ''], "a real TIDAL row keeps TIDAL's mark")
+assert.deepEqual(cells({providerName: '', providerIconUri: '', label: 'Some Records [Deluxe]', bpm: '', key: ''}), ['', '', ''], "a drive's row: a record company is no service")
+""" % (shown["BrowseViewBpm.qml"], shown["Key.qml"], shown["ProviderIcon.qml"]))
+
     def test_the_shadow_feed_carries_the_service_and_the_headers_draw_it(self):
         src = bp.SERVICES_MAIN
         self.assertIn('o.service = s.net && root.scOwnService ? root.scOwnService(d) : ""', src)
@@ -16989,7 +17012,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
             with self.subTest(base=base):
                 text, patched = self.patched_for(base, root, rel)
                 self.assertTrue(patched, "ProviderIcon.qml is patched")
-                self.assertIn('root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "")', text)
+                self.assertIn('root.scRowIcon(row.modelData.providerIconUri ?? "", root.scRowLabel(row.modelData))', text)
                 self.assertIn('useOriginal: scMark !== ""', text)  # a service's own colours; stock's tinted mark otherwise
                 self.assertIn('source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")', text)  # stock's mark stays for everything else
                 self.assertIn("width: 24", text)  # stock's size and the aspect-ratio height are untouched
@@ -27665,10 +27688,10 @@ assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 2), '8A');
 
     def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
         bpm = self.patched(self.BPM_CELL)
-        self.assertIn("text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)", bpm)
+        self.assertIn("text: root.scListCell(row.modelData.bpm, root.scRowLabel(row.modelData), 1)", bpm)
         self.assertNotIn('row.modelData.bpm || ""', bpm)
         key = self.patched(self.KEY_CELL)
-        self.assertIn("text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)", key)
+        self.assertIn("text: root.scListCell(row.modelData.key, root.scRowLabel(row.modelData), 2)", key)
         self.assertNotIn('row.modelData.key || ""', key)
         # The stock cells are what the pack expects (a changed one raises in patched()).
         self.assertIn('text: row.modelData.bpm || ""', (self.QRC / self.BPM_CELL).read_text())

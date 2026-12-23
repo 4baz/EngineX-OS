@@ -7482,6 +7482,12 @@ SERVICES_MAIN = """
 		const id = scOwnService(deck) || scScope
 		return source === "TIDAL" && id && id !== "tidal" ? scIcon(id) : ""
 	}
+	// What the gateway says about a row ("SoundCloud [130 BPM 6A]", labelWithBPM). Engine 5.4.0 has it in the row's label and calls every row
+	// of the slot "TIDAL" in providerName, where the text stood before. A label that names none of our services is a record company's.
+	function scRowLabel(m) {
+		const l = String((m && m.label) || ""), name = l.split(" [")[0]
+		return scRowLabels.hasOwnProperty(name) || scServices.some(v => v.name === name) ? l : String((m && m.providerName) || "")
+	}
 	// #305: a browse row's mark. Engine draws the TIDAL slot's mark on every row the gateway serves (providerIconUri), so a row of another
 	// service says TIDAL. The gateway names a row's own service in its provider label ("Deezer [128 BPM 8A]", labelWithBPM: the same
 	// provider the header's lookup answers with), the row shows that service's mark; a row whose label names none (the services' mixed
@@ -18848,13 +18854,13 @@ def edits(dev: bool):
             '        visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== ""\n'
             "    }\n",
         )],
-        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)')],
-        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)')],
+        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: root.scListCell(row.modelData.bpm, root.scRowLabel(row.modelData), 1)')],
+        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: root.scListCell(row.modelData.key, root.scRowLabel(row.modelData), 2)')],
         v + "BrowseView/Components/Components/Song.qml": [('title: row.modelData.song || ""', 'title: root.scPlainTitle(row.modelData.song)')],
         # #305: a streamed row's provider mark is its own service's (scRowIcon), not the slot's TIDAL; a service's own colours, stock's size.
         v + "BrowseView/Components/Components/ProviderIcon.qml": [(
             'source: row.modelData.providerIconUri ?? ""\n',
-            'readonly property string scMark: (row.modelData.providerIconUri || row.modelData.providerName) ? root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "") : ""\n'
+            'readonly property string scMark: (row.modelData.providerIconUri || row.modelData.providerName) ? root.scRowIcon(row.modelData.providerIconUri ?? "", root.scRowLabel(row.modelData)) : ""\n'
             "        useOriginal: scMark !== \"\"\n"
             '        source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")\n',
         )],
