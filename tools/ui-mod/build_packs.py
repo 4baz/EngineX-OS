@@ -23098,17 +23098,26 @@ def edits(dev: bool):
                         !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
                             ? waveformsContainer.calculateHeight(true) : parent.height) -""",
     )]
-    # Each horizontal Waveform also owns a second, invisible vertical
-    # subtree. Its slip renderer still processes active-deck changes.
+    # Stock builds every Waveform twice, lying and standing, and shows the one of its container's direction, which never changes
+    # (HorizontalWaveforms and VerticalWaveforms name it as a constant). The other one is not built: it cost half of the waveforms' share
+    # of a start and went on following its deck unseen (#461 measured it at layer changes).
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"].extend([
-        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Horizontal\n",
          """        Loader {
             anchors.fill: parent
-            active: !(Config.device.name === "JP07" && !Config.device.isPlayer &&
-                !waveform.isPortrait && waveform.waveformOrientation === Qt.Horizontal)
+            active: waveform.waveformOrientation === Qt.Horizontal
             sourceComponent: Item {
             anchors.fill: parent
-            visible: waveform.waveformOrientation === Qt.Vertical
+"""),
+        ("        }\n\n        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+         """            }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: waveform.waveformOrientation === Qt.Vertical
+            sourceComponent: Item {
+            anchors.fill: parent
 """),
         ("        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor",
          "            }\n        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor"),
