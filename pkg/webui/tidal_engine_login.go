@@ -64,6 +64,39 @@ func (g *tidalGateway) noteEngineToken(tok string) {
 	g.noteLoginLocked(tidalAuth{AccessToken: tok})
 }
 
+// takeoverPath holds the grant of Engine's that last went out as a takeover, and the stored grant it was to replace: two digests.
+func (g *tidalGateway) takeoverPath() string {
+	if g.s == nil || g.s.cfg.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(g.s.cfg.StateDir, "tidal-takeover")
+}
+
+// noteTakeover remembers, over a restart too, that Engine's grant goes out in place of over. Without it a grant in doubt is
+// not asked with again, so a failure to write costs only the retry.
+func (g *tidalGateway) noteTakeover(grant, over string) {
+	g.authMu.Lock()
+	defer g.authMu.Unlock()
+	if _, err := writeGrantList(g.takeoverPath(), []string{refreshGrantDigest(grant), refreshGrantDigest(over)}, nil); err != nil {
+		log.Print("stream-sync: could not remember which TIDAL login is being taken over")
+	}
+}
+
+// takeoverInDoubtLocked reports whether the grant d, whose answer is missing, went out as a takeover of the login that is still
+// stored, and TIDAL has not refused or replaced it. Caller holds authMu.
+func (g *tidalGateway) takeoverInDoubtLocked(d string) bool {
+	spent := false
+	if err := scanGrantList(g.spentPath(), func(x string) { spent = spent || x == d }); err != nil || spent {
+		return false
+	}
+	sent, err := readGrantList(g.takeoverPath())
+	if err != nil || len(sent) != 2 || sent[0] != d {
+		return false
+	}
+	a, state := g.readAuthState()
+	return state == authStoreLoaded && sent[1] == refreshGrantDigest(a.RefreshToken)
+}
+
 // newerFromEngine reports whether tok, which Engine sent, belongs to a login newer than the stored one.
 func (g *tidalGateway) newerFromEngine(tok string, grant bool) bool {
 	g.authMu.Lock()
@@ -76,7 +109,9 @@ func (g *tidalGateway) newerFromEngineLocked(tok string, grant bool) bool {
 	if d == "" || grantListHas(seen, d) {
 		return false
 	}
-	if never, err := g.neverSendLocked(tok); never || err != nil {
+	// A grant in doubt is not sent. One exception: Engine's grant that went out as a takeover and got no answer (TIDAL was busy) is
+	// still the newer login. mayAskWith paces when it goes out again, and the used-up stored one must not go in its place.
+	if never, err := g.neverSendLocked(tok); err != nil || never && !(grant && g.takeoverInDoubtLocked(d)) {
 		return false
 	}
 	if len(seen) == 0 && !grant {

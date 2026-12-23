@@ -1071,6 +1071,7 @@ func (g *tidalGateway) prepareRealAuth(w http.ResponseWriter, r *http.Request, c
 				// Engine renewed the login without the gateway (the stock Engine that starts first on a second-generation deck), so the stored
 				// grant is used up. Engine's goes out as it is and replaces the stored login once TIDAL has accepted it.
 				g.takeover = tidalTakeover{grant: engine, over: a.RefreshToken}
+				g.noteTakeover(engine, a.RefreshToken)
 				a = tidalAuth{RefreshToken: engine}
 			}
 			if !g.mayAskWith(a.RefreshToken) {
