@@ -2126,11 +2126,14 @@ static unsigned stems_wanted; // #513: decks (bits) where a pad or an EQ knob to
 static void stems_ahead(void);
 #endif
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
-static int mfx_type;
-static uint32_t mfx_amount_bits, mfx_seconds_bits;
+#define SC_MFX_SAME (-1) // mic_fx_2=same, and no mic_fx_2 line: Mic 2 plays what Mic 1 plays
+static int mfx_type[2]; // SC_MFX_* for Mic 1 and Mic 2; "same" is resolved by the settings thread
+static uint32_t mfx_amount_bits[2], mfx_seconds_bits;
 static float *mfx_memory; // both microphones' delay memory, from the settings thread when the effect is first switched on
-static void mic_fx_settings(int type, int amount, float beats);
+static void mic_fx_settings(int type, int amount, int type2, int amount2, float beats);
 static void mic_fx_tempo_poll(void);
+static int mic_fx_echoes(void);
+static void mic_fx_aux_publish(void);
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
@@ -3710,7 +3713,7 @@ static int lim_poll_timeout(int inotify_ok) {
         int wake = track_gain_wake_ms();
         if (wake && timeout_ms > wake) timeout_ms = wake;
         /* the Mic FX Echo follows the lead deck's tempo */
-        if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) == SC_MFX_ECHO && timeout_ms > 250) timeout_ms = 250;
+        if (mic_fx_echoes() && timeout_ms > 250) timeout_ms = 250;
     }
     return timeout_ms;
 }
@@ -3719,6 +3722,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
     mic_fx_tempo_poll();
+    mic_fx_aux_publish();
     track_gain_poll();
     xrun_publish_once();
     static struct stat previous;
@@ -3750,7 +3754,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
-    int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50;
+    int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50, mic2_type = SC_MFX_SAME, mic2_amount = 50;
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
     float mic_beats = 0.5f;
@@ -3777,6 +3781,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
+            else if (!strncmp(line, "mic_fx_2=", 9)) mic2_type = !strncmp(line + 9, "off", 3) ? SC_MFX_OFF : !strncmp(line + 9, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 9, "echo", 4) ? SC_MFX_ECHO : SC_MFX_SAME;
+            else if (!strncmp(line, "mic_fx_2_amount=", 16)) mic2_amount = atoi(line + 16);
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
@@ -3845,7 +3851,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             __atomic_store_n(&oeq_gain_bits[b], bits, __ATOMIC_RELAXED);
         }
         __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
-        mic_fx_settings(mic_type, mic_amount, mic_beats);
+        mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
 #endif
@@ -4465,7 +4471,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_SRC_DIRECT, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_SRC_DIRECT, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_INPUT_WAIT, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -5315,6 +5321,7 @@ static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
+static uint32_t input_wait_jump[2]; // prepare_input_wait
 static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
 static uint32_t jog_motor_off_jump[2]; // #391 MotorizedPlatterScratchControl Motor-Off, see jog_nudge.h
 
@@ -8054,8 +8061,9 @@ static void sclive_aux_changed(void *control, void *property, uintptr_t a, uintp
 // #493 Mic FX: EngineX's own Reverb and beat Echo (mic_fx.h) on SC LIVE 2 / SC LIVE 4. Mixer::process of this Engine reads every
 // input from MixerBuffers: Mic 1 at +0xb0, Mic 2 at +0xb8 (left and right float *), +0x140 frames. The effect is written into our own
 // buffers and those two pairs point at them for this one call, so Engine's microphone level, EQ, talkover, on/off and routing follow
-// as always, nothing else is touched, and the capture buffers stay as they were. Mic 2 is left alone while its input is switched to
-// AUX. Engine's own licensed Mic FX is neither used nor changed.
+// as always, nothing else is touched, and the capture buffers stay as they were. Each microphone has its own effect, amount and delay
+// memory, so changing one never touches the other's tail. Mic 2 is left alone while its input is switched to AUX. Engine's own
+// licensed Mic FX is neither used nor changed.
 #define MFX_FRAMES 1024
 static float mfx_out[2][2][MFX_FRAMES];
 static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
@@ -8067,7 +8075,6 @@ static void mic_fx_process(void *mixer, void *buffers) {
     float **io = buffers, *saved[4];
     const unsigned frames = *(const unsigned *)((const char *)buffers + 0x140);
     float *mem = __atomic_load_n(&mfx_memory, __ATOMIC_ACQUIRE);
-    struct sc_mfx_params p = {__atomic_load_n(&mfx_type, __ATOMIC_RELAXED), 0.0f, 0.0f};
     // The measured rate; while a measurement is unsure, the last confirmed one (this thread's own, as for the Bluetooth capture), so
     // a tail is not cut off and replayed seconds later. 0 until first measured: the microphones pass.
     unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
@@ -8076,10 +8083,9 @@ static void mic_fx_process(void *mixer, void *buffers) {
         micfx_next(mixer, buffers);
         return;
     }
-    uint32_t bits = __atomic_load_n(&mfx_amount_bits, __ATOMIC_RELAXED);
-    memcpy(&p.amount, &bits, sizeof bits);
-    bits = __atomic_load_n(&mfx_seconds_bits, __ATOMIC_RELAXED);
-    memcpy(&p.seconds, &bits, sizeof bits);
+    float seconds;
+    uint32_t bits = __atomic_load_n(&mfx_seconds_bits, __ATOMIC_RELAXED);
+    memcpy(&seconds, &bits, sizeof bits);
     for (unsigned i = 0; i < 4; i++) saved[i] = io[0x2c + i];
     for (unsigned m = 0; m < 2; m++) {
         if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) {
@@ -8090,6 +8096,9 @@ static void mic_fx_process(void *mixer, void *buffers) {
             }
             continue;
         }
+        struct sc_mfx_params p = {__atomic_load_n(&mfx_type[m], __ATOMIC_RELAXED), 0.0f, seconds};
+        bits = __atomic_load_n(&mfx_amount_bits[m], __ATOMIC_RELAXED);
+        memcpy(&p.amount, &bits, sizeof bits);
         mfx[m].mem = mem + m * (sc_mfx_bytes() / sizeof(float));
         if (sc_mfx_block(&mfx[m], &p, saved[m * 2], saved[m * 2 + 1], mfx_out[m][0], mfx_out[m][1], frames, rate, &mfx_clear[m])) {
             io[0x2c + m * 2] = mfx_out[m][0];
@@ -8118,27 +8127,52 @@ static float mic_fx_bpm(void) {
 }
 
 static float mfx_beats = 0.5f; // settings thread only
+static int mic_fx_echoes(void) {
+    return __atomic_load_n(&mfx_type[0], __ATOMIC_RELAXED) == SC_MFX_ECHO || __atomic_load_n(&mfx_type[1], __ATOMIC_RELAXED) == SC_MFX_ECHO;
+}
 static void mic_fx_tempo_poll(void) {
-    if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) != SC_MFX_ECHO) return;
+    if (!mic_fx_echoes()) return;
     float seconds = mfx_beats * 60.0f / mic_fx_bpm();
     uint32_t bits;
     memcpy(&bits, &seconds, sizeof bits);
     __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
 }
 
-static void mic_fx_settings(int type, int amount, float beats) {
-    if (!micfx_next) type = SC_MFX_OFF; // not this board, or the mixer site is not the one we know
-    float a = amount < 0 ? 0.0f : amount > 100 ? 1.0f : (float)amount / 100.0f;
-    uint32_t bits;
-    memcpy(&bits, &a, sizeof bits);
-    __atomic_store_n(&mfx_amount_bits, bits, __ATOMIC_RELAXED);
+// SC LIVE 4 with its second input on AUX: Mic 2 is no microphone then. The Web Console hides the Mic 2 rows while this file is there.
+static const char *mic_fx_aux_path = "/run/enginex/mic2-aux";
+static int mfx_aux_told = -1; // what the file says; -1 until the first look, so one left by an Engine before this one goes
+static void mic_fx_aux_publish(void) {
+    if (!micfx_next) return;
+    int selected = __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE);
+    if (selected < 0 || (selected != 0) == mfx_aux_told) return; // negative: the selector is being switched, the next look sees where to
+    if (selected) {
+        int fd = open(mic_fx_aux_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return; // no /run/enginex yet: again at the next look
+        close(fd);
+    } else {
+        unlink(mic_fx_aux_path);
+    }
+    mfx_aux_told = selected != 0;
+}
+
+static void mic_fx_settings(int type, int amount, int type2, int amount2, float beats) {
+    if (type2 == SC_MFX_SAME) type2 = type, amount2 = amount;
+    int types[2] = {type, type2};
+    const int amounts[2] = {amount, amount2};
+    for (unsigned m = 0; m < 2; m++) {
+        if (!micfx_next) types[m] = SC_MFX_OFF; // not this board, or the mixer site is not the one we know
+        float a = amounts[m] < 0 ? 0.0f : amounts[m] > 100 ? 1.0f : (float)amounts[m] / 100.0f;
+        uint32_t bits;
+        memcpy(&bits, &a, sizeof bits);
+        __atomic_store_n(&mfx_amount_bits[m], bits, __ATOMIC_RELAXED);
+    }
     mfx_beats = beats >= 0.125f && beats <= 4.0f ? beats : 0.5f;
-    if (type != SC_MFX_OFF && !mfx_memory) {
+    if ((types[0] != SC_MFX_OFF || types[1] != SC_MFX_OFF) && !mfx_memory) {
         float *mem = calloc(2, sc_mfx_bytes());
-        if (!mem) type = SC_MFX_OFF;
+        if (!mem) types[0] = types[1] = SC_MFX_OFF;
         else __atomic_store_n(&mfx_memory, mem, __ATOMIC_RELEASE); // kept: the audio thread may read it for good
     }
-    __atomic_store_n(&mfx_type, type, __ATOMIC_RELAXED);
+    for (unsigned m = 0; m < 2; m++) __atomic_store_n(&mfx_type[m], types[m], __ATOMIC_RELAXED);
     mic_fx_tempo_poll();
 }
 
@@ -8218,6 +8252,16 @@ static int mixstream_board(void) {
     char code[16] = "";
     if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
     return mixstream_board_for(code, build->name);
+}
+// The all-in-ones whose sound card gives its input as a device of its own (the finished mix for the recorder, on PRIME 4 and 4+ the turntables
+// too): only there the start waits for the input. The others open both together, the players have none.
+static int own_input_board_for(const char *code, const char *profile) {
+    if (!strcmp(profile, "5.4.0")) return !strcmp(code, "JC11") || !strcmp(code, "JC16") || !strcmp(code, "JP11");
+    return !strcmp(profile, "5.4.0-sclive4") && (!strcmp(code, "JC11S") || !strcmp(code, "JP11S"));
+}
+static int own_input_board(void) {
+    char code[16] = "";
+    return build && alsa_read_trimmed_line(product_code_path, code, sizeof code) && own_input_board_for(code, build->name);
 }
 static int four_deck_layout(void) {
     int v = 0;
@@ -8332,6 +8376,30 @@ A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
         sc_reverb_time_code_ex(code, (uint32_t)(base + build->edits[i].offset + 8), &reverb_off_tail_mode);
         reverb_time_jump[0] = 0xe51ff004; // ldr pc, [pc, #-4]
         reverb_time_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+        return;
+    }
+}
+
+// The end of ALSACombinedDevice::start() starts every device of the card that does not run yet (stock: none, both do by then). Now the
+// input's thread still sleeps there, and an input started five seconds before anybody reads it has overrun by then. So for the call from
+// there (its return address is in the frame) the input counts as started, and its own thread starts it, as it always has.
+AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
+A32_ONLY static void prepare_input_wait(uintptr_t base, size_t page) {
+    input_wait_jump[1] = 0;
+    for (unsigned i = 1; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->replacement != (const char *)input_wait_jump) continue;
+        const uint32_t *call = (const uint32_t *)(base + build->edits[i - 1].offset + 0x18); // bl <start every device>
+        const uintptr_t target = (uintptr_t)(call + 2) + (uintptr_t)((int32_t)(*call << 8) >> 6);
+        if (*call >> 24 != 0xeb || target != base + e->offset - 0x60) return;
+        const uint32_t code[] = {
+            0xe5940008, 0xe59b3000, 0xe59fc018, // ldr r0, [r4, #8] (the device); ldr r3, [fp] (who called); ldr ip, =after the call
+            0xe153000c, 0x059630ac, 0x01500003, // cmp r3, ip; ldreq r3, [r6, #172] (the input); cmpeq r0, r3
+            0x03a00001, 0x059ff008,             // moveq r0, #1; ldreq pc, =behind the call of start()
+            0xe5903000, 0xe59ff004,             // ldr r3, [r0]; ldr pc, =the rest of the call
+            (uint32_t)(uintptr_t)(call + 1), (uint32_t)(base + e->offset + 16), (uint32_t)(base + e->offset + 8)};
+        input_wait_jump[0] = 0xe51ff004; // ldr pc, [pc, #-4]
+        input_wait_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
         return;
     }
 }
@@ -8596,6 +8664,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
     HF_FOUR_DECK, AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow four-deck browse/regrid either; JP24 native 4-deck lanes are console slots and RMZ2 is stock 2-deck")
     HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
+    HF_INPUT_WAIT, AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input (real Engine as JP24)")
 };
 
 static const struct engine_build engine_builds[] = {
@@ -8742,6 +8811,15 @@ static const struct engine_edit edits_540[] = {
     {0x8a36fcu, "\xa3\xfe\xff\x0a", "\xa3\xfe\xff\xea", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x8b1f9cu, "\x9b\xff\xff\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0xdab9b0u, "\x9f\x00\x00\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
+    // ALSACombinedDevice::start(): the thread that reads the sound input sleeps five seconds, always, before it prepares and starts the
+    // card's input (sleep(5) at the head of processInputThread), and the main thread waits for it, with the rest of the start behind it. It
+    // goes on now; the input still starts five seconds after the output, on its own thread. PRIME 4, 4+, 2, GO and GO+ only. Three sites:
+    //   the way back into the wait -> nop; the look at the input thread's state, too early now, is passed over: all it did was write
+    //   "Input audio device failed to start!". What Engine does about an input that fails is not touched.
+    {0x1774b54u, "\xf9\xff\xff\x0a", "\x00\xf0\x20\xe3", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x1774b9cu, "\x03\x00\x00\x0a", "\x03\x00\x00\xea", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    //   and the start of every device that does not run yet, at the end, leaves the input to its thread (prepare_input_wait).
+    {0x176eef4u, "\x08\x00\x94\xe5\x00\x30\x90\xe5", (const char *)input_wait_jump, 8, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
 };
 
 // 5.4.0-sclive4 (BuildID 1e672e73...): Gen-2 armhf Engine.
@@ -8800,6 +8878,10 @@ static const struct engine_edit edits_540_sclive[] = {
     // Timeout rides out the few-second receive stalls of the SC LIVE 4 on WLAN:
     // movw r1, #5000 -> movw r1, #<chosen ms> (prepare_stagelinq_timeout).
     {0x191173cu, "\x88\x13\x01\xe3", (const char *)stagelinq_timeout_movw, 4, EDIT_ONE, HF_STAGELINQ_TIMEOUT},
+    // The start does not wait for the sound input's five seconds (see edits_540).
+    {0x17d9740u, "\xf9\xff\xff\x0a", "\x00\xf0\x20\xe3", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x17d9788u, "\x03\x00\x00\x0a", "\x03\x00\x00\xea", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x179af40u, "\x08\x00\x94\xe5\x00\x30\x90\xe5", (const char *)input_wait_jump, 8, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
 };
 
 static const struct engine_build engine_builds[] = {
@@ -9655,6 +9737,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
+    ready[EDIT_INPUT_WAIT] = own_input_board() && input_wait_jump[1];
     ready[EDIT_JOG_NUDGE] = player_board(); // #391: standalone players JP07/JP08/JP13/JP14 only
     ready[EDIT_SRC_MODE] = player_board() && src_mode == SC_SRC_CUBIC; // #464: 5.3.0 Cubic SRC on players only when opted in
     ready[EDIT_SRC_DIRECT] = src_direct;
@@ -9935,6 +10018,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
+    AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
+    prepare_input_wait(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
     prepare_jog_nudge(base, page);
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
@@ -17049,6 +17134,52 @@ int avcodec_receive_packet(void *ctx, void *pkt) {
     return real ? se_receive_packet(ctx, pkt, real) : -ENOSYS;
 }
 
+/* The start of a second-generation unit (#475). Its root file system is read only, so the official Engine always starts first; our ALSA file gets
+ * us into its main thread, boot-activate.sh switches EngineX on beside it, and then systemd starts Engine again with this hook. Engine used to go on
+ * loading meanwhile, and then took 2 to 4 s to obey systemd's SIGTERM while nothing else could start. Now it waits here, before it has opened a
+ * library or its settings, until boot-activate.sh has answered (start_answer there):
+ *   restart  it is about to ask systemd: this Engine ends at once, by itself. Not with 0, which the official engine script takes for "power off", but
+ *            with a code that script knows nothing about; should systemd have refused the restart, its Restart=on-failure starts our Engine too.
+ *   stay     safe mode, another Engine, an update that waits, a lock: the official Engine goes on.
+ * It goes on as well when the activation ends without an answer (an older one, or an error), and after START_WAIT_MS, whatever happens then. */
+enum { START_WAIT_MS = 10000, START_LEAVES = 75 };
+static int start_answer(const char *path) { // its first letter, 0: none yet
+    char c = 0;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (read(fd, &c, 1) != 1) c = 0;
+    close(fd);
+    return c;
+}
+static void start_log(const char *what, uint64_t since) {
+    fprintf(stderr, "engine-ui-hook: start: %s (%u ms after our ALSA file was read)\n", what, (unsigned)(mono_ms_now() - since));
+}
+static void start_nap(void) { nanosleep(&(struct timespec){0, 10000000L}, NULL); }
+static void start_wait(pid_t activation, const char *answer, uint64_t since) {
+    const char *env = getenv("ENGINEX_START_WAIT_MS");
+    const uint64_t limit = env && *env ? strtoul(env, NULL, 10) : START_WAIT_MS;
+    for (;;) {
+        const int over = waitpid(activation, NULL, WNOHANG) != 0; // looked at first: what it wrote is there by then
+        const int said = start_answer(answer);
+        if (said == 'r') {
+            start_log("EngineX is ready, the official Engine makes room", since); // now: systemd's SIGTERM is mostly faster than what follows
+            // Only once systemd has been asked: the activation has ended, or systemd has ended it together with the rest of engine.service.
+            const uint64_t from = mono_ms_now();
+            while (!over && waitpid(activation, NULL, WNOHANG) == 0 && mono_ms_now() - from < 2000) start_nap();
+            _exit(START_LEAVES);
+        }
+        if (said || over) {
+            start_log(said ? "EngineX stays off, the official Engine goes on" : "the activation gave no answer, the official Engine goes on", since);
+            return;
+        }
+        if (mono_ms_now() - since >= limit) {
+            start_log("the activation takes too long, the official Engine goes on beside it", since);
+            return;
+        }
+        start_nap();
+    }
+}
+
 // #61 / #67: One-shot ALSA boot loader for SC LIVE 4 (inmusic,jp21) and devices
 // with read-only root filesystems where LD_PRELOAD cannot be placed in rootfs.
 HF_INTERPOSE(HF_ALWAYS)
@@ -17070,6 +17201,10 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
     int fd = open(once_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0) close(fd);
 
+    const uint64_t since = mono_ms_now();
+    char answer[PATH_MAX];
+    snprintf(answer, sizeof answer, "%s/enginex-start-answer", run_dir);
+    unlink(answer);
     fprintf(stderr, "engine-ui-hook: ALSA one-shot boot hook triggered; activating EngineX OS\n");
     pid_t pid = fork();
     if (pid == 0) {
@@ -17106,6 +17241,13 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
             execv("/bin/sh", argv);
         }
         _exit(1);
+    }
+    const char *dir = getenv("ENGINEX_CUSTOM");
+    const pid_t film = pid > 0 ? bv_film_start(dir && *dir ? dir : "/data/enginex") : 0;
+    if (pid > 0) start_wait(pid, answer, since);
+    if (film > 0) { // the official Engine goes on: its start picture comes back
+        kill(film, SIGUSR1);
+        for (int i = 0; i < 50 && waitpid(film, NULL, WNOHANG) == 0; i++) start_nap();
     }
     return 0;
 }

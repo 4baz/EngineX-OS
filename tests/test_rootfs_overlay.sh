@@ -1400,6 +1400,10 @@ has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd
 for conf in "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf" "$debloat_root/etc/systemd/system/engine.service.d/override.conf"; do
     has 'Environment=HOME=/tmp/enginex-engine-home' "$conf"
     has "command -v connmanctl >/dev/null || exit 0" "$conf"
+    # systemd must not give up before the guard has ended a crash loop: its limit twice (with the Mods, without them) and the start in safe mode.
+    limit=$(sed -n 's/^failures=${ENGINEX_BOOT_CRASH_LIMIT:-\([0-9]*\)}$/\1/p' "$GUARD")
+    burst=$(sed -n '/^\[Unit\]/,/^\[Service\]/s/^StartLimitBurst=//p' "$conf")
+    [[ $burst -ge $((2 * limit + 1)) ]] || fail "systemd gives up after ${burst:-5} starts of Engine, the guard needs $((2 * limit + 1)): $conf"
 done
 has 'ENGINEX_BOOT_TIMEOUT:-180' "$GUARD"
 has 'ENGINEX_BOOT_CRASH_LIMIT:-3' "$GUARD"

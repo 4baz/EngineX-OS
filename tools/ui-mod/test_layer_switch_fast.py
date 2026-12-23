@@ -281,6 +281,22 @@ Control {
     readonly property TimeInfoInterface timeInfo: deckIndex > 0
         ? PlanckGUI.views.timeInfoViewController.timeInfoViews[deckIndex - 1]
         : null
+        onSideChanged: {
+            front.item.showing = !front.item.showing
+            back.item.showing = !back.item.showing
+            implicitHeight = Qt.binding(_ => (front.item.showing ? front.implicitHeight : back.implicitHeight))
+            implicitWidth = Qt.binding(_ => (front.item.showing ? front.implicitWidth : back.implicitWidth))
+        }
+        front: Loader {
+            anchors.centerIn: parent
+            sourceComponent: contentComponent
+            onItemChanged: if (item) item.showing = true
+        }
+        back: Loader {
+            anchors.centerIn: parent
+            sourceComponent: contentComponent
+            onItemChanged: if (item) item.showing = false
+        }
                 Loader {
                     id: floatText
                     anchors {
@@ -522,6 +538,9 @@ console.log(JSON.stringify({{ ok: true }}));
         self.assertIn("active: control.showMilliseconds && showing", ti)
         self.assertIn("visible: active && control.visible", ti)
         self.assertIn("when: control.visible && showing", ti)
+        # The two sides may come late and in any order: which of them shows is read from `side`, never turned over blindly.
+        self.assertNotIn("showing = !", ti)
+        self.assertEqual(ti.count("showing = flipable.side === Flipable."), 2)
 
     @unittest.skipIf(LAB is None, "5.4.0 QRC lab not present")
     def test_full_pack_build_and_translations(self):

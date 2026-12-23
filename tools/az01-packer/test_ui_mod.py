@@ -2813,8 +2813,8 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         # #206: the gate proves streaming loads under an active recorder on all-in-ones.
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
-        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites, + 1 #360 Engine Link clock order; NH08: + 2 #381/Filter Reverb Mixstream sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
+        # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites, + 1 #360 Engine Link clock order; NH08: + 2 #381/Filter Reverb Mixstream sites; PRIME 4, PRIME 2, PRIME GO: + 3 sites of the start that does not wait for the sound input
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=34 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
@@ -2828,7 +2828,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
 
         cases = (
             ("SCLIVE4", "JP21", 36), ("SCLIVE2", "JP20", 33),
-            ("PRIME4PLUS", "JC11S", 33), ("PRIMEGOPLUS", "JP11S", 33),
+            ("PRIME4PLUS", "JC11S", 36), ("PRIMEGOPLUS", "JP11S", 36),
             ("MIXSTREAMPROPLUS", "NH08S", 35), ("MIXSTREAMPROGO", "NH10", 35),
             ("PRIME4G2", "JP24", 28), ("SYSTEMONE", "RMZ2", 28),
             ("SCLIVE2", "JP21", None), ("SCLIVE4X", "JP21", None),
@@ -11191,6 +11191,7 @@ class I18nTranslateRegressionTest(unittest.TestCase):
         "Fast", "Mic Attenuation", "Mic 1 Attenuation", "Mic 2 Attenuation",
         "Gate Threshold", "Talkover Threshold", "Mic 1 EQ", "Mic 2 EQ", "EQ",
         "Mic Effects", "Mic FX", "Mic FX Amount", "Mic FX Select",
+        "Mic 2 FX", "Mic 2 FX Amount", "Same as Mic 1", "For both microphones, unless Mic 2 has its own",
         "Ableton Link Offset",
     )
 
@@ -14803,7 +14804,7 @@ class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
 
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
-        self.assertEqual(len(patches), 1)
+        self.assertEqual(len(patches), 2)   # and the content of a deck out of sight, which waits (tools/ui-mod/test_start_later.py)
         old, new = patches[0]
         self.assertEqual(old, "            layer.enabled: deck.contentOpacity < 1\n")
         self.assertEqual(new, "            layer.enabled: false\n")
@@ -29798,8 +29799,8 @@ console.log("OK_PENDING_BPM_460");
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("src-mode")', bp.PLAYBACK_ENTRIES)
         self.assertIn('ids: ["sinc", "cubic", "direct"]', bp.PLAYBACK_ENTRIES)
         self.assertIn('values: ["5.4 Sinc", "5.3 Cubic", "48 kHz Direct"]', bp.PLAYBACK_ENTRIES)
-        # It is off by default and says that nobody has heard it on a real player yet, for as long as it is chosen.
-        note = "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
+        # It is off by default and says what it is for and the way back, for as long as it is chosen. (A real SC5000M has run it: 2026-12-23.)
+        note = "48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc."
         block = bp.PLAYBACK_ENTRIES[:bp.PLAYBACK_ENTRIES.index(note)].rpartition("Text {")[2]
         self.assertIn('visible: root.scIsPlayerBoard && root.scSrcMode === "direct" && !root.scOff("src-mode")', block)
         # The page takes the third value from every place it reads the setting (console answer, settings.conf, a push).
@@ -32480,6 +32481,113 @@ const view = { _m: 'CUES', get padViewMode() { return this._m }, set padViewMode
 new Function('Planck', 'padModeSelect', 'model', %s)(Planck, { deckIndex: 2, padViewDeckModeSelect: view }, { identifier: 'CUES' });
 assert.deepEqual(order, ['beat jump 0', 'mode CUES']);
 """ % json.dumps(clicked))
+
+
+class MicTwoRowsTest(unittest.TestCase):
+    """#493: Settings -> Mic offers Mic 2 its own effect. The rows' own expressions, run in Node."""
+
+    def rows(self):
+        rows = []
+        for m in re.finditer(r"^\t\t(?:EntryBase\.(\w+)|(Text)) \{\n(.*?)^\t\t\},$", bp.MIC_FX_ENTRIES, re.M | re.S):
+            body = m.group(3)
+            rows.append({
+                "kind": m.group(1) or m.group(2),
+                "text": re.search(r'\btext: "([^"]*)"', body).group(1),
+                "visible": re.search(r"\bvisible: (.+)", body).group(1),
+                "body": body,
+            })
+        return rows
+
+    @staticmethod
+    def expression(name):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        return re.search(r"readonly property (?:bool|var) %s: (.*)" % name, source).group(1)
+
+    def test_the_rows_stand_in_their_order(self):
+        self.assertEqual([(r["kind"], r["text"]) for r in self.rows()], [
+            ("ListEntry", "Mic FX"), ("Text", "For both microphones, unless Mic 2 has its own"), ("PrefsSliderEntry", "Mic FX Amount"),
+            ("ListEntry", "Mic Echo Beats"), ("ListEntry", "Mic 2 FX"), ("PrefsSliderEntry", "Mic 2 FX Amount"),
+        ])
+        mic2 = next(r for r in self.rows() if r["text"] == "Mic 2 FX")["body"]
+        self.assertIn('values: ["Same as Mic 1", "Off", "Reverb", "Echo"]', mic2)
+        self.assertIn('readonly property var ids: ["same", "off", "reverb", "echo"]', mic2)
+        self.assertNotIn("scStopAtEnds", mic2)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rules")
+    def test_which_rows_show_and_what_they_say(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        applied = re.search(r'^\t\tscMic2Fx = .*$', source, re.M).group(0).strip()
+        keyed = re.search(r'else (if \(key === "micFx2"\) .*)$', source, re.M).group(1)
+        mic2 = next(r for r in self.rows() if r["text"] == "Mic 2 FX")["body"]
+        current = re.search(r"currentValue: (.+)", mic2).group(1)
+        script = r"""
+const assert = require('node:assert/strict');
+const rows = %(rows)s;
+function state(board, mic, mic2, aux) {
+    const root = {scBoard: board, scMicFx: mic, scMic2Fx: mic2, scMicAuxTr: null, scHasMicFx: ['JP20', 'JP21'].includes(board)};
+    const PlanckGUI = {views: {micFx: null}}, scOff = () => false;
+    // only the SC LIVE 4 is asked for its selector
+    root.scMicAuxTr = new Function('scHasMicFx', 'scBoard', 'root', 'return ' + %(auxTr)s)(root.scHasMicFx, board, {scTr: () => ({index: aux})});
+    root.scHasMic2Fx = new Function('scHasMicFx', 'scBoard', 'scMicAuxTr', 'return ' + %(has)s)(root.scHasMicFx, board, root.scMicAuxTr);
+    return root;
+}
+const shown = (...a) => { const root = state(...a); return rows.filter(r => new Function('root', 'return ' + r.visible)(root)).map(r => r.text); };
+const hint = 'For both microphones, unless Mic 2 has its own';
+assert.deepEqual(shown('JP21', 'off', 'same', 0), ['Mic FX', hint, 'Mic 2 FX']);
+// the SC LIVE 2 has one microphone: its page is as it was, whatever the file says about a second one
+assert.deepEqual(shown('JP20', 'reverb', 'same', 0), ['Mic FX', 'Mic FX Amount']);
+assert.deepEqual(shown('JP20', 'off', 'echo', 0), ['Mic FX']);
+assert.deepEqual(shown('JP20', 'echo', 'reverb', 0), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats']);
+assert.deepEqual(shown('JP21', 'echo', 'same', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic Echo Beats', 'Mic 2 FX']);
+assert.deepEqual(shown('JP21', 'reverb', 'off', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic 2 FX']);
+assert.deepEqual(shown('JP21', 'off', 'reverb', 0), ['Mic FX', hint, 'Mic 2 FX', 'Mic 2 FX Amount']);
+assert.deepEqual(shown('JP21', 'off', 'echo', 0), ['Mic FX', hint, 'Mic Echo Beats', 'Mic 2 FX', 'Mic 2 FX Amount']);
+assert.deepEqual(shown('JP21', 'reverb', 'echo', 0), ['Mic FX', hint, 'Mic FX Amount', 'Mic Echo Beats', 'Mic 2 FX', 'Mic 2 FX Amount']);
+// SC LIVE 4 with the second input on AUX: no Mic 2 rows, and no echo time for an effect that does not run
+assert.deepEqual(shown('JP21', 'reverb', 'echo', 1), ['Mic FX', 'Mic FX Amount']);
+assert.deepEqual(shown('JP21', 'echo', 'reverb', 1), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats']);
+// no other model has the rows
+for (const board of ['JC11', 'JC11S', 'NH08S', 'JP07', '']) assert.deepEqual(shown(board, 'reverb', 'echo', 0), [], board);
+// the button that is lit
+const lit = v => new Function('root', 'values', 'ids', 'return ' + %(current)s)({scMic2Fx: v}, ['Same as Mic 1', 'Off', 'Reverb', 'Echo'], ['same', 'off', 'reverb', 'echo']);
+assert.deepEqual(['same', 'off', 'reverb', 'echo'].map(lit), ['Same as Mic 1', 'Off', 'Reverb', 'Echo']);
+// what stream-sync reports: a missing or unknown value is Same as Mic 1
+for (const [v, want] of [[{}, 'same'], [{micFx2: 'same'}, 'same'], [{micFx2: 'off'}, 'off'], [{micFx2: 'reverb'}, 'reverb'], [{micFx2: 'echo'}, 'echo'], [{micFx2: 'x'}, 'same']])
+    assert.equal(new Function('v', 'let ' + %(applied)s + '; return scMic2Fx')(v), want, JSON.stringify(v));
+for (const [val, want] of [['off', 'off'], ['echo', 'echo'], ['same', 'same'], ['x', 'same']])
+    assert.equal(new Function('key', 'val', 'let scMic2Fx; ' + %(keyed)s + '; return scMic2Fx')('micFx2', val), want, val);
+""" % {"rows": json.dumps([{"text": r["text"], "visible": r["visible"]} for r in self.rows()]),
+       "auxTr": json.dumps(self.expression("scMicAuxTr")), "has": json.dumps(self.expression("scHasMic2Fx")),
+       "current": json.dumps(current), "applied": json.dumps(applied), "keyed": json.dumps(keyed)}
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_settings_pages_import_what_their_rows_use(self):
+        # A row that says `Layout.` on a page without the Layouts import takes the whole page with it ("Non-existent attached object"):
+        # the Mic page was gone on every mixer. The real packs, every file of them.
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest("requires the stock 5.4.0 QML")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
+            missing, seen = [], 0
+            for page in sorted((out / "en").rglob("*.qml")):
+                text = page.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"^\s*Layout\.\w+\s*:", text, re.M):
+                    seen += 1
+                    if not re.search(r"^\s*import QtQuick\.Layouts\b", text, re.M):
+                        missing.append(str(page.relative_to(out / "en")))
+            self.assertGreater(seen, 20)
+            self.assertEqual(missing, [])
+
+    def test_the_echo_tempo_is_sent_for_either_microphone_and_the_slider_saves_its_own_key(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        self.assertIn('scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo")', self.expression("scMicTempoTr"))
+        self.assertIn('else if (key === "micFx2Amount") scMic2FxAmount = value', source)
+        self.assertIn('key === "micFx2Amount" ? scMic2FxAmount : undefined', source)
+        slider = next(r for r in self.rows() if r["text"] == "Mic 2 FX Amount")["body"]
+        self.assertIn('root.scSlide("micFx2Amount", Math.round(value))', slider)
 
 
 if __name__ == "__main__":

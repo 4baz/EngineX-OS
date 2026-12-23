@@ -105,6 +105,8 @@ type uiCapabilities struct {
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
 	MicFX         bool `json:"micFx"`
+	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
+	MicFX2 bool `json:"micFx2"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
@@ -157,6 +159,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
+		MicFX2:           board == "SCLIVE4",
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],
@@ -527,6 +530,10 @@ type uiSettings struct {
 	MicFX       string `json:"micFx"`
 	MicFXAmount int    `json:"micFxAmount"`
 	MicFXBeats  string `json:"micFxBeats"`
+	// Mic 2's own Mic FX (mic_fx_2*=): "same" (the default) is Mic 1's effect and amount; off, reverb or echo with its own amount.
+	// The echo's beats are one setting for both.
+	MicFX2       string `json:"micFx2"`
+	MicFX2Amount int    `json:"micFx2Amount"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -705,6 +712,9 @@ type uiSettings struct {
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
 
+	// Status only: SC LIVE 4's second input is AUX, so there is no second microphone to set.
+	Mic2Aux bool `json:"mic2Aux,omitempty"`
+
 	// Status only, never saved: the export runs (ON waits for a Rekordbox USB), and
 	// the board is a standalone player without channel faders (#52).
 	ProlinkExportActive bool           `json:"prolinkExportActive"`
@@ -849,7 +859,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5",
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -956,6 +966,14 @@ func (s *Server) loadUI() uiSettings {
 		case "mic_fx_beats":
 			if slices.Contains(uiMicFXBeats, val) {
 				v.MicFXBeats = val
+			}
+		case "mic_fx_2":
+			if slices.Contains(uiMicFX2Types, val) {
+				v.MicFX2 = val
+			}
+		case "mic_fx_2_amount":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 100 {
+				v.MicFX2Amount = n
 			}
 		case "analysis_engine":
 			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of
@@ -2113,6 +2131,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	v.TrackGainWatch = s.trackGainBackfillActive()
 	v.TrackGainLive = trackGainHookLive()
+	v.Mic2Aux = mic2Aux(v.Capabilities)
 	if !v.Capabilities.TrackGain {
 		v.TrackGain, v.TrackGainWatch = uiTrackGainDefault, false // not available on this model: whatever settings.conf says
 	}

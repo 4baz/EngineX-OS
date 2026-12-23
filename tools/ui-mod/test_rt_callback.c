@@ -672,15 +672,19 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&cfx_render_rate, cfx_rates[block / 64 % (sizeof cfx_rates / sizeof *cfx_rates)], __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                     cfx_new_service(1, __atomic_load_n(&cfx_style, __ATOMIC_RELAXED), CFX_SLOT_ALL, 0);
-                    { /* Mic FX: Reverb, Echo and off in turn, Mic 2 over to AUX now and then */
+                    { /* Mic FX: Reverb, Echo and off in turn on each microphone, in every pairing; Mic 2 over to AUX now and then */
                         static const int types[] = {SC_MFX_REVERB, SC_MFX_ECHO, SC_MFX_OFF};
                         const float amount = block / 32 % 2 ? 1.0f : 0.4f, seconds = block / 64 % 2 ? 0.5f : 0.25f;
                         uint32_t bits;
                         memcpy(&bits, &amount, sizeof bits);
-                        __atomic_store_n(&mfx_amount_bits, bits, __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_amount_bits[0], bits, __ATOMIC_RELAXED);
+                        const float amount2 = block / 48 % 2 ? 0.7f : 0.2f;
+                        memcpy(&bits, &amount2, sizeof bits);
+                        __atomic_store_n(&mfx_amount_bits[1], bits, __ATOMIC_RELAXED);
                         memcpy(&bits, &seconds, sizeof bits);
                         __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
-                        __atomic_store_n(&mfx_type, types[block / 160 % 3], __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_type[0], types[block / 160 % 3], __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_type[1], types[block / 96 % 3], __ATOMIC_RELAXED);
                         __atomic_store_n(&aux_input_select, block / 256 % 2, __ATOMIC_RELEASE);
                     }
 #if !defined(__aarch64__)

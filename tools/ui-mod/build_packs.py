@@ -94,6 +94,24 @@ def _load_splash_anim():
 def _splash_anim_qml():
     return _load_splash_anim().build_splash_qml_snippet()
 
+# The start picture (film, drawn scene or still) goes as soon as the DJ can play, on every model. Stock starts this animation when the picture
+# is made (isUnlocked is true from then on, but on a deck whose logo has to be held) and takes 0.5 s and a 2 s fade, all of it with the whole
+# screen dead under AIRMouseEventBlocker. An animation is stepped after a frame has gone to the screen, and by Engine's own thread: the first
+# step comes when that thread is free again and the decks have been drawn under the picture. 50 ms more, for the frame after it, then touches
+# go to the decks and the picture fades. Nothing of the film is waited for (but see SPLASH_STAYS).
+SPLASH_GOES = [
+    ("            PauseAnimation {\n                duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n            }\n",
+     "            PauseAnimation { duration: 50 }\n\n            PropertyAction { target: splashscreen; property: \"enabled\"; value: false }\n"),
+    ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n", "duration: 300\n"),
+]
+
+# A first-generation deck with its film (splash_anim.py scBootAnimFirst): the film began a few seconds ago only, so it may stay as long as stock's own
+# picture does, 2.5 s from the moment Engine is ready to the end of the fade, and never longer. A touch ends it at once.
+SPLASH_STAYS = ("        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n",
+                "        Timer {\n            interval: 2100\n            running: scBootAnim.stays && PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n"
+                "            onTriggered: scBootAnim.filmDone = true\n        }\n\n"
+                "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && !scBootAnim.stays\n")
+
 BOOT_READY = r'''
                     id: scBootSplash
                     Timer {
@@ -143,6 +161,37 @@ def verify_boot_ready_loader(text):
         if 'objectName: "SplashScreenLoader"' in m.group(1)]
     if len(blocks) != 1 or re.search(r'(?m)^\s*id\s*:', blocks[0]):
         raise ValueError("boot-ready: stock splash loader is missing or already declares an id")
+
+
+# Start speed: what a start need not show is built once Engine takes commands. Stock builds the whole screen first, with every page,
+# menu and deck nobody sees yet, before its first picture. Each such place is a Loader with three rules (later_loader()):
+# built at once when it is shown, at the latest from root.scLater on, and never taken down again. The decks come first, because a loaded
+# track shows them; the views that need a finger first (root.scLast) a little later.
+START_LATER = """
+    // Engine is unlocked and its event loop runs (no timer fires before that): the rest of the screen is built from here on.
+    property bool scLater: false
+    property bool scLast: false
+    Timer {
+        property int ticks: 0
+        interval: 100; repeat: true; running: !root.scLast
+        onTriggered: {
+            const splash = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
+            ticks++
+            if (root.scLater) root.scLast = ticks >= 15
+            else if (ticks >= 100 || (splash && splash.viewModel && splash.viewModel.isUnlocked)) { root.scLater = true; ticks = 0 }
+        }
+    }
+"""
+
+
+def later_loader(shown: str, wanted: str, indent: str, when: str = "scLater") -> str:
+    """The lines of a Loader whose content waits for root.scLater (or scLast). shown: it is on the screen now; wanted: stock's own condition for having it at all.
+    Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once."""
+    return (f"{indent}property bool scBuilt: false\n"
+            f"{indent}readonly property bool scShown: {shown}\n"
+            f"{indent}asynchronous: !scShown\n"
+            f"{indent}onScShownChanged: if (scShown) scBuilt = true\n"
+            f"{indent}active: {wanted} && (scShown || scBuilt || typeof root === \"undefined\" || root.{when})")
 
 
 FX_CONTROLLER = r'''
@@ -1802,8 +1851,14 @@ SERVICES_MAIN = """
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"
+	property string scMic2Fx: "same" // same (as Mic 1) | off | reverb | echo
+	property int scMic2FxAmount: 50
 	// Hardware reason: where the microphone enters the mixer is measured in the SC LIVE Engine only (mic_fx.h).
 	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
+	// Hardware reason: only the SC LIVE 4 has a second microphone (the SC LIVE 2 has one input), and it is a microphone or AUX by a
+	// switch (Engine's selector: 0 = Mic 2, 1 = Aux).
+	readonly property var scMicAuxTr: scHasMicFx && scBoard === "JP21" ? root.scTr("/Engine/Mixer/AuxMic2/InputSelect") : null
+	readonly property bool scHasMic2Fx: scHasMicFx && scBoard === "JP21" && !(scMicAuxTr && scMicAuxTr.index === 1)
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
 	property var scSlidePending: ({})
@@ -1813,11 +1868,12 @@ SERVICES_MAIN = """
 		else if (key === "outputEqMid") scOutputEqMid = value
 		else if (key === "outputEqHigh") scOutputEqHigh = value
 		else if (key === "micFxAmount") scMicFxAmount = value
+		else if (key === "micFx2Amount") scMic2FxAmount = value
 		else return
 		scSlidePending[key] = value
 		scSlideSave.restart()
 	}
-	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : undefined }
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
 	function scSlideFlush() {
 		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
 		scSlidePending = ({})
@@ -1829,7 +1885,7 @@ SERVICES_MAIN = """
 		onTriggered: root.scSlideFlush()
 	}
 	// The Mic FX Echo follows the lead deck: its tempo goes to a RAM file the audio hook reads, once it has settled.
-	readonly property var scMicTempoTr: scHasMicFx && scMicFx === "echo" ? root.scTr("/Engine/Master/MasterTempo") : null
+	readonly property var scMicTempoTr: scHasMicFx && (scMicFx === "echo" || scMic2Fx === "echo") ? root.scTr("/Engine/Master/MasterTempo") : null
 	readonly property real scMicTempo: scMicTempoTr && scMicTempoTr.unnormalized > 0 ? scMicTempoTr.unnormalized : 0
 	onScMicTempoChanged: if (scMicTempo > 0) scMicTempoSend.restart()
 	Timer {
@@ -8369,6 +8425,8 @@ SERVICES_MAIN = """
 			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
+			else if (key === "micFx2") scMic2Fx = ["off", "reverb", "echo"].indexOf(val) >= 0 ? val : "same"
+			else if (key === "micFx2Amount") scMic2FxAmount = parseInt(val) || 0
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -8961,9 +9019,11 @@ SERVICES_MAIN = """
 			scOutputEqMid = v.outputEqMid || 0
 			scOutputEqHigh = v.outputEqHigh || 0
 			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
+			scMic2FxAmount = v.micFx2Amount === undefined ? 50 : v.micFx2Amount
 		}
 		scMicFx = ["reverb", "echo"].indexOf(String(v.micFx)) >= 0 ? String(v.micFx) : "off"
 		scMicFxBeats = String(v.micFxBeats || "0.5")
+		scMic2Fx = ["off", "reverb", "echo"].indexOf(String(v.micFx2)) >= 0 ? String(v.micFx2) : "same"
 		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
 		scTrackGainLive = v.trackGainLive !== false
 		scTrackGainWatch = !!v.trackGainWatch
@@ -12783,17 +12843,36 @@ MIC_FX_ENTRIES = """
 			currentValue: values[Math.max(0, ids.indexOf(root.scMicFx))]
 			onSelected: function(index) { root.scCall("micFx=" + ids[index]) }
 		},
+		Text {
+			objectName: "EngineX_MicFxHint"
+			visible: root.scHasMic2Fx
+			Layout.fillWidth: true
+			Layout.preferredHeight: implicitHeight
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: "For both microphones, unless Mic 2 has its own"
+		},
 """ + slider_entry("Mic FX Amount", "scMicFxAmount", "micFxAmount", 0, 100, 'root.scHasMicFx && root.scMicFx !== "off"', 'root.scMicFxAmount + "%"') + """
 		EntryBase.ListEntry {
 			text: "Mic Echo Beats"
-			visible: root.scHasMicFx && root.scMicFx === "echo"
+			visible: root.scHasMicFx && (root.scMicFx === "echo" || (root.scHasMic2Fx && root.scMic2Fx === "echo"))
 			readonly property var ids: ["0.25", "0.5", "0.75", "1"]
 			values: ["1/4", "1/2", "3/4", "1"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scMicFxBeats))]
 			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("micFxBeats=" + ids[index]) }
 		},
-"""
+		EntryBase.ListEntry {
+			text: "Mic 2 FX"
+			visible: root.scHasMic2Fx
+			readonly property var ids: ["same", "off", "reverb", "echo"]
+			values: ["Same as Mic 1", "Off", "Reverb", "Echo"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scMic2Fx))]
+			onSelected: function(index) { root.scCall("micFx2=" + ids[index]) }
+		},
+""" + slider_entry("Mic 2 FX Amount", "scMic2FxAmount", "micFx2Amount", 0, 100, 'root.scHasMic2Fx && (root.scMic2Fx === "reverb" || root.scMic2Fx === "echo")', 'root.scMic2FxAmount + "%"')
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
 # (stagelinq-timeout). The UI hook reads stagelinq_timeout= when Engine starts, so a
@@ -12973,7 +13052,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			wrapMode: Text.WordWrap
 			color: "#f0a030"
 			font.pixelSize: 16
-			text: "48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc."
+			text: "48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc."
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 1"
@@ -18545,6 +18624,7 @@ def edits(dev: bool):
                 '    function destroyForegroundChildren() {\n        const dlgs = root.scServerDlgs.slice()\n        for (let j = 0; j < dlgs.length; ++j) { const d = dlgs[j]; if (d) { if (d.close) d.close(); if (d.destroy) d.destroy() } }\n        root.scServerStop()\n        root.scLogin = ""\n        root.scLoginOpen = ""\n'),
                ('    readonly property bool foregroundHasChildren: foreground.children.length > 0\n',
                 '    readonly property bool foregroundHasChildren: foreground.children.length > 0 || root.scLogin !== "" || root.scServerTyping || root.scServerDlgs.length > 0\n')]),
+            ("    property alias transformed: uiContainer\n", "    property alias transformed: uiContainer\n" + START_LATER),
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
@@ -18584,19 +18664,7 @@ def edits(dev: bool):
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("\t\tImage {\n\t\t\tid: overlay\n",
              _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
-            # Stock hands over on isUnlocked, which is true before this splash exists (unlock-to-boot state, 5.4.0.4
-            # real Engine): wait for the boot view's finale (splash_anim.py handOverReady). The 60 s wall-clock cap
-            # covers a scene whose render thread never runs its animators.
-            ("SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n",
-             "Timer {\n            id: scHandOverCap\n            property bool expired: false\n"
-             "            interval: 60000; running: true\n            onTriggered: expired = true\n        }\n\n"
-             "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
-             " && (scBootAnim.handOverReady || scHandOverCap.expired)\n"),
-            # #475: a touched film goes at once, without the stock pause and its 2 s fade.
-            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n",
-             "duration: scBootAnim.skipped || PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n"),
-            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n",
-             "duration: scBootAnim.skipped ? 400 : PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n"),
+            *SPLASH_GOES, SPLASH_STAYS,
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
@@ -18887,7 +18955,8 @@ def edits(dev: bool):
             ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
         prefs + "MicTabContent.qml": [
-            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\n'),
+            # The stock page has no Layouts import, and the Mic FX hint is laid out: without it QML refuses the whole page.
+            ('import "Entries/Base"\n', 'import "Entries/Base"\nimport "Entries/Base" as EntryBase\nimport QtQuick.Layouts 1.12\n'),
             ("MicFxSection {},", "MicFxSection {}," + MIC_FX_ENTRIES.rstrip()),
         ],
         prefs + "MixerTabContent.qml": [
@@ -22952,6 +23021,10 @@ def edits(dev: bool):
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"] = [(
         "            layer.enabled: deck.contentOpacity < 1\n",
         "            layer.enabled: false\n",
+    ), (
+        "        id: contentLoader\n        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
+        "        id: contentLoader\n" + later_loader("deck.visible", "true", " " * 8) + "\n"
+        "        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
     )]
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"] = [(
         "                visible: lockedDeckHint.active\n",
@@ -23064,9 +23137,8 @@ def edits(dev: bool):
     readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
     readonly property int scRawCount: control.waveformViews.filter(""",
     )]
-    # A hidden vertical bank still binds four waveform renderers to each
-    # layer change. Leave its loaders in place and recreate their content
-    # only when entering vertical view. Keep other boards on the stock path.
+    # Stock keeps the waveforms of both directions and of all decks. Those out of sight wait for root.scLater; a hidden vertical bank
+    # still binds four waveform renderers to each layer change, so in the four-player view it is only there while it is shown.
     vertical = []
     for bank in ("left", "right"):
         anchor = f"""                id: {bank}WaveformLoader
@@ -23078,10 +23150,13 @@ def edits(dev: bool):
                 readonly property PerformanceViewWaveformInterface waveformView: control.getWaveformView(modelData)
                 readonly property PerformanceViewDeckDataInterface deckData: waveformView && waveformView.deckData
 
-                active: waveformView"""
-        vertical.append((anchor, anchor + """ && !(Config.device.name === "JP07" &&
+"""
+        vertical.append((anchor + "                active: waveformView", anchor + later_loader(
+            """!!waveformView && waveformView.visible && verticalWaveforms.control.waveformOrientation === Qt.Vertical &&
+                    waveformView.isActiveOnScreen(planckQuickView.screenLocation, verticalWaveforms.deckStyle)""",
+            """waveformView && !(Config.device.name === "JP07" &&
                     !Config.device.isPlayer && !verticalWaveforms.isPortrait &&
-                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)"""))
+                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)""", " " * 16)))
     scaled[wave_dir + "VerticalWaveforms.qml"] = vertical
     scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
         "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
@@ -23089,18 +23164,33 @@ def edits(dev: bool):
                         Config.device.name === "JP07" && !Config.device.isPlayer &&
                         !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
                             ? waveformsContainer.calculateHeight(true) : parent.height) -""",
+    ), (
+        "                    active: waveformView\n",
+        later_loader(
+            """!!waveformView && waveformView.visible && horizontalWaveforms.control.waveformOrientation === Qt.Horizontal &&
+                        waveformView.isActiveOnScreen(planckQuickView.screenLocation, horizontalWaveforms.deckStyle)""",
+            "waveformView", " " * 20) + "\n",
     )]
-    # Each horizontal Waveform also owns a second, invisible vertical
-    # subtree. Its slip renderer still processes active-deck changes.
+    # Stock builds every Waveform twice, lying and standing, and shows the one of its container's direction, which never changes
+    # (HorizontalWaveforms and VerticalWaveforms name it as a constant). The other one is not built: it cost half of the waveforms' share
+    # of a start and went on following its deck unseen (#461 measured it at layer changes).
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"].extend([
-        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Horizontal\n",
          """        Loader {
             anchors.fill: parent
-            active: !(Config.device.name === "JP07" && !Config.device.isPlayer &&
-                !waveform.isPortrait && waveform.waveformOrientation === Qt.Horizontal)
+            active: waveform.waveformOrientation === Qt.Horizontal
             sourceComponent: Item {
             anchors.fill: parent
-            visible: waveform.waveformOrientation === Qt.Vertical
+"""),
+        ("        }\n\n        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+         """            }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: waveform.waveformOrientation === Qt.Vertical
+            sourceComponent: Item {
+            anchors.fill: parent
 """),
         ("        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor",
          "            }\n        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor"),
@@ -23155,7 +23245,7 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                deckIndex: modelData\n",
          "            model: deckPads.persistent ? deckPads.scPersistentDecks : deckPads.padsModel\n\n"
-         "            Pads {\n"
+         "            Loader {\n"
          "                required property int index\n"
          "                required property var modelData\n"
          "                readonly property int scDeckNum: Number(modelData)\n"
@@ -23167,7 +23257,8 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                Layout.row: 0\n"
          "                Layout.column: deckPads.persistent ? (scSlot >= 0 ? scSlot : 0) : index\n"
-         "                deckIndex: scDeckNum\n"),
+         + later_loader("visible", "true", " " * 16) + "\n"
+         "                sourceComponent: Pads { deckIndex: scDeckNum }\n"),
     ]
     scaled["Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml"] = [(
         "                    active: control.padsVisible &&\n"
@@ -23307,14 +23398,14 @@ def edits(dev: bool):
          "        Loader {\n"
          "            id: mainLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scGrouped || control.scSplit\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main", "(control.scGrouped || control.scSplit)", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main\n"
          "            sourceComponent: control.scSplit ? splitMainDeckComp : groupedMainDeckComp\n"
          "        }\n\n"
          "        Loader {\n"
          "            id: miniLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scCanMini\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini", "control.scCanMini", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini\n"
          "            sourceComponent: control.scSplit ? splitMiniDeckComp : groupedMiniDeckComp\n"
          "        }\n\n"
@@ -23334,7 +23425,8 @@ def edits(dev: bool):
     ]
     scaled[bj + "DeckOverview/DeckOverview.qml"].extend([
         ("            active: false\n            visible: active && control.deckData.songLoaded\n",
-         "            active: control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split\n"
+         later_loader("control.visible && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini",
+                        "control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split", " " * 12) + "\n"
          "            visible: active && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini && control.deckData.songLoaded\n"),
         ("            PropertyChanges {\n                target: rightComponentLoader\n                active: true\n            }\n", ""),
     ])
@@ -23365,6 +23457,35 @@ def edits(dev: bool):
         "                        }\n"
         "                    }\n",
     )]
+    # The beat grid editor and the Touch FX view: a tenth of a start's building, and nobody opens them before the first track.
+    # The shell of the editor (Overlay.qml, shared with other dialogs, which stay as they are) is there from the start, its content waits.
+    scaled[ROOT + "Items/Base/Overlay.qml"] = [
+        ("    property Component contentComponent\n", "    property Component contentComponent\n    property bool scWaits: false // the content is not needed at a start\n"),
+        ("    Loader {\n        width: parent.width\n        height: parent.height\n",
+         "    Loader {\n        width: parent.width\n        height: parent.height\n"
+         + later_loader("!dialog.scWaits || dialog.shown", "true", " " * 8, "scLast") + "\n"),
+        ("            topMargin: dialog.topMargin\n", "            topMargin: dialog.topMargin\n            scSlices: dialog.scWaits && !dialog.shown\n")]
+    # The two parts belong to the dialog's own file, so Qt does not count them to this Loader's slices: each says it itself.
+    scaled[ROOT + "Items/Base/OverlayContent.qml"] = [
+        ("    property real bottomMargin: 60\n", "    property real bottomMargin: 60\n    property bool scSlices: false\n"),
+        *((f"        id: {i}\n", f"        id: {i}\n        asynchronous: scSlices\n") for i in ("headerLoader", "contentLoader"))]
+    scaled.setdefault(ROOT + "Views/Common/BeatGridEditView/BeatGridEditView.qml", []).append((
+        '    objectName: "UniversalBeatGridEditor"\n', '    objectName: "UniversalBeatGridEditor"\n    scWaits: true\n'))
+    scaled[ROOT + "Views/TouchFx/TouchFxViewLoader.qml"] = [
+        ("    active: true\n", later_loader(
+            """{ const p = Planck.getProperty("/GUI/TouchFxViewEnabled"); return !!(p && p.translator && p.translator.state) }""", "true", "    ", "scLast") + "\n")]
+    # Built in slices, a Loader's item may come after the state that asks for it: stock turned the two sides over blindly and
+    # would leave both of them empty then.
+    scaled[ROOT + "Items/TimeInfo.qml"].extend([
+        ("            front.item.showing = !front.item.showing\n            back.item.showing = !back.item.showing\n"
+         "            implicitHeight = Qt.binding(_ => (front.item.showing ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (front.item.showing ? front.implicitWidth : back.implicitWidth))\n",
+         "            if (front.item) front.item.showing = side === Flipable.Front\n            if (back.item) back.item.showing = side === Flipable.Back\n"
+         "            implicitHeight = Qt.binding(_ => (side === Flipable.Front ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (side === Flipable.Front ? front.implicitWidth : back.implicitWidth))\n"),
+        ("            onItemChanged: if (item) item.showing = true\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Front\n"),
+        ("            onItemChanged: if (item) item.showing = false\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Back\n"),
+    ])
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml"] = [(
         "        id: image\n"
         "        anchors.fill: parent\n"
@@ -25644,7 +25765,7 @@ ULTRA_MAIN = ULTRA_MAIN.replace("@REQUESTS@", REQUESTS)
 
 
 def ultra_files(qrc: Path):
-    """Minimal 7-file QML pack for Ultra Performance mode: stock UI + boot-ready ack +
+    """Minimal 8-file QML pack for Ultra Performance mode: stock UI + boot-ready ack +
     reversible Performance Mode picker + browse overview/art strip + essential nag guards."""
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -25673,6 +25794,7 @@ def ultra_files(qrc: Path):
         prefs + "Entries/StemsDownload.qml": [
             ("active: manager && manager.canModifyInstall", "active: false"),
         ],
+        ROOT + "Items/SplashScreen.qml": SPLASH_GOES,
     }
     out = {}
     for rel, changes in specs.items():

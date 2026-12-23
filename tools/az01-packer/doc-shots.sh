@@ -348,9 +348,8 @@ PY
         exit 0
     fi
 
-    # The startup film holds Engine's splash until its finale (checklist row 755); under llvmpipe the film's timeline runs slow, so the
-    # splash would cover shots and probes for about 20 s more. Render without it (stock -noSplashScreen, no film player) unless
-    # DOC_SHOT_SPLASH=1.
+    # Shots and probes want the decks, not the start picture or its film: render without them (stock -noSplashScreen, no film player)
+    # unless DOC_SHOT_SPLASH=1.
     SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
     [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)

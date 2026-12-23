@@ -641,6 +641,10 @@ Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
 Mic Echo Beats	麦克风回声拍数	麥克風回聲拍數	Beats del eco de micrófono
 Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de micrófono
+Mic 2 FX	麦克风 2 效果	麥克風 2 效果	FX del mic 2
+Mic 2 FX Amount	麦克风 2 效果量	麥克風 2 效果量	Cantidad de FX del mic 2
+Same as Mic 1	与麦克风 1 相同	與麥克風 1 相同	Igual que el mic 1
+For both microphones, unless Mic 2 has its own	两支麦克风共用，麦克风 2 单独设置时除外	兩支麥克風共用，麥克風 2 單獨設定時除外	Para los dos micrófonos, salvo que el mic 2 tenga el suyo
 Echo Feedback	Echo 反馈	Echo 回授	Realimentación del eco
 Echo Speed	Echo 速度	Echo 速度	Velocidad del eco
 Speakers	主音箱	主喇叭	Altavoces
@@ -1041,7 +1045,7 @@ Output Resampler	输出重采样器	輸出重取樣器	Remuestreador de salida
 5.4 Sinc	5.4 Sinc	5.4 Sinc	5.4 Sinc
 5.3 Cubic	5.3 Cubic	5.3 Cubic	5.3 Cúbico
 48 kHz Direct	48 kHz 直出	48 kHz 直出	48 kHz directo
-48 kHz Direct has not been tried on a real player yet. If the sound is missing, slow or noisy, choose 5.4 Sinc.	48 kHz 直出尚未在真机上试过。如果没有声音、变慢或有杂音，请改选 5.4 Sinc。	48 kHz 直出尚未在實機上試過。如果沒有聲音、變慢或有雜音，請改選 5.4 Sinc。	48 kHz directo aún no se ha probado en un reproductor real. Si no hay sonido, va lento o hay ruido, elige 5.4 Sinc.
+48 kHz Direct is for mixers that take 48 kHz on their digital input. If the sound is missing, slow or noisy, choose 5.4 Sinc.	48 kHz 直出适合数字输入支持 48 kHz 的混音台。如果没有声音、变慢或有杂音，请改选 5.4 Sinc。	48 kHz 直出適合數位輸入支援 48 kHz 的混音器。如果沒有聲音、變慢或有雜音，請改選 5.4 Sinc。	48 kHz directo es para mezcladores que aceptan 48 kHz en su entrada digital. Si no hay sonido, va lento o hay ruido, elige 5.4 Sinc.
 Performance Mode	性能模式	效能模式	Modo de rendimiento
 Club	俱乐部	俱樂部	Club
 Minimal	精简	精簡	Mínimo
