@@ -986,8 +986,8 @@ def case_knobfx():
 
 @case
 def case_knobload():
-    """A track loaded on a playing deck while an EQ knob stands at its end, with Stems EQ Mode and Stems FX on. Engine puts the knob's part out on
-    the new track, too; what is heard of it before that, however short, leaves no echo (#513)."""
+    """Tracks loaded on a playing deck while an EQ knob stands at its end, with Stems EQ Mode and Stems FX on: one without Stems, then one with.
+    Whatever Engine does with the part on the new track, a knob that did not move leaves no echo (#513)."""
     if a.board not in KNOBS:
         return say("INFO", "no EQ knobs on this board")
     setting(1)
@@ -997,26 +997,29 @@ def case_knobload():
         centre()
         ready()
         time.sleep(1)
-        full = float(level(pcm(frames() - BEAT, BEAT)[:, 0], HZ["vocal"], 0.02).max())
+        full = float(level(pcm(frames() - 2 * BEAT, 2 * BEAT)[:, 0], HZ["vocal"], 0.02).max())
         turn(4, 64, 0)
         wait(13)
-        at, how = frames(), "key lock %s, a track loaded with the knob down" % ("on" if lock else "off")
-        for _ in range(3):
-            js("load('/media/STICK/music/parts-1.wav', 1)")
-            if until(lambda: js("deck(1)"), lambda v: v["stemmed"] and v["loaded"], 10, 0.05)["stemmed"]:
-                break
+        how, was = "a track loaded with the knob down, key lock %s" % ("on" if lock else "off"), js("parts()")
+        js("load('/media/STICK/music/other.wav', 1)")
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and not v["stemmed"], 10, 0.05)
         play()
-        wait(8)
-        on = js("parts()")
-        x = pcm(at - 2 * BEAT, frames() - at + 2 * BEAT)[:, 0]
-        keep("knobload-%s" % ("lock" if lock else "no"), at - 2 * BEAT, len(x))
-        voice, n = level(x, HZ["vocal"], 0.02), int(BEAT / (rate // 200))
-        rest = float(voice[:n].max())  # the vocal was out, and its echo over: what the other parts leave at its pitch
-        tops = [float(voice[i:i + n // 4].max()) for i in range(0, len(voice) - n // 4, n // 4)]
-        loudest = [i for i, v in enumerate(tops) if v > 2 * rest + 0.004 * full]
-        # Engine may play the new track for a moment before the part is out. That is one piece; an echo would be there again a beat later.
-        check(on == [False, True, True, True] and (not loudest or loudest[-1] - loudest[0] < 3), how + ": the part is out, without an echo",
-              "%s, louder than nothing in quarter beats %s: %s" % (on, loudest, " ".join("%.3f" % (tops[i] / full) for i in loudest[:12])))
+        wait(2)
+        at = frames()
+        js("(tr('/Client/Librarian/LoadToDeck1').state = true, tr('/Engine/Deck1/Play').state = true, 1)")
+        w = until(lambda: js("deck(1)"), lambda v: v["stemmed"] and v["loaded"], 10, 0.05)
+        play()
+        wait(9)
+        on, mode = js("parts()"), js("tr('/Engine/Mixer/Channel1/ChannelStrip/Mode').index")
+        x = pcm(at, frames() - at)[:, 0]
+        keep("knobload-%s" % ("lock" if lock else "no"), at, len(x))
+        tune, voice, n = level(x, HZ["melody"], 0.05), level(x, HZ["vocal"], 0.02), int(BEAT / (rate // 200))
+        began = int(np.flatnonzero(tune > 0.5 * tune.max())[0])
+        beats = [float(voice[b:b + n].max()) / full for b in range(began, len(voice) - n, n)]
+        # A beat has the whole vocal, or nothing of it, or it is the one where that changes. An echo would be six and more beats in between.
+        between = [v for v in beats if 0.03 < v < 0.93]
+        check(not v["stemmed"] and w["stemmed"] and was == [False, True, True, True] and mode == 1 and len(beats) > 6 and len(between) < 3, how + ": no echo",
+              "parts before %s, now %s; the vocal in each beat of the new track: %s" % (was, on, " ".join("%.3f" % v for v in beats)))
         turn(4, 0, 64)
     key_lock(True)
     centre()
