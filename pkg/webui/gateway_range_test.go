@@ -3,6 +3,7 @@ package webui
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -204,7 +205,15 @@ func stick(t *testing.T, s *Server, rows ...[4]any) {
 		s.shadow = newShadowState()
 	}
 	s.shadow.dataRoot, s.shadow.mediaRoot = t.TempDir(), t.TempDir()
-	dir := filepath.Join(s.shadow.mediaRoot, "STICK", "Engine Library", "Database2")
+	plugIn(t, s, "STICK", rows...)
+}
+
+// plugIn puts a drive called name where this deck's drives are, complete at once. While the server works, a drive comes and goes in there, as on
+// a deck: the place itself is set once, and jobs in the background read it and what is in it.
+func plugIn(t *testing.T, s *Server, name string, rows ...[4]any) {
+	t.Helper()
+	drive := filepath.Join(t.TempDir(), name)
+	dir := filepath.Join(drive, "Engine Library", "Database2")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +229,9 @@ func stick(t *testing.T, s *Server, rows ...[4]any) {
 		if _, err := db.Exec(`INSERT INTO Track(uri, title, artist, length) VALUES(?, ?, ?, ?)`, fmt.Sprintf("streaming://TIDAL/Track/%d", r[0]), r[1], r[2], r[3]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := errors.Join(db.Close(), os.Rename(drive, filepath.Join(s.shadow.mediaRoot, name))); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -408,7 +420,10 @@ func TestAnotherPlayersOldRowIsFoundByItsName_513(t *testing.T) {
 		}
 	}
 	// Another drive, another player's 57: not the song found before.
-	stick(t, s, [4]any{57, "Third Song", "Carol", 100})
+	if err := os.RemoveAll(filepath.Join(s.shadow.mediaRoot, "STICK")); err != nil {
+		t.Fatal(err)
+	}
+	plugIn(t, s, "OTHER", [4]any{57, "Third Song", "Carol", 100})
 	if w := asEngine(s, "/v1/tracks/57", ""); !strings.Contains(w.Body.String(), "Third Song") {
 		t.Errorf("the next drive's 57: %s", w.Body)
 	}
