@@ -18,6 +18,7 @@
 #   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4)
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
 #       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
+#   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
 #       dvs-feel.py prints the deck's latency and speed ripple against it.
 #   SBX_TONES=1 ...: a different tone on every capture channel; prints which of them each mixer channel's LINE plays.
@@ -48,6 +49,8 @@ TONES="${SBX_TONES:-0}"
 SWITCH="${SBX_SWITCH:-0}"
 MIXER="${SBX_MIXER:-1}"
 [ "$BOARD" != JP24 ] && [ "$TONES" = 0 ] || MIXER=0
+ZONE="${SBX_ZONE:-0}"
+[ "$ZONE" = 0 ] || [ "$MIXER" = 1 ] || { echo "SBX_ZONE needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }
 [ "$SWITCH" = 0 ] || { export SBX_MULTI=1; [ "$MIXER" = 1 ] || { echo "SBX_SWITCH needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }; }
 
 case "$SCENARIO" in
@@ -345,6 +348,10 @@ PY
         python3 -I "$HERE/dvs-mixer-check.py" "$W"
         exit
     fi
+    if [ "$ZONE" = 1 ]; then
+        python3 -I "$HERE/dvs-zone-check.py" "$W"
+        exit
+    fi
     if [ "$FEEL" = 1 ]; then
         echo "=== How closely deck $DECK followed the record ($SCENARIO) ==="
         python3 -I "$HERE/dvs-feel.py" "$W" | tee "$W/feel.json"
@@ -549,8 +556,9 @@ PROBE="$HERE/dvs-sandbox-probe.qml"
 [ "$FEEL" = 1 ] && PROBE="$HERE/dvs-feel-probe.qml"
 [ "$TONES" = 1 ] && PROBE="$HERE/dvs-tones-probe.qml"
 [ "$SWITCH" = 1 ] && PROBE="$HERE/dvs-mixer-probe.qml"
+[ "$ZONE" = 1 ] && PROBE="$HERE/dvs-zone-probe.qml"
 sed "s/@DECK@/$DECK/g" "$PROBE" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-if [ "$SWITCH" = 1 ]; then
+if [ "$SWITCH" = 1 ] || [ "$ZONE" = 1 ]; then
     printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "${SBX_MULTI:-0}" = 1 ]; then
     printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
@@ -578,9 +586,9 @@ for _ in range(150):
 PY
 
 # Tiny HTTP trigger helper so the QML probe can arm capture playback cleanly.
-python3 -I - "$R/tmp/dvs-play-trigger" "$R/data/enginex/ui/settings.conf" <<'PY' &
+python3 -I - "$R/tmp/dvs-play-trigger" "$R/data/enginex/ui/settings.conf" "$R/run/enginex-dvs.json" <<'PY' &
 import http.server, os, sys
-trig, conf = sys.argv[1:]
+trig, conf, status = sys.argv[1:]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/start":
@@ -589,7 +597,8 @@ class H(http.server.BaseHTTPRequestHandler):
             open(conf + ".new", "w").write("lang=en\n" + "".join(x + "\n" for x in self.path[5:].split("&") if x))
             os.rename(conf + ".new", conf)
         try:
-            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+            self.send_response(200); self.end_headers()
+            self.wfile.write(open(status, "rb").read() if self.path == "/status" and os.path.exists(status) else b"ok")
         except BrokenPipeError:  # the probe does not wait for the answer
             pass
     def log_message(self, *a): pass

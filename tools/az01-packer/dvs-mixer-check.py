@@ -3,7 +3,7 @@
 
   python3 -I dvs-mixer-check.py <work directory>
 
-hw.rec is four int16 a frame: master, booth, headphones, and how the mixer hardware works (1 = as a computer's sound card, else as Engine sets it up);
+hw.rec is five int16 a frame: master, booth, headphones, zone, and how the mixer hardware works (1 = as a computer's sound card, else as Engine sets it up);
 engine.log has the probe's marks, dvs-status-snapshot.json what the decoder locked to, ctlseq-trace.log every message to and from the panel.
 The track is an 80 Hz tone at a steady level, so the level of one period (551 frames) is the level of the master.
 """
@@ -18,8 +18,8 @@ RATE, PERIOD = 44100, 551
 
 def main():
     w = Path(sys.argv[1])
-    raw = array.array("h", (w / "hw.rec").read_bytes()[: (w / "hw.rec").stat().st_size // 8 * 8])
-    master, booth, phones, way = (raw[k::4] for k in range(4))
+    raw = array.array("h", (w / "hw.rec").read_bytes()[: (w / "hw.rec").stat().st_size // 10 * 10])
+    master, booth, phones, _, way = (raw[k::5] for k in range(5))
     log = (w / "engine.log").read_text(errors="replace")
     marks = {m[1]: (int(m[3]), m[2]) for m in re.finditer(r"DVSSBX\|MIX (\S+)(.*?) at=(\d+)\|", log)}
     bad = []
