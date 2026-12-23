@@ -84,6 +84,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: TIDAL stays signed in when TIDAL is busy at the moment the unit takes over Engine's sign-in** | `pkg/webui/tidal_engine_login.go`, `tidal_auth.go` | 1083 | `68ad61cf3` | a second-generation unit on a bad line |
 | **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084 to 1097 | `eb5e7f638`, `2fc022b1b` | a real iPhone and Android phone, a stream on air, real accounts |
 | **r2: The console asks before a stream is stopped, and is sent packed; broken uploads leave nothing** | `pkg/webui/index.html`, `drop.go`, `server.go` | 1098 to 1100 | `da34f0bcb`, `0bc8986af` | a stream on air |
+| **r2: #470 Track Gain on Load works for streamed tracks, and for TIDAL's own** | `pkg/webui/track_gain_stream.go`, `stream_overview.go`, `tidal_gateway.go` | 1101 | `a8593b758`, `de65a0b04`, `e581c72c6` | the first and the second load of a Deezer and of a TIDAL track |
 
 ## 1b. Deferred to the next update
 

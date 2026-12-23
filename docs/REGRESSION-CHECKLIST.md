@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (1091 Rows)
+## Regression Table (1092 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -1101,6 +1101,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 1098 | **"Stop streaming" asks first while somebody can be listening** (one tap by mistake cut everybody off; a stream that is still connecting stops at once, as before) | `hunt` | `test_console_parity.OnStage.test_a_stream_on_air_is_stopped_only_after_a_question` | on air: tap Stop, answer No, the stream goes on |
 | 1099 | **A Wi-Fi Drop upload that a power cut or a pulled drive ended leaves nothing on the drive for good** (a hidden part as large as the song so far; the next upload to that drive removes such parts, never one that still arrives and no other file) | `hunt` | `TestWiFiDropRemovesWhatAPowerCutLeft` | - |
 | 1100 | **The Web Console's page goes to the phone packed** (408 KB became about 110; a browser that cannot unpack gets it as it is, and who has not signed in gets the sign-in page) | `hunt` | `TestConsolePageIsPacked` | open the console over the remote address on mobile data |
+| 1101 | **Track Gain on Load works for streamed tracks** (a deck names one `streaming://TIDAL/Track/<number>` and no file, which Track Gain took for a missing file: no gain and no value on any load, though the pass that draws the small waveform had measured the track. The reading is kept under the slot and the number and given to the decks that hold the track when the pass ends: the value flashes until then, a deck that plays keeps its level, the next load has it at once. One of TIDAL's own tracks, whose audio is never in a file here, gets its gain from the level TIDAL sends with the load: ReplayGain against -18 LUFS) | `#470` | `pkg/webui/track_gain_stream_test.go` (fails before), `TestTrackGainOfTheSameTrackLoadedAgain`, `TestTrackGainOfAnEarlierLoadThatAnswersLate`, `TestTidalsAnswerPassesUntouched`; real Engine: `tidal-stems-sandbox.sh`, case `gain`: hidden before, `-0.2 dB` for a Deezer track and `-1.0 dB` for a TIDAL track after | Track Gain on Load at -3 dB, load a Deezer track for the first time: the value flashes while the waveform is drawn, then stands; load it on the other deck: the value is there at once; press PLAY before the measurement ends: that play stays as it is, the next load has the gain. The same with a track of the DJ's own TIDAL login |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 1. **Row 1 — Manual cross-unit `MASTER` handoff across all play/pause combinations (`L1 ↔ R2`) (`[NO AUTOMATED TEST]`)**: `test_shadow_master.c` and `ShadowMasterBackTest` verify that silent shadow slots are excluded from `MASTER` election and surrender `MASTER`, and `MasterLedStockTest` pins stock non-master dim level `1`, but no automated dual-Engine test currently exercises manual `MASTER` button presses between two real decks across all four play/pause combinations (`both playing`, `one paused`, `both paused`) to assert that the prior master's LED returns to stock dim level `1` and only one `LEAD` badge remains lit.
