@@ -1140,6 +1140,25 @@ func (m *Manager) AnyModEnabled() bool {
 	return false
 }
 
+// EnabledIDs names the mods the DJ has switched on, in order; "(quarantined)" is behind one that a crash or safe mode has set
+// aside. It looks at no drive and is safe for concurrent reads, as IsModEnabled is.
+func (m *Manager) EnabledIDs() []string {
+	state := m.loadStateFile()
+	all := m.isSafeModeQuarantinedState(state)
+	var ids []string
+	for id, ms := range state.Mods {
+		if !ms.Enabled || !idPattern.MatchString(id) {
+			continue
+		}
+		if all || ms.Quarantined {
+			id += "(quarantined)"
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // IsModEnabled reports whether id is enabled and not quarantined without taking
 // managerMu or scanning media drives. Safe for concurrent reads from /v1/enginex/ui
 // because saveStateLocked writes mods-state.json atomically via temp file + rename.

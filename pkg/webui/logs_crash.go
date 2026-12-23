@@ -304,7 +304,7 @@ func (s *Server) saveCrashCopyAt(ctx context.Context, stop engineStop, deferred 
 	boot := currentBootID()
 	var block bytes.Buffer
 	fmt.Fprintf(&block, "%sat %s: %s --\n", logCrashStopHead, logTime(stop.At.UnixMicro()), oneLine(redactLog(reason, s.cfg.AccessToken)))
-	block.WriteString(x.summary(s.installedVersion(), boot))
+	block.WriteString(x.summary(s.logAbout(), boot))
 	block.WriteString("-- Events (newest first) --\n")
 	block.Write(x.events.bytes())
 	block.WriteString("-- Log (newest first) --\n")
