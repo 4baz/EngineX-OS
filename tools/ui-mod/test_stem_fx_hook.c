@@ -159,9 +159,14 @@ static void knob(unsigned d, unsigned parts, float db) {
         (hooked ? hook_sfx_levels : engine_levels)(sas[d], v[0], v[1], v[2], v[3]);
     }
 }
-static int by_knob; /* set: what an FX pad does in a session, a knob does that goes to its bottom, or back, in one step */
+static int by_knob; /* set: what an FX pad does in a session, a knob does that goes to its bottom, or back, at once */
 static void fx_pad(unsigned d, unsigned k) {
-    if (by_knob) { knob(d, 1u << k, parts_on[d] >> (8 * k) & 1 ? -40.0f : 0.0f); return; }
+    if (by_knob) {
+        const int on = parts_on[d] >> (8 * k) & 1;
+        knob(d, 1u << k, -9.0f);
+        knob(d, 1u << k, on ? -40.0f : 0.0f);
+        return;
+    }
     press(d, ARM, 1); /* as the controller QML does */
     press(d, k, 0);
 }
@@ -675,8 +680,9 @@ static void s_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ,
 static void s_little_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); knob(d, turned, cc_db(5)); play(d, s, BEAT, READ); }
 static void s_knob_off(unsigned d, struct song *s) { stem_fx_settings(0); s_turn(d, s); turn(d, s, 64, 20); stem_fx_settings(1); }
 static void s_other_out(unsigned d, struct song *s) { cc_now = 64; play(d, s, P, READ); turn(d, s, 40, 10); turn(d, s, 64, 10); press(d, BASS, 0); play(d, s, 30 * READ, READ); turn(d, s, 0, 20); play(d, s, 3 * BEAT, READ); turn(d, s, 64, 20); play(d, s, BEAT, READ); }
-static void s_load_low(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, 2 * BEAT, READ); } /* Engine puts every level back, and the knob waits until it passes that */
-static void s_load_and_down(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); knob(d, turned, -40.0f); play(d, s, 2 * BEAT, READ); } /* should Engine ever set it at once */
+static void s_load_low(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, 2 * BEAT, READ); }
+static uint32_t set_after; /* Engine puts every level back, and sets the knob's again so many blocks later, where the knob still stands */
+static void s_load_and_down(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, set_after * READ, READ); knob(d, turned, -40.0f); play(d, s, 2 * BEAT, READ); }
 static void s_down_standing(unsigned d, struct song *s) { play(d, s, P, READ); sfx_ticks += 90; cc_now = 64; for (int cc = 63; cc >= 0; cc -= 7) knob(d, turned, cc_db(cc)); sfx_ticks += 900; play(d, s, 3 * BEAT, READ); }
 static void s_pad_after_knob(unsigned d, struct song *s) { cc_now = 64; play(d, s, P - 10 * READ, READ); turn(d, s, 30, 9); play(d, s, READ, READ); fx_pad(d, VOCAL); play(d, s, 3 * BEAT, READ); }
 static void test_knobs(void) {
@@ -717,8 +723,11 @@ static void test_knobs(void) {
     CHECK(same(0, heard.n), "the setting is off, and the knob does something");
     both(s_load_low);
     CHECK(most(Q, Q + 40 * READ) > 0.05f && same(Q + 40 * READ + F, heard.n), "a new track, and the knob at its end: the old echo goes on");
-    both(s_load_and_down);
-    CHECK(same(Q + 40 * READ + F, heard.n), "a new track, and the knob at its end: an echo of nothing");
+    for (unsigned i = 0; i < 4; i++) {
+        set_after = (const uint32_t[]){0, 3, 40, 90}[i]; /* up to a second */
+        both(s_load_and_down);
+        CHECK(same(Q + 40 * READ + F, heard.n), "a new track whose part Engine takes out %u blocks after the load, for the knob stands at its end: an echo", set_after);
+    }
     both(s_down_standing);
     CHECK(same(0, heard.n), "turned down on a deck that stands: an echo at the next Play");
     only(BASS);

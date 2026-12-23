@@ -7003,7 +7003,7 @@ struct sfx_source { /* where a deck's separated parts are */
 };
 struct sfx_deck {
     unsigned want;      /* bit k: part k is about to go out and its echo is wanted; bit k + 4 too: by an EQ knob (pad thread -> render thread) */
-    unsigned stood;     /* bit k: part k's EQ knob stood above SFX_KNOB_UP since it last took the part out (hook_sfx_levels) */
+    unsigned stood;     /* bit k: part k's EQ knob was moved above SFX_KNOB_UP since it last took the part out (hook_sfx_levels) */
     unsigned want_tick; /* sfx_ticks at that press */
     unsigned cuts;      /* counts the requests to end every echo */
     unsigned loads;     /* goes up whenever Engine gives one of the deck's readers a source (hook_sfx_attach) */
@@ -7446,7 +7446,8 @@ static void hook_sfx_end(void *pads, int with_fx) {
 
 /* A channel's EQ knobs on its Stems. Engine has a function for the level of each part, and all of them go on through the one for the four levels as
  * soon as slot 15 of StemAccessSource's vtable is not Engine's own. At SFX_KNOB_OUT it also turns off the part's switch, the one of its pad. The
- * levels before this call are still in the object. A pad, and a load, change them another way. */
+ * levels before this call are still in the object. A pad, and a load, change them another way; after a load Engine sets a knob's level again where the
+ * knob stands, and one that stands at its end takes the part out of the new track without having moved: no echo. */
 enum { SFX_LEVELS = 0x18 };
 typedef void (*sfx_levels_fn)(void *sas, float vocal, float bass, float drums, float melody);
 static sfx_levels_fn sfx_levels_original; // NULL: not this Engine
@@ -7456,9 +7457,10 @@ static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, flo
     for (unsigned k = 0; d && k < SC_SFX_PARTS; k++) {
         const float was = SFX_FIELD(sas, SFX_LEVELS + 4 * k, float);
         if (to[k] == was) continue; // another part's knob
-        if (was > SFX_KNOB_UP || to[k] > SFX_KNOB_UP) __atomic_fetch_or(&d->stood, 1u << k, __ATOMIC_RELAXED);
-        if (to[k] > SFX_KNOB_UP) __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
-        else if (!(to[k] > SFX_KNOB_OUT) && __atomic_fetch_and(&d->stood, ~(1u << k), __ATOMIC_RELAXED) >> k & 1u) { // it goes out now: as sfx_pad
+        if (to[k] > SFX_KNOB_UP) {
+            __atomic_fetch_or(&d->stood, 1u << k, __ATOMIC_RELAXED);
+            __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
+        } else if (!(to[k] > SFX_KNOB_OUT) && __atomic_fetch_and(&d->stood, ~(1u << k), __ATOMIC_RELAXED) >> k & 1u) { // it goes out now: as sfx_pad
             __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
             __atomic_fetch_or(&d->want, 0x11u << k, __ATOMIC_ACQ_REL);
         }
