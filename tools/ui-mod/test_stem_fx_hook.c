@@ -1109,6 +1109,30 @@ static void test_quitting(void) {
     puts("while Engine quits no deck is used");
 }
 
+/* The DSP guards are off: hook_master_output is not there, and no output block is ever counted. A pad and a knob are served all the same, at once. */
+static void test_without_the_count(void) {
+    dsp_originals[DSP_MASTER] = NULL;
+    struct song s = song();
+    engine_starts();
+    go(1, track_at + 3 * BEAT);
+    ticks_a_block = 0;
+    memset(&kept, 0, sizeof kept);
+    stems_wanted = 0;
+    play(1, &s, P, READ);
+    stems_test_ms += 120;
+    press(1, VOCAL, 0);
+    update();
+    CHECK(kept.n == 1 && kept.place == line[1] - READ + 48000 && !stems_wanted, "no DSP guards, a pad: %d times, place %d, %u left", kept.n, kept.place, stems_wanted);
+    PUT(sas[1], build->ls_sas_active_src_off, uint32_t, 0);
+    knob(1, 1u << DRUMS, -9.0f); knob(1, 1u << DRUMS, -40.0f);
+    update();
+    CHECK(kept.n == 2 && !stems_wanted, "no DSP guards, a knob: %d times, %u left", kept.n - 1, stems_wanted);
+    free(s.x); free(s.pos); free(s.at);
+    ticks_a_block = 2;
+    dsp_originals[DSP_MASTER] = (void *)keep;
+    puts("without the DSP guards: the Stems ahead of the deck as before");
+}
+
 /* The line in the deck's log, when that did not help. */
 static void test_watch(void) {
     FILE *f = tmpfile();
@@ -1263,6 +1287,7 @@ int main(int argc, char **argv) {
     sfx_reader_vtable = (uintptr_t)stems_vtable;
     stems_vtable[11] = (void *)attach;
     sfx_attach_original = attach;
+    dsp_originals[DSP_MASTER] = (void *)keep; /* the DSP guards are on: hook_master_output counts the output blocks */
     engine_starts();
     /* never switched on: not one byte of memory, and nothing runs */
     go(1, AT);
@@ -1302,6 +1327,7 @@ int main(int argc, char **argv) {
     test_ahead();
     test_knob_ahead();
     test_quitting();
+    test_without_the_count();
     test_watch();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);

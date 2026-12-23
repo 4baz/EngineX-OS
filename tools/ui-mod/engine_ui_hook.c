@@ -7043,7 +7043,8 @@ static void ls_take_single(size_t page) {
 
 /* Whether the output runs, for the main thread before it uses a deck's objects (stems_ahead, stems_look). While Engine quits, its decks are destroyed
  * after the last output block; sfx_ticks stands still from then on, and a deck that played until then never looks like one that stands. So another
- * block has to be seen, less than 100 ms ago. The first look after a pause sees a new number too, and cannot tell when it came: the next one can. */
+ * block has to be seen, less than 100 ms ago. The first look after a pause sees a new number too, and cannot tell when it came: the next one can.
+ * With the DSP guards off nobody counts the blocks (hook_master_output), and it says yes. */
 #ifdef ENGINE_UI_HOOK_TEST
 static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does not decide what they see
 #define STEMS_NOW stems_test_ms
@@ -7053,6 +7054,7 @@ static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does 
 static int stems_output_runs(void) {
     static unsigned last;
     static uint64_t moved, looked; // 0: not seen moving
+    if (!dsp_originals[DSP_MASTER]) return 1;
     const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
     const uint64_t now = STEMS_NOW, before = looked;
     looked = now;
