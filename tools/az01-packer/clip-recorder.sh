@@ -189,6 +189,7 @@ for l in "$R"/data/enginex/ui/packs/*/; do
 done
 printf 'lang=en\nsources=deezer\nscope=\n%b' "${CLIP_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 . "$REPO/tools/az01-packer/deck-root.sh"
+deck_root_readonly "$R" # as every deck mounts it (#451)
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 trust=() service=()
 if [ -n "${CLIP_SERVICE:-}" ]; then
