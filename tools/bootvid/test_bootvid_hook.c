@@ -407,9 +407,12 @@ static void test_start_film(void) {
     snprintf(cmd, sizeof(cmd), "mkdir -p %s/ui/icons/splash/1280x800", fdir);
     assert(system(cmd) == 0);
     /* The player: says what it was given and what it has open. */
-    snprintf(cmd, sizeof(cmd), "#!/bin/sh\necho \"$*\" > %s/args.new; ls /proc/$$/fd | wc -l > %s/fds; mv %s/args.new %s/args\n", fdir, fdir, fdir, fdir);
+    snprintf(cmd, sizeof(cmd), "#!/bin/sh\necho \"$*\" > %s/args.new; ls -l /proc/$$/fd > %s/fds; mv %s/args.new %s/args\n", fdir, fdir, fdir, fdir);
     write_file(fpath("player"), cmd, 0755);
     write_file(fpath("fb0"), "x", 0600);
+    write_file(fpath("official-screen"), "x", 0600);
+    const int screen = open(fpath("official-screen"), O_RDONLY); /* open and handed on to every child, like the official Engine's */
+    assert(screen > 2);
     setenv("ENGINEX_BOOTVID_BIN", fpath("player"), 1);
     setenv("ENGINEX_START_FILM_FB", fpath("fb0"), 1);
     setenv("ENGINEX_START_FILM_SHM", fpath("shm"), 1);
@@ -449,8 +452,10 @@ static void test_start_film(void) {
         const char *a = slurp(fpath("args"));
         assert(!strncmp(a, "start ", 6) && strstr(a, "/ui/icons/splash/1280x800/start.mp4 --overlay ") && strstr(a, "--fb ") && strstr(a, "--shm ") && strstr(a, "--sentinel "));
         assert(!strstr(a, "--still") == !still);
-        assert(atoi(slurp(fpath("fds"))) <= 5); /* the official Engine's screen device is not kept open: 0, 1, 2, the script, ls's own */
+        const char *open_there = slurp(fpath("fds"));
+        assert(strstr(open_there, "/dev/null") && !strstr(open_there, "official-screen")); /* the official Engine's screen device is not kept open */
     }
+    close(screen);
     write_file(fpath("ui/safe-mode"), "", 0600);
     assert(bv_film_start(fdir) == 0);
     unlink(fpath("ui/safe-mode"));
