@@ -454,8 +454,11 @@ if abs(p7 - p6) > 35.0: errs.append(f"stop drifted {abs(p7-p6):.1f} ms")
 if max_seq < 1: errs.append("needle drop never incremented needleSeq")
 if not (37000.0 <= p8 <= 43500.0): errs.append(f"needle drop did not jump near 40000 ms (got {p8:.1f})")
 if not (0.85 <= r_nd <= 1.15): errs.append(f"post-needle follow rate {r_nd:.3f} out of [0.85, 1.15]")
-if max_1k > -50.0: errs.append(f"1000 Hz leakage detected: {max_1k:.2f} dBFS")
-if max_2k > -50.0: errs.append(f"2000 Hz leakage detected: {max_2k:.2f} dBFS")
+# A needle drop is a step in the track, and what that holds at 1 and 2 kHz is as loud as the track is. While the mixer hardware works as a computer's sound
+# card, Engine's channels are 14 dB up on their way to it (and it takes 20 dB off), so the same step is too.
+limit = -36.0 if "the mixer hardware sends CH3 and CH4 now" in open(f"{W}/engine.log", errors="replace").read() else -50.0
+if max_1k > limit: errs.append(f"1000 Hz leakage detected: {max_1k:.2f} dBFS")
+if max_2k > limit: errs.append(f"2000 Hz leakage detected: {max_2k:.2f} dBFS")
 
 if errs:
     print("FAIL:", "; ".join(errs), file=sys.stderr)
