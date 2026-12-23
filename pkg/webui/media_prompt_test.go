@@ -350,6 +350,118 @@ func TestMediaPromptWithoutAnAnswerIsAsTheLastTime(t *testing.T) {
 	}
 }
 
+// Two drives go in together: the hook of the second waits from then on, 12 s at most, and mounts the drive. Its question promised 10 s of its own.
+func TestMediaPromptOfASecondDrivePromisesNoTimeTheHookDoesNotGive(t *testing.T) {
+	b := &mediaPromptBroker{}
+	question := func(drive string, ago time.Duration) *mediaPromptEntry {
+		return &mediaPromptEntry{id: drive, drive: drive, last: "ro", asked: time.Now().Add(-ago), choice: make(chan string, 1)}
+	}
+	first, second := question("A", 4*time.Second), question("B", 4*time.Second)
+	b.active, b.queue = first, []*mediaPromptEntry{second}
+	b.mu.Lock()
+	b.removeLocked(first) // answered after 4 s
+	view := b.currentViewLocked()
+	b.mu.Unlock()
+	if view == nil || view.Drive != "B" || view.TimeoutMs > 8000 || view.TimeoutMs < 7000 {
+		t.Fatalf("the hook gives up in 8 s: %+v", view)
+	}
+	// Nobody touched the first for 10 s: a question for the last moment helps nobody, the drive goes in as the last time.
+	b = &mediaPromptBroker{waiters: 1}
+	b.active = question("A", 10*time.Second)
+	type answer struct{ choice, reason string }
+	got := make(chan answer, 2)
+	for _, drive := range []string{"B", "C"} {
+		go func() {
+			choice, reason := b.ask(t.Context(), nil, drive, "ro")
+			got <- answer{choice, reason}
+		}()
+	}
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		n := len(b.queue)
+		b.mu.Unlock()
+		if n == 2 {
+			break
+		}
+	}
+	b.mu.Lock()
+	for _, e := range b.queue {
+		e.asked = b.active.asked
+	}
+	b.removeLocked(b.active)
+	view = b.currentViewLocked()
+	b.mu.Unlock()
+	for range 2 {
+		select {
+		case a := <-got:
+			if a != (answer{"ro", "timeout"}) {
+				t.Errorf("no time left: %v", a)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a drive still waits for its turn")
+		}
+	}
+	if view != nil {
+		t.Errorf("a question nobody can answer in time: %+v", view)
+	}
+}
+
+// What the page was told is taken is taken, however late it came.
+func TestMediaPromptAnswerAsTheTimeRunsOut(t *testing.T) {
+	b := &mediaPromptBroker{waiters: 1, timeout: time.Millisecond}
+	taken := 0
+	for i := range 3000 {
+		type answer struct{ choice, reason string }
+		got := make(chan answer, 1)
+		go func() {
+			choice, reason := b.ask(t.Context(), nil, "USB", "normal")
+			got <- answer{choice, reason}
+		}()
+		id := ""
+		for id == "" && len(got) == 0 {
+			b.mu.Lock()
+			if b.active != nil {
+				id = b.active.id
+			}
+			b.mu.Unlock()
+		}
+		for at := time.Now(); time.Since(at) < time.Duration(900+i%200)*time.Microsecond; {
+		}
+		ok := b.reply(id, "ro")
+		if a := <-got; ok != (a == answer{"ro", "reply"}) {
+			t.Fatalf("round %d: the page was told %v, the drive got %v", i, ok, a)
+		}
+		if ok {
+			taken++
+		}
+	}
+	if taken == 0 {
+		t.Fatal("no answer in time at all")
+	}
+}
+
+// The service starts anew while a question is on the screen: a tap on that must not answer for the drive that is asked about next.
+func TestMediaPromptOfAnEarlierStartAnswersNothing(t *testing.T) {
+	ask := func() (*mediaPromptBroker, string) {
+		b := &mediaPromptBroker{waiters: 1}
+		go b.ask(t.Context(), nil, "USB", "normal")
+		for {
+			b.mu.Lock()
+			if b.active != nil {
+				defer b.mu.Unlock()
+				return b, b.active.id
+			}
+			b.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	}
+	_, old := ask()
+	b, now := ask()
+	if old == now || b.reply(old, "ro") {
+		t.Fatalf("the question %s of the service before is the same as %s", old, now)
+	}
+}
+
 // #466: Engine's Qt opens no file for a page, so the page asks which drives are mounted read-only.
 func TestReadOnlyDrivesFromTheKernelsList(t *testing.T) {
 	const mounts = `22 1 0:20 / / ro,relatime shared:1 - squashfs /dev/root ro
