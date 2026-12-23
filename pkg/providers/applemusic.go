@@ -509,6 +509,15 @@ func (a *AppleMusic) Ready() bool {
 	return len(a.owner.Links) > 0 || a.owner.UserToken != "" || a.helperSignedIn
 }
 
+// CacheNamespace names the account and the links whose lists these are, "" when there is neither.
+func (a *AppleMusic) CacheNamespace() string {
+	o := a.Owner()
+	if o.UserToken == "" && len(o.Links) == 0 {
+		return ""
+	}
+	return accountName("lists", append([]string{o.UserToken, o.Storefront}, o.Links...)...)
+}
+
 // Owner is the saved login, for the phone page to amend.
 func (a *AppleMusic) Owner() AppleMusicOwner {
 	a.mu.Lock()

@@ -793,7 +793,7 @@ func (s *Server) handlePeerServerSearch(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	tracks, err := conn.p.Search(ctx, q)
-	if err != nil {
+	if err != nil && len(tracks) == 0 {
 		fail(w, http.StatusBadGateway, errors.New("peer server search unavailable"))
 		return
 	}

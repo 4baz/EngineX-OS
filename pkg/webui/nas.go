@@ -345,6 +345,7 @@ func (s *Server) handleNASTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := providers.NewSelfHostedProvider(cfg, s.nasHTTPClient())
+	defer p.StopWalk()
 	lists, err := p.Playlists(r.Context())
 	if err != nil {
 		fail(w, http.StatusBadGateway, err)

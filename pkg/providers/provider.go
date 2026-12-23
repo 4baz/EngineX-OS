@@ -6,6 +6,8 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +117,15 @@ func JSON(ctx context.Context, c *http.Client, method, endpoint string, body io.
 // request that asked for it is gone (the DJ left the list, or loaded another track).
 func renewalContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+}
+
+// accountName is a short name for an account that tells nothing of its secrets.
+func accountName(kind string, secrets ...string) string {
+	if strings.Join(secrets, "") == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(kind + "\x00" + strings.Join(secrets, "\x00")))
+	return kind + ":" + hex.EncodeToString(sum[:8])
 }
 
 // The marks before the title of a list that is not one of the account's own playlists.
