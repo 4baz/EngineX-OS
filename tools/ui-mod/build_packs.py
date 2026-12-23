@@ -1859,7 +1859,7 @@ SERVICES_MAIN = """
 	property string scDvsDeck4: "off"
 	// The models with an input for a turntable that Engine hears by itself (dvs_rt.h). PRIME GO, GO+ and PRIME 2 capture only their finished mix.
 	readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs") && ["JC11", "JC11S", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
-	// SC LIVE 4 and SYSTEM ONE have one input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board).
+	// Hardware reason: SC LIVE 4 and SYSTEM ONE have one input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); PRIME 4 G2 has two.
 	readonly property int scDvsDecks: !scHasDvs ? 0 : ["JP21", "RMZ2"].indexOf(scBoard) >= 0 ? 1 : 4
 	readonly property bool scDvsAnyActive: scHasDvs && (scDvsDeck1 !== "off" || scDvsDeck2 !== "off" || scDvsDeck3 !== "off" || scDvsDeck4 !== "off")
 	property string scDvsStatusUrl: "http://127.0.0.1:8080/v1/enginex/dvs/status"
