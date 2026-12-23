@@ -136,8 +136,8 @@ model_setup() {
     case $PREFIX in
         SCLIVE4)          BOARD=jp21;  applied=36 ;;
         SCLIVE2)          BOARD=jp20;  applied=33 ;;
-        PRIME4PLUS)       BOARD=jc11s; applied=33 ;;
-        PRIMEGOPLUS)      BOARD=jp11s; applied=33 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=36 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=36 ;;
         MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
         MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
         PRIME4G2)         BOARD=jp24;  applied=28 ;;
