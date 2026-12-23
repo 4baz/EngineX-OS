@@ -129,6 +129,7 @@ var trackGainState struct {
 	held    [4]*analyzer.TrackLoudness
 	feedAt  [4]time.Time
 	loadAt  [4]time.Time // when the deck's track was loaded (the measurement's wait is counted from it)
+	loads   [4]uint64    // counts the loads as they come in: one whose answer took longer than the next one's is over
 }
 
 // trackGainMeasure is the state of the measurement of the track on a deck.
@@ -642,13 +643,29 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 	// The tick's own repeat of a deck's play state: nothing else changed, so the feed is not written.
 	if play >= 0 && !q.Has("line") && !q.Has("trackId") && !q.Has("net") && !q.Has("uri") && q.Get("clear") != "1" {
 		st.Lock()
+		again := st.play[ch] == trackGainLoading && play == trackGainStopped && st.held[ch] != nil
 		trackGainSetPlayLocked(ch, play)
+		if again {
+			// The deck has loaded the track it held: its uri is the same, so the tick names no track. This is the next load that the
+			// reading which came while the deck played was kept for.
+			st.loud[ch], st.held[ch], st.measure[ch] = st.held[ch], nil, trackGainMeasureNone
+			if err := trackGainFeedWriteLocked(ch, st.loud[ch], st.line[ch]); err != nil {
+				log.Printf("track-gain: deck=%d feed: %v", deck, err)
+			}
+		}
 		reply := trackGainReplyLocked(ch, deck)
 		st.Unlock()
 		respond(w, reply)
 		return
 	}
 
+	var load uint64
+	if q.Get("clear") == "1" || q.Has("trackId") || q.Has("net") || q.Has("uri") {
+		st.Lock()
+		st.loads[ch]++
+		load = st.loads[ch]
+		st.Unlock()
+	}
 	var found trackGainFound
 	fresh := false
 	src := ""
@@ -684,6 +701,12 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st.Lock()
+	if fresh && st.loads[ch] != load { // the search took so long that the deck holds the next track by now
+		reply := trackGainReplyLocked(ch, deck)
+		st.Unlock()
+		respond(w, reply)
+		return
+	}
 	if play >= 0 {
 		trackGainSetPlayLocked(ch, play)
 	}
