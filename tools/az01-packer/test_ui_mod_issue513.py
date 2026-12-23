@@ -225,6 +225,111 @@ assert.deepEqual(loads, []);
 """)
 
 
+class StreamedRowMarkTest(unittest.TestCase):
+    """"I see a stem icon on the top bar once it's loaded but no stem icon in the library window ... it makes it impossible to see if a tidal
+    track has been stem processed without loading it onto a deck" (r4): stream-sync names the streamed rows that have Stems, and those rows
+    show the icon. Engine is asked for a row's uri only when the row's title is among them."""
+
+    PRELUDE = r"""
+const assert = require('node:assert/strict');
+const library = {}, xhrs = [];
+let asked = 0, scStreamStems = null, scStemSrcBusy = false, scStemSrcVer = 0, scStemSrcEpoch = '';
+const StreamingTrackFlags = {IsStreamingTrack: 1};
+const Planck = {librarianController: {collectionController: {getTrackUrisFromUniversalIds: ids => { asked++; return library[ids[0]] || '' }}}};
+globalThis.XMLHttpRequest = class { open(m, url) { this.url = url } send() { xhrs.push(this) }
+    answer(status, body) { this.readyState = 4; this.status = status; this.responseText = JSON.stringify(body); this.onreadystatechange() } };
+const root = {get scStreamStems() { return scStreamStems }, set scStreamStems(v) { scStreamStems = v }, set scStemSrcBusy(v) { scStemSrcBusy = v },
+    set scStemSrcVer(v) { scStemSrcVer = v }, set scStemSrcEpoch(v) { scStemSrcEpoch = v }, get scStemRows() { return {} }};
+"""
+
+    def run_js(self, body):
+        fns = []
+        for name in ("scOfficialUri", "scStreamStemmed", "scStemSrcPoll"):
+            m = re.search(r"\tfunction " + name + r"\([a-z, ]*\) \{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)
+            self.assertIsNotNone(m, name)
+            fns.append(m.group(0) + f"\nroot.{name} = {name};")
+        r = subprocess.run(["node", "-e", self.PRELUDE + "\n".join(fns) + body], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-1800:])
+
+    @staticmethod
+    def expressions():
+        edits = bp.edits(False)
+        parts = bp.ROOT + "Views/BrowseView/Components/"
+        rows = "".join(new for _, new in edits[parts + "TrackList.qml"])
+        icon = "".join(new for _, new in edits[parts + "Components/StemsIcon.qml"])
+        return {
+            "mark": re.search(r"readonly property bool scStreamStem: (.*)\n", rows).group(1),
+            "state": re.search(r"readonly property int stemState: (.*)\n", rows).group(1),
+            "stems": re.search(r"readonly property int scStems: (.*)\n", icon).group(1),
+            "stemmed": re.search(r"readonly property bool isStemmed: (.*)\n", icon).group(1),
+            "visible": re.search(r"&& (\(scStems !== 0.*?\))", icon).group(1),
+        }
+
+    def test_only_the_streamed_rows_that_have_stems_show_the_icon(self):
+        self.run_js("const e = " + json.dumps(self.expressions()) + r""";
+const uri = (service, id) => 'x?databaseUuid=1&trackId=2&uri=streaming://' + service + '/Track/' + id + '#streaming%3A%2F%2F' + service + '%2FTrack%2F' + id;
+Object.assign(library, {1: uri('TIDAL', 77640617), 2: uri('TIDAL', 1700000009), 3: uri('AppleMusic', 5), 4: uri('Amazon%20Music', 'B0.x'), 5: uri('TIDAL', 5),
+    6: '/Music/a.mp3?trackId=3', 7: uri('SoundCloud', 77640617)});
+const show = (trackId, song, streaming, scStem, stems) => {
+    const isStreamingTrack = streaming !== false, modelData = {trackId, song, stems};
+    scStem = scStem || '';
+    const stemState = eval(e.state), scStreamStem = eval(e.mark), row = {modelData, stemState, scStreamStem};
+    const scStems = eval(e.stems), isStemmed = eval(e.stemmed);
+    return [isStemmed, eval(e.visible)];
+};
+const YES = [true, true], NO = [false, false];
+// Nothing has Stems: no row asks Engine for anything.
+assert.deepEqual(show(1, 'Baby One'), NO); assert.equal(asked, 0);
+scStreamStems = JSON.parse('{"Baby One": ["tidal-77640617"], "Song": ["1700000009", "applemusic-5", "amazonmusic-B0.x"], "constructor": "x"}');
+assert.deepEqual(show(9, 'Another title'), NO); assert.deepEqual(show(9, ''), NO); assert.deepEqual(show(9, undefined), NO);
+for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.deepEqual(show(1, odd), NO, odd);
+assert.deepEqual(show(6, 'Song', false), NO); assert.equal(asked, 0, 'a row whose title is not among them, or a local one, asks nothing');
+assert.deepEqual(show(1, 'Baby One'), YES); assert.deepEqual(show(1, ' Baby One '), YES);
+assert.deepEqual(show(2, 'Song'), YES, "a gateway row by its number"); assert.deepEqual(show(3, 'Song'), YES); assert.deepEqual(show(4, 'Song'), YES);
+assert.deepEqual(show(5, 'Song'), NO, "TIDAL's own number 5 is not Apple Music's");
+assert.deepEqual(show(7, 'Baby One'), NO, "another service's track of the same number"); assert.deepEqual(show(8, 'Baby One'), NO, 'a row Engine knows no uri of');
+// On its way, rendering, failed: the row says that, and a local row keeps Engine's own state.
+assert.deepEqual(show(1, 'Baby One', true, 'wait'), [false, true]); assert.deepEqual(show(1, 'Baby One', true, 'render'), [false, true]);
+assert.deepEqual(show(6, 'Song', false, '', 3), YES); assert.deepEqual(show(6, 'Song', false, '', 1), [false, true]);
+""")
+
+    def test_the_rows_state_for_swipes_is_as_before(self):
+        # stemState drives the row's actions too: a streamed row with Stems keeps its own (no "Analyze Again" and no "Delete Stems" for it).
+        self.assertNotIn("scStreamStem", self.expressions()["state"])
+
+    def test_the_answer_of_stream_sync_is_taken_and_goes_again(self):
+        self.run_js(r"""
+const poll = (body, status) => { scStemSrcPoll(); xhrs.at(-1).answer(status || 200, body) };
+const some = {"Baby One": ["tidal-1"]};
+poll({version: 3, ready: true, libraries: {}, streams: some}); assert.deepEqual(scStreamStems, some); assert.equal(scStemSrcVer, 3);
+poll({version: 4, ready: false, libraries: {}, streams: null}); assert.deepEqual(scStreamStems, some, 'not ready: as it was');
+poll(null, 204); assert.deepEqual(scStreamStems, some, 'unchanged');
+for (const none of [undefined, null, {}, 'x', 7]) {
+    scStreamStems = some;
+    poll({version: 5, ready: true, libraries: {}, streams: none});
+    assert.equal(scStreamStems, null, String(none));
+}
+""")
+
+    def test_a_render_that_ends_asks_soon(self):
+        timer = re.search(r"\tTimer \{\n\t\tid: scStreamSoon\n[\s\S]*?\n\t\}\n", bp.SERVICES_MAIN).group(0)
+        self.assertIn("interval: 2000", timer)
+        body = re.search(r"onTriggered: \{\n([\s\S]*?)\n\t\t\}", timer).group(1)
+        changed = re.search(r"\tonScStemCountChanged: \{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
+        got = node(r"""
+const [body, changed] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let running = false, left = 0, polls = 0;
+const root = {scStemSrcPoll: () => polls++}, Qt = {callLater: () => {}}, scStemSettle = null, scStemCount = 0, scStemTotal = 1, scStemProgress = 1, scStemRows = {};
+const scStreamSoon = {set left(v) { left = v }, restart: () => { running = true }};
+console.warn = () => {};
+eval(changed);
+let ticks = 0;
+while (running && ticks < 20) { ticks++; eval(body) }
+console.log(JSON.stringify([ticks, polls, running]));
+""", [body, changed])
+        self.assertEqual(got, [3, 3, False])
+
+
 class OfficialStemsNeverSilentTest(unittest.TestCase):
     """Review of the UI pack after r3: a tap or a drop that came to nothing showed nothing."""
 
