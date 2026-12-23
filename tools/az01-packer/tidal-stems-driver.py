@@ -317,7 +317,7 @@ def seed_lists():
 
 def seed(tracks, name="Local Set", drive="STICK", restart=True):
     """The DJ's drive gets a playlist of tracks, as Engine keeps them: all read streaming://TIDAL/Track/<number>. (Engine reads a drive
-    once, so it starts again afterwards.)"""
+    once, so it starts again afterwards.) A track is 24 seconds long, as the stand-in's songs are, unless a fourth value says otherwise."""
     db = sqlite3.connect(a.root + "/media/%s/Engine Library/Database2/m.db" % drive, timeout=10)
     if db.execute("SELECT 1 FROM Playlist WHERE title = ?", (name,)).fetchone():
         db.close()
@@ -325,12 +325,12 @@ def seed(tracks, name="Local Set", drive="STICK", restart=True):
     uuid = db.execute("SELECT uuid FROM Information").fetchone()[0]
     last = db.execute("SELECT max(coalesce(max(id), 0), coalesce(max(originTrackId), 0)) FROM Track").fetchone()[0]  # Engine keeps its streamed tracks here too
     ids = []
-    for n, (title, artist, uri) in enumerate(tracks, 1):
+    for n, (title, artist, uri, *length) in enumerate(tracks, 1):
         have = db.execute("SELECT id FROM Track WHERE path = ?", (uri,)).fetchone()  # Engine has it here since the deck played it
         if have:
             ids.append(have[0])
             continue
-        row = {"id": last + n, "playOrder": n, "length": 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
+        row = {"id": last + n, "playOrder": n, "length": length[0] if length else 24, "year": 0, "path": uri, "filename": title + ".temp", "title": title, "artist": artist, "key": -1, "rating": 0,
                "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1, "isMetadataOfPackedTrackChanged": 0, "isPerfomanceDataOfPackedTrackChanged": 0,
                "isMetadataImported": 1, "pdbImportKey": 0, "streamingSource": "Tidal", "uri": uri, "isBeatGridLocked": 0, "streamingFlags": 1, "explicitLyrics": 0,
                "originDatabaseUuid": uuid, "originTrackId": last + n}  # as Engine writes a streamed track; a list finds its tracks by this number
@@ -464,7 +464,7 @@ def case_loads():
 def case_player():
     theirs, nowhere, old = ("streaming://TIDAL/Track/%d" % n for n in (1900000077, 1900000078, 58))
     busy = "streaming://TIDAL/Track/90000003"
-    seed((("Plain Track", "Mock Artist", theirs), ("Nowhere Song", "Nobody", nowhere), ("Deck A Song", "Alice", old), ("Busy Song", "Tina", busy)), "Other Player")
+    seed((("Plain Track", "Mock Artist", theirs), ("Nowhere Song", "Nobody", nowhere), ("Deck A Song", "Alice", old, 31), ("Busy Song", "Tina", busy)), "Other Player")
     uris = {"Plain Track": theirs, "Nowhere Song": nowhere, "Deck A Song": old, "Busy Song": busy}
     for service in ("deezer", "tidal"):
         open_service(service)
