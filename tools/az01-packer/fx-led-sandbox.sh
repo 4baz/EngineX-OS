@@ -216,7 +216,7 @@ rc=0
 # The probe ends with "<TAG> DONE|": stop Engine then (timeout passes the TERM on) instead of waiting FXLED_SECONDS.
 timeout --kill-after=5s "${FXLED_SECONDS:-150}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/qt/lib LD_PRELOAD="$preload" QT_QPA_PLATFORM=$platform QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
-    SBX_CARD="${FXLED_CARD:-$BOARD}" SBX_OUT="${FXLED_OUT:-8}" SBX_IN=2 SBX_CLOCK_HZ=48000 \
+    SBX_CARD="${FXLED_CARD:-$BOARD}" SBX_OUT="${FXLED_OUT:-8}" SBX_IN="${FXLED_IN:-$([ "$KIND" = az04 ] && echo 6 || echo 2)}" SBX_CLOCK_HZ=48000 \
     QT_LOGGING_RULES="${FXLED_LOGGING_RULES:-}" CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" "${pcm[@]}" \
     /usr/Engine/Engine -d0 > "$W/$arm/engine.log" 2>&1 &
 engine=$!
