@@ -6,7 +6,8 @@
 #
 # Modes:
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
-#   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15; 35 with DOC_SHOT_STEMS_FIXTURE=1; 36 with DOC_SHOT_CONSOLE_OPEN) in 3 languages
+#   DOC_SHOT_CONSOLE=1         Take the Web Console pictures (clip-console.sh --pictures all), phone and laptop, in 3 languages
+#   DOC_SHOT_SONGS=<dir>       Songs of clip_music.py --pack for the Web Console pictures (needed with DOC_SHOT_CONSOLE / DOC_SHOT_ALL)
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
 #                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, written as 26-profile-library.png;
 #                               DOC_SHOT_PAGES="analysis" renders the Analysis Engine row of Profile -> Library, written as
@@ -813,43 +814,16 @@ if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
     exit "$status"
 fi
 
-# Web console (14, 15) in the three languages. DOC_SHOT_SUITE is the enginex-suite built from this
-# checkout (GOARCH=arm), so the page is the one this release ships.
+# Web Console (14, 15, 24b, 35, 36, 37, 42) in the three languages, phone and laptop: clip-console.sh takes them from the real page and the real
+# service, with our own songs. DOC_SHOT_SUITE is the enginex-suite built from this checkout, so the page is the one this release ships.
 if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
     : "${DOC_SHOT_SUITE:?set DOC_SHOT_SUITE to the enginex-suite binary built from this checkout}"
+    : "${DOC_SHOT_SONGS:?set DOC_SHOT_SONGS to the songs folder that clip_music.py --pack made}"
     export DOC_SHOT_SUITE
-    echo "==> Rendering Web Console screenshots (14, 15)..."
-    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
-        pack=${spec%%:*}; language=${spec#*:}
-        DOC_SHOT_CONSOLE_LANG=$pack unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-console.png"
-    done
-    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W"/raw/*-console.png "$DOC_SHOT_RAW_DIR"/; }
-    # The window is DOC_SHOT_CONSOLE_HEIGHT (6600) CSS pixels tall, twice that in pixels. The boxes are for this page:
-    #   14 the Music section; 15 Deck display & audio down to the Color FX rows (Analysis engine, Color FX styles; JC11 with DOC_SHOT_COLOR_FX=1);
-    #   36 the Extras section with Analyze library tracks opened (DOC_SHOT_CONSOLE_OPEN=libraryAnalyzeCard);
-    #   35 the Library section with the Stems Manager listing a fixture stick (DOC_SHOT_STEMS_FIXTURE=1 DOC_SHOT_CONSOLE_CLICK=stemsRefreshBtn): only this one is written.
-    python3 - "$W/raw" "$OUT_REPO" "${DOC_SHOT_STEMS_FIXTURE:-0}" "${DOC_SHOT_CONSOLE_OPEN:-}" <<'PY'
-from pathlib import Path
-from PIL import Image
-import sys
-raw, repo = map(Path, sys.argv[1:3])
-fixture, opened = sys.argv[3] == '1', sys.argv[4].split(',')
-languages = sorted(p.name[:-len('-console.png')] for p in raw.glob('*-console.png'))
-for language in languages:
-    img = Image.open(raw/f'{language}-console.png').convert('RGB')
-    out = repo/'docs/assets/screenshots'/language
-    out.mkdir(parents=True, exist_ok=True)
-    if fixture:
-        img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')
-        print(f"Updated: {out}/35-webui-stems-manager.png")
-        continue
-    img.crop((0, 0, 2560, 2700)).save(out/'14-webui-console.png')
-    img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')
-    print(f"Updated: {out}/14-webui-console.png and 15-webui-wifi-drop.png")
-    if 'libraryAnalyzeCard' in opened:
-        img.crop((0, 11420, 2560, 12700)).save(out/'36-webui-analyze-library.png')
-        print(f"Updated: {out}/36-webui-analyze-library.png")
-PY
+    echo "==> Rendering Web Console screenshots..."
+    bash "$(dirname "$0")/clip-console.sh" "$DOC_SHOT_SUITE" "$DOC_SHOT_SONGS" "$W/console-pictures" --pictures all
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp -r "$W/console-pictures"/{en,zh-CN,zh-TW} "$DOC_SHOT_RAW_DIR"/; }
+    python3 "$(dirname "$0")/../site/console_pictures.py" "$W/console-pictures" "$OUT_REPO"
     [ "${DOC_SHOT_ALL:-0}" = 1 ] || exit 0
 fi
 

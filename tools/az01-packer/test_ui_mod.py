@@ -15570,15 +15570,21 @@ class DocShots5403FinalShotsTest(unittest.TestCase):
         self.assertIn("DOC_SHOT_SET_PROPS", self.shots)
         self.assertIn('.replace("@SETPROPS@", props)', self.shots)
 
-    def test_the_console_crops_cover_the_new_cards(self):
-        # 15 covers Deck display & audio (Analysis engine, Color FX engine), 36 is the opened Analyze library tracks card, 35 the Library section with manager rows.
-        self.assertIn("img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')", self.shots)
-        self.assertIn("img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')", self.shots)
-        self.assertIn("36-webui-analyze-library.png", self.shots)
-        self.assertIn("35-webui-stems-manager.png", self.shots)
-        # the window must be tall enough for the lowest box (12700 px = 6350 CSS px)
-        height = int(re.search(r"DOC_SHOT_CONSOLE_HEIGHT:-(\d+)", self.shots).group(1))
-        self.assertGreaterEqual(height * 2, 12700)
+    def test_the_console_pictures_come_from_the_page_itself(self):
+        # The page has five areas and is no longer one long card list, so nothing is cut out at fixed heights any more: clip-console.sh opens
+        # each place by its own address. 35 waits for manager rows, 36 for the opened Analyze library tracks card, 42 shows the deck settings.
+        self.assertNotIn("img.crop", self.shots[self.shots.index("# Web Console (14,"):self.shots.index("# Settings -> Device and Settings -> Services in the three languages")])
+        self.assertIn('clip-console.sh" "$DOC_SHOT_SUITE" "$DOC_SHOT_SONGS" "$W/console-pictures" --pictures all', self.shots)
+        self.assertIn("console_pictures.py", self.shots)
+        takes = (REPO / "tools/az01-packer/clip_console.py").read_text(encoding="utf-8")
+        for name, place, until in (("14-webui-console", "s-music", ".job"), ("15-webui-wifi-drop", "s-music.drop", "dropDrive"),
+                                   ("24b-spotify-source-console", "s-music.spotify", "spState"), ("35-webui-stems-manager", "s-files.stems", "#stemsRows"),
+                                   ("36-webui-analyze-library", "s-files.analyze", "libraryAnalyzeCard').open"), ("37-webui-community-mods", "s-more", "communityRows"),
+                                   ("42-webui-deck-settings", "s-deck.sound", "board")):
+            line = re.search(r'^    "%s": .*$' % re.escape(name), takes, re.M)
+            self.assertIsNotNone(line, name)
+            self.assertIn('"%s"' % place, line[0])
+            self.assertIn(until, line[0])
 
     def test_console_cards_can_be_rendered_opened(self):
         # Analyze library tracks is a collapsed <details> card: the proxy opens the ids named in DOC_SHOT_CONSOLE_OPEN.
