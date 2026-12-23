@@ -968,6 +968,10 @@ class Dj:
             if done and b2.get(n, "ready") and a.get(n, "an"):
                 if b2.holds(n, t) and (b2.since.get((n, "ready"), 0) >= t0 or time.time() > t_done + 3):
                     shadow = True
+            if done and not shadow and not STOCK and b2.get(0, "browse") and "browser_closed" not in rec and time.time() > t_done + 4:
+                rec["browser_closed"] = True  # a player with its list open puts the copy on when the list is closed
+                U[o].js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+                t_shut = time.time()
             if done and t in STREAMED and b2.get(n, "dsp") and b2.get(n, "hT", "") == "~" + (a.get(n, "title") or "?"):
                 shadow = rec["drawn"] = True  # no copy of Engine's own streamed tracks
             if done and not shadow and time.time() > t_done + 45:
@@ -983,6 +987,8 @@ class Dj:
             rec["copy_title_ms"] = first(b2, "hT", lambda v: v.lstrip("~") == (a.get(n, "title") or ""))
             rec["copy_file_ms"] = first(b2, "fn", lambda v: Unit.names(v, t))
             rec["copy_ready_ms"] = first(b2, "ready", lambda v: v)
+        if rec.get("browser_closed"):
+            rec["ready_after_closing_s"] = round(max(0.0, b2.since.get((n, "ready"), 0) / 1000 - t_shut), 2) if shadow and b2.get(n, "ready") else None
         rec["ok"] = done and (shadow or STOCK)
         self.w.loads.append(rec)
         say("LOAD", **rec)
@@ -1276,6 +1282,7 @@ def only_stream_other(dj: Dj, w: Watch) -> None:
         dj.load(2, STREAMED[0], "STICKA", "browse")
         for u in U.values():
             u.js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+        say("SHOT", side="A", analysed=U["B"].get(2, "an"), file=str(twin.grab_one("A", "stream-lane-early")[1]))
         dj.play(2)
         say("ONLY", name="stream-lane", way="B plays from A's stick", asked_each_30_s=count.result())
     say("ONLY", name="stream-lane", way="B plays from A's stick", lane=U["A"].j("var d=root.scShadowDisplay[2];return JSON.stringify(d?{title:d.title,cur:d.currentBpm,pos:Math.round(root.scShadowPosition(d,Date.now())),playing:d.playing,"
