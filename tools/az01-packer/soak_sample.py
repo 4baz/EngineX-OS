@@ -3,7 +3,8 @@
 
     soak_sample.py <pid> <out.tsv> [seconds between samples]
 
-P  t  name  VmRSS  VmSize  VmLck  threads  open files     each process of the product under <pid> (kB; Engine and the services)
+P  t  name  VmRSS  VmSize  VmLck  threads  open files  user CPU ms   each process of the product under <pid> (kB; Engine and
+                                                                  the services)
 F  t  file  bytes                                         each database of the deck and of its drives, and their journals
 D  t  folder  bytes  files                                what stands in the RAM disks and on the internal storage (music left out)
 """
@@ -35,7 +36,7 @@ def below(root):
 
 
 def process(pid):
-    """(name, rss, size, locked, threads, open files) of a product process, else None."""
+    """(name, rss, size, locked, threads, open files, user CPU ms) of a product process, else None."""
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             argv = f.read().split(b"\0")
@@ -51,7 +52,9 @@ def process(pid):
                 key, _, value = line.partition(":")
                 status[key] = value.split()
         kb = lambda key: int(status.get(key, ["0"])[0])
-        return name, kb("VmRSS"), kb("VmSize"), kb("VmLck"), kb("Threads"), len(os.listdir("/proc/%d/fd" % pid))
+        with open("/proc/%d/stat" % pid) as f:
+            user = int(f.read().rsplit(")", 1)[1].split()[11]) * 1000 // os.sysconf("SC_CLK_TCK")
+        return name, kb("VmRSS"), kb("VmSize"), kb("VmLck"), kb("Threads"), len(os.listdir("/proc/%d/fd" % pid)), user
     except (OSError, ValueError, IndexError):
         return None
 

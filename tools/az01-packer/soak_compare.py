@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The evenings of soak-evening.sh next to each other: for every board and test, what a measure was after the warm-up and at the
 end, and its slope over the second half. The first label is the one the others are compared with. Runs of different lengths are
-compared over the length of the shortest.
+compared over the length of the shortest. A shared host makes wall times worthless: only CPU time, counts, memory and handles are
+judged; times by the clock are shown for runs under enginex-run exclusive.
 
     soak_compare.py <runs folder> <label> [<label> ...]
 
@@ -69,6 +70,22 @@ def deck(run, folder, text, upto):
             a, b, s, _, _ = ui_soak_report.series({n: v[i] / scale for n, v in p.items()})
             grow[name] = (a, b, s)
     late, p95, act, load, ready, gc, done = [], [], [], [], [], [], ""
+    # CPU of all of Engine's threads and of the collector, from ui-soak-trace.c: C rows (ms so far) and G rows (us a pass).
+    spent, passes = defaultdict(int), []
+    for line in (folder / "soak.tsv").read_text(errors="replace").splitlines():
+        f = line.split("\t")
+        if f[0] == "C" and f[1].isdigit():
+            spent[int(f[1])] += int(f[4])
+        elif f[0] == "G" and len(f) > 4:
+            passes.append((int(f[1]), int(f[4]) / 1000))
+    marks = sorted(n for n in spent if n <= upto)
+    if len(marks) >= 3:
+        each = [(b, (spent[b] - spent[a]) / 1000 * 10 / (b - a)) for a, b in zip(marks, marks[1:])]
+        k = max(1, len(each) // 3)
+        times["CPU s for 10 loads, all of Engine"] = (median(v for _, v in each[:k]), median(v for _, v in each[-k:]))
+    if passes:
+        k = max(1, len(passes) // 3)
+        times["collector pass, CPU ms"] = (median(v for _, v in passes[:k]), median(v for _, v in passes[-k:]))
     for m in messages(folder):
         q = m.split("|")
         if m.startswith("UIMK LAG|"):
@@ -89,7 +106,7 @@ def deck(run, folder, text, upto):
     loads = len(load)
     top = min(upto, 1 + max([x for x, _ in load] or [0]))
     for name, points in (("timer late, ms a second", late), ("timer p95, ms", p95), ("GUI busy for an action, ms", act),
-                         ("LOAD until the track is there, ms", load), ("LOAD until analysed, ms", ready), ("collector pass, ms", gc)):
+                         ("LOAD until the track is there, ms", load), ("LOAD until analysed, ms", ready), ("collector pass by the clock, ms", gc)):
         times[name] = thirds([(x, v) for x, v in points if x < top], top)
     with contextlib.redirect_stdout(text):
         ui_soak_report.main([str(folder), "--classes", "30"])
@@ -124,7 +141,7 @@ def browse(run, folder, text, upto):
             times[name] = (a, b)
     if pauses:
         k = max(1, len(pauses) // 5)
-        times["collector pass, ms"] = (median(p for _, p in pauses[:k]), median(p for _, p in pauses[-k:]))
+        times["collector pass by the clock, ms"] = (median(p for _, p in pauses[:k]), median(p for _, p in pauses[-k:]))
     with contextlib.redirect_stdout(text):
         browse_soak.report([str(folder)])
     done = any(m.startswith("UIMK DONE|") for m in messages(folder))
@@ -141,7 +158,7 @@ def outside(path):
         t = int(f[1])
         end = max(end, t)
         if f[0] == "P":
-            process[f[2]].append((t, *map(int, f[3:8])))
+            process[f[2]].append((t, *map(int, f[3:9])))
         elif f[0] == "F":
             files[f[2]].append((t, int(f[3])))
         elif f[0] == "D":
@@ -151,11 +168,14 @@ def outside(path):
     def pair(rows, column, scale=1.0):
         later = [r for r in rows if r[0] >= rows[0][0] + (rows[-1][0] - rows[0][0]) / 10] or rows
         return later[0][column] / scale, rows[-1][column] / scale
+    cpu = lambda rows: (0, rows[-1][6] / 1000)
     for name, rows in sorted(process.items()):
         if name != "Engine":
             out[name + " memory MB"] = pair(rows, 1, 1024)
         out[name + " threads"] = pair(rows, 4)
         out[name + " open files"] = pair(rows, 5)
+        if len(rows[-1]) > 6 and name != "Engine":
+            out[name + " user CPU s"] = cpu(rows)
     for name, rows in sorted(folders.items()):
         out[name + " MB"] = pair(rows, 1, 1 << 20)
         out[name + " files"] = pair(rows, 2)
@@ -217,7 +237,7 @@ def main(args):
                 row = []
                 for x in here:
                     v = got[x][i].get(n)
-                    row.append("-" if v is None else cell(*v) if form is None else form % v)
+                    row.append("-" if v is None else cell(*v) if form is None else form % v if max(v) >= 10 else "%.1f → %.1f" % v)
                 print("| %s | %s |" % (n, " | ".join(row)))
         base = got.get(labels[0])
         for x in here[1:] if base else []:
@@ -227,7 +247,7 @@ def main(args):
                     grown.append("%s %s %s: %s grows %+.1f per 100, %s %+.1f" % (x, board, test, n, slope, labels[0], before))
             for n, (a, b) in got[x][1].items():
                 c, d = base[1].get(n, (0, 0))
-                if a > 0 and c > 0 and b / a > 1.3 * max(1.0, d / c) and b - a > 10:
+                if ("CPU" in n or "objects made" in n) and a > 0 and c > 0 and b / a > 1.3 * max(1.0, d / c) and b - a > 2:
                     grown.append("%s %s %s: %s %.0f → %.0f, %s %.0f → %.0f" % (x, board, test, n, a, b, labels[0], c, d))
     print("\n### Grows more than %s" % labels[0])
     print("\n".join("- " + g for g in grown) or "- nothing")
