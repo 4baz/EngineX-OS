@@ -935,7 +935,8 @@ def case_knobfx():
         cc, mine, x = down("Stems FX off", name, 3)
         for part in mine:
             q = shares(x, HZ[part])
-            check(all(v < 0.004 for b, v in q if 4.2 <= b < 6), "Stems FX off, %s knob: %s is gone, without an echo" % (name, part), " ".join("%.3f" % v for b, v in q if 2.5 <= b < 6))
+            gone = next((b for b, v in q if v < 0.004), 99)
+            check(gone < 5 and all(v < 0.004 for b, v in q if b >= gone), "Stems FX off, %s knob: %s is gone, without an echo" % (name, part), " ".join("%.3f" % v for b, v in q if 2.5 <= b < 6))
         turn(cc, 0, 64)
     check(setting(1), "Stems FX on")
     centre()
