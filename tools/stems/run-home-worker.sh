@@ -87,6 +87,23 @@ if [ ! -x "$bin" ]; then
 fi
 [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
 py=$venv/bin/python3
+# #507: python.org's Python for macOS knows no certificate authority until its "Install Certificates.command" was run once, and until then
+# every download of a model fails (CERTIFICATE_VERIFY_FAILED). pip always brings a list of them; a list that Python or the user has is kept.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
+  ca=$("$py" -c '
+import os, ssl
+paths = ssl.get_default_verify_paths()
+if not paths.cafile and not (paths.capath and os.listdir(paths.capath)):
+    try:
+        import certifi
+    except ImportError:
+        from pip._vendor import certifi
+    print(certifi.where())' 2>/dev/null) || ca=
+  if [ -f "$ca" ]; then
+    SSL_CERT_FILE=$ca
+    export SSL_CERT_FILE
+  fi
+fi
 if [ "$backend" = engine ]; then
   "$py" -c 'import numpy' 2>/dev/null || "$py" -m pip install -q numpy
 else
@@ -164,7 +181,12 @@ if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
     # Leave auto as auto: a later MLX init failure may use installed Torch.
     prepared=mlx
   elif [ "$engine" = mlx ]; then
-    echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2; exit 1
+    if [ "$is_apple_silicon" = 1 ]; then
+      echo "requested MLX HTDemucs could not initialize; the lines above say why. A download that failed can be repeated: start this again" >&2
+    else
+      echo "requested MLX HTDemucs could not initialize (requires native Apple Silicon macOS)" >&2
+    fi
+    exit 1
   elif prepare_torch; then
     # If an installed-but-broken MLX just failed, do not reselect it in the child.
     prepared=torch; export STEMS_DEMUCS_ENGINE=torch
