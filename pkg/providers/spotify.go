@@ -179,6 +179,11 @@ func tokenExpired(t Token) bool {
 
 func (s *Spotify) doTokenRequest(ctx context.Context, clientID string, prev Token, v url.Values) (Token, error) {
 	v.Set("client_id", clientID)
+	if v.Get("grant_type") == "refresh_token" {
+		var cancel context.CancelFunc
+		ctx, cancel = renewalContext(ctx)
+		defer cancel()
+	}
 	var t Token
 	if err := JSON(ctx, s.HTTP, "POST", s.accounts()+"/api/token", strings.NewReader(v.Encode()), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, &t); err != nil {
 		return Token{}, err

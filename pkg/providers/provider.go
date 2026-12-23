@@ -110,6 +110,13 @@ func JSON(ctx context.Context, c *http.Client, method, endpoint string, body io.
 	return nil
 }
 
+// renewalContext is what a login is renewed under. SoundCloud, Beatport and Spotify
+// spend the refresh token as they answer, so the answer must be kept even if the
+// request that asked for it is gone (the DJ left the list, or loaded another track).
+func renewalContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+}
+
 // StatusError is a refused request's HTTP status, so callers can tell 401 or 404 apart.
 type StatusError int
 

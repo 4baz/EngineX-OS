@@ -297,9 +297,10 @@ type SoundCloudAuth struct {
 	Path     string
 	HTTP     *http.Client
 
-	mu     sync.Mutex
-	loaded bool
-	saved  soundCloudToken
+	mu      sync.Mutex
+	loaded  bool
+	saved   soundCloudToken
+	renewal *soundCloudRenewal // of the account login, nil when none is on its way
 }
 
 type soundCloudToken struct {
@@ -436,39 +437,79 @@ func (a *SoundCloudAuth) HasUser() bool {
 	return a.saved.UserAccess != ""
 }
 
-// UserToken returns the owner's token, renewing it when it is about to expire. The
-// lock also keeps two callers from spending the same rotating refresh token.
+// UserToken returns the owner's token, renewing it when it is about to expire. One
+// renewal serves every caller, so the rotating refresh token is spent once, and
+// a.mu is free meanwhile: the status every screen reads asks HasUser.
 func (a *SoundCloudAuth) UserToken(ctx context.Context, id, secret string) (string, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.load()
 	if time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
+		defer a.mu.Unlock()
 		return a.saved.UserAccess, nil
 	}
 	if a.saved.UserRefresh == "" {
+		defer a.mu.Unlock()
 		a.dropUser()
 		return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
 	}
-	var r soundCloudTokenResponse
-	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.saved.UserRefresh}}
-	if err := a.post(ctx, form, id, secret, &r); err != nil {
+	r := a.renewal
+	if r == nil {
+		r = &soundCloudRenewal{done: make(chan struct{})}
+		a.renewal = r
+		go a.renewUser(ctx, r, a.saved.UserAccess, a.saved.UserRefresh, id, secret)
+	}
+	a.mu.Unlock()
+	select {
+	case <-r.done:
+		return r.access, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// soundCloudRenewal is a renewal on its way; access and err are set before done closes.
+type soundCloudRenewal struct {
+	done   chan struct{}
+	access string
+	err    error
+}
+
+func (a *SoundCloudAuth) renewUser(ctx context.Context, r *soundCloudRenewal, access, refresh, id, secret string) {
+	defer close(r.done)
+	ctx, cancel := renewalContext(ctx)
+	defer cancel()
+	var t soundCloudTokenResponse
+	err := a.post(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, id, secret, &t)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.renewal = nil
+	if a.saved.UserAccess != access || a.saved.UserRefresh != refresh { // signed out or in anew meanwhile
+		if r.access = a.saved.UserAccess; r.access == "" {
+			r.err = fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+		}
+		return
+	}
+	if err != nil {
 		// A refresh token is single-use: once refused it never works again, and
 		// keeping it would make HasUser() true and every request fail with it.
 		var st StatusError
 		if errors.As(err, &st) && (st == 400 || st == 401) {
 			a.dropUser()
-			return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+			err = fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
+		} else if time.Now().Before(a.saved.UserExpiry) {
+			r.access = access // still good; the next request tries again
+			return
 		}
-		return "", err
+		r.err = err
+		return
 	}
-	a.saved.UserAccess, a.saved.UserExpiry = r.Access, r.expiry()
-	if r.Refresh != "" {
-		a.saved.UserRefresh = r.Refresh
+	a.saved.UserAccess, a.saved.UserExpiry = t.Access, t.expiry()
+	if t.Refresh != "" {
+		a.saved.UserRefresh = t.Refresh
 	}
-	if err := SaveJSON(a.Path, a.saved); err != nil {
-		return "", err
+	if r.err = SaveJSON(a.Path, a.saved); r.err == nil {
+		r.access = t.Access
 	}
-	return r.Access, nil
 }
 
 // dropUser forgets a login that can no longer be renewed. Called with a.mu held.
