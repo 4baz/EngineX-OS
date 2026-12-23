@@ -952,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -963,7 +963,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -974,7 +974,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, MicFX: true, StemsFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, MicFX: true, StemsFX: true, ChannelFX: true,
 			},
 		},
 		{
@@ -1007,7 +1007,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, OutputEQ: true, FaderFXKeys: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, OutputEQ: true, FaderFXKeys: true, ChannelFX: true,
 			},
 		},
 	}
@@ -1069,6 +1069,23 @@ func TestFaderEchoSwitchOnlyWithoutFaderFXButtons(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(") {
 		t.Fatal("the web console offers Fader Echo on a unit that has Fader FX buttons")
+	}
+}
+
+// FX Off on Track Load switches off a channel's own effect: PRIME 4, PRIME 4+ and PRIME 4 G2 have two shared units and nothing it could switch.
+func TestFXOffOnLoadOnlyWithChannelFX(t *testing.T) {
+	for board, want := range map[string]bool{"PRIME4": false, "PRIME4PLUS": false, "PRIME4G2": false, "SC6000": false,
+		"SYSTEMONE": true, "SCLIVE4": true, "SCLIVE2": true, "PRIMEGO": true, "MIXSTREAMPRO": true, "": true} {
+		if got := boardCapabilities(board).ChannelFX; got != want {
+			t.Errorf("%q ChannelFX=%v, want %v", board, got, want)
+		}
+	}
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;") {
+		t.Fatal("the web console offers FX Off on Track Load on a unit without channel FX")
 	}
 }
 

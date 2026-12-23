@@ -6226,6 +6226,7 @@ SERVICES_MAIN = """
 			if (group & (1 << i)) out.push("/Engine/Mixer/" + (i < 4 ? "Channel" + (i + 1) : "Main") + "/DJFx/")
 		return out
 	}
+	readonly property bool scSharedFxUnits: typeof Config !== "undefined" && !!(Config && Config.audio && Config.audio.fx) && Number(Config.audio.fx.sendEffectSlots) > 0
 	function scClearLoadedFx(deck) {
 		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
 		// #468: never touch a shared send unit, assignment or Main FX.
@@ -12884,7 +12885,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
-    + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
+    # It switches a channel's own effect off (#468). PRIME 4, PRIME 4+ and PRIME 4 G2 have none: their two effect units are shared by the channels.
+    + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer && !root.scSharedFxUnits\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Show EQ/Stems Mode Badges", "scEqModeBadges", "eqModeBadges", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Stems FX Pads", "scStemsFx", "stemsFx", '\t\t\tvisible: root.scHasStemsFx\n') + """

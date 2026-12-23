@@ -545,6 +545,9 @@ var noTrackSkipKeyBoards = map[string]bool{
 	"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true,
 }
 
+// sharedFXBoards have two effect units for all channels (Engine's sendEffectSlots) and no effect of a channel's own.
+var sharedFXBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true}
+
 // az04Boards run the 64-bit AZ04 Engine (Stems stays stock).
 var az04Boards = map[string]bool{"PRIME4G2": true, "SYSTEMONE": true}
 

@@ -3137,6 +3137,13 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.UPFADER_ECHO_TILE)
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.PLAYBACK_ENTRIES)
         self.assertRegex(SRC, r'text: "Fader Echo"\n(?:\\t)+visible: root\.scHasMixer && !root\.scHasHardwareFaderFxButtons\n')
+        # FX Off on Track Load has a channel's own effect to switch only where Engine has no shared send units (PRIME 4, PRIME 4+, PRIME 4 G2).
+        self.assertRegex(bp.PLAYBACK_ENTRIES, r'text: "FX Off on Track Load"\n\t+visible: root\.scHasMixer && !root\.scSharedFxUnits\n')
+        shared = re.search(r"readonly property bool scSharedFxUnits: (.+)", bp.SERVICES_MAIN)[1]
+        if shutil.which("node"):
+            out = subprocess.run(["node", "-e", "const f = Config => (%s); console.log([0, 1, 2, undefined].map(n => f({audio: {fx: {sendEffectSlots: n}}})).join(), f(undefined))" % shared],
+                                 capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), "false,true,true,false false", out.stderr)
         self.assertIn("scTransitionFxView", SRC)
         self.assertIn("function scSetTransitionFx(", SRC)
         self.assertIn("triggerSourceOptions", SRC)

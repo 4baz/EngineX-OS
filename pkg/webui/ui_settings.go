@@ -109,6 +109,8 @@ type uiCapabilities struct {
 	StemsFX bool `json:"stemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
 	FaderFXKeys bool `json:"faderFxKeys"`
+	// ChannelFX: every channel has its own effect, which FX Off on Track Load switches off (#468). The other mixers share two effect units.
+	ChannelFX bool `json:"channelFx"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -128,6 +130,7 @@ func boardCapabilities(board string) uiCapabilities {
 			DVSDecks:         4,
 			OutputEQ:         true,
 			StemsFX:          true,
+			ChannelFX:        true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -156,6 +159,7 @@ func boardCapabilities(board string) uiCapabilities {
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
+		ChannelFX:        !isPlayer && !sharedFXBoards[board],
 	}
 }
 

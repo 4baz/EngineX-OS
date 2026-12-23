@@ -1326,7 +1326,7 @@ function showUI(v){lastUI=v;
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
- tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
+ tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;
  tg('eqModeBadges').closest('.setting').hidden=caps.stemsEq===false||off.includes('stems-eq'); // #463: as the deck's row
  tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
  tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(caps.mixer!==undefined?!caps.mixer:!!v.player); // #52: players have no channel faders; some mixers have Fader FX buttons
