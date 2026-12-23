@@ -4198,7 +4198,7 @@ static void mi_tick(uint64_t now_ms) {
                              : "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
     }
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not send CH3: CH4 is the only input\n");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not work that way: CH4 is the only input\n");
 }
 
 static void *dvs_worker_thread(void *arg) {

@@ -10,7 +10,8 @@
  *  2. It fades instead of clicking, comes back after every change, and nothing is lost or played twice when the device takes part of a block.
  *  3. With a deck other than Deck 4 on DVS the hardware is asked for CH3 and CH4, the decks read them, Engine records the unit's mix as loud as before,
  *     and Engine's answer to that ("software mixer again") is not passed on. With DVS off, or on Deck 4 alone, everything is as Engine set it up.
- *  4. A hardware that does not follow is left alone until DVS is switched off and on. Other units are never asked.
+ *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
+ *     never asked.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -31,6 +32,7 @@ static struct {
     int deaf;             /* does not follow */
     int slow, next, wait; /* follows so many blocks later */
     long believed;        /* blocks in which the hook took it for way 1 and it was not */
+    int mute;             /* does not play Engine in way 1 */
     int answers;          /* it told Engine about way 1, Engine has not said anything yet */
     int32_t queue[QUEUE + 1][N * MI_CH];
     int filled;           /* blocks in the queue */
@@ -49,13 +51,14 @@ static struct {
 } out;
 
 static double master_at(long t) { return .11 * sin(TURN * 97.0 * (double)t / FS) + .012; } /* never 0 for long; -18 dB, as one track is */
+static int paused;            /* Engine plays nothing */
 static double phones_at(long t) { return .08 * sin(TURN * 131.0 * (double)t / FS) + .01; }
 static int32_t s32(double v) { return (int32_t)(v * 2147483647.0); }
 
 static void hw_play(const int32_t *b) {
     static double before = 1.0;
     for (int i = 0; i < N; i++, b += MI_CH, hw.played++) {
-        const double gain = hw.way == 1 ? .1 : 1.0;
+        const double gain = hw.way == 1 ? hw.mute ? 0.0 : .1 : 1.0;
         const double main = gain * b[0] / 2147483647.0, phones = gain * b[hw.way == 1 ? 2 : 4] / 2147483647.0;
         const double m = master_at(hw.played), p = phones_at(hw.played);
         if (fabs(m) > .02) {
@@ -84,10 +87,10 @@ static void hw_capture(int32_t *b) {
         seed = seed * 1103515245u + 12345u;
         const double n = hw.noise * ((double)(seed >> 16 & 255) - 127.5) / 127.5;
         const double l4 = hw.tone4 * sin(TURN * 1000.0 * t) + n, r4 = hw.tone4 * cos(TURN * 1000.0 * t) + n;
-        const double mix = .7 * master_at(capture_t); /* the unit's mix, 3 dB below the master */
+        const double mix = paused ? 0.0 : .7 * master_at(capture_t); /* the unit's mix, 3 dB below the master */
         if (hw.way == 1) {
             ch[0] = l3; ch[1] = r3; ch[2] = l4; ch[3] = r4;
-            ch[4] = ch[5] = mix * .1 * MI_GAIN; /* made of Engine's raised master, 20 dB lower */
+            ch[4] = ch[5] = hw.mute ? 0.0 : mix * .1 * MI_GAIN; /* made of Engine's raised master, 20 dB lower */
         } else {
             ch[0] = ch[1] = mix; ch[4] = l4; ch[5] = r4;
         }
@@ -205,6 +208,7 @@ static void block(void) {
         int32_t *f = made + i * MI_CH;
         f[0] = f[1] = f[2] = f[3] = f[6] = f[7] = s32(master_at(engine_t));
         f[4] = f[5] = s32(phones_at(engine_t));
+        if (paused) memset(f, 0, 4u * MI_CH);
     }
     for (unsigned long done = 0; done < N;) {
         const long n = snd_pcm_writei(&out_pcm, made + done * MI_CH, N - done);
@@ -299,6 +303,8 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     assert(told == 3 && hw.way == 1); /* Engine said "software mixer" to the answer: not passed on */
     assert(peak[0] > 6000 && peak[0] < 6700 && peak[1] > 3000 && peak[1] < 3400); /* both records reach the decks as they are */
     no_harm("both records", FADE); assert(out.longest == 0);
+    paused = 1; run(5000); paused = 0; run(200); /* no deck plays for a while: nothing changes */
+    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
 
     look();
     dvs_on(0);
@@ -350,6 +356,19 @@ static void test_follows_slowly(const char *dir) {
     run(1000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999);
     no_harm("follows slowly", FADE);
+    stop();
+}
+
+static void test_does_not_play_engine(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.mute = 1;
+    dvs_on(3);
+    run(3500);
+    assert(mi_change.state == MI_SECOND); /* it follows, and the decks are silent, */
+    run(3000);
+    assert(mi_change.state == MI_REFUSED && hw.way == 2 && out.now > .999 && out.longest < FS * 5 / 2); /* for no more than two seconds and a half */
+    no_harm("does not play Engine", FADE);
     stop();
 }
 
@@ -460,6 +479,7 @@ int main(void) {
     test_two_turntables(dir, 100); /* the device takes part of every block */
     test_does_not_follow(dir);
     test_follows_slowly(dir);
+    test_does_not_play_engine(dir);
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);
     test_other_units(dir);
