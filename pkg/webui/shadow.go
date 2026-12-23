@@ -229,6 +229,8 @@ type deckState struct {
 	// 5.3.0 had the file's path). There is nothing to copy: a peer shows the deck by its state and this player's library
 	// row (title, small waveform, beats), as it shows a CDJ whose track it cannot have.
 	NoFile bool `json:"noFile,omitempty"`
+	// noRowAt: when no library here had that track's row (it is on the other player's stick); zero: the row is here.
+	noRowAt time.Time
 	// GridGen names the beat grid (bpm + beatData) of an Engine library track.
 	// Peers update their already-loaded copy's grid in-place when it changes.
 	GridGen string `json:"gridGen,omitempty"`
@@ -972,9 +974,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if !reused && prev.Deck == d.Deck && prev.NoFile && prev.rawNet == np {
+		if !reused && prev.Deck == d.Deck && prev.NoFile && prev.rawNet == np && (prev.noRowAt.IsZero() || time.Since(prev.noRowAt) < 5*time.Second) {
 			// Still the streamed track without a file: the libraries are not searched for it at every post.
-			d.Net, d.NoFile, d.streamURI = prev.Net, true, prev.streamURI
+			d.Net, d.NoFile, d.noRowAt, d.streamURI = prev.Net, true, prev.noRowAt, prev.streamURI
 			d.Key, d.baseKey, d.loadedAt = prev.Key, prev.baseKey, prev.loadedAt
 			if d.Title == "" {
 				d.Title, d.Artist = prev.Title, prev.Artist
@@ -996,9 +998,14 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				if d.Title == "" {
 					d.Title, d.Artist = st.title, st.artist
 				}
-				if noFile = st.path == "" && st.noFile; noFile && s.tidal != nil {
+				// Without a row here the deck must know the track itself: loaded, analysed, with a title.
+				knows := !d.SongLoading && d.Title != "" && d.Analysed != nil && *d.Analysed
+				if noFile = st.path == "" && (st.noFile || knows); noFile && s.tidal != nil {
 					_, _, _, ours := s.tidal.streamedMeta(np) // a row of ours: its file is known to us or on its way
 					noFile = !ours
+				}
+				if noFile && !st.noFile {
+					d.noRowAt = time.Now() // loaded from the other player's stick: its library has the row
 				}
 			}
 			if s.tidal != nil {

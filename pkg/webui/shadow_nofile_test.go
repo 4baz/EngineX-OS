@@ -19,9 +19,18 @@ import (
 // plays: the linked player showed "No Track Loaded" for the whole track. It shows the deck now as far as the source's
 // library row knows the track, asks for no audio, and the source does not search its libraries at every post.
 func TestShadowStreamedTrackWithoutAFileShowsOnThePeer(t *testing.T) {
-	dataRoot, mediaRoot := t.TempDir(), t.TempDir()
+	t.Run("own stick", func(t *testing.T) { streamedTrackWithoutAFile(t, false) })
+	// Loaded from the stick in the player that shows it: only that player's library has the row.
+	t.Run("the other player's stick", func(t *testing.T) { streamedTrackWithoutAFile(t, true) })
+}
+
+func streamedTrackWithoutAFile(t *testing.T, theirStick bool) {
+	dataRoot, mediaRoot, recvMedia := t.TempDir(), t.TempDir(), t.TempDir()
 	const uri = "streaming://TIDAL/Track/77640617"
 	stick := filepath.Join(mediaRoot, "STICK", "Engine Library", "Database2", "m.db")
+	if theirStick {
+		stick = filepath.Join(recvMedia, "STICK", "Engine Library", "Database2", "m.db")
+	}
 	writeStreamLibWithTrack(t, stick, uri, uri, "Plain Track", "Mock Artist", 125, 1, 250, 2000)
 	execLib(t, stick, `UPDATE Track SET filename = 'Plain Track.flac', isAvailable = 0`)
 	download := filepath.Join(dataRoot, "downloads", "TIDAL", strings.Repeat("a", 40)+".flac")
@@ -47,7 +56,7 @@ func TestShadowStreamedTrackWithoutAFileShowsOnThePeer(t *testing.T) {
 
 	recv := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer recv.Close()
-	recv.shadow.dataRoot, recv.shadow.mediaRoot, recv.shadow.peerPort = t.TempDir(), t.TempDir(), port
+	recv.shadow.dataRoot, recv.shadow.mediaRoot, recv.shadow.peerPort = t.TempDir(), recvMedia, port
 	jumps := 0
 	step := func(net string) deckState {
 		t.Helper()

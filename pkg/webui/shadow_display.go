@@ -641,6 +641,12 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			}
 		}
 	}
+	if err != nil && p.NoFile && p.StreamURI != "" { // a streamed track played from this player's stick: the row is here, not there
+		if own, ownErr := s.sourceDisplayAssetForDeck(ctx, deckState{Title: p.Title, Artist: p.Artist, DurationMS: p.DurationMS, streamURI: p.StreamURI}, p.Key, "", false); ownErr == nil {
+			copyAsset := *own
+			a, err = &copyAsset, nil
+		}
+	}
 	if err == nil {
 		err = validateDisplayAsset(a, p.Key)
 	}
