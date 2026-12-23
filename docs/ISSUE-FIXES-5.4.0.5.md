@@ -79,6 +79,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #538 Stems files without a song can be deleted** | `internal/stems/claims.go`, `pkg/webui/stems_manager*.go`, Web Console | 1078 | `30e05188a`, `55d7b1d7e`, `b63bfa0f3` | one left-over file on a real stick |
 | **r2: The row of a source that failed and Beatport's notices speak the deck's language** | `pkg/webui/tidal_gateway.go` | 1079 | `004d08b66` | a deck in Spanish with a service that is signed out |
 | **r2: Settings Copy sends only what the source model uses** | `pkg/webui/settings_copy.go` | 1080 | `0e4a56cc4` | from a PRIME 4 G2 to a PRIME 4 |
+| **r2: Linked players do less for each other's screens** | `build_packs.py` | 1081 | `c9ca02dc4` | two linked players, an hour, the interface stays quick |
+| **r2: The lane of a new track no longer stays empty** | `pkg/webui/shadow.go` | 1082 | `740540e6c` | two linked players, twenty tracks never analysed |
+| **r2: TIDAL stays signed in when TIDAL is busy at the moment the unit takes over Engine's sign-in** | `pkg/webui/tidal_engine_login.go`, `tidal_auth.go` | 1083 | `68ad61cf3` | a second-generation unit on a bad line |
 
 ## 1b. Deferred to the next update
 
