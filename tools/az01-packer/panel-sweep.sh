@@ -3,9 +3,9 @@
 # and with Shift, with a track on two decks, once with the stock QML files and once with the UI pack. Engine loads the board's controller file as on a
 # deck (fx-led-sandbox.sh, panel_identity.py). PASS: Engine lives to the end both times and the run with the pack has no message
 # that the run with the stock files does not have. About three minutes a board.
-#   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: the nine boards below)
+#   bash tools/az01-packer/panel-sweep.sh <new-private-dir> [board ...]        (default: every board below that the lab has an image of)
 # Not JP14: its panel also reports the firmware of the platter motor, which the stand-in does not, and Engine quits to update it.
-# Nor JC11S and the other Gen-2 boards with an image of their own by default: name them where the lab has the image.
+# Not the 64-bit boards: the panel stand-in is a 32-bit library.
 # Run it before a release and after a change of a file under ControlSurfaceModules/ or airAssignments/, in the build host's
 # enginex-run sandbox slot. PANEL_SWEEP_PACKS=<build_packs output> takes a pack that is already built.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
@@ -17,7 +17,12 @@ W=$(realpath -m "${1:?new private sandbox directory required}")
 shift
 [ ! -e "$W" ] || { echo "refusing existing $W" >&2; exit 1; }
 boards=("$@")
-[ $# -gt 0 ] || boards=(JC11 JC16 NH08 JP07 JP08 JP11 JP13 JP20 JP21)
+if [ $# = 0 ]; then
+    boards=(JC11 JC16 NH08 JP07 JP08 JP11 JP13 JP20 JP21)
+    for b in JC11S:PRIME4PLUS JP11S:PRIMEGOPLUS NH08S:MIXSTREAMPROPLUS NH10:MIXSTREAMPROGO; do
+        [ ! -f "$ENGINEX_LAB/fw-5.4.0-gen2/${b#*:}-5.4.0-Update.img" ] || boards+=("${b%%:*}")
+    done
+fi
 mkdir -p "$W"
 packs=${PANEL_SWEEP_PACKS:-}
 if [ -z "$packs" ]; then
@@ -32,7 +37,7 @@ kinds() {
 }
 bad=0
 for b in "${boards[@]}"; do
-    case "$b" in JC11 | JC11S) card="PRIME 4 Audio" ;; JP08 | JP13 | JP14) card=JP07 ;; *) card=$b ;; esac
+    case "$b" in JC11 | JC11S) card="PRIME 4 Audio" ;; JP08 | JP13 | JP14) card=JP07 ;; JP11S) card=JP11 ;; NH08S) card=NH08 ;; *) card=$b ;; esac
     rootfs=
     for arm in stock pack; do
         (

@@ -32,7 +32,9 @@ def main():
     engine = Path(sys.argv[1]) / "usr/Engine"
     board = sys.argv[2]
     known = (engine / "Content/KnownDevices.vfsb").read_bytes().decode("utf-8", "replace")
-    print(identity(known, board, json.loads((engine / "Firmware" / (board + " Controller") / "firmware.json").read_text())))
+    path = engine / "Firmware" / (board + " Controller") / "firmware.json"
+    # Without a firmware of its own in the image there is nothing Engine could compare the panel's version with.
+    print(identity(known, board, json.loads(path.read_text()) if path.exists() else {"version": "0.0.0.0", "type": "rbin"}))
 
 
 if __name__ == "__main__":

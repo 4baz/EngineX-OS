@@ -10,8 +10,8 @@ Item {
     visible: false
     // The Shift button of each board's controller file: its note and MIDI channels.
     readonly property var shift: ({
-        JC11: [28, [4, 5]], JC11S: [28, [4, 5]], JP21: [28, [4, 5]], JC16: [28, [2, 3]], NH08: [28, [2, 3]], JP20: [28, [2, 3]],
-        JP11: [8, [4, 15]], JP07: [26, [0]], JP08: [26, [0]], JP13: [26, [0]], JP14: [26, [0]]
+        JC11: [28, [4, 5]], JC11S: [28, [4, 5]], JP21: [28, [4, 5]], JC16: [28, [2, 3]], NH08: [28, [2, 3]], NH08S: [28, [2, 3]], NH10: [28, [2, 3]],
+        JP20: [28, [2, 3]], JP11: [8, [4, 15]], JP11S: [8, [4, 15]], JP07: [26, [0]], JP08: [26, [0]], JP13: [26, [0]], JP14: [26, [0]]
     })["@BOARD@"]
     property int stripModes: 0
     Connections { target: probe.tr("/Engine/Mixer/Channel1/ChannelStrip/Mode"); ignoreUnknownSignals: true; function onStateChanged() { probe.stripModes++ } }
