@@ -20,7 +20,9 @@ const outputEQMaxDB = 12 // SC_OEQ_MAX_DB
 
 var (
 	uiMicFXTypes = []string{"off", "reverb", "echo"}
-	uiMicFXBeats = []string{"0.25", "0.5", "0.75", "1"}
+	// Mic 2 plays what Mic 1 plays unless it has a setting of its own.
+	uiMicFX2Types = []string{"same", "off", "reverb", "echo"}
+	uiMicFXBeats  = []string{"0.25", "0.5", "0.75", "1"}
 )
 
 func validOutputEQ(n int) bool { return n >= -outputEQMaxDB && n <= outputEQMaxDB }
@@ -58,6 +60,12 @@ func (v uiSettings) soundText() string {
 	if v.MicFXBeats != "0.5" && slices.Contains(uiMicFXBeats, v.MicFXBeats) {
 		text += "mic_fx_beats=" + v.MicFXBeats + "\n"
 	}
+	if v.MicFX2 != "same" && slices.Contains(uiMicFX2Types, v.MicFX2) {
+		text += "mic_fx_2=" + v.MicFX2 + "\n"
+	}
+	if v.MicFX2Amount != 50 && v.MicFX2Amount >= 0 && v.MicFX2Amount <= 100 {
+		text += "mic_fx_2_amount=" + strconv.Itoa(v.MicFX2Amount) + "\n"
+	}
 	return text
 }
 
@@ -87,12 +95,19 @@ func (v *uiSettings) updateSound(q url.Values) error {
 			return bad
 		}
 	}
-	if q.Has("micFxAmount") {
-		n, err := strconv.Atoi(q.Get("micFxAmount"))
-		if err != nil || n < 0 || n > 100 {
+	if q.Has("micFx2") {
+		if next.MicFX2 = q.Get("micFx2"); !slices.Contains(uiMicFX2Types, next.MicFX2) {
 			return bad
 		}
-		next.MicFXAmount = n
+	}
+	for key, amount := range map[string]*int{"micFxAmount": &next.MicFXAmount, "micFx2Amount": &next.MicFX2Amount} {
+		if q.Has(key) {
+			n, err := strconv.Atoi(q.Get(key))
+			if err != nil || n < 0 || n > 100 {
+				return bad
+			}
+			*amount = n
+		}
 	}
 	if q.Has("micFxBeats") {
 		if next.MicFXBeats = q.Get("micFxBeats"); !slices.Contains(uiMicFXBeats, next.MicFXBeats) {
@@ -101,6 +116,18 @@ func (v *uiSettings) updateSound(q url.Values) error {
 	}
 	*v = next
 	return nil
+}
+
+// micFXAuxPath is there while SC LIVE 4's second input is AUX (engine_ui_hook.c, mic_fx_aux_publish).
+var micFXAuxPath = "/run/enginex/mic2-aux"
+
+// mic2Aux says that Mic 2 is no microphone just now, so the Web Console hides its rows. Only the SC LIVE 4 has the switch.
+func mic2Aux(c uiCapabilities) bool {
+	if !c.MicFX || !c.LineInAux {
+		return false
+	}
+	_, err := os.Stat(micFXAuxPath)
+	return err == nil
 }
 
 // micFXTempoPath is in RAM: the tempo changes with every mix and must not wear the deck's storage.

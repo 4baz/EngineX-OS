@@ -2126,11 +2126,14 @@ static unsigned stems_wanted; // #513: decks (bits) where a pad or an EQ knob to
 static void stems_ahead(void);
 #endif
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
-static int mfx_type;
-static uint32_t mfx_amount_bits, mfx_seconds_bits;
+#define SC_MFX_SAME (-1) // mic_fx_2=same, and no mic_fx_2 line: Mic 2 plays what Mic 1 plays
+static int mfx_type[2]; // SC_MFX_* for Mic 1 and Mic 2; "same" is resolved by the settings thread
+static uint32_t mfx_amount_bits[2], mfx_seconds_bits;
 static float *mfx_memory; // both microphones' delay memory, from the settings thread when the effect is first switched on
-static void mic_fx_settings(int type, int amount, float beats);
+static void mic_fx_settings(int type, int amount, int type2, int amount2, float beats);
 static void mic_fx_tempo_poll(void);
+static int mic_fx_echoes(void);
+static void mic_fx_aux_publish(void);
 static int bt_out_pair;               // bt_out=: output pair sent to Bluetooth (default 0, the first)
 static unsigned pfx_time_ms;          // #162: zero OFF, otherwise 10..4000
 static const char *four_deck_settings = UI_ROOT "/settings.conf";
@@ -3710,7 +3713,7 @@ static int lim_poll_timeout(int inotify_ok) {
         int wake = track_gain_wake_ms();
         if (wake && timeout_ms > wake) timeout_ms = wake;
         /* the Mic FX Echo follows the lead deck's tempo */
-        if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) == SC_MFX_ECHO && timeout_ms > 250) timeout_ms = 250;
+        if (mic_fx_echoes() && timeout_ms > 250) timeout_ms = 250;
     }
     return timeout_ms;
 }
@@ -3719,6 +3722,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
     mic_fx_tempo_poll();
+    mic_fx_aux_publish();
     track_gain_poll();
     xrun_publish_once();
     static struct stat previous;
@@ -3750,7 +3754,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
-    int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50;
+    int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50, mic2_type = SC_MFX_SAME, mic2_amount = 50;
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
     float mic_beats = 0.5f;
@@ -3777,6 +3781,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
+            else if (!strncmp(line, "mic_fx_2=", 9)) mic2_type = !strncmp(line + 9, "off", 3) ? SC_MFX_OFF : !strncmp(line + 9, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 9, "echo", 4) ? SC_MFX_ECHO : SC_MFX_SAME;
+            else if (!strncmp(line, "mic_fx_2_amount=", 16)) mic2_amount = atoi(line + 16);
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
@@ -3845,7 +3851,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             __atomic_store_n(&oeq_gain_bits[b], bits, __ATOMIC_RELAXED);
         }
         __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
-        mic_fx_settings(mic_type, mic_amount, mic_beats);
+        mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
 #endif
@@ -8054,8 +8060,9 @@ static void sclive_aux_changed(void *control, void *property, uintptr_t a, uintp
 // #493 Mic FX: EngineX's own Reverb and beat Echo (mic_fx.h) on SC LIVE 2 / SC LIVE 4. Mixer::process of this Engine reads every
 // input from MixerBuffers: Mic 1 at +0xb0, Mic 2 at +0xb8 (left and right float *), +0x140 frames. The effect is written into our own
 // buffers and those two pairs point at them for this one call, so Engine's microphone level, EQ, talkover, on/off and routing follow
-// as always, nothing else is touched, and the capture buffers stay as they were. Mic 2 is left alone while its input is switched to
-// AUX. Engine's own licensed Mic FX is neither used nor changed.
+// as always, nothing else is touched, and the capture buffers stay as they were. Each microphone has its own effect, amount and delay
+// memory, so changing one never touches the other's tail. Mic 2 is left alone while its input is switched to AUX. Engine's own
+// licensed Mic FX is neither used nor changed.
 #define MFX_FRAMES 1024
 static float mfx_out[2][2][MFX_FRAMES];
 static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
@@ -8067,7 +8074,6 @@ static void mic_fx_process(void *mixer, void *buffers) {
     float **io = buffers, *saved[4];
     const unsigned frames = *(const unsigned *)((const char *)buffers + 0x140);
     float *mem = __atomic_load_n(&mfx_memory, __ATOMIC_ACQUIRE);
-    struct sc_mfx_params p = {__atomic_load_n(&mfx_type, __ATOMIC_RELAXED), 0.0f, 0.0f};
     // The measured rate; while a measurement is unsure, the last confirmed one (this thread's own, as for the Bluetooth capture), so
     // a tail is not cut off and replayed seconds later. 0 until first measured: the microphones pass.
     unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
@@ -8076,10 +8082,9 @@ static void mic_fx_process(void *mixer, void *buffers) {
         micfx_next(mixer, buffers);
         return;
     }
-    uint32_t bits = __atomic_load_n(&mfx_amount_bits, __ATOMIC_RELAXED);
-    memcpy(&p.amount, &bits, sizeof bits);
-    bits = __atomic_load_n(&mfx_seconds_bits, __ATOMIC_RELAXED);
-    memcpy(&p.seconds, &bits, sizeof bits);
+    float seconds;
+    uint32_t bits = __atomic_load_n(&mfx_seconds_bits, __ATOMIC_RELAXED);
+    memcpy(&seconds, &bits, sizeof bits);
     for (unsigned i = 0; i < 4; i++) saved[i] = io[0x2c + i];
     for (unsigned m = 0; m < 2; m++) {
         if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) {
@@ -8090,6 +8095,9 @@ static void mic_fx_process(void *mixer, void *buffers) {
             }
             continue;
         }
+        struct sc_mfx_params p = {__atomic_load_n(&mfx_type[m], __ATOMIC_RELAXED), 0.0f, seconds};
+        bits = __atomic_load_n(&mfx_amount_bits[m], __ATOMIC_RELAXED);
+        memcpy(&p.amount, &bits, sizeof bits);
         mfx[m].mem = mem + m * (sc_mfx_bytes() / sizeof(float));
         if (sc_mfx_block(&mfx[m], &p, saved[m * 2], saved[m * 2 + 1], mfx_out[m][0], mfx_out[m][1], frames, rate, &mfx_clear[m])) {
             io[0x2c + m * 2] = mfx_out[m][0];
@@ -8118,27 +8126,52 @@ static float mic_fx_bpm(void) {
 }
 
 static float mfx_beats = 0.5f; // settings thread only
+static int mic_fx_echoes(void) {
+    return __atomic_load_n(&mfx_type[0], __ATOMIC_RELAXED) == SC_MFX_ECHO || __atomic_load_n(&mfx_type[1], __ATOMIC_RELAXED) == SC_MFX_ECHO;
+}
 static void mic_fx_tempo_poll(void) {
-    if (__atomic_load_n(&mfx_type, __ATOMIC_RELAXED) != SC_MFX_ECHO) return;
+    if (!mic_fx_echoes()) return;
     float seconds = mfx_beats * 60.0f / mic_fx_bpm();
     uint32_t bits;
     memcpy(&bits, &seconds, sizeof bits);
     __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
 }
 
-static void mic_fx_settings(int type, int amount, float beats) {
-    if (!micfx_next) type = SC_MFX_OFF; // not this board, or the mixer site is not the one we know
-    float a = amount < 0 ? 0.0f : amount > 100 ? 1.0f : (float)amount / 100.0f;
-    uint32_t bits;
-    memcpy(&bits, &a, sizeof bits);
-    __atomic_store_n(&mfx_amount_bits, bits, __ATOMIC_RELAXED);
+// SC LIVE 4 with its second input on AUX: Mic 2 is no microphone then. The Web Console hides the Mic 2 rows while this file is there.
+static const char *mic_fx_aux_path = "/run/enginex/mic2-aux";
+static void mic_fx_aux_publish(void) {
+    static int told = -1;
+    if (!micfx_next) return;
+    int selected = __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE);
+    if (selected < 0 || (selected != 0) == told) return; // negative: the selector is being switched, the next look sees where to
+    if (selected) {
+        int fd = open(mic_fx_aux_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return; // no /run/enginex yet: again at the next look
+        close(fd);
+    } else {
+        unlink(mic_fx_aux_path);
+    }
+    told = selected != 0;
+}
+
+static void mic_fx_settings(int type, int amount, int type2, int amount2, float beats) {
+    if (type2 == SC_MFX_SAME) type2 = type, amount2 = amount;
+    int types[2] = {type, type2};
+    const int amounts[2] = {amount, amount2};
+    for (unsigned m = 0; m < 2; m++) {
+        if (!micfx_next) types[m] = SC_MFX_OFF; // not this board, or the mixer site is not the one we know
+        float a = amounts[m] < 0 ? 0.0f : amounts[m] > 100 ? 1.0f : (float)amounts[m] / 100.0f;
+        uint32_t bits;
+        memcpy(&bits, &a, sizeof bits);
+        __atomic_store_n(&mfx_amount_bits[m], bits, __ATOMIC_RELAXED);
+    }
     mfx_beats = beats >= 0.125f && beats <= 4.0f ? beats : 0.5f;
-    if (type != SC_MFX_OFF && !mfx_memory) {
+    if ((types[0] != SC_MFX_OFF || types[1] != SC_MFX_OFF) && !mfx_memory) {
         float *mem = calloc(2, sc_mfx_bytes());
-        if (!mem) type = SC_MFX_OFF;
+        if (!mem) types[0] = types[1] = SC_MFX_OFF;
         else __atomic_store_n(&mfx_memory, mem, __ATOMIC_RELEASE); // kept: the audio thread may read it for good
     }
-    __atomic_store_n(&mfx_type, type, __ATOMIC_RELAXED);
+    for (unsigned m = 0; m < 2; m++) __atomic_store_n(&mfx_type[m], types[m], __ATOMIC_RELAXED);
     mic_fx_tempo_poll();
 }
 

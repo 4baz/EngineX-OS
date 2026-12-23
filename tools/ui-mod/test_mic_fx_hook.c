@@ -70,7 +70,7 @@ static void test_mic(void) {
     /* not this board: the setting does nothing and takes no memory */
     micfx_next = NULL;
     settings("mic_fx=echo\n");
-    assert(mfx_type == SC_MFX_OFF && !mfx_memory);
+    assert(mfx_type[0] == SC_MFX_OFF && mfx_type[1] == SC_MFX_OFF && !mfx_memory);
     micfx_next = native;
     settings("lang=en\n");
     assert(!mfx_memory);
@@ -80,7 +80,7 @@ static void test_mic(void) {
     settings("mic_fx=echo\nmic_fx_amount=100\nmic_fx_beats=0.5\n");
     float sec;
     memcpy(&sec, &mfx_seconds_bits, sizeof sec);
-    assert(mfx_type == SC_MFX_ECHO && mfx_memory && fabsf(sec - 0.2f) < 1e-5f && lim_poll_timeout(1) <= 250);
+    assert(mfx_type[0] == SC_MFX_ECHO && mfx_type[1] == SC_MFX_ECHO && mfx_memory && fabsf(sec - 0.2f) < 1e-5f && lim_poll_timeout(1) <= 250);
     for (int b = 0; b < 48000 / N; b++) run(0, 0);
     run(0.5f, 0);
     assert(heard[0][0] == 0.5f && heard[1][N - 1] == 0.5f);
@@ -308,6 +308,28 @@ static void test_eq_runaway(void) {
     CHECK(master_dc(8, 0, 1) == master_in && !master_oeq[0].running, "and is bit-exact again with the EQ off");
 }
 
+/* The Web Console hides the Mic 2 rows while this file is there: exactly while the SC LIVE 4's second input is AUX. */
+static void test_aux_marker(void) {
+    static char marker[] = "/tmp/enginex-test-micfx-aux";
+    mic_fx_aux_path = marker;
+    micfx_next = native;
+    unlink(marker);
+    FILE *f = fopen(marker, "w"); /* left by an Engine before this one */
+    assert(f && !fclose(f));
+    aux_input_select = 0;
+    lim_poll_once();
+    CHECK(access(marker, F_OK), "no AUX: no marker, a stale one goes");
+    aux_input_select = 1;
+    lim_poll_once();
+    CHECK(!access(marker, F_OK), "the second input on AUX: the marker is there");
+    aux_input_select = -2; /* the selector is being switched */
+    lim_poll_once();
+    CHECK(!access(marker, F_OK), "while the selector moves, the marker stays as it was");
+    aux_input_select = 0;
+    lim_poll_once();
+    CHECK(access(marker, F_OK), "back to the microphone: the marker goes");
+}
+
 #if defined(__arm__)
 static void test_site(const char *engine) { /* the real SC LIVE Engine's mixer site */
     FILE *f = fopen(engine, "rb");
@@ -360,6 +382,7 @@ int main(int argc, char **argv) {
     test_mic_rate_unsure();
     test_mic_amount_click();
     test_eq_runaway();
+    test_aux_marker();
 #if defined(__arm__)
     if (argc > 1) test_site(argv[1]);
     else puts("no Engine given: site test skipped");

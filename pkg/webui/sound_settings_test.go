@@ -1,10 +1,12 @@
 package webui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,6 +51,106 @@ func TestOutputEQAndMicFXSettings_511_493(t *testing.T) {
 		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {true, false, false}, "SYSTEMONE": {true, false, false}} {
 		if c := boardCapabilities(board); [3]bool{c.OutputEQ, c.OutputEQBooth, c.MicFX} != want {
 			t.Errorf("%s: %v %v %v, want %v", board, c.OutputEQ, c.OutputEQBooth, c.MicFX, want)
+		}
+	}
+}
+
+// #493: Mic 2 goes along with Mic 1 until it has a setting of its own; its two lines are written only then.
+func TestMic2FXSettings_493(t *testing.T) {
+	dir := t.TempDir()
+	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	if v := ui.loadUI(); v.MicFX2 != "same" || v.MicFX2Amount != 50 {
+		t.Fatalf("defaults: %q %d", v.MicFX2, v.MicFX2Amount)
+	}
+	if code, v := uiPost(t, srv.URL, "micFx=reverb&micFxAmount=70"); code != 200 || v.MicFX2 != "same" || strings.Contains(conf(), "mic_fx_2") {
+		t.Fatalf("Mic 1's setting alone wrote Mic 2's: %d %q", code, conf())
+	}
+	code, v := uiPost(t, srv.URL, "micFx2=echo&micFx2Amount=35")
+	if code != 200 || v.MicFX2 != "echo" || v.MicFX2Amount != 35 || v.MicFX != "reverb" || v.MicFXAmount != 70 {
+		t.Fatalf("not taken: %d %+v", code, v)
+	}
+	for _, line := range []string{"mic_fx=reverb", "mic_fx_amount=70", "mic_fx_2=echo", "mic_fx_2_amount=35"} {
+		if !strings.Contains(conf(), "\n"+line+"\n") {
+			t.Errorf("settings.conf lacks %q", line)
+		}
+	}
+	if again := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil).loadUI(); again.MicFX2 != "echo" || again.MicFX2Amount != 35 {
+		t.Fatalf("lost over a restart: %q %d", again.MicFX2, again.MicFX2Amount)
+	}
+	before := conf()
+	for _, bad := range []string{"micFx2=delay", "micFx2=", "micFx2Amount=101", "micFx2Amount=-1", "micFx2=off&micFx2Amount=x"} {
+		if code, _ := uiPost(t, srv.URL, bad); code != 400 || conf() != before {
+			t.Errorf("%s: %d, file changed %v", bad, code, conf() != before)
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "micFx2=off"); code != 200 || v.MicFX2 != "off" || !strings.Contains(conf(), "\nmic_fx_2=off\n") {
+		t.Fatalf("off is a setting of its own: %d %q", code, conf())
+	}
+	if code, v := uiPost(t, srv.URL, "micFx2=same"); code != 200 || v.MicFX2 != "same" || v.MicFX2Amount != 35 || strings.Contains(conf(), "mic_fx_2=") {
+		t.Fatalf("back to Same as Mic 1: %d %q", code, conf())
+	}
+}
+
+// Settings Copy: between SC LIVE decks Mic 2's setting arrives as it is, "Same as Mic 1" included; a copy that says nothing about
+// Mic 2 (an older deck, or the default) leaves it going along with Mic 1; no other model takes or changes it.
+func TestMic2FXCopy_493(t *testing.T) {
+	source := func(mic2 string) uiSettings {
+		return uiSettings{MicFX: "reverb", MicFXAmount: 70, MicFXBeats: "0.5", MicFX2: mic2, MicFX2Amount: 35}
+	}
+	old := uiSettings{MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "echo", MicFX2Amount: 90}
+	for _, c := range []struct {
+		mic2   string
+		sent   []string
+		amount int
+	}{
+		{"same", nil, 90},
+		{"off", []string{"micFx2"}, 90},
+		{"reverb", []string{"micFx2", "micFx2Amount"}, 35},
+		{"echo", []string{"micFx2", "micFx2Amount"}, 35},
+	} {
+		sent := copyUIForOthers(source(c.mic2))
+		for _, key := range []string{"micFx2", "micFx2Amount"} {
+			if _, ok := sent[key]; ok != slices.Contains(c.sent, key) {
+				t.Errorf("Mic 2 %s: %s sent %v", c.mic2, key, ok)
+			}
+		}
+		got, skipped, err := copyUIMerge(old, sent, "SCLIVE4")
+		if err != nil || got.MicFX2 != c.mic2 || got.MicFX2Amount != c.amount || got.MicFX != "reverb" {
+			t.Errorf("Mic 2 %s arrives as %q %d (%v, %v)", c.mic2, got.MicFX2, got.MicFX2Amount, skipped, err)
+		}
+		player, _, err := copyUIMerge(old, sent, "PRIME4")
+		if err != nil || player.MicFX2 != "echo" || player.MicFX2Amount != 90 {
+			t.Errorf("a PRIME 4 changed its Mic 2 keys from a copy: %q %d %v", player.MicFX2, player.MicFX2Amount, err)
+		}
+	}
+	// a copy without any Mic FX keys (from a model without it) leaves Mic 2 alone
+	if got, _, err := copyUIMerge(old, map[string]json.RawMessage{"autoGain": json.RawMessage("true")}, "SCLIVE4"); err != nil || got.MicFX2 != "echo" {
+		t.Errorf("Mic 2 changed by a copy without Mic FX: %q %v", got.MicFX2, err)
+	}
+	for _, bad := range []map[string]json.RawMessage{{"micFx2": json.RawMessage(`"delay"`)}, {"micFx2Amount": json.RawMessage("101")}, {"micFx2Amount": json.RawMessage("1.5")}} {
+		if _, _, err := copyUIMerge(old, bad, "SCLIVE4"); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}
+
+// The Web Console hides the Mic 2 rows while the hook's marker says the SC LIVE 4's second input is AUX.
+func TestMic2AuxStatus_493(t *testing.T) {
+	old := micFXAuxPath
+	micFXAuxPath = filepath.Join(t.TempDir(), "mic2-aux")
+	defer func() { micFXAuxPath = old }()
+	if mic2Aux(boardCapabilities("SCLIVE4")) {
+		t.Fatal("AUX without the marker")
+	}
+	if err := os.WriteFile(micFXAuxPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for board, want := range map[string]bool{"SCLIVE4": true, "SCLIVE2": false, "PRIME4": false, "": false} {
+		if got := mic2Aux(boardCapabilities(board)); got != want {
+			t.Errorf("%q: %v, want %v", board, got, want)
 		}
 	}
 }
