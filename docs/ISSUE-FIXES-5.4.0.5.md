@@ -70,6 +70,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **#468 FX Off on Track Load is offered only where a channel has its own effect** | `pkg/webui`, `build_packs.py` | 1069 | `b5e72ee5e` | the row on SYSTEM ONE, none on a PRIME 4 |
 | **A load with Track Gain on does not read through the whole library** | `pkg/webui/track_gain.go` | 1070 | `a15746806` | loads from a stick with some ten thousand songs |
 | **#536 A tap in the streaming downloads never takes the playing song off a deck** | `build_packs.py` | 1071 | `1c8245978` | a playing deck with Lock Playing Deck on, D1 in the Offline Library |
+| **After the release: #457 theme 3.1.3 in the Mod Hub of the website, and the file that published units fetch stays there** | `docs/mods/registry.json`, `docs/mods/packages/`, `docs/mods/test_mods.py` | 1072 | `ff294a353` | Install in the Mod Hub on a unit with 5.4.0.4 or 5.4.0.5 |
 
 ## 1b. Deferred to the next update
 
