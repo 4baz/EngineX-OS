@@ -519,6 +519,17 @@ class Says(unittest.TestCase):
         self.assertIn("is not running", stopped)
         self.assertNotIn("is not running", running)
 
+    def test_the_decks_own_storage_is_not_called_by_its_folder(self):
+        drive = "'az01-internal'"
+        shown = """(() => { const words = s => [...document.querySelectorAll(s)].map(e => e.textContent), at = {drive: %s, name: %s};
+            lastStemsData = {drives: [%s], engines: [], files: [{...at, trackId: 1, token: 'a', title: 'A', filename: 'a.stems', engine: 'stock', renderable: true}]}; renderStemsFiles();
+            lastTracklists = [{...at, id: 4, title: 'History 4'}]; renderTracklists(); relRender({dryRun: true, drives: [{...at, missing: 3, unresolved: 1, moves: []}]});
+            lastDrives = [{...at, kind: 'internal', path: '/data', free: 2 ** 34, total: 2 ** 35}]; renderDrives(); look();
+            return [words('#stemsDriveFilter option')[1], words('#stemsRows .tag')[1], words('#tracklistSet option').pop(), $('relState').textContent, words('#dropDrive option')[0], $('dropShort').textContent, words('[data-paths=analyzePath] button')[0]]; })()""" % ((drive,) * 3)
+        (seen, _), = self.look(([], [["wait", 100]], shown))
+        self.assertEqual(seen, ["Internal storage", "Internal storage", "Internal storage · History 4", "Internal storage: 3 missing, 0 can be fixed, 1 not found",
+                                "Internal storage · 16.0 GB free", "Internal storage · 16.0 GB free", "Internal storage"])
+
 
 @unittest.skipUnless(CHROMIUM, "chromium is not installed")
 class Fits(unittest.TestCase):
