@@ -246,6 +246,9 @@ type Server struct {
 	prolinkRetryWG  sync.WaitGroup
 	closed          chan struct{}
 	closeOnce       sync.Once
+	dropStop        chan struct{} // closed when a server with an upload starts to shut down
+	dropStopOnce    sync.Once
+	dropServers     sync.Map // *http.Server -> true once its shutdown hook is registered
 	lanProbeWG      sync.WaitGroup
 	spotifyMDNSMu   sync.Mutex
 	spotifyMDNSStop chan struct{}
@@ -375,6 +378,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		authFails:            map[string]*authStrike{},
 		prolinkWake:          make(chan struct{}, 1),
 		closed:               make(chan struct{}),
+		dropStop:             make(chan struct{}),
 		onProlinkChange:      cfg.OnProlinkChange,
 		onHookFeaturesChange: cfg.OnHookFeaturesChange,
 		onModsChange:         cfg.OnModsChange,

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -242,12 +243,40 @@ type dropResult struct {
 	Error    string   `json:"error,omitempty"`
 }
 
+// stopUploadOnShutdown ends r's upload when its server starts to shut down (Turn Off, restart, update): the read
+// fails at once and saveDrop removes its temporary file while the process is still there. Without it the stop
+// waited for its deadline and the half-written file stayed on the DJ's drive (#508). The returned function ends
+// the watch; stopped tells whether the shutdown cut the upload.
+func (s *Server) stopUploadOnShutdown(r *http.Request, rc *http.ResponseController) (end func(), stopped *atomic.Bool) {
+	stopped = new(atomic.Bool)
+	srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
+	if !ok {
+		return func() {}, stopped
+	}
+	if _, watched := s.dropServers.LoadOrStore(srv, true); !watched {
+		srv.RegisterOnShutdown(func() { s.dropStopOnce.Do(func() { close(s.dropStop) }) })
+	}
+	quit, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		select {
+		case <-s.dropStop:
+			stopped.Store(true)
+			_ = rc.SetReadDeadline(time.Now())
+		case <-quit:
+		}
+	}()
+	return func() { close(quit); <-gone }, stopped
+}
+
 // drop is POST /api/drop?drive=<name>&playlist=<name> with multipart files.
 func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	// stream-sync's 30 s ReadTimeout is for API calls, not a large WAV over Wi-Fi.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Hour))
 	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Hour))
+	endWatch, stopped := s.stopUploadOnShutdown(r, rc)
+	defer endWatch()
 	q := r.URL.Query()
 	var d *dropDrive
 	for _, v := range s.dropDrives() {
@@ -333,6 +362,9 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if status != 200 {
+		if stopped.Load() {
+			status, res.Error = 503, "the deck is turning off or restarting; upload the file again"
+		}
 		w.Header().Set("Connection", "close")
 	}
 	w.Header().Set("Content-Type", "application/json")
