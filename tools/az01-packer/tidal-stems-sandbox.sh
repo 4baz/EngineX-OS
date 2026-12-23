@@ -10,6 +10,7 @@
 #   TIDAL_CASES='rows plain encrypted small marks loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
 #                         'twins' runs only when it is named: it plugs in a second drive, CARD. So does 'soak': TIDAL_LOADS streamed
 #                         loads in a row, measured by ui-soak-trace.c, which TIDAL_TRACE=1 puts in (<board>/soak.tsv and qt.tsv)
+#                         'gain' too: Track Gain on Load of a streamed track, with TIDAL_SETTINGS='track_gain=-3'
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
