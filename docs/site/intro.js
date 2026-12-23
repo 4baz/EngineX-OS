@@ -5,10 +5,12 @@
  * tools/az01-packer/test_site_intro_sync.py fails when they differ. Everything after the "=" is strict JSON:
  * s = Simplified Chinese, t = Traditional Chinese, e = English; {v} = the version; `x` = a name as the unit shows it.
  * "recordings" lists the clips that exist in docs/assets/videos (<name>.mp4, .jpg, .webp); a feature whose clip is not
- * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. */
+ * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. "small": a list of settings, not shown large.
+ * "caption" stands under the clip, not under the screenshot. */
 window.ENGINEX_INTRO = {
   "banner": "docs/assets/hero-banner.svg",
   "recordings": {
+    "dvs": {"w": 1280, "h": 800, "sound": true},
     "console": {"w": 780, "h": 1688, "sound": false}
   },
   "moving_on_github": ["fourdecks", "dvs", "stems", "streaming", "rekordbox"],
@@ -86,6 +88,11 @@ window.ENGINEX_INTRO = {
       "href": "#dvs",
       "video": "dvs",
       "shot": "41-profile-playback-dvs.png",
+      "caption": {
+        "s": "PRIME 4，两台唱机：CH3 的唱片控制 Deck 3，CH4 的唱片控制 Deck 4；Deck 4 搓碟时，Deck 3 继续播放。",
+        "t": "PRIME 4，兩台唱盤：CH3 的唱片控制 Deck 3，CH4 的唱片控制 Deck 4；Deck 4 搓碟時，Deck 3 繼續播放。",
+        "e": "PRIME 4 with two turntables: the record on CH3 plays Deck 3, the one on CH4 plays Deck 4. While Deck 4 is scratched, Deck 3 plays on."
+      },
       "nav": { "s": "DVS", "t": "DVS", "e": "DVS" },
       "t": { "s": "用时间码唱机打碟（DVS）", "t": "用時間碼唱盤打碟（DVS）", "e": "Turntables with timecode records (DVS)" },
       "d": {
@@ -237,6 +244,7 @@ window.ENGINEX_INTRO = {
     {
       "id": "effects",
       "href": "#fx",
+      "small": true,
       "shot": "33-profile-playback-color-fx.png",
       "nav": { "s": "效果", "t": "效果", "e": "Effects" },
       "t": { "s": "旋钮和打击垫上的更多效果", "t": "旋鈕和打擊墊上的更多效果", "e": "More effects under your hands" },
@@ -319,6 +327,7 @@ window.ENGINEX_INTRO = {
     {
       "id": "safe",
       "href": "#readonly",
+      "small": true,
       "shot": "25-profile-safety.png",
       "nav": { "s": "保护", "t": "保護", "e": "Safe & fast" },
       "t": { "s": "保护你的磁盘，演出时反应更快", "t": "保護你的磁碟，演出時反應更快", "e": "Careful with your drives, quick on stage" },

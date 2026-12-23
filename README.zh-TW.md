@@ -26,7 +26,9 @@
 
 ### 用時間碼唱盤打碟（DVS）
 
-<a href="https://enginexdj.com/?lang=t#h-dvs"><img src="./docs/assets/screenshots/zh-TW/41-profile-playback-dvs.png" width="100%" alt="用時間碼唱盤打碟（DVS）"></a>
+<a href="https://enginexdj.com/?lang=t#h-dvs"><img src="./docs/assets/videos/dvs.webp" width="100%" alt="用時間碼唱盤打碟（DVS）"></a>
+
+<sub>PRIME 4，兩台唱盤：CH3 的唱片控制 Deck 3，CH4 的唱片控制 Deck 4；Deck 4 搓碟時，Deck 3 繼續播放。</sub>
 
 接上自己的唱盤，放上時間碼唱片，設備裡的曲目就跟著唱片走：落針、變速、搓碟、停盤，手上怎麼動，它就怎麼走。
 

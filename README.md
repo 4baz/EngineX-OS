@@ -26,7 +26,9 @@ The videos are recorded from EngineX 5.4.0.5's own screen on a test bench. Click
 
 ### Turntables with timecode records (DVS)
 
-<a href="https://enginexdj.com/?lang=e#h-dvs"><img src="./docs/assets/screenshots/en/41-profile-playback-dvs.png" width="100%" alt="Turntables with timecode records (DVS)"></a>
+<a href="https://enginexdj.com/?lang=e#h-dvs"><img src="./docs/assets/videos/dvs.webp" width="100%" alt="Turntables with timecode records (DVS)"></a>
+
+<sub>PRIME 4 with two turntables: the record on CH3 plays Deck 3, the one on CH4 plays Deck 4. While Deck 4 is scratched, Deck 3 plays on.</sub>
 
 Connect your own turntables, put on a timecode record, and the track in the unit follows it: needle down, pitch, scratch, stop.
 

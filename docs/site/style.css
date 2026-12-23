@@ -230,6 +230,8 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
 .more:hover{text-decoration:underline}
 .ft blockquote{margin:20px 0 0;padding:0;font-size:20px;line-height:1.4;font-weight:600;letter-spacing:-.01em}
 .ft blockquote footer{margin-top:4px;font-size:14px;font-weight:400;color:var(--dim);letter-spacing:0}
+.ft-cap{margin-top:10px!important;font-size:14px;line-height:1.5;color:var(--dim)}
+.ft-small{grid-template-columns:minmax(0,7fr) minmax(0,6fr)}
 /* turntables come first, at full width */
 .ft-first{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto;gap:30px 56px}
 .ft-first .ft-media{grid-column:1/-1;grid-row:1}
@@ -439,6 +441,7 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
   .ft-media{margin-left:-16px;margin-right:-16px}
   .ft-media .rec,.hero-m .rec{border-radius:0}
   .hero-m{margin-left:-16px;margin-right:-16px}
+  .ft-cap{padding:0 16px}
   .ft h3,.ft-first h3{font-size:25px}
   .home .news{columns:1}
   .three,.ends{grid-template-columns:1fr;gap:28px}

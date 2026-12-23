@@ -69,6 +69,9 @@ class Intro:
         img = f'<img src="./{src}" {size} alt="{alt}">'
         return f'<a href="{self.url("#h-" + f["id"]) if "id" in f else self.url("")}">{img}</a>'
 
+    def caption(self, f):
+        return [f"<sub>{self.t(f['caption'])}</sub>", ""] if f.get("caption") and f.get("video") in self.d["recordings"] else []
+
     # ---- the blocks of a README ----
     def readme(self):
         d, t, w = self.d, self.t, self.w
@@ -85,7 +88,7 @@ class Intro:
         if d["recordings"]:
             o += [f"{t(d['recorded'])} {w['sound']}" if self.lang == "e" else f"{t(d['recorded'])}{w['sound']}", ""]
         first, rest = d["features"][0], d["features"][1:]
-        o += [f"### {t(first['t'])}", "", self.picture(first), "", t(first["d"]), ""]
+        o += [f"### {t(first['t'])}", "", self.picture(first), ""] + self.caption(first) + [t(first["d"]), ""]
         if first.get("quote"):
             o += [f"> “{first['quote']['q']}”<br>", f"> <sub>{t(first['quote']['by'])}</sub>", ""]
         o += self.words(first)
@@ -93,7 +96,7 @@ class Intro:
         for i in range(0, len(rest), 2):
             o.append("<tr>")
             for f in rest[i : i + 2]:
-                o += ['<td width="50%" valign="top">', "", self.picture(f), "", f"### {t(f['t'])}", "", t(f["d"]), ""] + self.words(f) + ["</td>"]
+                o += ['<td width="50%" valign="top">', "", self.picture(f), ""] + self.caption(f) + [f"### {t(f['t'])}", "", t(f["d"]), ""] + self.words(f) + ["</td>"]
             o.append("</tr>")
         o += ["</table>", "", '<a id="benchmarks"></a>', "", f"### {t(d['measured']['title'])}", ""]
         o += table([t(h) for h in d["measured"]["head"]], [[t(c) for c in r] for r in d["measured"]["rows"]])

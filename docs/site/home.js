@@ -50,12 +50,12 @@
     const c = CUE[i % CUE.length];
     const q = f.quote ? `<blockquote><p lang="en">“${T(f.quote.q)}”</p><footer>${T(f.quote.by)}</footer></blockquote>` : "";
     const note = f.note ? `<p class="ft-note">${T(f.note)}</p>` : "";
-    return `<section class="ft${i ? "" : " ft-first"}" id="h-${f.id}" style="--cue:${c}">
+    return `<section class="ft${i ? "" : " ft-first"}${f.small ? " ft-small" : ""}" id="h-${f.id}" style="--cue:${c}">
       <div class="ft-text"><h3>${T(f.t)}</h3><p class="ft-d">${T(f.d)}</p>${q}</div>
       <div class="ft-more"><ul>${f.points.map((p) => `<li>${T(p)}</li>`).join("")}</ul>${note}
         <p class="ft-on"><span>${T(I.works_on)}</span>${T(f.on)}</p>
         <a class="more" href="${f.href}" aria-label="${attr(plain(I.guide_link) + ": " + plain(f.t))}">${T(I.guide_link)}</a></div>
-      <div class="ft-media">${media(f, plain(f.t))}</div>
+      <div class="ft-media">${media(f, plain(f.t))}${f.caption && I.recordings[f.video] ? `<p class="ft-cap">${T(f.caption)}</p>` : ""}</div>
     </section>`;
   }
 
