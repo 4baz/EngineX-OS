@@ -374,6 +374,88 @@ static void recmix_fill(int32_t *out, unsigned long frames) {
         for (unsigned c = 0u; c < 2u; c++) out[i * in_channels + c] = recmix[recmix_r & 4095u][c];
 }
 
+/* SBX_MIXER=1: the mixer hardware of a PRIME 4 / PRIME 4+ between Engine's sound card and the sockets, working as the stand-in panel was told
+ * (controller-seq-fixture.c). Way 2, Engine's: Engine's 1/2 is the master, 3/4 the booth, 5/6 the headphones; the capture carries the unit's mix on 1/2, CH4
+ * on 5/6 and digital silence elsewhere. Way 1, a computer's: Engine's 1/2 is master and booth, 3/4 the headphones, all 20 dB lower; CH3 comes on 1/2, CH4 on
+ * 3/4, the mix on 5/6. (Way 2 as in the logs of #333 and #506, both by the hardware's own program.) What is played takes the two periods the stream holds
+ * to get there, and a captured period was under way when it changed.
+ * SBX_LINE=3 or 4: the socket the record is on; with a second record (SBX_SCENARIO_PAIR3_WAV) the first is on CH3 and that one on CH4. An open input is never
+ * quite silent. SBX_HW=<file>: what the sockets give, four int16 a frame: master, booth, headphones (left), and the way. */
+enum { HW_RING = 4096, HW_QUEUE = 512 };
+static int32_t hw_mix[HW_RING][2], hw_late[HW_RING][5];
+static uint64_t hw_mix_w, hw_mix_r, hw_late_w;
+static int mixer_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_MIXER", 0u) != 0u;
+    return on;
+}
+static int mixer_way(void) {
+    static int (*way)(void);
+    static int asked;
+    if (!asked) { asked = 1; way = (int (*)(void))dlsym(RTLD_DEFAULT, "enginex_sbx_mixer_way"); }
+    return way ? way() : 2;
+}
+static void mixer_play(const int32_t *data, unsigned long frames) {
+    static FILE *fp;
+    static int asked;
+    if (out_channels != 8u) return;
+    if (!asked) { const char *path = getenv("SBX_HW"); asked = 1; if (path && *path) fp = fopen(path, "wb"); }
+    const int way = mixer_way();
+    const double gain = way == 1 ? .1 : 1.0;
+    uint64_t w = __atomic_load_n(&hw_mix_w, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, hw_late_w++, w++) {
+        int32_t *now = hw_late[hw_late_w % HW_RING];
+        const int32_t *f = data + i * 8u, *was = hw_late[(hw_late_w - HW_QUEUE) % HW_RING];
+        now[0] = f[0]; now[1] = f[1]; now[2] = f[2]; now[3] = f[4]; now[4] = f[3];
+        for (unsigned c = 0u; c < 2u; c++) hw_mix[w % HW_RING][c] = (int32_t)(gain * .61 * was[c]);
+        if (!fp) continue;
+        const int16_t row[4] = {(int16_t)lrint(gain * was[0] / 65536.0), (int16_t)lrint(gain * was[way == 1 ? 0 : 2] / 65536.0),
+                                (int16_t)lrint(gain * was[way == 1 ? 2 : 3] / 65536.0), (int16_t)way};
+        fwrite(row, sizeof row, 1, fp);
+    }
+    __atomic_store_n(&hw_mix_w, w, __ATOMIC_RELEASE);
+}
+static void mixer_capture(int32_t *out, unsigned long frames) {
+    static unsigned seed = 1u;
+    static int before;
+    const int way = before;
+    before = mixer_way();
+    const int turning = check_trigger();
+    struct { const int16_t *pcm; size_t frames, *pos; } record[2] = {{NULL, 0u, NULL}, {NULL, 0u, NULL}};
+    const unsigned first = scen_pair3_pcm || env_uint("SBX_LINE", 4u) == 3u ? 0u : 1u;
+    record[first].pcm = scen_pcm; record[first].frames = scen_frames; record[first].pos = &scen_pos;
+    if (scen_pair3_pcm) { record[1].pcm = scen_pair3_pcm; record[1].frames = scen_pair3_frames; record[1].pos = &scen_pair3_pos; }
+    const uint64_t w = __atomic_load_n(&hw_mix_w, __ATOMIC_ACQUIRE);
+    if (w - hw_mix_r > 2048u) hw_mix_r = w - (w < 512u ? w : 512u);
+    if (turning) cap_blocks_fed++;
+    for (unsigned long i = 0; i < frames; i++, out += in_channels) {
+        int32_t line[2][2], mix[2] = {0, 0};
+        for (unsigned s = 0u; s < 2u; s++) {
+            for (unsigned c = 0u; c < 2u; c++) {
+                seed = seed * 1103515245u + 12345u;
+                line[s][c] = ((int32_t)(seed >> 16 & 15u) - 7) * 65536;
+            }
+            if (!turning || !record[s].pcm || *record[s].pos >= record[s].frames) continue;
+            const int16_t *f = record[s].pcm + *record[s].pos * 2u;
+            for (unsigned c = 0u; c < 2u; c++) {
+                const int32_t a = f[c] < 0 ? -(int32_t)f[c] : f[c];
+                if (a > cap_peak_in) cap_peak_in = a;
+                const int32_t v = f[c] + line[s][c] / 65536; /* a needle at rest is as noisy as an open input */
+                line[s][c] = (v > 32767 ? 32767 : v < -32768 ? -32768 : v) * 65536;
+            }
+            ++*record[s].pos;
+            if (s == first) cap_frames_fed++;
+        }
+        if (hw_mix_r < w) { mix[0] = hw_mix[hw_mix_r % HW_RING][0]; mix[1] = hw_mix[hw_mix_r % HW_RING][1]; hw_mix_r++; }
+        for (unsigned c = 0u; c < in_channels; c++) out[c] = 0;
+        if (in_channels != 8u) continue;
+        for (unsigned c = 0u; c < 2u; c++) {
+            if (way == 1) { out[c] = line[0][c]; out[2u + c] = line[1][c]; out[4u + c] = mix[c]; }
+            else { out[c] = mix[c]; out[4u + c] = line[1][c]; }
+        }
+    }
+}
+
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_readi)(snd_pcm_t *, void *, snd_pcm_uframes_t);
     if (!real_readi) real_readi = dlsym(RTLD_NEXT, "snd_pcm_readi");
@@ -384,6 +466,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
 
     int32_t *out = (int32_t *)buf;
     if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
+    if (mixer_on()) { mixer_capture(out, (unsigned long)rc); return rc; }
     unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
     if (in_channels < 2u) in_channels = 2u;
     if (pair * 2u + 1u >= in_channels) pair = 0u;
@@ -569,6 +652,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     if (buf && frames) audit_playback((const int32_t *)buf, frames);
     if (buf && frames) loop_write((const int32_t *)buf, frames);
     if (buf && frames && recmix_on()) recmix_push((const int32_t *)buf, frames);
+    if (buf && frames && mixer_on()) mixer_play((const int32_t *)buf, frames);
     if (buf && frames) { record_playback((const int32_t *)buf, frames); audit_tones((const int32_t *)buf, frames); }
     snapshot_dvs_status();
     pace_stream(0, frames);

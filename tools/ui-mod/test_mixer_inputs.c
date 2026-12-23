@@ -1,0 +1,468 @@
+/* #333, #506: DVS on CH3 and CH4 of the PRIME 4s. The hook's own ALSA and sequencer wrappers and its DVS worker's tick, against a model of the mixer
+ * hardware: two ways to work, with the delays and the queue a real one has. No Engine or device.
+ *
+ *   gcc -std=gnu11 -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_mixer_inputs.c -ldl -lpthread -lm -o test-mixer-inputs && ./test-mixer-inputs
+ *   Also armhf: arm-linux-gnueabihf-gcc -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard.
+ *
+ * Proves, sample by sample at the hardware's outputs:
+ *  1. The master is never louder than Engine made it: not while the hardware changes over, not when it does not follow, not when Engine sets it up anew;
+ *     when it goes back by itself, for no longer than what was already on its way (25 ms).
+ *  2. It fades instead of clicking, comes back after every change, and nothing is lost or played twice when the device takes part of a block.
+ *  3. With a deck other than Deck 4 on DVS the hardware is asked for CH3 and CH4, the decks read them, Engine records the unit's mix as loud as before,
+ *     and Engine's answer to that ("software mixer again") is not passed on. With DVS off, or on Deck 4 alone, everything is as Engine set it up.
+ *  4. A hardware that does not follow is left alone until DVS is switched off and on. Other units are never asked.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
+ */
+#define _GNU_SOURCE
+#define ENGINE_UI_HOOK_TEST
+int hook_test_engine = 1;
+#include "engine_ui_hook.c"
+
+#include <assert.h>
+#include <math.h>
+
+enum { N = 256, FS = 44100, QUEUE = 2 /* blocks the output stream holds */ };
+static const double TURN = 6.283185307179586;
+
+/* ---- the mixer hardware ---- */
+static struct {
+    int way;              /* 1 external USB, 2 software mixer */
+    int deaf;             /* does not follow */
+    int slow, next, wait; /* follows so many blocks later */
+    long believed;        /* blocks in which the hook took it for way 1 and it was not */
+    int answers;          /* it told Engine about way 1, Engine has not said anything yet */
+    int32_t queue[QUEUE + 1][N * MI_CH];
+    int filled;           /* blocks in the queue */
+    long played;          /* frames */
+    double noise, tone3, tone4; /* levels of the two raw inputs */
+} hw;
+
+/* What came out since the last look. */
+static struct {
+    double top;           /* the largest master / Engine's master */
+    long loud;            /* frames above 1 */
+    double jump;          /* the largest change of that ratio from one frame to the next */
+    double now;           /* the last ratio */
+    long silent, longest; /* frames in a row without a master */
+    double wrong;         /* anything in the headphones that is not Engine's headphones */
+} out;
+
+static double master_at(long t) { return .11 * sin(TURN * 97.0 * (double)t / FS) + .012; } /* never 0 for long; -18 dB, as one track is */
+static double phones_at(long t) { return .08 * sin(TURN * 131.0 * (double)t / FS) + .01; }
+static int32_t s32(double v) { return (int32_t)(v * 2147483647.0); }
+
+static void hw_play(const int32_t *b) {
+    static double before = 1.0;
+    for (int i = 0; i < N; i++, b += MI_CH, hw.played++) {
+        const double gain = hw.way == 1 ? .1 : 1.0;
+        const double main = gain * b[0] / 2147483647.0, phones = gain * b[hw.way == 1 ? 2 : 4] / 2147483647.0;
+        const double m = master_at(hw.played), p = phones_at(hw.played);
+        if (fabs(m) > .02) {
+            const double r = main / m;
+            if (fabs(r) > out.top) out.top = fabs(r);
+            if (fabs(r) > 1.001) out.loud++;
+            if (fabs(r - before) > out.jump) out.jump = fabs(r - before);
+            before = out.now = r;
+            if (fabs(r) < .001) { if (++out.silent > out.longest) out.longest = out.silent; } else out.silent = 0;
+        } else {
+            before = main / (m == 0 ? 1e-9 : m);
+        }
+        if (fabs(p) > .02) {
+            const double r = phones / p;
+            if (r < -.001 || r > 1.001) out.wrong = fabs(r) > out.wrong ? fabs(r) : out.wrong;
+        }
+    }
+}
+
+static long capture_t;
+static void hw_capture(int32_t *b) {
+    static unsigned seed = 1;
+    for (int i = 0; i < N; i++, b += MI_CH, capture_t++) {
+        double ch[MI_CH] = {0};
+        const double t = (double)capture_t / FS, l3 = hw.tone3 * sin(TURN * 1000.0 * t), r3 = hw.tone3 * cos(TURN * 1000.0 * t);
+        seed = seed * 1103515245u + 12345u;
+        const double n = hw.noise * ((double)(seed >> 16 & 255) - 127.5) / 127.5;
+        const double l4 = hw.tone4 * sin(TURN * 1000.0 * t) + n, r4 = hw.tone4 * cos(TURN * 1000.0 * t) + n;
+        const double mix = .7 * master_at(capture_t); /* the unit's mix, 3 dB below the master */
+        if (hw.way == 1) {
+            ch[0] = l3; ch[1] = r3; ch[2] = l4; ch[3] = r4;
+            ch[4] = ch[5] = mix * .1 * MI_GAIN; /* made of Engine's raised master, 20 dB lower */
+        } else {
+            ch[0] = ch[1] = mix; ch[4] = l4; ch[5] = r4;
+        }
+        for (int c = 0; c < MI_CH; c++) b[c] = s32(ch[c]);
+    }
+}
+
+/* ---- ALSA ---- */
+static int out_pcm, in_pcm;
+static unsigned long takes = N; /* frames the device takes at a time */
+static int32_t half[N * MI_CH];
+static unsigned long half_n;
+static const void *last_buffer;
+static long fake_writei(void *pcm, const void *buffer, unsigned long size) {
+    assert(pcm == (void *)&out_pcm);
+    last_buffer = buffer;
+    unsigned long n = size < takes ? size : takes;
+    if (n > N - half_n) n = N - half_n;
+    memcpy(half + half_n * MI_CH, buffer, n * MI_CH * 4u);
+    if ((half_n += n) == N) {
+        assert(hw.filled <= QUEUE);
+        memcpy(hw.queue[hw.filled++], half, sizeof half);
+        half_n = 0;
+    }
+    return (long)n;
+}
+static long fake_readi(void *pcm, void *buffer, unsigned long size) {
+    assert(pcm == (void *)&in_pcm && size == N);
+    hw_capture(buffer);
+    return (long)size;
+}
+static int fake_state(void *pcm) { (void)pcm; return 3; }
+static int fake_prepare(void *pcm) { (void)pcm; return 0; }
+
+/* ---- the sequencer ---- */
+static int engine_seq, engine_panel, own_seq, own_open, told_way[64], told;
+static int lit, light[16]; /* messages to the panel, and the FX select lights (12-15) */
+static int fake_client(void *seq) { return seq == (void *)&engine_seq ? 128 : 129; }
+static int fake_open(void **seq, const char *name, int streams, int mode) { assert(!strcmp(name, "default") && streams == 1 && mode == 1); own_open++; *seq = &own_seq; return 0; }
+struct query { uchar root[2], addr[2]; int type, index; };
+static struct query one_query;
+static int fake_q_malloc(void **q) { *q = &one_query; return 0; }
+static void fake_q_free(void *q) { (void)q; }
+static void fake_q_root(void *q, const uchar *a) { memcpy(((struct query *)q)->root, a, 2); }
+static void fake_q_type(void *q, int t) { ((struct query *)q)->type = t; }
+static void fake_q_index(void *q, int i) { ((struct query *)q)->index = i; }
+static int fake_q_ask(void *seq, void *q) {
+    struct query *x = q;
+    assert(seq == (void *)&own_seq && x->type == 0);
+    if (x->root[0] != 128 || x->root[1] != 7 || x->index) return -2; /* Engine's port 7 has one reader, the mixer hardware */
+    x->addr[0] = 20; x->addr[1] = 0;
+    return 0;
+}
+static const uchar *fake_q_addr(const void *q) { return ((const struct query *)q)->addr; }
+
+/* What reaches the mixer hardware, from Engine or from the hook. */
+static int fake_send(void *seq, void *event) {
+    const uchar *e = event;
+    struct sc_seq_ext ext;
+    memcpy(&ext, e + 16, sizeof ext);
+    if (seq == (void *)&engine_panel) {
+        lit++;
+        if (e[0] == 6 && e[16] == 15) light[e[17] & 15] = e[18];
+        return SEQ_EV_SIZE;
+    }
+    if (seq == (void *)&own_seq) assert(e[0] == SEQ_SYSEX && e[1] == 4 && e[3] == 253 && e[14] == 20 && e[15] == 0);
+    else assert(e[14] == 254 && e[13] == 7);
+    if (e[0] != SEQ_SYSEX) return SEQ_EV_SIZE;
+    const uchar *b = ext.ptr;
+    assert(b[0] == 0xF0 && b[ext.len - 1] == 0xF7);
+    if (b[6] != 0x63) return SEQ_EV_SIZE;
+    told_way[told++ & 63] = b[9];
+    if (hw.deaf) return SEQ_EV_SIZE;
+    hw.next = b[9] == 1 ? 1 : 2; /* 0 captures as 2 does */
+    hw.wait = hw.slow;
+    if (!hw.wait) hw.way = hw.next;
+    if (b[9] == 1) hw.answers = 1;
+    return SEQ_EV_SIZE;
+}
+static void engine_lights(int channel, int note, int velocity) {
+    uchar e[SEQ_EV_SIZE] = {6};
+    e[13] = 1; e[14] = 254; e[15] = 253; e[16] = (uchar)channel; e[17] = (uchar)note; e[18] = (uchar)velocity;
+    assert(snd_seq_event_output_direct(&engine_panel, e) == SEQ_EV_SIZE);
+}
+static int engine_says(int way) {
+    uchar b[11] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x63, 0x00, 0x01, (uchar)way, 0xF7}, e[SEQ_EV_SIZE] = {SEQ_SYSEX, 4, 0, 253};
+    struct sc_seq_ext ext = {sizeof b, b};
+    e[13] = 7; e[14] = 254; e[15] = 253;
+    memcpy(e + 16, &ext, sizeof ext);
+    return snd_seq_event_output_direct(&engine_seq, e);
+}
+
+/* ---- time ---- */
+static uint64_t clock_ms;
+static long engine_t;           /* the frame Engine makes next */
+static double heard_mix;        /* Engine's captured mix against the usual one, largest and smallest */
+static int engine_hears_input;  /* a raw input came through to Engine */
+static int check_capture = 1;
+static int peak[4];             /* what reached the decoder, by pair */
+static void block(void) {
+    static int32_t in[N * MI_CH], made[N * MI_CH];
+    if (hw.wait && !--hw.wait) hw.way = hw.next;
+    if (hw.filled) { /* the hardware plays the oldest block */
+        hw_play(hw.queue[0]);
+        memmove(hw.queue[0], hw.queue[1], sizeof hw.queue[0] * (size_t)--hw.filled);
+    }
+    const long t0 = capture_t;
+    assert(snd_pcm_readi(&in_pcm, in, N) == N);
+    for (int i = 0; i < N && check_capture; i++) {
+        const double usual = .7 * master_at(t0 + i);
+        if (fabs(usual) > .02) heard_mix = in[i * MI_CH] / 2147483647.0 / usual;
+        for (int c = 2; c < MI_CH; c++) if (hw.way == 1 && in[i * MI_CH + c]) engine_hears_input = 1;
+    }
+    for (int i = 0; i < N; i++, engine_t++) {
+        int32_t *f = made + i * MI_CH;
+        f[0] = f[1] = f[2] = f[3] = f[6] = f[7] = s32(master_at(engine_t));
+        f[4] = f[5] = s32(phones_at(engine_t));
+    }
+    for (unsigned long done = 0; done < N;) {
+        const long n = snd_pcm_writei(&out_pcm, made + done * MI_CH, N - done);
+        assert(n > 0);
+        done += (unsigned long)n;
+    }
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf = 0, r = 0;
+    while (dvs_ring.slots && dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &r, NULL))
+        for (unsigned p = 0; p < 4; p++) for (unsigned i = 0; i < nf * 2; i++) if (abs(s[p][i]) > peak[p]) peak[p] = abs(s[p][i]);
+    for (int k = 0; k < 2; k++) { /* 5.8 ms a block; the worker looks every 3 ms or so */
+        clock_ms += 3;
+        mi_tick(clock_ms);
+    }
+    if (mi_card && hw.way != 1) hw.believed++;
+    if (hw.answers) { /* JC11_Mixer_Device.qml: any answer but "0" and it says 2 again */
+        hw.answers = 0;
+        assert(engine_says(2) == SEQ_EV_SIZE);
+    }
+}
+static void run(int ms) { for (int i = 0; i < ms * FS / 1000 / N + 1; i++) block(); }
+static void look(void) { memset(&out, 0, sizeof out); }
+
+static void engine_sets_up(void) { /* as mixerModeDelayedSetup does */
+    assert(engine_says(0) == SEQ_EV_SIZE && engine_says(2) == SEQ_EV_SIZE);
+    mi_engine.ms = clock_ms;
+}
+static void dvs_on(unsigned decks) {
+    for (unsigned d = 0; d < 4; d++) dvs_requested_modes[d] = decks >> d & 1u ? 2 : 0;
+    dvs_refresh_deck_bindings("JC11", 4u);
+}
+static int asked(int way) { return told && told_way[(told - 1) & 63] == way; }
+
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
+}
+
+static void start(const char *dir, const char *board) {
+    static char code[300], path[300];
+    snprintf(code, sizeof code, "%s/product-code", dir);
+    write_file(code, board);
+    product_code_path = code;
+    snprintf(path, sizeof path, "%s/card0", dir); (void)mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/card0/id", dir); write_file(path, "Audio\n"); /* what a real PRIME 4 calls it */
+    alsa_sysfs_sound_root = dir;
+    memset(&mi, 0, sizeof mi); memset(&mi_change, 0, sizeof mi_change); memset(&hw, 0, sizeof hw); memset(&mi_engine, 0, sizeof mi_engine);
+    mi_holds = mi_card = mi_wanted = told = 0; mi_out = 0;
+    hw.way = 2; hw.noise = 2e-5; engine_t = hw.played = capture_t = 0; half_n = 0; heard_mix = 1; engine_hears_input = 0; clock_ms += 100000;
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    dvs_refresh_deck_bindings(board, 4u);
+    dvs_pcm_record_capture(&in_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    look();
+}
+static void stop(void) { dvs_pcm_forget_capture(&in_pcm); mi_out = 0; }
+
+static void no_harm(const char *what, double jump) {
+    if (out.loud || out.top > 1.001 || out.wrong > 0 || out.jump > jump)
+        printf("%s: master %.3f x, %ld frames too loud, headphones %.3f, jump %.4f\n", what, out.top, out.loud, out.wrong, out.jump);
+    assert(!out.loud && out.wrong == 0 && out.jump <= jump);
+}
+static const double FADE = 1.05 / (.01 * FS); /* 10 ms */
+
+static void test_two_turntables(const char *dir, unsigned long part) {
+    takes = part;
+    start(dir, "JC11");
+    engine_sets_up();
+    run(300);
+    dvs_on(8); /* Deck 4 alone reads CH4 as Engine left it */
+    run(4000);
+    assert(!mi.armed && told == 2 && dvs_rt_deck_pair(&dvs_ring, 3) == 2u && out.now > .999 && out.longest == 0);
+    if (part == N) { const void *own = last_buffer; block(); assert(own == last_buffer); } /* Engine's own buffer goes to the device */
+
+    for (int n = 12; n < 16; n++) engine_lights(15, n, n == 13 ? 127 : 1); /* the second effect is chosen */
+    look();
+    dvs_on(12); /* Deck 3 as well */
+    run(1000);
+    assert(hw.way == 1 && asked(1) && told == 3 && mi_card && mi_change.state == MI_SECOND);
+    assert(dvs_rt_deck_pair(&dvs_ring, 2) == 0u && dvs_rt_deck_pair(&dvs_ring, 3) == 1u);
+    memset(light, 0, sizeof light); lit = 0; /* the hardware has dimmed them all */
+    engine_lights(0, 10, 40);
+    assert(lit == 5 && light[13] == 127 && light[12] == 1 && light[14] == 1 && light[15] == 1); /* back with Engine's next message, */
+    engine_lights(0, 10, 41);
+    assert(lit == 6); /* once */
+    no_harm("on", FADE);
+    assert(fabs(out.now - .5) < .01 && out.longest > 0 && out.longest < FS / 6); /* 6 dB less, after a sixth of a second at most */
+    engine_hears_input = 0; hw.tone3 = .2; hw.tone4 = .1; look();
+    memset(peak, 0, sizeof peak);
+    run(500);
+    assert(!engine_hears_input && fabs(heard_mix - 1.0) < .01); /* the recording is as loud as ever and has no timecode */
+    assert(told == 3 && hw.way == 1); /* Engine said "software mixer" to the answer: not passed on */
+    assert(peak[0] > 6000 && peak[0] < 6700 && peak[1] > 3000 && peak[1] < 3400); /* both records reach the decks as they are */
+    no_harm("both records", FADE); assert(out.longest == 0);
+
+    look();
+    dvs_on(0);
+    run(1000);
+    assert(hw.way == 2 && asked(2) && told == 4 && !mi_card && !mi.armed);
+    no_harm("off", FADE);
+    assert(out.now > .999 && out.longest > 0 && out.longest < FS / 6);
+    assert(own_open == 1);
+    stop();
+    takes = N;
+}
+
+static void test_does_not_follow(const char *dir) {
+    start(dir, "JC11S");
+    engine_sets_up();
+    hw.deaf = 1;
+    run(300);
+    dvs_on(1);
+    run(6000);
+    assert(mi_change.state == MI_REFUSED && !hw.believed && out.now > .999);
+    no_harm("does not follow", FADE);
+    assert(out.longest < FS * 7 / 10);
+    const int asks = told;
+    look(); run(8000);
+    assert(told == asks && out.longest == 0 && out.now > .999); /* left alone */
+    hw.deaf = 0;
+    dvs_on(0); run(500); dvs_on(1); run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1); /* off and on: asked again */
+    no_harm("follows later", FADE);
+    hw.way = 2; hw.deaf = 1; /* it goes back and is deaf again, */
+    run(3000);
+    assert(mi_change.state == MI_REFUSED && out.now > .999);
+    hw.deaf = 0;
+    engine_sets_up(); /* until it is set up anew, as after a restart of its own */
+    look(); run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1);
+    no_harm("follows when set up anew", FADE);
+    stop();
+}
+
+static void test_follows_slowly(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.slow = 30; /* 0.17 s */
+    dvs_on(5);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && !hw.believed && fabs(out.now - .5) < .01);
+    dvs_on(0);
+    run(1000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999);
+    no_harm("follows slowly", FADE);
+    stop();
+}
+
+static void test_goes_back_by_itself(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(6);
+    run(4000);
+    assert(mi_change.state == MI_SECOND);
+    for (int k = 0; k < 5; k++) {
+        look(); hw.way = 2;
+        run(3500);
+        assert(out.loud < FS / 40 && out.wrong < 5.01); /* what was on its way */
+        if (k < 3) assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+        else { assert(mi_change.state == MI_REFUSED && out.now > .999); break; } /* it does not hold: as Engine set it up */
+    }
+    stop();
+}
+
+static void *engine_thread(void *arg) { (void)arg; assert(engine_says(0) == SEQ_EV_SIZE); return NULL; }
+static void test_engine_sets_up_anew(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND);
+    for (int k = 0; k < 6; k++) {
+        look();
+        pthread_t t;
+        const int before = told;
+        assert(!pthread_create(&t, NULL, engine_thread, NULL)); /* waits until the raised level is gone */
+        for (int i = 0; i < 400 && __atomic_load_n(&told, __ATOMIC_ACQUIRE) == before; i++) { block(); usleep(300); }
+        assert(!pthread_join(t, NULL));
+        assert(told > before && engine_says(2) == SEQ_EV_SIZE);
+        mi_engine.ms = clock_ms;
+        run(1500);
+        assert(hw.way == 2 && out.now > .999); /* as Engine set it up, */
+        no_harm("set up anew", 10 * FADE);
+        look(); run(3000);
+        assert(hw.way == 1 && mi_change.state == MI_SECOND); /* and CH3 again when it has finished */
+        no_harm("after that", FADE);
+    }
+    assert(engine_says(1) == SEQ_EV_SIZE && asked(1)); /* controller mode: Engine's last word is passed on, */
+    hw.answers = 0; /* it quits and does not listen any more */
+    dvs_on(0); run(1000);
+    assert(hw.way == 1 && !mi_card); /* and the hook says nothing after it */
+    stop();
+}
+
+static void test_other_units(const char *dir) {
+    static const char *const boards[] = {"JC16", "JP24", "JP21", "NH08"};
+    for (unsigned k = 0; k < 4; k++) {
+        start(dir, boards[k]);
+        assert(!mi_out); /* never a stream to sort */
+        engine_sets_up();
+        for (unsigned d = 0; d < 4; d++) dvs_requested_modes[d] = 2;
+        dvs_refresh_deck_bindings(boards[k], 1u);
+        check_capture = 0;
+        run(4000);
+        check_capture = 1;
+        assert(!mi_wanted && !mi.armed && told == 2 && out.longest == 0);
+        stop();
+    }
+    start(dir, "JC11");
+    mi_note_output(&out_pcm, "hw:1", FS, 2, 2, 3, 1); /* the stream is set up again as something else */
+    assert(!mi_out);
+    stop();
+}
+
+/* Who reads which turntable, for every choice of decks. */
+static void test_pairs(void) {
+    for (uint32_t on = 1; on < 16; on++) {
+        uint8_t home[4], order[4];
+        uint32_t pair[4] = {0};
+        dvs_rt_pairs_for_card(on, home, order);
+        assert(home[2] == 0u && home[3] == 1u && order[0] == 0u && order[1] == 1u && order[2] == DVS_RT_PAIR_INVALID);
+        (void)dvs_pairs_choose(home, order, on, 0u, 0u, 1, pair);
+        int used = 0, decks = 0, readers[2] = {0};
+        for (unsigned d = 0; d < 4; d++) {
+            if (!(on >> d & 1u)) continue;
+            decks++;
+            if (pair[d] >= 1u && pair[d] <= 2u) readers[pair[d] - 1u]++;
+        }
+        used = (readers[0] > 0) + (readers[1] > 0);
+        assert(readers[0] <= 1 && readers[1] <= 1 && used == (decks < 2 ? 1 : 2));
+        if ((on & 0xcu) == 0u && (on & 1u)) assert(pair[0] == 1u); /* left deck, left input */
+        if ((on & 0xcu) == 0u && (on & 2u)) assert(pair[1] == 2u);
+        if (decks == 1) { /* one record: found on either input */
+            for (uint32_t p = 0; p < 2; p++) {
+                uint32_t q[4];
+                memcpy(q, pair, sizeof q);
+                (void)dvs_pairs_choose(home, order, on, 1u << p, 0u, 0, q);
+                for (unsigned d = 0; d < 4; d++) if (on >> d & 1u) assert(q[d] == p + 1u);
+            }
+        }
+    }
+}
+
+int main(void) {
+    char dir[] = "/tmp/mixer-inputs-XXXXXX";
+    assert(mkdtemp(dir));
+    alsa_writei_cache = (void *)fake_writei; alsa_readi_cache = (void *)fake_readi; alsa_state_cache = (void *)fake_state; alsa_prepare_cache = (void *)fake_prepare;
+    seq_direct_cache = (void *)fake_send;
+    mi_seq_fn[0] = (void *)fake_client; mi_seq_fn[1] = (void *)fake_open; mi_seq_fn[3] = (void *)fake_q_malloc; mi_seq_fn[4] = (void *)fake_q_free;
+    mi_seq_fn[5] = (void *)fake_q_root; mi_seq_fn[6] = (void *)fake_q_type; mi_seq_fn[7] = (void *)fake_q_index; mi_seq_fn[8] = (void *)fake_q_ask; mi_seq_fn[9] = (void *)fake_q_addr;
+    test_pairs();
+    test_two_turntables(dir, N);
+    test_two_turntables(dir, 100); /* the device takes part of every block */
+    test_does_not_follow(dir);
+    test_follows_slowly(dir);
+    test_goes_back_by_itself(dir);
+    test_engine_sets_up_anew(dir);
+    test_other_units(dir);
+    puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
+    return 0;
+}

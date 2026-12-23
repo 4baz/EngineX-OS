@@ -74,6 +74,7 @@
 #include "output_eq.h"
 #include "phono_output.h"
 #include "dvs_rt.h"
+#include "mixer_inputs.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
@@ -1070,11 +1071,28 @@ static int dvs_ring_memory(void) {
     return dvs_ring.slots != NULL;
 }
 
-static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
+/* PRIME 4 / PRIME 4+: CH3 and CH4 for DVS (mixer_inputs.h). */
+static struct mixer_inputs mi;
+static struct mi_change mi_change; /* the DVS worker's */
+static int mi_wanted;              /* a deck other than Deck 4 uses DVS, on one of these units */
+static int mi_card;                /* the mixer hardware works as a computer's sound card now, and the decks read their inputs there */
+static uintptr_t mi_out;           /* Engine's output stream to it, eight interleaved channels of 32 bits, */
+static unsigned mi_out_rate;       /* and its rate */
+static pthread_mutex_t dvs_bind_mu = PTHREAD_MUTEX_INITIALIZER; /* settings, capture-open and worker threads */
+static char dvs_bind_board[32];
+
+static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t observed_pairs) {
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
     uint8_t home[4], order[4];
-    dvs_rt_pairs_for_board(board_code, capacity, home, order);
+    const int prime4 = board_code && dvs_rt_is_prime4(board_code);
+    if (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE)) {
+        uint32_t asked = 0u;
+        for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) asked |= UINT32_C(1) << d;
+        dvs_rt_pairs_for_card(asked, home, order);
+    } else {
+        dvs_rt_pairs_for_board(board_code, capacity, home, order);
+    }
     int any = order[0] != DVS_RT_PAIR_INVALID;
     uint32_t mask = 0u;
     for (unsigned d = 0u; d < 4u; d++) {
@@ -1109,7 +1127,15 @@ static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_
     dvs_pairs_publish();
     pthread_mutex_unlock(&dvs_pair_mu);
     __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE);
+    __atomic_store_n(&mi_wanted, prime4 && (mask & 7u) != 0u, __ATOMIC_RELEASE);
     dvs_publish_deck_refusals();
+}
+
+static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
+    pthread_mutex_lock(&dvs_bind_mu);
+    snprintf(dvs_bind_board, sizeof dvs_bind_board, "%s", board_code ? board_code : "");
+    dvs_refresh_deck_bindings_locked(board_code, observed_pairs);
+    pthread_mutex_unlock(&dvs_bind_mu);
 }
 
 static void dvs_diag_open(void *pcm, const char *name, int stream) {
@@ -1555,6 +1581,53 @@ static long alsa_writei_recover(void *pcm, const void *buffer, unsigned long siz
     return rc;
 }
 
+/* Capture as the PRIME 4s' mixer hardware sends it: eight interleaved channels of 32 bits. */
+static int mi_block(const struct alsa_pcm_info *info) {
+    return info->access_ok && info->channels == MI_CH && info->format == DVS_ALSA_FMT_S32_LE && info->frame_bytes == 4u * MI_CH;
+}
+
+/* Engine sets a stream up. The PRIME 4s' own output is a USB sound card there ("hw:0", id "Audio"), which alsa_pcm_is_dac_name does not take for a built-in one. */
+static void mi_note_output(void *pcm, const char *name, unsigned rate, unsigned channels, int format, int access, int is_playback) {
+    char board[32] = "";
+    if (is_playback && channels == MI_CH && format == DVS_ALSA_FMT_S32_LE && access == 3 && sc_phono_rate_supported(rate) &&
+        alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4_capture_name(board, name)) {
+        MI_SET(mi_out_rate, rate);
+        MI_SET(mi_out, (uintptr_t)pcm);
+    } else if (MI_GET(mi_out) == (uintptr_t)pcm) {
+        MI_SET(mi_out, (uintptr_t)0);
+    }
+}
+
+/* Engine's audio thread: its block goes out sorted for the mixer hardware. Engine's buffer is left as it is. What the device did not take comes
+ * again from Engine, so it is not counted as played. */
+static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsigned rate, alsa_writei_fn real, alsa_pcm_int_fn get_state,
+                      alsa_pcm_int_fn do_prepare) {
+    static int32_t out[2 * MI_CHUNK * MI_CH];
+    unsigned long done = 0;
+    while (done < size) {
+        const unsigned long left = size - done, n = left < 2 * MI_CHUNK ? left : 2 * MI_CHUNK;
+        const float level = mi.level;
+        const int now = mi.now;
+        const uint32_t silent = mi.silent;
+        const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
+        mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
+        const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
+        const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
+        if (taken < n) {
+            mi.level = level;
+            mi.lim[0] = lim[0];
+            mi.lim[1] = lim[1];
+            MI_SET(mi.now, now);
+            MI_SET(mi.silent, silent);
+            if (taken) mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)taken, rate);
+            done += taken;
+            return done ? (long)done : rc;
+        }
+        done += n;
+    }
+    return (long)done;
+}
+
 static long phono_writei_primary_owned(void *pcm, const void *buffer, unsigned long size,
                                        const struct alsa_pcm_info *info, int mode_a, int mode_b,
                                        int exit_mute, alsa_writei_fn real, alsa_pcm_int_fn get_state,
@@ -1710,6 +1783,7 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         alsa_pcm_record_dac(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
         alsa_pcm_record_capture(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
         dvs_pcm_record_capture(pcm, name, rate, ch, fmt, w > 0 ? (unsigned)w : 0u, access_mode, is_pb);
+        if (pcm) mi_note_output(pcm, name, rate, ch, fmt, access_mode, is_pb);
     }
     return rc;
 }
@@ -1723,6 +1797,7 @@ int snd_pcm_close(void *pcm) {
         alsa_pcm_forget(pcm);
         alsa_pcm_forget_capture(pcm);
         dvs_pcm_forget_capture(pcm);
+        if (MI_GET(mi_out) == (uintptr_t)pcm) MI_SET(mi_out, (uintptr_t)0);
         dvs_diag_close(pcm);
         alsa_recov_reset(pcm);
     }
@@ -1737,6 +1812,8 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     if (!is_engine() || !hf_on(HF_DSP_GUARDS)) return real(pcm, buffer, size);
     alsa_pcm_int_fn get_state = (alsa_pcm_int_fn)__atomic_load_n(&alsa_state_cache, __ATOMIC_ACQUIRE);
     alsa_pcm_int_fn do_prepare = (alsa_pcm_int_fn)__atomic_load_n(&alsa_prepare_cache, __ATOMIC_ACQUIRE);
+    if (MI_GET(mi.armed) && buffer && size && MI_GET(mi_out) == (uintptr_t)pcm)
+        return mi_writei(pcm, buffer, size, MI_GET(mi_out_rate), real, get_state, do_prepare);
     return phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
 }
 
@@ -1765,9 +1842,11 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     }
     int dvs_muted = 0;
     if (dvs_ref) {
+        const int card = MI_GET(mi.armed) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc);
         dvs_muted = dvs_rt_capture_tap_and_mute(&dvs_ring, buffer, (uint32_t)rc,
                                                 dvs_info.format, dvs_info.channels,
                                                 dvs_info.frame_bytes, dvs_info.rate);
+        if (card) mi_sort(buffer, (uint32_t)rc);
         dvs_pcm_leave_capture();
     }
     if (capture_ref) {
@@ -2147,10 +2226,136 @@ static void led_catch_up(int (*real)(void *, void *), void *handle) {
     pthread_mutex_unlock(&led_mu);
 }
 
+/* How the PRIME 4s' mixer hardware is to work: F0 00 02 0B 00 08 63 00 01 <way> F7. Engine says 0, waits for the answer and says 2 ("software
+ * mixer") when its mixer device starts, and 2 again whenever the hardware answers with another way (JC11*_Mixer_Device.qml), so that last one is not
+ * passed on while DVS has it in way 1 ("external USB", mixer_inputs.h). */
+enum { MI_WAY_ASK = 0, MI_WAY_CARD = 1, MI_WAY_ENGINE = 2, MI_SET_UP_MS = 2600 /* Engine asks every 2.5 s until it is answered */ };
+static const uchar mi_say[9] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x63, 0x00, 0x01};
+static pthread_mutex_t mi_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { int known, client, port, direct; uint64_t ms; } mi_engine; /* where Engine says it, and when it did last; under mi_mu */
+static int mi_holds; /* way 1 is asked for: Engine's way 2 is answered here; under mi_mu */
+static void *mi_seq, *mi_seq_fn[10];
+static uint64_t mono_ms_now(void);
+
+/* Engine is about to set the hardware up: a raised level must be gone before the hardware is. Then up to 40 ms on Engine's message thread, else no time. */
+static void mi_hush(void) {
+    MI_SET(mi.silent, 0u);
+    MI_SET(mi.anew, 1);
+    if (!MI_GET(mi.armed) || !MI_GET(mi.now)) return;
+    for (int i = 0; i < 40 && MI_GET(mi.silent) < MI_GET(mi_out_rate) / 60u; i++) usleep(1000); /* more than the stream holds */
+}
+
+/* Engine's message thread. Returns 1 when Engine's event is not to be sent. */
+static int mi_engine_says(void *handle, const uchar *e) {
+    struct sc_seq_ext ext;
+    if (e[0] != SEQ_SYSEX || (e[1] & 0x0c) != 0x04) return 0;
+    memcpy(&ext, e + 16, sizeof ext);
+    const uchar *b = ext.ptr;
+    if (!b || ext.len != sizeof mi_say + 2 || memcmp(b, mi_say, sizeof mi_say) || b[sizeof mi_say + 1] != 0xF7) return 0;
+    const int way = b[sizeof mi_say];
+    int (*id)(void *) = next_symbol(&mi_seq_fn[0], "snd_seq_client_id");
+    pthread_mutex_lock(&mi_mu);
+    const int held = mi_holds, hold = held && way == MI_WAY_ENGINE;
+    if (!hold) {
+        mi_holds = 0;
+        mi_engine.direct = e[14] < 253; /* else to whoever is connected to this port of Engine's */
+        mi_engine.client = mi_engine.direct ? e[14] : id ? id(handle) : -1;
+        mi_engine.port = mi_engine.direct ? e[15] : e[13];
+        mi_engine.known = way != MI_WAY_CARD && mi_engine.client >= 0; /* way 1 is Engine's last word: it hands the unit to a computer */
+        mi_engine.ms = mono_ms_now();
+    }
+    pthread_mutex_unlock(&mi_mu);
+    if (!hold && way != MI_WAY_CARD) mi_hush();
+    return hold;
+}
+
+/* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port, so nothing takes it
+ * for a controller. */
+static int mi_send(const uchar *body, uint32_t len) {
+    int (*open)(void **, const char *, int, int) = next_symbol(&mi_seq_fn[1], "snd_seq_open");
+    int (*name)(void *, const char *) = next_symbol(&mi_seq_fn[2], "snd_seq_set_client_name");
+    int (*send)(void *, void *) = next_symbol(&seq_direct_cache, "snd_seq_event_output_direct");
+    if (!open || !send) return 0;
+    if (!mi_seq) {
+        void *seq = NULL;
+        if (open(&seq, "default", 1 /* output */, 1 /* never wait */) < 0 || !seq) return 0;
+        if (name) (void)name(seq, "EngineX inputs");
+        mi_seq = seq;
+    }
+    uchar to[4][2];
+    unsigned n = 1u;
+    pthread_mutex_lock(&mi_mu);
+    const int known = mi_engine.known, direct = mi_engine.direct;
+    to[0][0] = (uchar)mi_engine.client;
+    to[0][1] = (uchar)mi_engine.port;
+    pthread_mutex_unlock(&mi_mu);
+    if (!known) return 0;
+    if (!direct) { /* to whoever Engine's port sends to */
+        int (*mk)(void **) = next_symbol(&mi_seq_fn[3], "snd_seq_query_subscribe_malloc");
+        void (*fr)(void *) = (void (*)(void *))next_symbol(&mi_seq_fn[4], "snd_seq_query_subscribe_free");
+        void (*root)(void *, const uchar *) = (void (*)(void *, const uchar *))next_symbol(&mi_seq_fn[5], "snd_seq_query_subscribe_set_root");
+        void (*type)(void *, int) = (void (*)(void *, int))next_symbol(&mi_seq_fn[6], "snd_seq_query_subscribe_set_type");
+        void (*index)(void *, int) = (void (*)(void *, int))next_symbol(&mi_seq_fn[7], "snd_seq_query_subscribe_set_index");
+        int (*ask)(void *, void *) = next_symbol(&mi_seq_fn[8], "snd_seq_query_port_subscribers");
+        const uchar *(*addr)(const void *) = (const uchar *(*)(const void *))next_symbol(&mi_seq_fn[9], "snd_seq_query_subscribe_get_addr");
+        void *q = NULL;
+        if (!mk || !fr || !root || !type || !index || !ask || !addr || mk(&q) < 0 || !q) return 0;
+        const uchar from[2] = {to[0][0], to[0][1]};
+        for (n = 0u; n < 4u; n++) {
+            root(q, from);
+            type(q, 0 /* those who read from it */);
+            index(q, (int)n);
+            if (ask(mi_seq, q) < 0 || !addr(q)) break;
+            memcpy(to[n], addr(q), 2);
+        }
+        fr(q);
+    }
+    int ok = n != 0u;
+    for (unsigned k = 0u; k < n; k++) {
+        uchar ev[SEQ_EV_SIZE] __attribute__((aligned(8))) = {SEQ_SYSEX, 0x04 /* variable length */, 0, 253 /* at once */};
+        struct sc_seq_ext ext = {len, (void *)(uintptr_t)body};
+        memcpy(ev + 14, to[k], 2);
+        memcpy(ev + 16, &ext, sizeof ext);
+        ok = send(mi_seq, ev) >= 0 && ok;
+    }
+    return ok;
+}
+
+static int mi_tell(int way) {
+    uchar b[sizeof mi_say + 2];
+    memcpy(b, mi_say, sizeof mi_say);
+    b[sizeof mi_say] = (uchar)way;
+    b[sizeof mi_say + 1] = 0xF7;
+    pthread_mutex_lock(&mi_mu);
+    mi_holds = way == MI_WAY_CARD;
+    pthread_mutex_unlock(&mi_mu);
+    return mi_send(b, sizeof b);
+}
+
+/* The lights of the FX select buttons (notes 12-15 on channel 16) as Engine left them. The hardware dims them when it changes over, not knowing which effect
+ * is chosen; they are sent again with Engine's next message to the panel, on its thread. */
+static uchar mi_light[4][SEQ_EV_SIZE];
+static void *mi_light_of[4];
+static unsigned mi_relight; /* bit k: light k is to be sent again */
+static void mi_lights(int (*real)(void *, void *), void *handle, const uchar *e) {
+    for (unsigned k = 0; k < 4u && __atomic_load_n(&mi_relight, __ATOMIC_ACQUIRE); k++) {
+        if (mi_light_of[k] != handle || !(__atomic_fetch_and(&mi_relight, ~(1u << k), __ATOMIC_ACQ_REL) & (1u << k))) continue;
+        (void)real(handle, mi_light[k]);
+    }
+    if ((e[0] == 6 || e[0] == 7) /* note on, off */ && e[16] == 15 && e[17] >= 12 && e[17] < 16) {
+        memcpy(mi_light[e[17] - 12], e, SEQ_EV_SIZE);
+        mi_light_of[e[17] - 12] = handle;
+    }
+}
+
 HF_INTERPOSE(HF_UI_PACKS)
 int snd_seq_event_output_direct(void *handle, void *ev) {
     int (*real)(void *, void *) = next_symbol(&seq_direct_cache, "snd_seq_event_output_direct");
     if (!real) return -ENOSYS;
+    if (ev && is_engine() && hf_on(HF_DVS)) {
+        if (mi_engine_says(handle, ev)) return SEQ_EV_SIZE;
+        mi_lights(real, handle, ev);
+    }
     if (!ev || !is_engine() || !hf_on(HF_UI_PACKS)) return real(handle, ev);
     led_catch_up(real, handle);
     uchar *e = ev;
@@ -3968,6 +4173,34 @@ static int dvs_ipc_send_packet(int fd, const struct dvs_ipc_hdr *h, int16_t pcm[
     return 0;
 }
 
+/* PRIME 4 / PRIME 4+: hands CH3 over while a deck needs it (mixer_inputs.h). DVS worker. */
+static void mi_tick(uint64_t now_ms) {
+    struct alsa_pcm_info take;
+    const uintptr_t in = __atomic_load_n(&dvs_capture_pcm, __ATOMIC_ACQUIRE);
+    const unsigned rate = MI_GET(mi_out) ? MI_GET(mi_out_rate) : 0u;
+    const int streams = rate && in && alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take);
+    pthread_mutex_lock(&mi_mu);
+    const int set_up = mi_engine.known && now_ms - mi_engine.ms >= MI_SET_UP_MS;
+    pthread_mutex_unlock(&mi_mu);
+    const enum mi_state before = mi_change.state;
+    const int tell = mi_step(&mi_change, &mi, __atomic_load_n(&mi_wanted, __ATOMIC_ACQUIRE), streams && set_up, rate ? rate : 44100u, now_ms);
+    if (tell != MI_TELL_NONE && !mi_tell(tell == MI_TELL_SECOND ? MI_WAY_CARD : MI_WAY_ENGINE))
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware cannot be told\n");
+    const int card = mi_change.state == MI_SECOND;
+    if (card != __atomic_load_n(&mi_card, __ATOMIC_RELAXED)) {
+        pthread_mutex_lock(&dvs_bind_mu);
+        __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
+        dvs_refresh_deck_bindings_locked(dvs_bind_board, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
+        pthread_mutex_unlock(&dvs_bind_mu);
+        led_replay(__atomic_load_n(&led_pct, __ATOMIC_RELAXED)); /* the hardware has sent its idea of the CUE and the FX select lights */
+        __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
+        fprintf(stderr, card ? "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now; the master is 6 dB quieter\n"
+                             : "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
+    }
+    if (mi_change.state != before && mi_change.state == MI_REFUSED)
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not send CH3: CH4 is the only input\n");
+}
+
 static void *dvs_worker_thread(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "enginex-dvs-tx", 0, 0, 0);
@@ -4005,6 +4238,7 @@ static void *dvs_worker_thread(void *arg) {
         if (ring_rate >= 8000u && ring_rate <= 192000u) cur_rate = ring_rate;
 
         uint64_t now_ms = mono_ms_now();
+        mi_tick(now_ms);
 
         if (!any_active) {
             if (sock_fd >= 0) {

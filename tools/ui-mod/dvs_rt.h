@@ -132,9 +132,9 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
  * Engine itself plays none of them (SBX_TONES=1 dvs-sandbox.sh: a tone on every channel, no output has one, whichever
  * strip is on LINE). A PRIME 4 owner's logs (#506) and a PRIME 4+ owner's (#333) show the unit's own mix on pair 1, silent
  * whenever no deck moves, CH4 on pair 3 (channels 5/6), and digital silence on the pairs 2 and 4 with a record on CH3. That
- * is all there is: in the mode Engine's own mixer needs, the mixer hardware sends the mix and CH4, whatever it is told. It can
- * send LINE 3 as well only as a computer's sound card (VirtualDJ's manual: LINE 3, LINE 4, mix) or where it mixes by itself.
- * So DVS has one turntable on these units; pair 2 stays Deck 3's place, and a deck finds CH4's record by itself. Reading or
+ * is all the mixer hardware sends the way Engine sets it up. As a computer's sound card it sends LINE 3, LINE 4 and the mix
+ * (VirtualDJ's manual, and its own program), so while a deck other than Deck 4 uses DVS it is set to that: mixer_inputs.h, and
+ * dvs_rt_pairs_for_card below. Pair 2 is Deck 3's place until then. Reading or
  * muting pair 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4
  * to Deck 3 and gave Deck 4 nothing. The other listed all-in-one profiles construct one stereo input path; Engine presents
  * it to the first logical mixer channel, so only Deck 1 can bind pair 0 there. Relevant constructors: FUN_016694c0
@@ -161,6 +161,23 @@ static inline void dvs_rt_pairs_for_board(const char *board_code, unsigned capac
         for (unsigned k = 0u; k < 4u; k++) order[k] = prime4_order[k] < capacity ? prime4_order[k] : (uint8_t)DVS_RT_PAIR_INVALID;
     }
     for (unsigned d = 0u; d < 4u; d++) if (home[d] >= capacity) home[d] = DVS_RT_PAIR_INVALID;
+}
+
+static inline int dvs_rt_is_prime4(const char *board_code) {
+    return dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S");
+}
+
+/* The same while the PRIME 4s' mixer hardware works as a computer's sound card (mixer_inputs.h): pair 1 is CH3 and pair 2 is
+ * CH4. They are Deck 3's and Deck 4's; Deck 1 starts on the left one and Deck 2 on the right one, or on what the other decks
+ * leave. active: the decks with DVS on, bit 0 = Deck 1. */
+static inline void dvs_rt_pairs_for_card(uint32_t active, uint8_t home[4], uint8_t order[4]) {
+    const uint32_t own = active >> 2 & 3u;
+    for (unsigned d = 0u; d < 4u; d++) {
+        home[d] = (uint8_t)(d & 1u);
+        order[d] = d < 2u ? (uint8_t)d : (uint8_t)DVS_RT_PAIR_INVALID;
+    }
+    for (unsigned d = 0u; d < 2u; d++) /* Deck 3 has the input of Deck 1, or Deck 4 the one of Deck 2 */
+        if (own & (UINT32_C(1) << d)) home[d] = own == 3u || (active & (UINT32_C(2) >> d)) ? (uint8_t)DVS_RT_PAIR_INVALID : (uint8_t)(1u - d);
 }
 
 static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const char *name) {

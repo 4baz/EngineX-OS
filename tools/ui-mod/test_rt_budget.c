@@ -54,6 +54,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "jog_nudge.h"
 #include "src_mode.h"
 #include "dvs_rt.h"
+#include "mixer_inputs.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
@@ -311,6 +312,30 @@ int main(void)
                    512, 5, budget, best_dvs, misses);
             failures += misses;
         }
+    }
+    { /* PRIME 4 / PRIME 4+ with CH3 and CH4 for DVS: what the tap above gets on top, Engine's block limited and sorted, a captured one sorted back */
+        static struct mixer_inputs m;
+        static int32_t made[512 * MI_CH], sent[512 * MI_CH], heard[512 * MI_CH];
+        uint64_t best = UINT64_MAX;
+        const uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+        for (int i = 0; i < 512 * MI_CH; i++) made[i] = (int32_t)(0.5 * sin((double)i * 0.031) * 2147483647.0); /* loud: the limiters work all the time */
+        m.armed = m.want = m.now = m.sound = 1;
+        for (int pass = 0; pass < PASSES; pass++) {
+            uint64_t peak = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                memcpy(heard, made, sizeof heard);
+                uint64_t t0 = now_ns();
+                assert(mi_hear(&m, heard, 512));
+                mi_sort(heard, 512);
+                mi_play(&m, made, sent, 512, 48000);
+                uint64_t dt = now_ns() - t0;
+                assert(!heard[2] && !sent[4]);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        report("mixer-inputs-8ch", 512, 5, budget, best, best > budget);
+        failures += best > budget;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

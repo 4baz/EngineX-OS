@@ -175,6 +175,7 @@ static int32_t rt_dvs_pcm[MAX_FRAMES * 8];
 static unsigned rt_dvs_blocks;
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
+static int rt_alsa_state(void *p) { (void)p; return 3; }
 static unsigned long long fake_clock(void) { return clock_ns; }
 static void fake_sender(void *self, const float *const *in, int frames) { (void)self; (void)in; (void)frames; }
 static void fake_event(void *h, const void *e) { (void)h; (void)e; event_calls++; }
@@ -197,6 +198,27 @@ static void rt_scratch_decks(int frames) {
         *(int *)(void *)(rt_control[d] + DVS_SC_MODE) = DVS_SCRATCH_HELD;
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
+    }
+}
+
+/* PRIME 4 / PRIME 4+ (mixer_inputs.h): a captured block through the hook's snd_pcm_readi and Engine's through its snd_pcm_writei, in every state of the
+ * hardware's change to CH3 + CH4 and back, and with a device that takes a block in two parts. */
+static int rt_mi_out, rt_mi_in;
+static int32_t rt_mi_play[MAX_FRAMES * MI_CH], rt_mi_take[MAX_FRAMES * MI_CH];
+static long rt_mi_readi(void *p, void *b, unsigned long n) { (void)p; (void)b; return (long)n; } /* rt_mi_take, filled before the block */
+static unsigned rt_mi_parts;
+static long rt_mi_writei(void *p, const void *b, unsigned long n) { (void)p; (void)b; return rt_mi_parts++ & 1u && n > 1u ? (long)(n / 2u) : (long)n; }
+static void rt_mixer_inputs(int frames) {
+    static unsigned at;
+    const unsigned k = at++ % 8u;
+    MI_SET(mi.want, k >= 2u && k < 7u);
+    MI_SET(mi.sound, k != 1u && k != 6u);
+    MI_SET(mi.anew, k == 4u);
+    assert(snd_pcm_readi(&rt_mi_in, rt_mi_take, (unsigned long)frames) == frames);
+    for (long done = 0; done < frames;) {
+        const long n = snd_pcm_writei(&rt_mi_out, rt_mi_play + done * MI_CH, (unsigned long)(frames - done));
+        assert(n > 0);
+        done += n;
     }
 }
 
@@ -410,6 +432,7 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
+    rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
@@ -524,6 +547,15 @@ int main(int argc, char **argv) {
         .frame_bytes = 32u, .format = SC_PHONO_FMT_S32_LE, .is_playback = 0, .access_ok = 1
     };
     rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
+    assert(hf_on(HF_DSP_GUARDS)); /* reads hook-disable.conf once, in snd_pcm_hw_params, before there is any audio */
+    alsa_readi_cache = (void *)rt_mi_readi; alsa_writei_cache = (void *)rt_mi_writei;
+    alsa_state_cache = (void *)rt_alsa_state; alsa_prepare_cache = (void *)rt_alsa_state;
+    dvs_pcm_record_capture(&rt_mi_in, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&rt_mi_out, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    assert(mi_out == (uintptr_t)&rt_mi_out && dvs_capture_pcm == (uintptr_t)&rt_mi_in);
+    memset(dvs_ring.pair, 0, sizeof dvs_ring.pair); /* deck N on pair N again, see test_dvs_pair_gate */
+    for (int i = 0; i < MAX_FRAMES * MI_CH; i++) rt_mi_play[i] = (int32_t)(0.4f * wave[(unsigned)(i * 3) & (WAVE - 1)] * 2147483647.5);
+    mi.armed = 1;
     phono_is_player = 1;
     jog_nudge_curve_mode = SC_JOG_CURVE_CDJ;
     jog_nudge_max_mode = SC_JOG_MAX_150;

@@ -15,12 +15,16 @@
 #
 # Usage (on an ARM build host, "sandbox" class of the host's run queue; SBX_FEEL is a timing run: "exclusive"):
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
-#   SBX_MULTI=1 ... traktor_a on CH3's pair + serato_2a on CH4's pair (decks 3/4)
+#   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4)
+#   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
+#       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
 #       dvs-feel.py prints the deck's latency and speed ripple against it.
 #   SBX_TONES=1 ...: a different tone on every capture channel; prints which of them each mixer channel's LINE plays.
-# Options: SBX_DECK=1..4 (deck under test), SBX_DVS_PAIR=0..3 (capture pair that carries the timecode;
-#   default 2 = CH4, where Deck 1 has to find it),
+# On JC11 and JC11S the panel and its mixer hardware are there too (controller-seq-fixture.c, and SBX_MIXER in dvs-sandbox-fixture.c), so the hook has to
+#   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
+# Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
+#   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
 #   SBX_BOARD=JC11|JC11S|JP24 (JP24: the 64-bit Engine, one stereo input, Deck 1), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
 #   because the hook and enginex-dvsd speak one private protocol), SBX_BG=1 (stream-sync on CPU 3 at idle priority, as
 #   the deck runs it), SBX_REUSE=<earlier work dir> (take its unpacked firmware and builds), SBX_PREP=1 (build everything
@@ -41,6 +45,10 @@ KIND=armhf CC32=arm-linux-gnueabihf-gcc CROSS32=arm-linux-gnueabihf- GOARCH32=ar
 [ "$BOARD" != JP24 ] || { KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=JP24 INS=2 PAIR=0; }
 FEEL="${SBX_FEEL:-0}"
 TONES="${SBX_TONES:-0}"
+SWITCH="${SBX_SWITCH:-0}"
+MIXER="${SBX_MIXER:-1}"
+[ "$BOARD" != JP24 ] && [ "$TONES" = 0 ] || MIXER=0
+[ "$SWITCH" = 0 ] || { export SBX_MULTI=1; [ "$MIXER" = 1 ] || { echo "SBX_SWITCH needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }; }
 
 case "$SCENARIO" in
     pioneer_cd)   DVS_MODE="pioneer" ;;
@@ -92,7 +100,8 @@ PY
     build_hook() { if [ -n "${SBX_HOOK:-}" ]; then cp "$SBX_HOOK" "$W/hook.so"; else CROSS="$CROSS32" OUT="$W/hook.so" sh "$REPO/tools/ui-mod/build.sh"; fi; }
     build_fixture() {
         $CC32 -O2 -shared -fPIC -Wall -Wextra -o "$W/dvs-sandbox-fixture.so" "$HERE/dvs-sandbox-fixture.c" -ldl -lm &&
-        $CC32 -shared -fPIC -Os -Wall -Wextra -Werror -o "$W/identity.so" "$HERE/cc-fit-identity.c" -ldl
+        $CC32 -shared -fPIC -Os -Wall -Wextra -Werror -o "$W/identity.so" "$HERE/cc-fit-identity.c" -ldl &&
+        $CC32 -shared -fPIC -O2 -Wall -Wextra -Werror -o "$W/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
     }
     build_feel() {
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" "$REPO/tools/dvs/gen_feel.c" "$REPO/third_party/xwax/"[a-z]*.c -lm -o "$W/gen_feel" &&
@@ -327,6 +336,15 @@ PY
         python3 -I "$HERE/dvs-tones.py" "$W/tones.txt"
         exit
     fi
+    if [ "$MIXER" = 1 ]; then
+        echo "=== What the mixer hardware was told ==="
+        grep -a 'DVSSBX WAY|' "$W/engine.log" || true
+        grep -a 'engine-ui-hook: DVS: the mixer' "$W/engine.log" || true
+    fi
+    if [ "$SWITCH" = 1 ]; then
+        python3 -I "$HERE/dvs-mixer-check.py" "$W"
+        exit
+    fi
     if [ "$FEEL" = 1 ]; then
         echo "=== How closely deck $DECK followed the record ($SCENARIO) ==="
         python3 -I "$HERE/dvs-feel.py" "$W" | tee "$W/feel.json"
@@ -334,6 +352,7 @@ PY
     fi
 
     echo "=== Verifying DVS sandbox results ($SCENARIO) ==="
+    export SBX_MIXER_ON=$MIXER
 python3 -I - "$W" "$SCENARIO" <<'PY'
 import re, sys
 
@@ -352,7 +371,8 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
     assert '"deck":4,"mode":"serato","active":true' in status, status
     assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
     assert status.count('"locked":true') >= 2, status
-    assert '"deck":3' in status and re.search(r'"deck":3,[^}]*"pair":2,', status) and re.search(r'"deck":4,[^}]*"pair":3,', status), status
+    pairs = (1, 2) if __import__("os").environ.get("SBX_MIXER_ON") == "1" else (2, 3)  # the mixer hardware sends CH3 and CH4 as a computer's card does
+    assert re.search(r'"deck":3,[^}]*"pair":%d,' % pairs[0], status) and re.search(r'"deck":4,[^}]*"pair":%d,' % pairs[1], status), status
     kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
     assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
     for c in range(8):
@@ -475,6 +495,10 @@ mount -t tmpfs tmpfs "$R/sys/class"
 mkdir -p "$R/sys/class/sound"
 mkdir -p "$R/sys/class/sound/card0"
 printf '%s\n' "$CARD" > "$R/sys/class/sound/card0/id"
+if [ "$MIXER" = 1 ]; then # as in the logs of #506: card 0 is "Audio", the panel card 1
+    echo Audio > "$R/sys/class/sound/card0/id"
+    mkdir -p "$R/sys/class/sound/card1"; echo Surface > "$R/sys/class/sound/card1/id"
+fi
 
 if [ "$KIND" = armhf ]; then
 mkdir -p "$R/usr/lib/arm-linux-gnueabihf"
@@ -526,8 +550,11 @@ PROBE="$HERE/dvs-sandbox-probe.qml"
 [ "${SBX_MULTI:-0}" = 1 ] && PROBE="$HERE/dvs-sandbox-multi-probe.qml"
 [ "$FEEL" = 1 ] && PROBE="$HERE/dvs-feel-probe.qml"
 [ "$TONES" = 1 ] && PROBE="$HERE/dvs-tones-probe.qml"
+[ "$SWITCH" = 1 ] && PROBE="$HERE/dvs-mixer-probe.qml"
 sed "s/@DECK@/$DECK/g" "$PROBE" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-if [ "${SBX_MULTI:-0}" = 1 ]; then
+if [ "$SWITCH" = 1 ]; then
+    printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+elif [ "${SBX_MULTI:-0}" = 1 ]; then
     printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "$TONES" = 1 ]; then
     printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
@@ -553,14 +580,20 @@ for _ in range(150):
 PY
 
 # Tiny HTTP trigger helper so the QML probe can arm capture playback cleanly.
-python3 -I - "$R/tmp/dvs-play-trigger" <<'PY' &
-import http.server, sys
-trig = sys.argv[1]
+python3 -I - "$R/tmp/dvs-play-trigger" "$R/data/enginex/ui/settings.conf" <<'PY' &
+import http.server, os, sys
+trig, conf = sys.argv[1:]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/start":
             open(trig, "w").write("1\n")
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        if self.path.startswith("/set?"):  # the DVS settings, as the Web Console writes them
+            open(conf + ".new", "w").write("lang=en\n" + "".join(x + "\n" for x in self.path[5:].split("&") if x))
+            os.rename(conf + ".new", conf)
+        try:
+            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        except BrokenPipeError:  # the probe does not wait for the answer
+            pass
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", 18999), H).serve_forever()
 PY
@@ -571,6 +604,14 @@ engine_rc=0
 PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so
 # The Gen-2 Engine stops before its UI on a board that is not its own; the gate's sandbox-only identity fixture answers for it.
 [ "$BOARD" != JC11 ] && { cp "$W/identity.so" "$R/tmp/identity.so"; PRELOAD=/tmp/identity.so:$PRELOAD; }
+PANEL=()
+if [ "$MIXER" = 1 ]; then
+    cp "$W/ctlseq.so" "$R/tmp/ctlseq.so"
+    PRELOAD=$PRELOAD:/tmp/ctlseq.so
+    PANEL=(SBX_MIXER=1 SBX_LINE="${SBX_LINE:-4}" SBX_HW=/tmp/hw.rec CTLSEQ_TRACE=/tmp/ctlseq-trace.log
+        CTLSEQ_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD")" CTLSEQ_MIXER_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD" Mixer)"
+        CTLSEQ_CLIENT_NAME="PRIME 4 Control Surface" CTLSEQ_PORT_NAME="PRIME 4 Control Surface MIDI 1")
+fi
 PLATFORM=eglfs
 if [ "$KIND" = az04 ]; then
     printf '{"screens":[{"name":"panel","x":0,"y":0,"width":1280,"height":800,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/screen.json"
@@ -584,7 +625,7 @@ timeout --kill-after=5s 150s chroot "$R" /usr/bin/env -i \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="${SBX_MULTI:+/tmp/dvs-pair3.wav}" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
     SBX_TONES="$TONES" SBX_REC="$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)" SBX_RECMIX="${SBX_RECMIX:-0}" \
     QT_QPA_PLATFORM="$PLATFORM" QT_QPA_EGLFS_INTEGRATION=eglfs_kms ENGINEX_BOOTVID=0 \
-    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "${PANEL[@]}" \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
     /usr/Engine/Engine -d0 > "$W/engine.log" 2>&1 || engine_rc=$?
 
@@ -594,6 +635,7 @@ if [ "$KIND" = az04 ] && [ "$engine_rc" = 134 ] && grep -aq 'DVSSBX|DONE' "$W/en
 cp "$R/tmp/dvs-leakage.txt" "$W/dvs-leakage.txt" 2>/dev/null || true
 cp "$R/tmp/feel.rec" "$R/tmp/feel.rec.idx" "$W/" 2>/dev/null || true
 cp "$R/run/enginex-dvs.json" "$W/enginex-dvs.json" 2>/dev/null || true
+cp "$R/tmp/hw.rec" "$R/tmp/ctlseq-trace.log" "$W/" 2>/dev/null || true
 cp "$R/tmp/dvs-status-snapshot.json" "$W/dvs-status-snapshot.json" 2>/dev/null || true
 echo "$engine_rc" > "$W/engine.rc"
 exit "$engine_rc"
