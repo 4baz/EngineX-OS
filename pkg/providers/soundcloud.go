@@ -242,7 +242,7 @@ func scJSON(ctx context.Context, c *http.Client, endpoint string, headers http.H
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
-	resp, err := client(c).Do(req)
+	resp, err := patientDo(client(c), req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -1559,7 +1559,7 @@ func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string,
 	req.Header = h
 	c := *client(s.HTTP)
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := patientDo(&c, req)
 	if err != nil {
 		return "", errors.New("soundcloud: stream transfer failed")
 	}
@@ -1583,7 +1583,7 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 	if err != nil {
 		return nil, errors.New("soundcloud: invalid playlist address")
 	}
-	resp, err := client(s.HTTP).Do(req)
+	resp, err := patientDo(client(s.HTTP), req)
 	if err != nil {
 		return nil, errors.New("soundcloud: playlist transfer failed")
 	}

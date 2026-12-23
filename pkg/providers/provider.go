@@ -81,7 +81,7 @@ func JSON(ctx context.Context, c *http.Client, method, endpoint string, body io.
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
-	resp, err := client(c).Do(req)
+	resp, err := patientDo(client(c), req)
 	if err != nil {
 		// url.Error would print the URL, whose query may hold an API key; keep only the cause.
 		var ue *url.Error

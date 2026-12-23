@@ -897,7 +897,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
 func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, j.timeout())
+	ctx, cancel := context.WithTimeout(providers.WithLinePatience(ctx), j.timeout())
 	defer cancel()
 	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
 	if err != nil {
