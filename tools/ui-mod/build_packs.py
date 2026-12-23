@@ -14714,6 +14714,47 @@ ZOOM_PROP = """
 	readonly property QObjProperty scZoomProp: Planck.getProperty("/Engine/Master/WaveformZoom")
 """
 
+# Playlist Bank (A / B / C of the second generation). A bank with a source on it only picks the source: stock leaves the view as it is
+# when that source is chosen already, so after C recalled its Prepare list, B showed the Prepare list too (Engine forum 72007). Coming from
+# another source, stock itself leaves the Prepare list for the playlists; here the same, by what the sidebar's Playlists button writes.
+SOURCE_BANK_RECALL = """
+	Instantiator {
+		id: scBankSources
+		model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().connectedSourceModel() : null
+		delegate: QtObject {
+			readonly property int bank: model.bankTag || 0
+			readonly property bool chosen: model.isCurrent === true
+		}
+	}
+	Instantiator {
+		model: ["A", "B", "C"]
+		delegate: Connections {
+			readonly property QObjProperty recall: Planck.getProperty("/Client/Librarian/PlaylistBank/Recall" + modelData)
+			readonly property int bank: index + 1
+			property int presses: 0
+			target: recall ? recall.translator : null
+			ignoreUnknownSignals: true
+			function onStateChanged() {
+				if (!target || target.stateTrueCount === presses) return
+				presses = target.stateTrueCount
+				Qt.callLater(root.scSourceBankRecalled, bank)
+			}
+		}
+	}
+	function scSourceBankRecalled(bank) {
+		let chosen = false
+		for (let i = 0; i < scBankSources.count; ++i) {
+			const row = scBankSources.objectAt(i)
+			if (row && row.bank === bank && row.chosen) chosen = true
+		}
+		const view = Planck.getProperty("/Client/Librarian/Collections"), side = Planck.getProperty("/Client/Librarian/SidebarCollections")
+		if (!chosen || !view || !view.translator || view.translator.string !== CollectionNamePreparelist) return
+		const shown = side && side.translator && side.translator.entries ? Array.from(side.translator.entries) : []
+		view.translator.string = shown.indexOf(CollectionNameStreamingPlaylists) >= 0 ? CollectionNameStreamingPlaylists : CollectionNameCraylist
+	}
+"""
+
+
 GUARD = '(typeof root !== "undefined" && root && root.scDeckArtUrl)'
 
 # Keep the stock stacking context: native modal views must cover every shadow item.
@@ -18150,7 +18191,7 @@ def edits(dev: bool):
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
-            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
+            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + SOURCE_BANK_RECALL + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
             # The overlay (Control Center, popups) fills uiContainer's unscaled box: scale it
             # the same way about the same centre, or its top bar sits above the screen.
             ("		Overlay.overlay.anchors.fill = uiContainer\n",
