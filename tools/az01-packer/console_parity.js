@@ -209,6 +209,7 @@
       }
   };
   const tell = v => parent.postMessage({n: job.n, ...v}, '*');
+  for (const [p, v] of job.deck || []) kinds.deck(p, v);
   addEventListener('load', async () => {
     try {
       await sleep(900);

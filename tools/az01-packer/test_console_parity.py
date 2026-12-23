@@ -659,6 +659,31 @@ class Fits(unittest.TestCase):
                 found.setdefault(what, []).append(f"{w} {lang} {light}")
         self.assertEqual("\n".join(f"{what}  [{', '.join(at)}]" for what, at in found.items()), "")
 
+    def test_names_from_outside_neither_become_markup_nor_push_the_page_apart(self):
+        # Drives, accounts' playlists, songs, Mods and sets are named by other people; a thousand songs and five hundred Stems files are a normal evening.
+        names = ["VERYLONGNAMEWITHOUTANYSPACEINIT0123456789VERYLONGNAMEWITHOUTANYSPACEINIT", "<b>Mo's</b> \"كارت\" <img src=x onerror=parent.postMessage('markup','*')>", "안녕하세요세계여러분모두반갑습니다", "🎧🔥" * 12, "Ordinary"]
+        name = lambda i: names[i % len(names)] + (f" {i}" if i >= len(names) else "")
+        deck = [["drives", [{"name": n, "kind": "usb", "path": "/media/" + n, "free": 4e9, "total": 9e9} for n in names[:4]]],
+                ["mods", {"mods": [{"id": f"m{i}", "name": name(i), "version": "1", "author": name(i + 1), "category": names[0], "installed": True, "enabled": i % 2 == 0, "drive": "internal"} for i in range(40)], "community": []}],
+                ["sessions/spo/playlists", [{"id": f"p{i}", "title": name(i), "count": 1000} for i in range(60)]],
+                ["sessions/spo/tracks", [{"id": f"t{i}", "title": name(i), "artist": name(i + 1), "durationMs": 221000} for i in range(1000)]],
+                ["tracklists", {"sets": [{"drive": names[0], "id": i, "title": name(i), "startTime": "2026-12-05 23:10"} for i in range(60)], "unavailable": names[:2]}],
+                ["stems/files", {"drives": names[:2], "engines": ["stock"], "files": [{"libraryUuid": "u", "trackId": i + 1, "token": f"k{i}", "title": name(i), "artist": name(i + 1), "trackPath": "Music/" + name(i), "filename": "a.stems",
+                                                                                      "drive": names[i % 2], "engine": "stock", "host": names[0], "sizeBytes": 4e7, "renderable": True} for i in range(500)]}],
+                ["ui", {"beatFxNames": names, "rekordboxShare": names[0]}], ["tunnel", {"enabled": True, "status": "running", "publicUrl": "https://" + names[0].lower() + ".example.com"}]]
+        places = ["", "s-music", "s-music.drop", "s-files.stems", "s-files.prepare", "s-files.sets", "s-files.analyze", "s-files.traktor", "s-files.rekordbox", "s-deck.fx", "s-remote.reach", "s-more"]
+        jobs = [{"what": "fits", "w": w, "light": "night", "deck": deck, "places": places, "state": []} for w in (320, 390, 1280)]
+        jobs += [{"what": "steps", "w": 390, "deck": deck, "state": [], "tasks": [{"answer": "yes", "steps": [["click", '[data-provider="spotify"]'], ["named", "#rows", "open", 0]], "look": "[$('rows').children.length, document.documentElement.scrollWidth <= innerWidth, $('rows').querySelectorAll('img, b b').length]"}]}]
+        self.maxDiff = None
+        *fits, songs = browse(PAGE.read_text(encoding="utf-8"), jobs)
+        for w, a in zip((320, 390, 1280), fits):
+            with self.subTest(width=w):
+                self.assertNotIn("error", a)
+                self.assertNotIn("markup", a)
+                self.assertEqual("\n".join(x for x in a["found"] if "a column of letters" not in x), "")
+        self.assertNotIn("markup", songs)
+        self.assertEqual(songs["done"][0]["seen"], [1000, True, 0])
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--record":
