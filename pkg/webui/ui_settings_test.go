@@ -2912,6 +2912,16 @@ func TestSrcModeSetting(t *testing.T) {
 	if loaded.SrcMode != "cubic" {
 		t.Fatalf("lost srcMode on reload: %q", loaded.SrcMode)
 	}
+	// Going back to a version that does not know the value: Sinc, and the rest of the file is read.
+	back := t.TempDir()
+	if err := os.WriteFile(filepath.Join(back, "settings.conf"), []byte("src_mode=from-a-later-version\nwaveform=rgb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	older := New(Config{AccessToken: "c", UIDir: back, StateDir: t.TempDir()}, nil)
+	defer older.Close()
+	if v := older.loadUI(); v.SrcMode != "sinc" || v.Waveform != "rgb" {
+		t.Fatalf("unknown srcMode in the file: %q, waveform %q", v.SrcMode, v.Waveform)
+	}
 	exported := copyUIExport(loaded)
 	if string(exported["srcMode"]) != `"cubic"` {
 		t.Fatalf("expected srcMode in copyUIExport, got %s", exported["srcMode"])

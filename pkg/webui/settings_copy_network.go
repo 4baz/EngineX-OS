@@ -222,7 +222,7 @@ func (s *Server) copyAllow(r *http.Request, in copyControl) error {
 		}
 	}
 	s.uiMu.Lock()
-	u := copyUIExport(s.loadUI())
+	u := copyUIForOthers(s.loadUI())
 	s.uiMu.Unlock()
 	p.Bundle = &copyBundle{Version: 1, Board: imagePrefix(deviceCompatible()), Native: in.Native, UI: u, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}
 	return nil

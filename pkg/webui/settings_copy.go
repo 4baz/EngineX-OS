@@ -90,6 +90,17 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	return all
 }
 
+// copyUIForOthers is copyUIExport for another player or a stick. 48 kHz Direct (#464) stays behind: 5.4.0.4 refuses the whole
+// copy over a value it does not know, and nobody should get an output mode that no real unit has run without choosing it.
+// The deck's own undo keeps using copyUIExport.
+func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
+	all := copyUIExport(v)
+	if v.SrcMode == "direct" {
+		delete(all, "srcMode")
+	}
+	return all
+}
+
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
