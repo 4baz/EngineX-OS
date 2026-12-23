@@ -114,8 +114,8 @@ type StemFileInfo struct {
 	// back with a request, and the server acts only while the track still yields the same token. Empty on rows that are not
 	// actionable and outside the Stems Manager.
 	Token string `json:"token,omitempty"`
-	// Leftover marks a Stems file whose song is in no library any more (pkg/webui stems_manager_leftover.go, #538): the
-	// Stems Manager deletes it itself, by Token.
+	// Leftover marks a Stems file that no song in a library uses (pkg/webui stems_manager_leftover.go, #538): the Stems
+	// Manager deletes it itself, by Token.
 	Leftover bool `json:"leftover,omitempty"`
 }
 

@@ -709,6 +709,9 @@ type uiSettings struct {
 	DeckClock          bool   `json:"deckClock,omitempty"`
 	// MaestroMod is the enabled MaestroDMX Mod (#361), whose panel the Control Center shows as a tab.
 	MaestroMod string `json:"maestroMod,omitempty"`
+	// ModTiles are the Control Center tiles of the enabled Mods (#534), in their order. None outside the
+	// Standard mode, which is where the interface has the Mods' files at all.
+	ModTiles []mods.Tile `json:"modTiles,omitempty"`
 	// Status only: the loudness backfill (Track Gain on Load) is running. The UI pack then sends the decks' play
 	// state (the Track Gain tick) even with the setting Off, so the backfill can wait while a deck plays.
 	TrackGainWatch bool `json:"trackGainWatch,omitempty"`
@@ -2061,6 +2064,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	v.DeckClock = s.deckClockWanted(now)
 	v.MaestroMod = s.maestroMod()
+	v.ModTiles = nil
+	if NormalizePerformanceMode(v.PerformanceMode) == PerfModeStandard {
+		v.ModTiles = s.modsManager().ControlCenterTiles()
+	}
 	v.TrackGainWatch = s.trackGainBackfillActive()
 	v.TrackGainLive = trackGainHookLive()
 	if !v.Capabilities.TrackGain {

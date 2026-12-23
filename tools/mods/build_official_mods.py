@@ -188,19 +188,19 @@ PRACTICE = dict(
     downloadUrl="mods/packages/practice-mode-1.0.1.tar.gz", size=12216,
     sha256="d90dc1d4e3ac52b093d05a48ebdfcf66956ae4315ab1d7f572384abcfb571c34")
 THEME = dict(
-    id="xdj-az-ui-theme", version="3.0.0", category="ui", issueNumber=457,
+    id="xdj-az-ui-theme", version="3.1.3", category="ui", issueNumber=457,
     author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
     name=tri("XDJ-AZ 界面主题", "XDJ-AZ 介面主題", "XDJ-AZ UI theme"),
-    summary=tri("快速载入、歌单分层浏览与蓝色波形。", "快速載入、歌單分層瀏覽與藍色波形。",
-                "Quick load, nested playlist browsing and blue waveforms."),
-    description=tri("作者标明支持 EngineX OS 5.4.0.3+。尚未在真机验证。",
-                    "作者標明支援 EngineX OS 5.4.0.3+。尚未在真機驗證。",
-                    "The author lists EngineX OS 5.4.0.3+. Hardware validation is pending."),
+    summary=tri("快速载入、歌单全屏浏览、(AZ) 节拍效果与蓝色波形。", "快速載入、歌單全螢幕瀏覽、(AZ) 節拍效果與藍色波形。",
+                "Quick load, full-screen playlists, (AZ) Beat FX and blue waveforms."),
+    description=tri("作者标明支持 EngineX OS 5.4.0.4+。我们在 5.4.0.5 的 PRIME 4 与 PRIME 4 G2 软件上测试过，尚未在真机验证。",
+                    "作者標明支援 EngineX OS 5.4.0.4+。我們在 5.4.0.5 的 PRIME 4 與 PRIME 4 G2 軟體上測試過，尚未在真機驗證。",
+                    "The author lists EngineX OS 5.4.0.4+. We tested it with the PRIME 4 and PRIME 4 G2 software of 5.4.0.5; hardware validation is pending."),
     models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11s", "jc11"],
-    compatibility="EngineX OS 5.4.0.3+", hardwareValidation="not-tested",
+    compatibility="EngineX OS 5.4.0.4+", hardwareValidation="not-tested",
     sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
-    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
-    sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
+    downloadUrl="mods/packages/xdj-az-ui-theme-3.1.3.tar.gz", size=156243,
+    sha256="dec6105c2a92d257e8074dc85d680e12f1266283783e27c2de00833aff0d4a37")
 UPSTREAM = [PRACTICE, THEME]
 
 

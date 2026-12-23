@@ -43,15 +43,9 @@ Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or S
 
 **Works on**: PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [Read the guide](https://enginexdj.com/?lang=e#dvs)
 
-<table>
-<tr>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems in four parts"></a>
-
-<sub>PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Best with the sound on. A computer had separated the parts beforehand.</sub>
-
 ### Stems in four parts
+
+<a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/videos/stems.webp" align="right" width="400" alt="Stems in four parts"></a>
 
 Take the vocals, the melody, the bass or the drums out of a track and bring them back, on the pads or on the EQ knobs.
 
@@ -61,14 +55,13 @@ Take the vocals, the melody, the bass or the drums out of a track and bring them
 
 **Works on**: All 16 models; on the EQ knobs on every all-in-one · [Read the guide](https://enginexdj.com/?lang=e#stems)
 
-</td>
-<td width="50%" valign="top">
+<sub>► PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Best with the sound on. A computer had separated the parts beforehand.</sub>
 
-<a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="Seven streaming services, your cloud and your NAS"></a>
-
-<sub>A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music; on a real unit downloading and analysing take longer.</sub>
+<br clear="both">
 
 ### Seven streaming services, your cloud and your NAS
+
+<a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/videos/streaming.webp" align="right" width="400" alt="Seven streaming services, your cloud and your NAS"></a>
 
 TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Music in one list. For most of them you sign in by scanning a code with your phone.
 
@@ -78,16 +71,13 @@ TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Musi
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#streaming)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music; on a real unit downloading and analysing take longer.</sub>
 
-<a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox sticks and Pro DJ Link"></a>
-
-<sub>A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there. A real unit needs a moment to read a new stick first, longer with a big library.</sub>
+<br clear="both">
 
 ### rekordbox sticks and Pro DJ Link
+
+<a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" align="right" width="400" alt="rekordbox sticks and Pro DJ Link"></a>
 
 Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, covers and waveforms are there, and nothing is analysed again.
 
@@ -96,14 +86,13 @@ Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, 
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#rekordbox)
 
-</td>
-<td width="50%" valign="top">
+<sub>► A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there. A real unit needs a moment to read a new stick first, longer with a big library.</sub>
 
-<a href="https://enginexdj.com/?lang=e#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" width="100%" alt="Four decks and linked players"></a>
-
-<sub>The four decks of one PRIME 4: three are synced to the first one after the other, then a loop, then a jump to a hot cue.</sub>
+<br clear="both">
 
 ### Four decks and linked players
+
+<a href="https://enginexdj.com/?lang=e#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" align="right" width="400" alt="Four decks and linked players"></a>
 
 Two linked players show each other's tracks, waveforms, cues and loops on their own screens, live.
 
@@ -112,14 +101,13 @@ Two linked players show each other's tracks, waveforms, cues and loops on their 
 
 **Works on**: SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · [Read the guide](https://enginexdj.com/?lang=e#views)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► The four decks of one PRIME 4: three are synced to the first one after the other, then a loop, then a jump to a hot cue.</sub>
 
-<a href="https://enginexdj.com/?lang=e#h-effects"><img src="./docs/assets/screenshots/en/33-profile-playback-color-fx.png" width="100%" alt="More effects under your hands"></a>
+<br clear="both">
 
 ### More effects under your hands
+
+<a href="https://enginexdj.com/?lang=e#h-effects"><img src="./docs/assets/screenshots/en/33-profile-playback-color-fx.png" align="right" width="400" alt="More effects under your hands"></a>
 
 17 Color FX for the filter knob, from `Dub Echo` and `Space` to `Mobius Saw`: one for everything, or a different one on each button.
 
@@ -129,14 +117,11 @@ Two linked players show each other's tracks, waveforms, cues and loops on their 
 
 **Works on**: Every all-in-one; which effect on which model is in the table below · [Read the guide](https://enginexdj.com/?lang=e#fx)
 
-</td>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=e#h-screen"><img src="./docs/assets/videos/settings.webp" width="100%" alt="A screen set up your way"></a>
-
-<sub>Control Center, screen scale, English to Chinese and back, then the decks in RGB, while the track plays on.</sub>
+<br clear="both">
 
 ### A screen set up your way
+
+<a href="https://enginexdj.com/?lang=e#h-screen"><img src="./docs/assets/videos/settings.webp" align="right" width="400" alt="A screen set up your way"></a>
 
 Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart.
 
@@ -145,14 +130,13 @@ Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and 
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#controls)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► Control Center, screen scale, English to Chinese and back, then the decks in RGB, while the track plays on.</sub>
 
-<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/videos/console.jpg" height="380" alt="Web Console, Wi-Fi drop and Mods"></a>
+<br clear="both">
 
 ### Web Console, Wi-Fi drop and Mods
+
+<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/videos/console.jpg" align="right" height="380" alt="Web Console, Wi-Fi drop and Mods"></a>
 
 Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs.
 
@@ -161,12 +145,11 @@ Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, mana
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#webui)
 
-</td>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=e#h-safe"><img src="./docs/assets/screenshots/en/25-profile-safety.png" width="100%" alt="Careful with your drives, quick on stage"></a>
+<br clear="both">
 
 ### Careful with your drives, quick on stage
+
+<a href="https://enginexdj.com/?lang=e#h-safe"><img src="./docs/assets/screenshots/en/25-profile-safety.png" align="right" width="400" alt="Careful with your drives, quick on stage"></a>
 
 Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in.
 
@@ -176,9 +159,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#readonly)
 
-</td>
-</tr>
-</table>
+<br clear="both">
 
 <a id="benchmarks"></a>
 

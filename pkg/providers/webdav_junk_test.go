@@ -30,7 +30,9 @@ func TestWebDAVHidesWhatSMBHides(t *testing.T) {
 		base := strings.TrimSuffix(r.URL.Path, "/") + "/"
 		row(base, true)
 		for _, f := range []string{"House", ".Trashes", ".sync", "@eaDir", "#recycle", "Mr. Fingers"} {
-			row(base+url.PathEscape(f)+"/", true)
+			if own := f == "House" || f == "Mr. Fingers"; !own || base == "/dav/.shared/" {
+				row(base+url.PathEscape(f)+"/", true)
+			}
 		}
 		for _, f := range []string{"One.mp3", "._One.mp3", ".hidden.flac", "Two. Three.mp3"} {
 			row(base+url.PathEscape(f), false)
@@ -44,7 +46,7 @@ func TestWebDAVHidesWhatSMBHides(t *testing.T) {
 	for _, l := range lists {
 		names = append(names, fmt.Sprintf("%s:%d", l.Title, l.Count))
 	}
-	if err != nil || strings.Join(names, "|") != "Root:2|House:0|Mr. Fingers:0" {
+	if err != nil || strings.Join(names, "|") != "Root:2|House:2|Mr. Fingers:2" {
 		t.Errorf("playlists %q, %v", names, err)
 	}
 	for _, l := range lists[:2] {

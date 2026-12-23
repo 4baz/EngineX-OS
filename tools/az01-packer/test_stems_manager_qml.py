@@ -424,18 +424,20 @@ scMgrStart(slotReq('r9', 'delete', 'int-uuid', 42, 0));
 assert.deepEqual(log, [['remove', '42']]);
 """)
 
-    def test_an_unseen_or_stale_slot_acts_on_nothing(self):
+    def test_an_undrawn_slot_is_found_and_a_remembered_one_proves_nothing(self):
         self.js(r"""
-// The deck has not drawn the stick's rows yet: only slot 0 is tried, and it is another library.
+// The deck has not drawn the stick's rows: every slot is asked all the same (#538).
 scMgrStart(slotReq('a', 'delete', 'usb-uuid', 42, 1));
-// The slot the deck remembers now holds another stick: Engine's answer decides, not the memory.
+assert.deepEqual(log.splice(0), [['remove', String(U + 42)]]);
+scReRemoved([U + 42]);
+sent.length = 0;
+// A memory of a stick that is gone: Engine's answer decides, not the memory.
 scStemSlots = {1: {uuid: 'old-stick', base: U, at: 0}};
 scMgrStart(slotReq('b', 'delete', 'old-stick', 42, 1));
-// A memory entry that is not a slot base is never used to build an id.
-scStemSlots = {1: {uuid: 'usb-uuid', base: U + 5, at: 0}};
-scMgrStart(slotReq('c', 'delete', 'usb-uuid', 42, 1));
 assert.deepEqual(log, []);
-assert.deepEqual(sent.map(x => [x.id, x.status, x.reason]), [['a', 'failed', 'identity'], ['b', 'failed', 'identity'], ['c', 'failed', 'identity']]);
+assert.deepEqual(sent.map(x => [x.id, x.status, x.reason]), [['b', 'failed', 'identity']]);
+// Only whole slots are ever asked, the 32 a universal id can hold.
+assert.ok(asked.every(x => Number(x) % U === 42 && Number(x) < 32 * U), asked.join());
 """)
 
     def test_one_library_in_two_slots_is_refused(self):

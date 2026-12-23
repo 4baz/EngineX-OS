@@ -3430,6 +3430,7 @@ SERVICES_MAIN = """
 	// PlayState/SongLoading wake immediately so background imports never hit a 3 s blind spot.
 	property bool scDeckClock: false
 	property string scMaestroMod: "" // the enabled MaestroDMX Mod's id: the Control Center shows its tab (#361)
+	property var scModTiles: [] // the enabled Mods' Control Center tiles, in order (#534)
 	property bool scDeckClockWatched: false
 	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
@@ -8869,6 +8870,7 @@ SERVICES_MAIN = """
 		scPlayer = !!v.player
 		scDeckClock = !!v.deckClock
 		scMaestroMod = v.maestroMod || ""
+		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
@@ -9069,6 +9071,10 @@ SERVICES_MAIN = """
 		}
 		scProbeCueClocks()
 		scMediaRoSync()
+	}
+	function scModTilesApply(tiles) { // a new list makes every tile anew, so an equal one keeps them
+		if (!Array.isArray(tiles)) tiles = []
+		if (JSON.stringify(tiles) !== JSON.stringify(scModTiles)) scModTiles = tiles
 	}
 	function scSameItems(a, b) {
 		if (a === b) return true
@@ -10983,9 +10989,10 @@ SERVICES_MAIN = """
 	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that the universal id
 	// it is given is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
 	// The request names the library's own track number. Engine's universal id is (library slot << 48) | that number (scStemSlot), so
-	// the plain number is only the universal id in slot 0. The deck tries it, and the id in every slot it has seen with this library's
-	// UUID (scStemSlots, learned from the rows it drew); each candidate counts only when Engine names exactly this library and number.
-	// Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
+	// the plain number is only the universal id in slot 0. A universal id is a number QML holds exactly (scReParse), so there are 32
+	// slots, and every one is asked: Engine answers for a drive whether or not a row of it was ever drawn (#538; the slots learned
+	// from drawn rows missed a drive the DJ had not opened). Each candidate counts only when Engine names exactly this library and
+	// number. Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
 	function scMgrIs(uid, want, tid) {
 		const p = scReParse(uid)
 		return !!p && p.uuid === want && p.tid === tid
@@ -11023,16 +11030,9 @@ SERVICES_MAIN = """
 		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return {why: "identity"}
 		const pinned = scMgrPinOf(req)
 		if (!pinned) return {why: "identity"}
-		const cands = [String(tid)]
-		const slots = scStemSlots && typeof scStemSlots === "object" ? scStemSlots : {}
-		for (const k of Object.keys(slots)) {
-			const s = slots[k]
-			if (!s || s.uuid !== want || !(s.base > 0) || s.base % 281474976710656 !== 0) continue
-			const uid = String(s.base + tid)
-			if (cands.indexOf(uid) < 0) cands.push(uid)
-		}
 		let found = ""
-		for (const uid of cands) {
+		for (let slot = 0; slot < 32; ++slot) {
+			const uid = String(slot * 281474976710656 + tid)
 			if (!scMgrIs(uid, want, tid)) continue
 			// The same library and number in two slots cannot be told apart: nothing is acted on.
 			if (found) return {why: "identity"}
@@ -14730,6 +14730,51 @@ STEMS_EQ_DECKS_ENTRY = """
 				onSelected: function(index) { modes[index].index = modes[index].index === 1 ? 0 : 1 }
 			}
 		},
+"""
+
+# Control Center: the tiles of the enabled Mods, after ours (#534; pkg/mods/tiles.go). A tile is a file of the Mod's own folder, drawn
+# in a place made here: the place has its size before the file is read, cuts off what is larger, and closes when the file cannot be
+# loaded, so a Mod can break only its own tile. The files are read when the page is on screen and dropped when it is not. `sum` is
+# another one each time a Mod is switched: Engine would never again read an address that failed while the Mod was off.
+MOD_TILES_PAGE = """    id: scControlPage
+    // On once the Control Center is fully open, off when it is closed: no file is read, and none dropped, while it slides.
+    readonly property real scDrag: PlanckGUI.views.controlCenter.dragPosition
+    property bool scOpen: false
+    onScDragChanged: if (scDrag >= 1) scOpen = true; else if (scDrag <= 0) scOpen = false
+"""
+MOD_TILES = """
+		Repeater {
+			objectName: "ControlCenter_ModTiles"
+			visible: false // the places are the grid's own; scFit must not count this item as one more
+			model: typeof root !== "undefined" && root && root.scModTiles ? root.scModTiles : []
+			Rectangle {
+				id: scModTile
+				objectName: "ControlCenter_ModTile_" + modelData.mod
+				property bool broken: false
+				function leaveOut(why) {
+					console.warn("EngineX: Control Center tile " + modelData.file + " of the Mod " + modelData.mod + " left out: " + why)
+					broken = true
+				}
+				visible: !broken
+				width: modelData.wide ? 256 * 2 + 24 : 256
+				height: 104
+				radius: 16
+				color: Style.surface03Color
+				clip: true
+				Loader {
+					id: scModFile
+					anchors.fill: parent
+					asynchronous: true
+					active: scControlPage.scOpen && scControlPage.visible && !scModTile.broken
+					source: "file:///data/enginex/ui/mods-overlay/EngineXMods/" + modelData.mod + "/" + modelData.file + "?v=" + modelData.sum
+				}
+				Timer { // a moment later: in the Loader's own signals this would switch `active` while it is being worked out
+					interval: 1
+					running: scModFile.status === Loader.Error || scModFile.status === Loader.Ready && !(scModFile.item instanceof Item)
+					onTriggered: scModTile.leaveOut(scModFile.status === Loader.Error ? "it cannot be loaded" : "it is not an item")
+				}
+			}
+		}
 """
 
 # Control Center: the tab does not scroll, and the Source / Wi-Fi / Bluetooth row is anchored at its bottom. The grid is
@@ -18723,7 +18768,8 @@ def edits(dev: bool):
         ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
-            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE),
+            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
+            ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [
             ("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)"),
