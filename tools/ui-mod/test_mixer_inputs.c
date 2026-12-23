@@ -12,6 +12,7 @@
  *     and Engine's answer to that ("software mixer again") is not passed on. With DVS off, or on Deck 4 alone, everything is as Engine set it up.
  *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
  *     never asked.
+ *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -38,6 +39,7 @@ static struct {
     int filled;           /* blocks in the queue */
     long played;          /* frames */
     double noise, tone3, tone4; /* levels of the two raw inputs */
+    int dither;           /* the largest value of a channel that carries nothing, in steps of 32 bits */
 } hw;
 
 /* What came out since the last look. */
@@ -94,7 +96,7 @@ static void hw_capture(int32_t *b) {
         } else {
             ch[0] = ch[1] = mix; ch[4] = l4; ch[5] = r4;
         }
-        for (int c = 0; c < MI_CH; c++) b[c] = s32(ch[c]);
+        for (int c = 0; c < MI_CH; c++) b[c] = s32(ch[c]) + (hw.dither ? (int)((seed >> (c * 2) & 0xffff) % (unsigned)(2 * hw.dither + 1)) - hw.dither : 0);
     }
 }
 
@@ -454,6 +456,33 @@ static void test_other_units(const char *dir) {
     stop();
 }
 
+/* Channels that carry nothing are not quite zero: less than a tenth of a 16-bit step, which no log of a real unit would show. */
+static void test_silence_is_not_zero(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.dither = 6000;
+    hw.deaf = 1;
+    dvs_on(1);
+    run(6000);
+    assert(mi_change.state == MI_REFUSED && !hw.believed && out.now > .999);
+    no_harm("does not follow, not quite silent", FADE);
+    hw.deaf = 0; hw.mute = 1;
+    dvs_on(0); run(500); dvs_on(1); run(7500);
+    assert(mi_change.state == MI_REFUSED && hw.way == 2 && !strcmp(mi_change.why, "does not play the decks"));
+    hw.mute = 0;
+    dvs_on(0); run(500); dvs_on(1); run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("follows later, not quite silent", FADE);
+    look(); hw.way = 2;
+    run(3500);
+    assert(out.loud < FS / 40 && mi_change.state == MI_SECOND && hw.way == 1); /* seen when it goes back by itself */
+    look();
+    dvs_on(0); run(1000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && out.longest < FS / 6);
+    no_harm("off, not quite silent", FADE);
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -499,6 +528,7 @@ int main(void) {
     test_does_not_play_engine(dir);
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);
+    test_silence_is_not_zero(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;

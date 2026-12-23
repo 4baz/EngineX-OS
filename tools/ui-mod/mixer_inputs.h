@@ -12,7 +12,7 @@
  * here put Engine's channels where the hardware expects them, and the hardware's where Engine does.
  *
  * The master must never come out at the raised level while the hardware is not in the second way. What it does is seen in its own sound: capture 3/4
- * is digital silence in the first way and an input, which is never quite silent, in the second. So the change is made in silence, the sound comes back
+ * is silence in the first way and an input, which is never quite silent, in the second. So the change is made in silence, the sound comes back
  * only when capture 3/4 says that the hardware has followed, and it goes at once when that stops. Nor must the decks go silent for it: when Engine plays
  * and the hardware's own mix stays digital silence, it is set back.
  *
@@ -62,12 +62,16 @@ struct mixer_inputs {
 #define MI_GET(field) __atomic_load_n(&(field), __ATOMIC_ACQUIRE)
 #define MI_SET(field, value) __atomic_store_n(&(field), (value), __ATOMIC_RELEASE)
 
+/* 0 for silence: less than an eighth of a 16-bit step. An open input is 4 to 10 whole steps in the logs of real units. Those logs end at whole steps, so
+ * they do not prove exact zeros where the hardware sends nothing. */
+static inline uint32_t mi_heard(int32_t v) { return ((uint32_t)v + 8192u) >> 14; }
+
 /* Before anything else touches a captured block. Returns 1 when it comes from a hardware in the second way. */
 static inline int mi_hear(struct mixer_inputs *m, const int32_t *in, uint32_t frames) {
-    int32_t any = 0, mix = 0;
+    uint32_t any = 0, mix = 0;
     for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
-        any |= in[2] | in[3];
-        mix |= in[4] | in[5] | in[6] | in[7];
+        any |= mi_heard(in[2]) | mi_heard(in[3]);
+        mix |= mi_heard(in[4]) | mi_heard(in[5]) | mi_heard(in[6]) | mi_heard(in[7]);
     }
     const uint32_t second = any ? m->second + (m->second < UINT32_MAX) : 0u;
     const uint32_t first = any ? 0u : m->first + (m->first < UINT32_MAX);
