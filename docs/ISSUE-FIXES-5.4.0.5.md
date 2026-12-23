@@ -32,10 +32,19 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **Tests: the SMB copy test waits for the copy instead of a fixed 10 s** | `pkg/webui` tests only | 1032 | `c29a92238` | none (tests only) |
 | **Stock fault: a Playlist Bank button with a drive on it leaves the Prepare list** (Engine forum 72007) | `build_packs.py` | 1033 | `404397a7c` | the bank buttons on a deck |
 | **Stock fault: a list sorted by Comment shows the comment** (Engine forum 72065) | `build_packs.py` | 1034 | `eb1aa8db2` | readability on a deck screen |
+| **#464 48 kHz straight out on SC5000, SC5000M, SC6000 and SC6000M** (`Output Resampler` → `48 kHz Direct`, off by default) | `src_mode.h`, `engine_ui_hook.c`, `master_limiter.h`, `pkg/webui`, `build_packs.py` | 1035 | `c59b27438`; not copied to other players `349810e0a` | S/PDIF, converters and Computer Mode at 48 kHz |
+| **#333, #506 DVS model by model: two turntables on PRIME 4 G2, AUX on SYSTEM ONE, no setting where no turntable is heard** | `dvs_rt.h`, `engine_ui_hook.c`, `pkg/webui`, `build_packs.py` | 1036 | `9513f4ccc`; hint `ed5792461` | turntables on a real PRIME 4 G2 and SYSTEM ONE, and SYSTEM ONE's motor platters meanwhile |
+| **#390 Live stream on SC LIVE 2 and the Mixstreams keeps the music while somebody speaks** | `engine_ui_hook.c` | 1037 | `64ded1506` | the stream of a real unit |
+| **#530 Release check: a Mod of the registry never hides a line of ours unnoticed** | `test_mods_hide_screens.py` only | 1038 | `bd7b0ebba` | none (tests only) |
+| **#499 A whole evening of browsing and loading as a test, and what grows in it** | sandbox tools only (`soak-evening.sh`, `browse_soak.py`, `soak_compare.py`) | none | `ee54b8108` to `99114e98b` | none (tests only) |
 
 ## 1b. Deferred to the next update
 
-Nothing recorded yet.
+Found while every earlier "not possible" was checked again; none of it is a regression:
+
+- **#113 A USB sound card on the deck** was closed as done, but `enginex-usb-audio route-dac` never carried sound on any unit, and no page offers it any more. The path of the DJM-450 Mod (`usb-4ch-mixer`) could serve any class-compliant sound card; its input would also give the players a way to DVS.
+- **#295 AUX and microphones in the PRIME GO's headphones** while they play for the audience: the software gets the finished mix, so our own part could be taken out of it, about 30 ms late. It needs measurements on a real PRIME GO first. Hearing them before the audience does stays impossible.
+- **A notice on the deck that a new version exists** (today the deck shows it only on About / Update).
 
 ---
 
@@ -71,7 +80,7 @@ Pending; per row in Appendix A.
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1034 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 91 of the checklist's list of open deck checks. Rows 1030 to 1032 are tests only.
+No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1038 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 93 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only.
 
 ## 5. Issues commented or closed
 
