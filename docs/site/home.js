@@ -93,10 +93,12 @@
       .concat([["h-all", { s: "全部", t: "全部", e: "All" }], ["h-models", { s: "机型", t: "機型", e: "Models" }], ["h-news", { s: "新内容", t: "新內容", e: "New" }], ["h-install", { s: "安装", t: "安裝", e: "Install" }]]);
     const strip = `<div class="strip-bar"><nav class="strip" aria-label="${u.parts}"><canvas aria-hidden="true"></canvas><i class="head" aria-hidden="true"></i>${
       parts.map(([id, n], i) => `<a href="#${id}" style="--cue:${CUE[i % CUE.length]}"><span>${T(n)}</span></a>`).join("")}</nav></div>`;
+    // The mark stands here as soon as there is one in the header (index.html, between the "logo" comments).
+    const logo = $(".brand-mark"), mark = logo ? `<img src="${logo.getAttribute("src").replace("-32.", "-96.")}" width="48" height="48" alt="">` : "";
     const start = I.recordings.startup ? media({ video: "startup" }, "EngineX OS") : "";
     $("#home").innerHTML = `<div class="home">
       <section class="hero">
-        <div class="hero-a"><h1><img src="site/header-mark-96.png?v=48" width="48" height="48" alt="">EngineX OS <span class="h-ver">${D.version}</span></h1><p class="tagline">${T(I.tagline)}</p></div>
+        <div class="hero-a"><h1>${mark}EngineX OS <span class="h-ver">${D.version}</span></h1><p class="tagline">${T(I.tagline)}</p></div>
         <div class="hero-b"><p>${T(I.lead)}</p>
           <div class="ctas"><a class="btn pri" href="#h-install">${T(I.cta.download)}</a><a class="btn" href="#install">${T(I.cta.guide)}</a></div></div>
         <div class="hero-m">${media(I.hero, plain(I.hero.alt), true)}</div>

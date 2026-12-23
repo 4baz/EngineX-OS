@@ -109,6 +109,19 @@ class SiteIntroSyncTest(unittest.TestCase):
             for d in LANG_DIRS:
                 self.assertTrue((SHOTS / d / f["shot"]).is_file(), f"{d}/{f['shot']} is missing")
 
+    def test_every_icon_and_script_the_pages_name_exists(self):
+        docs = REPO_ROOT / "docs"
+        page = (docs / "index.html").read_text(encoding="utf-8")
+        named = re.findall(r'(?:href|src|content)="(?:https://enginexdj\.com/|/)?((?:site|assets)[\w./-]+)(?:\?v=\d+)?"', page)
+        named += re.findall(r"(site/header-mark-\d+\.png)", page)
+        named += re.findall(r'"/(site/[\w./-]+)', (docs / "404.html").read_text(encoding="utf-8"))
+        named += [i["src"].lstrip("/") for i in json.loads((docs / "site.webmanifest").read_text(encoding="utf-8"))["icons"]]
+        self.assertGreater(len(named), 12)
+        for n in named:
+            self.assertTrue((docs / n).is_file(), f"docs/{n} is named on the page and does not exist")
+        self.assertEqual(page.count("<!-- logo -->"), 1, "the place of the mark in the header")
+        self.assertEqual(page.count("<!-- /logo -->"), 1, "the place of the mark in the header")
+
     def test_turntables_come_first_and_every_link_leads_into_the_guide(self):
         ids = [f["id"] for f in self.intro["features"]]
         self.assertEqual(ids[0], "dvs")
