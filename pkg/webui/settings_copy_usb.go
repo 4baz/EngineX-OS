@@ -192,7 +192,7 @@ func (s *Server) exportCopyUSB(drive string) error {
 		return err
 	}
 	s.uiMu.Lock()
-	ui := copyUIExport(s.loadUI())
+	ui := copyUIForOthers(s.loadUI())
 	s.uiMu.Unlock()
 	b, err := json.MarshalIndent(copyUSBProfile{Version: 1, Hash: copyUSBHash(native), UI: ui, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, "", "    ")
 	if err != nil {
