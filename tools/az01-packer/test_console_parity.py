@@ -664,7 +664,7 @@ class Fits(unittest.TestCase):
 
     def test_every_page_in_every_language(self):
         looks = [(w, lang, light, state) for w in (320, 390, 1280) for lang, light, state in (
-            ("en", "night", []), ("zh-Hans", "day", []), ("zh-Hant", "night", []), ("es", "day", []), ("es", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]))]
+            ("en", "night", []), ("zh-Hans", "day", []), ("zh-Hant", "night", []), ("es", "day", []), ("es", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]), ("es", "night", ["player", "recording"]))]
         jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": state, "places": PLACES} for w, lang, light, state in looks]
         found = {}
         for (w, lang, light, _), a in zip(looks, browse(PAGE.read_text(encoding="utf-8"), jobs)):
