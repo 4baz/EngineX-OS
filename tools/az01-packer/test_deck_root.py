@@ -20,7 +20,8 @@ HELPER = HERE / 'deck-root.sh'
 # library, or about anything that looks at how "/" is mounted, is not what a deck does.
 STAND_IN = 'a stand-in program plays Engine (no library), and the test swaps that program while the units run'
 TODO = 'not converted: made before the rule, not yet run with a read-only root'
-WRITABLE = {'az01-packer/pid1-stop-sandbox.sh': STAND_IN, 'shadow-twin/twin.py': TODO}
+DRIVES = 'a stand-in program plays Engine, and what is checked is how systemd leaves the drives behind, not Engine and not its library'
+WRITABLE = {'az01-packer/pid1-stop-sandbox.sh': STAND_IN, 'az01-packer/power-off-sandbox.sh': DRIVES, 'shadow-twin/twin.py': TODO}
 WRITABLE.update(('az01-packer/' + name, TODO) for name in (
     'boot-safety-sandbox.sh', 'browse-icon-sandbox.sh', 'cc-fit-sandbox.sh', 'cue-countdown-sandbox.sh', 'dvs-sandbox.sh',
     'fx-assign-badge-sandbox.sh', 'jog-scratch-sandbox.sh', 'layer-switch-sandbox.sh', 'mixstream-sandbox.sh', 'prime4_cdj_sandbox.sh',
