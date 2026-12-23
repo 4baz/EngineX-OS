@@ -83,6 +83,19 @@ class Engine:
                 out.add(reg[w & 15] + pc + 8 & 0xffffffff)
         return out
 
+    def loads(self, start, end):
+        """The places in an object the code reads: ldr rX, [rY, #place], or on 64 bits also through add xZ, xY, #part."""
+        part, out = {}, set()
+        for w in (self.word(pc) for pc in range(start, end, 4)):
+            if not self.wide:
+                if w & 0xfff00000 == 0xe5900000:
+                    out.add(w & 0xfff)
+            elif w & 0xffc00000 == 0x91000000:
+                part[w & 31] = w >> 10 & 0xfff
+            elif w & 0xffc00000 == 0xf9400000:
+                out.add(part.get(w >> 5 & 31, 0) + (w >> 10 & 0xfff) * 8)
+        return out
+
 
 class TrackTurnsSites(unittest.TestCase):
     def test_every_engine_has_its_row(self):
@@ -108,10 +121,7 @@ class TrackTurnsSites(unittest.TestCase):
                     self.assertTrue([v for v in names if any(a <= v < a + n for a, _, n in e.load)
                                      and e.d[e.off(v):e.off(v) + len(NAME)] == NAME], hex(start))
                     self.assertIn(function, names, hex(start))
-                # ldr rX, [job, #invoker] in Task's run, on 64 bits in units of 8
-                reads = [w & 0xfff if not e.wide else (w >> 10 & 0xfff) * 8 for w in (e.word(task_fn + i) for i in range(0, 0x140, 4))
-                         if (w & 0xffc00000 == 0xf9400000 if e.wide else w & 0xfff00000 == 0xe5900000)]
-                self.assertIn(invoker, reads)
+                self.assertIn(invoker, e.loads(task_fn, task_fn + 0x110))
 
 
 if __name__ == "__main__":
