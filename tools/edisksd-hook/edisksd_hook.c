@@ -3256,8 +3256,11 @@ static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned
     return 0;
 }
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
-// 0: the APFS volume is mounted on target, pre-vis + view setup completed (unless pure_ro), and post_lock has been released.
-static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window,int pure_ro) {
+// 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
+// want_ro: the DJ uses the drive read-only (#466). APFS is never written either way, so this decides
+// only what a read-only HFS+ drive's setting decides too: a rekordbox drive has its library on /data,
+// nothing is healed, and Engine DJ's own drive stays read-only.
+static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window,int want_ro) {
     int shadow=0;
     const char *drv=apfs_driver(&shadow);
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
@@ -3329,10 +3332,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     int64_t pre_dl=deadline-POST_RESERVE_MS;
     int pre=0;
     seeded_hint[0]=0;
-    if(pure_ro) {
-        // #466/#477: DJ asked for pure read-only; skip rekordbox conversion and writable /data overlay.
-        pre=0;
-    } else if(budget(pre_dl)) {
+    if(budget(pre_dl)) {
         note("no time left to convert before the mount on",target,0);
         pre=2;
     } else {
@@ -3341,7 +3341,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
         if(pre_pid<0) {
             close(up[0]);close(up[1]);pre=0;
         } else if(!pre_pid) {
-            seeded_as[0]=0;private_ns=1;
+            seeded_as[0]=0;private_ns=1;media_ro=want_ro;
             if(unshare(CLONE_NEWNS)||mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(0);
             mkdir(UTAB_DIR,0755);
             if(mount("edisksd-hook",UTAB_DIR,"tmpfs",MS_NODEV|MS_NOSUID|MS_NOEXEC,"mode=0755,size=64k"))
@@ -3399,7 +3399,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     mnt_context_set_syscall_status(ctx,0);
     note(shadow?"APFS volume mounted read-only through apfs-shadow on":"APFS volume mounted read-only through apfs-fuse on",target,0);
     clear_eject(EJECTED,target);clear_eject(EJECTING,target);
-    if(!pure_ro) {
+    if(!want_ro||(pre&&converts(target))) {
         after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
         if(pre==4)start_import(target);
     } else {

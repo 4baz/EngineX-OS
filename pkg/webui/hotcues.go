@@ -328,6 +328,12 @@ func isDriveReadOnly(driveDir string) bool {
 	return false
 }
 
+// mountedReadOnly reports whether the drive itself is mounted read-only: no write reaches it.
+func mountedReadOnly(driveDir string) bool {
+	var fs syscall.Statfs_t
+	return syscall.Statfs(driveDir, &fs) == nil && fs.Flags&1 != 0
+}
+
 func isReadOnlyFSError(err error) bool {
 	return errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrPermission)
 }
@@ -368,18 +374,15 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.readOnlyMediaAlways() {
-		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
-		return
-	}
-
 	driveDir, drive, rowID, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
 	trackID = rowID
-	if isDriveReadOnly(driveDir) {
+	// "Always read-only" refuses what would be written to a drive. A rekordbox drive it mounted
+	// read-only has its library on the deck, where its pad cues go too, so comments are saved there.
+	if isDriveReadOnly(driveDir) || s.readOnlyMediaAlways() && !mountedReadOnly(driveDir) {
 		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
 		return
 	}
