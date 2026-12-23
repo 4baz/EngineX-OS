@@ -592,9 +592,9 @@ window.ENGINEX_INTRO = {
           "e": "**Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE)."
         },
         {
-          "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。还没有真实播放器试过。",
-          "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。還沒有實體播放機試過。",
-          "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. No real player has tried it yet."
+          "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。已在真实的 SC5000M 上使用。",
+          "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。已在實體 SC5000M 上使用。",
+          "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. It runs on a real SC5000M."
         },
         {
           "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
