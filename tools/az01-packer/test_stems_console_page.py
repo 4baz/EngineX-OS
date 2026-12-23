@@ -273,7 +273,7 @@ console.log(JSON.stringify(out));process.exit(0)""" % json.dumps(keys))
 
 @unittest.skipUnless(NODE, "node not installed")
 class PageLeftOver(unittest.TestCase):
-    """#538: a Stems file whose song is in no library has its own name, is deleted by the Console, and is never recalculated."""
+    """#538: a Stems file that no song uses has its own name, is deleted by the Console, and is never recalculated."""
 
     COMMON = r"""
 const left={libraryUuid:'u',originTrackId:7,filename:'7 u.stems',drive:'D',engine:'stock',sizeBytes:10,renderable:false,leftover:true,token:'tok'};
@@ -298,6 +298,17 @@ console.log(JSON.stringify(out));process.exit(0)""")
                 self.assertNotIn("stemsMgr", r[lang]["want"], r)
                 self.assertTrue(r[lang]["file"], r)
                 self.assertEqual(r[lang]["enabled"], [True, True, True], r)
+
+    def test_no_text_says_that_the_song_is_gone(self):
+        """A song added again has a new number, and the file of the old one is left over while the song is in the library (a real Engine
+        does that when a song that left the library is loaded from History)."""
+        r = run_node(self.COMMON + """
+const out={};
+for(const k of ['stemsMgrLeftover','stemsMgrSongGone','stemsMgrConfirmLeft'])for(const l of LANGS){lang=l;out[k+' '+l]=t(k,1)}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for key, text in r.items():
+            with self.subTest(key=key):
+                self.assertNotRegex(text, r"song[^.]* (is|are) no longer in|歌曲已不在|canci(ón|ones)[^.]* ya no est")
 
     def test_delete_goes_to_the_console_not_to_the_deck(self):
         r = run_node(self.COMMON + """

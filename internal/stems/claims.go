@@ -13,7 +13,9 @@ import (
 	"strings"
 )
 
-// The databases of a library that list songs: the library itself, and the streaming database beside it.
+// The databases of a library that list songs: the library itself, and the streaming database beside it. History (hm.db) also
+// names songs by their origin, but no Stems are played through it: a real 5.4.0 Engine that loads a History row whose song
+// left m.db adds the song to m.db under a new number and does not open the old number's file.
 var libraryTrackDBs = []string{"m.db", "stm.db"}
 
 // StemName is the track a Stems file is named after: "<id> <uuid>.stems".
@@ -102,7 +104,11 @@ func LibraryClaims(ctx context.Context, libRoot string, want []StemName) (map[St
 				if err != nil && (name == "m.db" || !errors.Is(err, sql.ErrNoRows)) {
 					return err
 				}
-				uuids = append(uuids, strings.ToLower(strings.TrimSpace(u.String)))
+				id := strings.ToLower(strings.TrimSpace(u.String))
+				if id == "" && name == "m.db" {
+					return errors.New("m.db has no UUID") // no name can be told from its own
+				}
+				uuids = append(uuids, id)
 			}
 			if !track["id"] {
 				return nil

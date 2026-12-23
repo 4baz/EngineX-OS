@@ -215,6 +215,17 @@ func TestStemsManagerKeepsTheFileWhenInDoubt(t *testing.T) {
 		{"a write not finished", "leftover_unreadable", func(t *testing.T, g *smRig) {
 			slPut(t, filepath.Dir(g.slDB()), "m.db-journal")
 		}},
+		// A library that lost its UUID cannot tell which file names are its own.
+		{"library with an empty UUID", "leftover_unreadable", func(t *testing.T, g *smRig) {
+			slSQL(t, g.slDB(), `UPDATE Information SET uuid=''`)
+		}},
+		{"library with no UUID", "leftover_unreadable", func(t *testing.T, g *smRig) {
+			slSQL(t, g.slDB(), `UPDATE Information SET uuid=NULL`)
+		}},
+		// The mount changed after the DJ saw the list: a stick was pulled and put back, or another one took its place.
+		{"another mount", "", func(t *testing.T, g *smRig) {
+			g.s.stemsMgr.mountStamp = func(string) string { return "mount-2" }
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, gone := slRig(t)
@@ -223,7 +234,7 @@ func TestStemsManagerKeepsTheFileWhenInDoubt(t *testing.T) {
 				t.Fatalf("precondition: %+v", row)
 			}
 			tc.setup(t, g)
-			if f, ok := slList(t, g)["USB_DJ/"+slGone]; ok && (f.Leftover || f.BlockedReason != tc.reason) {
+			if f, ok := slList(t, g)["USB_DJ/"+slGone]; ok && (f.Leftover != (tc.reason == "") || f.BlockedReason != tc.reason) {
 				t.Fatalf("listed %+v, want not offered with reason %q", f, tc.reason)
 			}
 			r := slDelete(t, g, row)

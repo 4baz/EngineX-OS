@@ -16,8 +16,9 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
 
-// Left-over Stems files (#538). A Stems file whose song is in no library any more has no track, so Engine, which removes
-// Stems by track, cannot remove it: the Console does, and only this one file. It needs proof. The file must have the name
+// Left-over Stems files (#538). A Stems file that no song of a library uses has no track, so Engine, which removes Stems by
+// track, cannot remove it: the Console does, and only this one file. The song itself may be there: Engine gives a song that
+// is added again a new number, and the file keeps the old one. It needs proof. The file must have the name
 // Engine gives Stems; no database of any mounted library or of the deck may have a row that could mean it
 // (stems.LibraryClaims); every one of them must be readable; no drive may still be in preparation; its own library must
 // list songs; its drive must be writable and identified; and no program may have it open. Anything else keeps the file, and
@@ -170,7 +171,7 @@ func (s *Server) removeLeftover(f stems.StemFileInfo, libs []stemsLibrary) strin
 		log.Printf("stems manager: left-over %q not deleted: %v", path, err)
 		return stems.BlockedLeftoverFailed
 	}
-	log.Printf("stems manager: deleted left-over %q (%d bytes), its song is in no library", path, f.SizeBytes)
+	log.Printf("stems manager: deleted left-over %q (%d bytes), no song in a library uses it", path, f.SizeBytes)
 	return ""
 }
 
