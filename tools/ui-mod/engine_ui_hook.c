@@ -2081,16 +2081,19 @@ static uint32_t oeq_gain_bits[SC_OEQ_BANDS] = {0x3f800000u, 0x3f800000u, 0x3f800
 static int oeq_pairs; // output pairs it plays on (0 = off, 1 = Main, 2 = Main and Booth)
 static struct sc_oeq master_oeq[2];
 static int oeq_limit[2]; // audio thread only: the limiter holds this pair for the EQ
-#if !defined(__aarch64__)
+static unsigned sfx_ticks; // output blocks so far; a deck that was not read for SFX_STOOD_STILL of them (about 0.2 s) stood still
+enum { SFX_STOOD_STILL = 40, STEMS_COMING = 1 };
+static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // #513, see stems_ahead and stems_look. NULL: not this Engine
+#if defined(__aarch64__)
+static void stems_look(void);
+#else
 // #511 Stems FX pads (stems_fx=1), see install_stem_fx. sfx_ready: the memory is there, from the first time the setting is on.
 static int sfx_enabled, sfx_ready;
-static unsigned sfx_ticks; // output blocks so far; a deck that was not read for SFX_STOOD_STILL of them (about 0.2 s) stood still
 enum {
     SFX_REFILL = 5876,      // what Engine reads again after a jump, until it was seen on this deck (measured on both 32-bit 5.4.0 Engines)
     SFX_REFILL_BEFORE = 512, // and how much of that lies before the place the deck jumps to
     SFX_SINGLE = 64,        // without key lock: frames of the track rendered at once
-    SFX_STILL = 4096,       // and the output frames at one place that mean the deck was stopped, about 0.1 s
-    SFX_STOOD_STILL = 40
+    SFX_STILL = 4096        // and the output frames at one place that mean the deck was stopped, about 0.1 s
 };
 static void stem_fx_settings(int on);
 static unsigned stems_wanted; // #513: decks (bits) where a pad took a part out; the main thread sees to them (stems_ahead)
@@ -3468,7 +3471,9 @@ static int rest_hidden_drop(void *item) {
 // QQuickItem::update(), as Engine calls it (GUI thread only, as Qt requires).
 __attribute__((visibility("default"))) void _ZN10QQuickItem6updateEv(void *self) {
     void (*real)(void *) = (void (*)(void *))next_symbol_ver(&qqi_update_cache, "_ZN10QQuickItem6updateEv", "Qt_6");
-#if !defined(__aarch64__)
+#if defined(__aarch64__)
+    if (stems_keep) stems_look();
+#else
     if (__atomic_load_n(&stems_wanted, __ATOMIC_RELAXED)) stems_ahead();
 #endif
     if (rest_hidden_drop(self)) return;
@@ -4492,7 +4497,7 @@ struct engine_build {
     uchar ls_deck_ctor_prefix[16];
     uint32_t ls_deck_idx_off, ls_deck_sas_off, ls_deck_stemmed_qobj_off;
     uint32_t ls_stem_read_slot, ls_stem_read_fn;
-    uint32_t ls_keep_fn; // the same vtable's slot 21: keep a place of the track, and the pieces before and after it, in memory (stems_ahead)
+    uint32_t ls_keep_fn; // the same vtable's slot 21: keep a place of the track, and the pieces before and after it, in memory (stems_ahead, stems_look)
     uint32_t ls_single_fn; // the same vtable's slot 4: one frame of a deck without key lock, at a place between two frames of its track
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
@@ -6224,9 +6229,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // #336 S13: always scrub NaN/Inf on the master bus before Auto-Gain,
     // soft limiter, native 5.4.0 FFmpegResampler, and S32_LE DAC conversion.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
-#if !defined(__aarch64__)
     __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED);
-#endif
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
     int tg_inst = __atomic_load_n(&tg.installed, __ATOMIC_ACQUIRE);
     if (tg_inst && tg.player_mode && out && frames > 0) {
@@ -6856,9 +6859,7 @@ static int ls_in_reverse(const void *sas) {
 
 static void ls_here(struct ls_hook_deck *d, int64_t place) {
     __atomic_store_n(&d->place, (int32_t)place, __ATOMIC_RELAXED);
-#if !defined(__aarch64__)
     __atomic_store_n(&d->place_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
-#endif
 }
 
 static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels,
@@ -7370,8 +7371,6 @@ static struct sfx_deck *sfx_pad_deck(const void *pads) {
  * Engine writes that table on its main thread and nowhere else, and the pads come on the thread of the panel's MIDI. So a pad only leaves its deck's
  * bit in stems_wanted, and QQuickItem::update, which is the main thread's and is called all the time while a deck plays, goes on from there. If the
  * parts are playing by then, as they are after some 20 ms where the storage keeps up, there is nothing to do. */
-enum { STEMS_COMING = 1 };
-static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // NULL: not this Engine
 static void stems_want(const void *pads) { // a part is out now
     if (!stems_keep || !SFX_FIELD(pads, build->ls_can_use_stems_cb_off, void *)) return;
     const void *stemmed = SFX_FIELD(pads, build->ls_can_use_stems_qobj_off, void *);
@@ -7478,6 +7477,55 @@ static void install_stem_fx(uintptr_t base, size_t page) {
     for (unsigned i = 0; i < 6; i++) redirect_function(HF_STEMS, pads[i], hooks[i], page);
     sfx_sas_slots = sas; // the reads: stem_fx_settings
     fprintf(stderr, "engine-ui-hook: Stems FX pads installed\n");
+}
+#else
+/* The same for the 64-bit models (#513, see stems_ahead). They have more pads that take parts out: Acapella, Instrumental, and Engine's own Stems FX.
+ * So no pad is asked here. They all end in Engine's choice to play the parts, and the main thread sees in QQuickItem::update that this choice is
+ * made and the whole track still plays. The place a second ahead is kept ready at once: what these places need is loaded one piece after the other,
+ * so every moment counts. If the deck gets there, or goes somewhere else, before its parts play, it is done again. STEMS_COMING is written on the
+ * main thread only here too; what the threads that load a track write is another entry, for its start. */
+enum { STEMS_READER_RATE = 0x28 };
+static size_t stems_page;
+static uintptr_t stems_reader_vtable; // DirectAccessSource's: it has the track's sample rate
+static struct { int asked; int32_t place; } stems_next[LS_INDEX_DECKS]; // the main thread's
+static void stems_look(void) {
+    unsigned late = 0, asked = 0;
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        const char *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        if (stems_next[i].asked) asked = 1;
+        if (sas && !__atomic_load_n((const uintptr_t *)(sas + build->ls_sas_active_src_off), __ATOMIC_ACQUIRE) &&
+            __atomic_load_n((const uintptr_t *)(sas + build->ls_sas_pending_src_off), __ATOMIC_ACQUIRE))
+            late |= 1u << i;
+    }
+    if (!(late | asked) || syscall(SYS_gettid) != getpid()) return; // nothing to do, or not Engine's main thread
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        const struct ls_hook_deck *d = &ls_hook_decks[i];
+        const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
+        if (!(late >> i & 1u)) { stems_next[i].asked = 0; continue; }
+        if (ticks - seen > SFX_STOOD_STILL) {
+            ls_take_single(stems_page); // it stands, or it runs without key lock and was never asked where it is: it is, from now on
+            continue;
+        }
+        void *sas = __atomic_load_n(&d->sas, __ATOMIC_ACQUIRE);
+        const char *reader = *(const char *const *)((const char *)sas + build->ls_sas_active_src_off + 2 * sizeof(uintptr_t));
+        const double rate = reader && *(const uintptr_t *)reader == stems_reader_vtable ? *(const double *)(reader + STEMS_READER_RATE) : 0.0;
+        const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100, place = __atomic_load_n(&d->place, __ATOMIC_RELAXED);
+        const int back = ls_in_reverse(sas);
+        const int64_t left = back ? (int64_t)place - stems_next[i].place : (int64_t)stems_next[i].place - place;
+        if (stems_next[i].asked && left > 0 && left <= second) continue; // on its way there
+        stems_next[i].place = place + (back ? -second : second);
+        stems_next[i].asked = 1;
+        stems_keep(sas, stems_next[i].place, STEMS_COMING);
+    }
+}
+static void install_stems_ahead(uintptr_t base, size_t page) {
+    if (!hf_on(HF_STEMS) || !build || !build->ls_keep_fn || !ls_stem_read_original || !ls_single_slot) return;
+    const uintptr_t *sas = (const uintptr_t *)(base + build->ls_stem_read_slot) - 2;
+    if (sas[21] != base + build->ls_keep_fn) return;
+    stems_page = page;
+    stems_reader_vtable = base + build->sfx_reader_vtable;
+    stems_keep = (void (*)(void *, int32_t, int32_t))sas[21];
+    fprintf(stderr, "engine-ui-hook: Stems are kept ready ahead of a pad\n");
 }
 #endif
 
@@ -8420,7 +8468,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1,
                              0x87, 0xf4, 0x00, 0x90, 0x08, 0xfa, 0x00, 0xf0},
      .ls_deck_idx_off = 0xc0, .ls_deck_sas_off = 0xe0, .ls_deck_stemmed_qobj_off = 0x2d0,
-     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0, .ls_single_fn = 0x10a4630,
+     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0, .ls_single_fn = 0x10a4630, .ls_keep_fn = 0x10a4ba0,
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
@@ -8428,6 +8476,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
      .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38,
+     .sfx_reader_vtable = 0x2e05f98,
      // Track Gain on Load: Engine 5.4.0 AZ04 (PRIME 4 G2 JP24, SYSTEM ONE RMZ2; BuildID aa7f6cc4...).
      // Two BL callers to TrimControl::TrimControl (0xf0b240): 0xea5ed4 passes w3=1 (MixerChannelControl::initDsp,
      // where [x19+0x1bc] is checked < 4); 0xeb4674 passes w3=5 (sampler). Fader at TrimControl+0x90 has vtable
@@ -9756,7 +9805,9 @@ __attribute__((constructor)) static void edit_engine(void) {
         cfx_installed = install_cfx_scope(base, page, build->name);
     }
     install_live_stems_hooks(base, page);
-#if !defined(__aarch64__)
+#if defined(__aarch64__)
+    install_stems_ahead(base, page);
+#else
     AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads") install_stem_fx(base, page);
 #endif
     int library_analyze = install_library_analyze(base, page, "/run/enginex/library-analyze.sock");

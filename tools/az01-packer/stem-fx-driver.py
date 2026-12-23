@@ -504,7 +504,12 @@ def case_pads():
 
 # Engine's own state of a deck's parts (StemAccessSource, engine_ui_hook.c ls_sas_*): what is played now and next (0 the plain track, 1 its
 # parts), the four switches, and the place and the end the choice between the two goes by.
-SAS = {"gen1": 0x2c905a8 - 8, "gen2": 0x2d11d60 - 8}  # its class table in the two 32-bit builds
+SAS = {"gen1": 0x2c905a8 - 8, "gen2": 0x2d11d60 - 8, "az04": 0x2e2f840 - 16}  # its class table in the three builds
+WIDE = a.board == "JP24"  # the 64-bit build
+# Where its fields are: 32-bit, 64-bit.
+FIELD = {k: v[WIDE] for k, v in {"now": (0x64, 0xa0), "next": (0x68, 0xa8), "track": (0x6c, 0xb0), "parts": (0x70, 0xb8), "on": (0x14, 0x20), "end": (0x1f8, 0x268),
+                                 "place": (0x1fc, 0x26c), "stems": (0x200, 0x270), "ready": (0x204, 0x278), "silent": (0x205, 0x279)}.items()}
+GAIN = (0x11c, 0x154, 0x18c, 0x1c4) if WIDE else (0xc4, 0xf4, 0x124, 0x154)  # where each part's gain is going; the one applied now is before it
 
 
 def engine_parts():
@@ -512,7 +517,7 @@ def engine_parts():
     with open(a.root + "/proc/%d/maps" % a.engine) as f:
         maps = [l.split() for l in f]
     base = min(int(m[0].split("-")[0], 16) for m in maps if m[-1].endswith("/usr/Engine/Engine"))
-    want, found = base + SAS["gen2" if a.board in ("JP21", "JC11S", "NH10") else "gen1"], []
+    want, found, word = base + SAS["az04" if WIDE else "gen2" if a.board in ("JP21", "JC11S", "NH10") else "gen1"], [], 8 if WIDE else 4
     with open(a.root + "/proc/%d/mem" % a.engine, "rb", 0) as f:
         for m in maps:
             if not m[1].startswith("rw") or (len(m) > 5 and m[5].startswith("/")):
@@ -520,10 +525,10 @@ def engine_parts():
             lo, hi = (int(x, 16) for x in m[0].split("-"))
             try:
                 f.seek(lo)
-                b = np.frombuffer(f.read((hi - lo) & ~3), dtype="<u4")
+                b = np.frombuffer(f.read((hi - lo) & ~7), dtype="<u%d" % word)
             except (OSError, ValueError):
                 continue
-            found += [lo + 4 * int(i) for i in np.flatnonzero(b == want)]
+            found += [lo + word * int(i) for i in np.flatnonzero(b == want)]
     return found
 
 
@@ -531,11 +536,11 @@ def engine_part_state(at):
     with open(a.root + "/proc/%d/mem" % a.engine, "rb", 0) as f:
         f.seek(at)
         b = f.read(0x300)
-    u, i = np.frombuffer(b, dtype="<u4"), np.frombuffer(b, dtype="<i4")
-    g = np.frombuffer(b, dtype="<f4")
-    return {"now": int(u[25]), "next": int(u[26]), "readers": [int(u[27]) != 0, int(u[28]) != 0], "on": [bool(x) for x in b[20:24]], "end": int(i[126]),
-            "place": int(i[127]), "stems": int(u[128]), "ready": b[516], "silent": b[517], "gain": [round(float(g[k]), 3) for k in (0xc4 // 4, 0xf4 // 4, 0x124 // 4, 0x154 // 4)],
-            "applied": [round(float(g[k]), 3) for k in (0xc0 // 4, 0xf0 // 4, 0x120 // 4, 0x150 // 4)]}  # the gain a part is played at now, on its way to `gain`
+    u, i, g = (np.frombuffer(b, dtype=t) for t in ("<u4", "<i4", "<f4"))
+    f = {k: v // 4 for k, v in FIELD.items()}
+    return {"now": int(u[f["now"]]), "next": int(u[f["next"]]), "readers": [bool(u[f[k]]) for k in ("track", "parts")], "on": [bool(x) for x in b[FIELD["on"]:FIELD["on"] + 4]],
+            "end": int(i[f["end"]]), "place": int(i[f["place"]]), "stems": int(u[f["stems"]]), "ready": b[FIELD["ready"]], "silent": b[FIELD["silent"]],
+            "gain": [round(float(g[k // 4]), 3) for k in GAIN], "applied": [round(float(g[k // 4 - 1]), 3) for k in GAIN]}  # the gain a part is played at now, on its way to `gain`
 
 
 @case
@@ -550,7 +555,7 @@ def case_mutes():
     if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
         return
     sas = mine[0]
-    for on in (1, 0):
+    for on in (0,) if WIDE else (1, 0):  # the 64-bit models have Engine's own Stems FX, not this setting
         check(setting(on) or not on, "Stems FX %s" % ("on" if on else "off"))
         for how, rest in [("right away", 1.0)] * 3 + [("after 40 seconds of the whole track", 40.0)] * int(os.environ.get("SFX_LONG", "2")):
             all_on()
@@ -869,7 +874,7 @@ def case_monkey():
         want[n - 1] = not want[n - 1]
         if kind == "FX pad":
             fx(PARTS[n - 1])
-        elif kind == "two pads" and n < 4:
+        elif kind == "two pads" and n < 4 and panel:
             for v in (127, 0):
                 note(panel[1] + n, v)
                 note(panel[1] + n + 1, v)
@@ -911,7 +916,7 @@ def case_monkey():
             time.sleep(r.uniform(0.1, 0.6))
             play()
             time.sleep(0.2)
-        elif what == "FX setting":
+        elif what == "FX setting" and not WIDE:
             fx_now = not fx_now
             setting(int(fx_now))
         elif what == "wait":
