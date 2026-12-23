@@ -181,6 +181,9 @@
           L("**很长的 Cue 备注**（例如中文或韩文）不再因为你在碟机上修改同一首歌的其他 Cue 而在 rekordbox 里被截断。",
             "**很長的 Cue 備註**（例如中文或韓文）不再因為你在播放機上修改同一首歌的其他 Cue 而在 rekordbox 裡被截斷。",
             "**Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck."),
+          L("**rekordbox U 盘已满时**，如果改动无法保存，不会再在盘上留下隐藏的副本文件。",
+            "**rekordbox 隨身碟已滿時**，如果改動無法儲存，不會再在碟上留下隱藏的副本檔案。",
+            "**A full rekordbox stick** no longer collects hidden copies when your changes cannot be saved to it."),
           L("**rekordbox U 盘上的 Apple 无损曲目**：ALAC（.m4a）曲目的放大波形能显示了，5.4.0.4 r4 起它一直是空的。",
             "**rekordbox 隨身碟上的 Apple 無損曲目**：ALAC（.m4a）曲目的放大波形能顯示了，5.4.0.4 r4 起它一直是空的。",
             "**Apple Lossless on rekordbox sticks**: the zoomed waveform of ALAC (.m4a) tracks is there; it stayed empty since 5.4.0.4 r4."),
@@ -830,6 +833,9 @@
         { k: "ul", x: [
           L("**联动跳拍与 Loop 长度**：在 `配置 → Cue / Loop` 可开启 `Link Beat Jump / Loop Size Controls`，并完整保留原厂智能 Loop（stock Smart Loops）。", "**連動跳拍與 Loop 長度**：在 `設定檔 → Cue / Loop` 可開啟 `Link Beat Jump / Loop Size Controls`，並完整保留原廠智慧 Loop（stock Smart Loops）。", "**Linked Beat Jump & Loops**: turn on `Link Beat Jump / Loop Size Controls` under `Profile → Cues / Loops` alongside stock Smart Loops."),
           L("**关闭 Sync 时恢复原 BPM**：`Restore BPM on Sync Off` 只在速度推子居中时生效——推子居中关 Sync 即平滑回到原速，推子不在中间则保持同步速度。", "**關閉 Sync 時還原原 BPM**：`Restore BPM on Sync Off` 只在速度推桿置中時生效——推桿置中關 Sync 即平滑回到原速，推桿不在中間則維持同步速度。", "**Restore BPM on Sync Off**: only works with the pitch fader at the centre — turning Sync off returns to the track's original BPM when centered, or keeps the synced tempo if moved."),
+          L("**打击垫跳拍**：先开启 `布局 → 节拍跳跃打击垫`（默认关闭），再按 `Shift + LOOP`（SYSTEM ONE 上是 `Shift + ROLL`）进入：打击垫 1 向后跳拍，打击垫 2 向前跳拍。Mixstream 系列在屏幕上多出一页跳拍打击垫。",
+            "**打擊墊跳拍**：先開啟 `版面 → 節拍跳躍打擊墊`（預設關閉），再按 `Shift + LOOP`（SYSTEM ONE 上是 `Shift + ROLL`）進入：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍。Mixstream 系列在螢幕上多出一頁跳拍打擊墊。",
+            "**Beat jump on the pads**: switch on `Layout → Beat Jump Pad Bank` (off by default), then press `Shift + LOOP` (`Shift + ROLL` on SYSTEM ONE): pad 1 jumps back, pad 2 jumps forward. The Mixstreams get an extra bank of beat jump pads on the screen."),
           L("**自定义打击垫模式与蓝牙音频**：支持自定义 4 个打击垫模式键、隐藏 Roll 三连音，并支持蓝牙输入与输出到蓝牙音箱。", "**自訂打擊墊模式與藍牙音訊**：支援自訂 4 個打擊墊模式鍵、隱藏 Roll 三連音，並支援藍牙輸入與輸出至藍牙喇叭。", "**Custom Pad Modes & Bluetooth**: remap Pad Mode buttons, hide Roll triplets, and stream Bluetooth audio in or out."),
         ] },
         { k: "shots", items: [

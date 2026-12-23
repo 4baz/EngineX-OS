@@ -113,7 +113,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 - Back to the track's own BPM when Sync goes off
 - Loop size and beat jump size linked
 - Pad mode buttons of your choice, Roll without triplets
-- Beat jump pads and fine tempo on the Mixstreams
+- Beat jump on the pads, fine tempo on the Mixstreams
 - Jog nudge curve and range on the players
 - LC6000 for Deck 3 and 4 on PRIME 4 G2
 - Fader Echo and crossfader reverse

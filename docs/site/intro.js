@@ -388,7 +388,7 @@ window.ENGINEX_INTRO = {
           { "s": "关闭 Sync 后回到曲目原来的 BPM", "t": "關閉 Sync 後回到曲目原來的 BPM", "e": "Back to the track's own BPM when Sync goes off" },
           { "s": "Loop 长度与跳拍长度联动", "t": "Loop 長度與跳拍長度連動", "e": "Loop size and beat jump size linked" },
           { "s": "四个打击垫模式键可自选，可隐藏 Roll 三连音", "t": "四個打擊墊模式鍵可自選，可隱藏 Roll 三連音", "e": "Pad mode buttons of your choice, Roll without triplets" },
-          { "s": "Mixstream：跳拍打击垫与精细调速", "t": "Mixstream：跳拍打擊墊與精細調速", "e": "Beat jump pads and fine tempo on the Mixstreams" },
+          { "s": "用打击垫跳拍；Mixstream 可精细调速", "t": "用打擊墊跳拍；Mixstream 可精細調速", "e": "Beat jump on the pads, fine tempo on the Mixstreams" },
           { "s": "播放器：转盘微调曲线与最大弯音", "t": "播放機：轉盤微調曲線與最大彎音", "e": "Jog nudge curve and range on the players" },
           { "s": "PRIME 4 G2 可用 LC6000 控制 Deck 3 / 4", "t": "PRIME 4 G2 可用 LC6000 控制 Deck 3 / 4", "e": "LC6000 for Deck 3 and 4 on PRIME 4 G2" },
           { "s": "推子回音与交叉推子反转", "t": "推桿回音與交叉推桿反轉", "e": "Fader Echo and crossfader reverse" }

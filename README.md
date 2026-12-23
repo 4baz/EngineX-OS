@@ -193,7 +193,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 - Back to the track's own BPM when Sync goes off
 - Loop size and beat jump size linked
 - Pad mode buttons of your choice, Roll without triplets
-- Beat jump pads and fine tempo on the Mixstreams
+- Beat jump on the pads, fine tempo on the Mixstreams
 - Jog nudge curve and range on the players
 - LC6000 for Deck 3 and 4 on PRIME 4 G2
 - Fader Echo and crossfader reverse
@@ -358,6 +358,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **Streaming lists**: songs of SoundCloud, Spotify and the other services show their own mark, tempo and key in the list again (missing since Engine 5.4.0), and lists such as your liked songs have their name in your language.
 - **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
 - **Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck.
+- **A full rekordbox stick** no longer collects hidden copies when your changes cannot be saved to it.
 - **Apple Lossless on rekordbox sticks**: the zoomed waveform of ALAC (.m4a) tracks is there; it stayed empty since 5.4.0.4 r4.
 - **Loading a song that is analysed again**: its small waveform is no longer drawn anew about a thousand times during the load.
 - **Smoother lists under your finger**: while you flick through a list on the touch screen, background work on the drive waits, as it already did for the knob.
