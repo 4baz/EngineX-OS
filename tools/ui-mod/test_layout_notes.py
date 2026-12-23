@@ -32,6 +32,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
 PLAYERS = "Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward"
+SYSTEM_ONE = "Shift + ROLL: Pad 1 jumps back, Pad 2 jumps forward"
 MIXSTREAM = "On-screen pads: Jump −, Jump +, ½ and ×2"
 DUAL = "Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it"
 
@@ -61,11 +62,17 @@ class LayoutNotesTest(unittest.TestCase):
         self.assertLess(switch, view.index(players), "note above its switch")
         self.assertLess(view.index(players), view.index(mixstream))
         self.assertLess(view.index(mixstream), nxt, "note below the next row")
-        # Shift + LOOP is every non-Mixstream board's mode; the Mixstream line is its own.
-        self.assertIn("visible: !root.scIsMixstream\n", players)
+        # Shift + LOOP is every non-Mixstream board's mode; the Mixstream line is its own. SYSTEM ONE has no LOOP pad mode button: its second
+        # one is ROLL, and Shift + its Loop On/Off button is Reloop.
+        system_one = note(view, SYSTEM_ONE)
+        self.assertTrue(system_one, "SYSTEM ONE's note is missing")
+        self.assertLess(view.index(players), view.index(system_one))
+        self.assertLess(view.index(system_one), nxt)
+        self.assertIn('visible: !root.scIsMixstream && root.scBoard !== "RMZ2"\n', players)
+        self.assertIn('visible: root.scBoard === "RMZ2"\n', system_one)
         self.assertIn("visible: root.scIsMixstream\n", mixstream)
         self.assertIn('["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard)', bp.SERVICES_MAIN)
-        for block in (players, mixstream):
+        for block in (players, system_one, mixstream):
             for line in ('leftPadding: 24; rightPadding: 24', "wrapMode: Text.WordWrap", "Layout.preferredHeight: implicitHeight", 'color: "#9a9a9a"'):
                 self.assertIn(line, block)
 
@@ -79,7 +86,7 @@ class LayoutNotesTest(unittest.TestCase):
 
     def test_each_note_is_translated(self):
         rows = i18n_rows()
-        for text in (PLAYERS, MIXSTREAM, DUAL):
+        for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
             with self.subTest(text=text):
                 self.assertIn(text, rows)
                 cells = rows[text]
@@ -103,7 +110,7 @@ class LayoutNotesTest(unittest.TestCase):
                     with tarfile.open(out.with_suffix(".tar.gz")) as archive:
                         for i, lang in enumerate(bp.LANGUAGES):
                             page = archive.extractfile(f"packs/{lang}/Skins/{skin}/Views/ControlCenter/Tabs/LayoutManagerTab.qml").read().decode()
-                            for text in (PLAYERS, MIXSTREAM, DUAL):
+                            for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
                                 want = text if lang == "en" else rows[text][i]
                                 # Live translation wraps it (Math.scI18n.t): the literal is there either way.
                                 self.assertIn(json.dumps(want, ensure_ascii=False), page, (version, lang, text))

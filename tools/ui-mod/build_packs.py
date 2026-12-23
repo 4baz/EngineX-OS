@@ -13003,18 +13003,27 @@ def pad_mode_slot_entries():
     return "\n".join(out) + "\n"
 
 
-# Beat Jump Pad Bank: Mixstream's on-screen bank; on every other board Shift + LOOP's hardware pad mode. Off by default
+# Beat Jump Pad Bank: Mixstream's on-screen bank; on every other board Shift + LOOP's hardware pad mode (SYSTEM ONE: Shift + ROLL). Off by default
 # on every board; the row stays visible on every device model so a DJ can turn it on.
 # One note line under it says what it does on each kind of board (the jump length is the deck's own Beat Jump size).
 BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
     + """
 		@HEADLINE@ {
-			visible: !root.scIsMixstream
+			visible: !root.scIsMixstream && root.scBoard !== "RMZ2"
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			text: "Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward"
+		},
+		// SYSTEM ONE's second pad mode button is Roll (its manual, 37); Shift + its Loop On/Off button brings the last loop back.
+		@HEADLINE@ {
+			visible: root.scBoard === "RMZ2"
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Shift + ROLL: Pad 1 jumps back, Pad 2 jumps forward"
 		},
 		@HEADLINE@ {
 			visible: root.scIsMixstream
