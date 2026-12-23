@@ -116,6 +116,7 @@
   const MAX_ARCHIVE_ENTRIES = 4096;
   const MAX_QML_BYTES = 512 * 1024;
   const MAX_MANIFEST_BYTES = 64 * 1024; // pkg/mods maxManifestBytes
+  const MAX_MOD_FILES = 512, MAX_MOD_QML_BYTES = 8 * 1024 * 1024, MAX_MOD_ASSET_BYTES = 16 * 1024 * 1024; // pkg/mods checkModSize
   const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }) /* keep a BOM so JSON.parse rejects it like Go */, enc = new TextEncoder();
   const pipe = async (buf, t) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(t)).arrayBuffer());
   const gunzip = async (buf) => {
@@ -222,6 +223,103 @@
     return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
   }
 
+  // Control Center tiles of a Mod (#534): the same rules and words as pkg/mods/tiles.go. testdata/tile-parity.json holds the cases
+  // that both have to answer alike: a new rule gets one there.
+  const MAX_TILES = 4, MAX_TILE_BYTES = 64 * 1024;
+  // Everything QML or the browser takes for white space, by name: \s means one set in Go and another in JavaScript.
+  const QML_SPACES = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+  // QML of the same length with comments, what is in strings and every white space as spaces, so that a search finds code only.
+  function blankQML(s) {
+    let out = "";
+    for (let i = 0; i < s.length;) {
+      const b = s[i];
+      let end = i + 1;
+      if (s.startsWith("//", i)) {
+        while (end < s.length && !"\n\r\u2028\u2029".includes(s[end])) end++;
+        out += " ".repeat(end - i);
+      } else if (s.startsWith("/*", i)) {
+        end = s.indexOf("*/", i + 2) + 2;
+        if (end < 2) end = s.length;
+        out += " ".repeat(end - i);
+      } else if (b === '"' || b === "'" || b === "`") {
+        while (end < s.length && s[end] !== b) end += s[end] === "\\" ? 2 : 1;
+        end = Math.min(end, s.length);
+        out += b + " ".repeat(end - i - 1) + (s[end] ?? "");
+        end++;
+      } else out += QML_SPACES.includes(b) ? " " : b;
+      i = end;
+    }
+    return out;
+  }
+  function checkTileQML(text) {
+    const code = blankQML(text);
+    for (const m of code.matchAll(/\bimport *(["'])/g)) {
+      const from = m.index + m[0].length, to = code.indexOf(m[1], from);
+      if (to < 0 || !text.slice(from, to).startsWith("qrc:/")) return "may import a path only from qrc:/";
+    }
+    if (code.includes("\\u")) return "may use \\u only in a text";
+    if (/\bpragma +Singleton\b/.test(code)) return "cannot be a singleton";
+    if (/\b(?:Application)?Window *\{/.test(code)) return "cannot open a window: the screen has only one";
+    return "";
+  }
+  // The names in blanked QML, without those after a dot.
+  const tileWords = (code) => new Set([...code.matchAll(/(?:[\w$]|[^\x00-\x7f])+/g)].filter((m) => code[m.index - 1] !== ".").map((m) => m[0]));
+  // The deck reads keys as Go does, in any letters.
+  const foldKey = (k) => k.replace(/\u017f/g, "s").replace(/\u212a/g, "k").toLowerCase();
+  const otherLetters = (o, names) => {
+    for (const k of Object.keys(o)) for (const name of names) if (k !== name && foldKey(k) === foldKey(name)) return `write "${name}", not "${k}"`;
+    return "";
+  };
+  function validateTiles(m, qml, source, errors) {
+    const tiles = m.controlCenterTiles ?? [], say = (e) => errors.push("controlCenterTiles: " + e), other = otherLetters(m, ["controlCenterTiles"]);
+    if (other) return say(other);
+    if (!Array.isArray(tiles)) return say("expected a list");
+    if (tiles.length > MAX_TILES) return say(`at most ${MAX_TILES} tiles`);
+    const seen = new Set(), targets = Object.entries(qml).map(([src, to]) => [src, cleanMember(String(to))]), own = `EngineXMods/${m.id}/`;
+    for (const t of tiles) {
+      if (!t || typeof t !== "object" || Array.isArray(t)) { say('expected { "file": "Tile.qml" }'); continue; }
+      const letters = otherLetters(t, ["file", "order", "wide"]);
+      if (letters) { say(letters); continue; }
+      const order = t.order ?? 50, file = t.file ?? "";
+      if (typeof file !== "string" || !Object.hasOwn(qml, file)) { say(`file "${file}" is not in qmlFiles`); continue; }
+      if (seen.has(file)) { say(`file "${file}" is listed twice`); continue; }
+      seen.add(file);
+      const dst = String(qml[file]);
+      if (!dst.startsWith(own) || !/^[A-Za-z][A-Za-z0-9_-]{0,63}\.qml$/.test(dst.slice(own.length))) { say(`the target of "${file}" must be ${own}<Name>.qml`); continue; }
+      if (!Number.isInteger(order) || order < 0 || order > 99) say(`order of "${file}" must be 0 to 99`);
+      if (typeof (t.wide ?? false) !== "boolean") say(`wide of "${file}" must be true or false`);
+      const data = source(file)?.data;
+      if (!data) continue; // reported with qmlFiles
+      if (data.length > MAX_TILE_BYTES) { say(`"${file}" exceeds 64 KiB limit`); continue; }
+      const text = dec.decode(data), bad = checkTileQML(text);
+      if (bad) { say(`"${file}" ${bad}`); continue; }
+      const words = tileWords(blankQML(text));
+      for (const [src, other] of targets) {
+        if (src === file) continue;
+        const base = other.startsWith(own) ? other.slice(own.length).replace(/(?:\.ui)?\.qml$/i, "") : "";
+        if (other === dst) say(`"${file}" and "${src}" have the same target`);
+        else if (/^(?:[A-Z]|[^\x00-\x7f])[^/]*$/.test(base) && words.has(base)) say(`"${file}" uses ${base} of the file "${src}": a tile is one file (use an inline component)`);
+      }
+    }
+  }
+
+  // What pkg/mods.Manifest reads, and as what. The deck takes these keys in any letters.
+  const MANIFEST_KEYS = { id: "string", name: "string", version: "string", author: "string", description: "string", category: "string", homepage: "string",
+    official: "boolean", script: "string", qmlFiles: "object", assets: "object", minEngineVersion: "", maxEngineVersion: "", supportedBoards: "" };
+  const foldManifest = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [Object.keys(MANIFEST_KEYS).find((name) => foldKey(name) === foldKey(k)) ?? k, v]));
+  // As validateAssetMapping of the deck: keyboard layouts are the only assets.
+  function validateAssets(assets, source, errors) {
+    for (const [src, dst] of Object.entries(assets)) {
+      if (!safeRel(src) || !safeRel(dst)) { errors.push(`insecure asset mapping "${src}" -> "${dst}"`); continue; }
+      if (!dst.startsWith("keyboard_layouts/")) errors.push(`asset destination "${dst}" must be under keyboard_layouts`);
+      else if (cleanMember(dst).split("/").pop().startsWith(".")) errors.push(`asset destination "${dst}" is hidden`);
+      else if (dst.startsWith("keyboard_layouts/en_US/")) errors.push("keyboard Mods cannot replace the stock English layout");
+      const size = source(src)?.size;
+      if (size === undefined) errors.push(`asset source missing from package: ${src}`);
+      else if (size === 0 || size > 4 * 1024 * 1024) errors.push(`asset source "${src}" has invalid size ${size}`);
+    }
+  }
+
   // Canonical codes from internal/installer/proto/boards.go (covered by the parity test).
   const BOARD_CODES = Object.freeze(["jp07", "jp08", "jp11", "jp13", "jp14", "jc11", "jc16", "nh08",
     "jp21", "jp20", "jc11s", "jp11s", "nh08s", "nh10", "jp24", "rmz2"]);
@@ -293,6 +391,11 @@
       errors.push(mj.name + L("：必须是 JSON 对象", "：必須是 JSON 物件", ": expected a JSON object")[locale]); m = null;
     }
     if (m) {
+      m = foldManifest(m);
+      const known = (v, type) => v == null || (type === "object" ? typeof v === "object" && !Array.isArray(v) : typeof v === type);
+      for (const [k, type] of Object.entries(MANIFEST_KEYS)) {
+        if (type && k !== "name" && k !== "version" && k !== "qmlFiles" && !known(m[k], type)) errors.push(`"${k}": expected ${{ string: "a string", boolean: "true or false", object: "an object" }[type]}`);
+      }
       if (!ID_RE.test(m.id || "")) errors.push(`invalid id "${m.id ?? ""}": must match ${ID_RE.source}`);
       for (const k of ["name", "version"]) {
         if (m[k] != null && typeof m[k] !== "string") errors.push(`"${k}": ` + L("需要字符串", "需要字串", "expected a string")[locale]);
@@ -301,8 +404,9 @@
       if (!m.author) warnings.push('"author" is empty');
       if (!m.description) warnings.push('"description" is empty');
       const qml = m.qmlFiles && typeof m.qmlFiles === "object" && !Array.isArray(m.qmlFiles) ? m.qmlFiles : {};
-      if (m.qmlFiles !== undefined && qml !== m.qmlFiles) errors.push('"qmlFiles" must be an object { "src.qml": "qrc/target.qml" }');
-      if (!Object.keys(qml).length && !m.script) errors.push('mod must define "qmlFiles" or "script"');
+      const assets = known(m.assets, "object") ? m.assets ?? {} : {};
+      if (m.qmlFiles != null && qml !== m.qmlFiles) errors.push('"qmlFiles" must be an object { "src.qml": "qrc/target.qml" }');
+      if (!Object.keys(qml).length && !Object.keys(assets).length && !m.script) errors.push('mod must define "qmlFiles" or "script"');
       validateCompat(m, errors, locale);
       const targets = new Set();
       for (const [src, dst] of Object.entries(qml)) {
@@ -324,6 +428,13 @@
           }
         }
       }
+      const count = Object.keys(qml).length + Object.keys(assets).length;
+      if (count > MAX_MOD_FILES) errors.push(`names too many files: ${count}, at most ${MAX_MOD_FILES}`);
+      const bytes = (map) => Object.keys(map).reduce((n, src) => n + ((safeRel(src) && byName.get(root + cleanMember(src))?.size) || 0), 0);
+      if (bytes(qml) > MAX_MOD_QML_BYTES) errors.push("QML files exceed 8 MiB in all");
+      if (bytes(assets) > MAX_MOD_ASSET_BYTES) errors.push("assets exceed 16 MiB in all");
+      validateAssets(assets, (src) => byName.get(root + cleanMember(src)), errors);
+      validateTiles(m, qml, (src) => (safeRel(src) ? byName.get(root + cleanMember(src)) : null), errors);
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
         else if (!byName.has(root + cleanMember(m.script))) errors.push(`script missing from package: ${m.script}`);

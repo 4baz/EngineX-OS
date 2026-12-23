@@ -55,6 +55,7 @@
 #                              (the Web Console) reads them; the on-screen UI does not, see DOC_SHOT_SET_PROPS
 #   DOC_SHOT_SET_PROPS         With DOC_SHOT_SETTINGS_PAGES: JSON object of UI state properties set just before the shot, for example
 #                              '{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
+#   DOC_SHOT_MODS=dir          Mods as on the internal storage: its folders go to /data/enginex/mods, its mods-state.json says which are on
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_KEYBOARD=1        Render stock English, Russian Mod and Hebrew Mod keyboards
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
@@ -227,6 +228,10 @@ PY
         fi
     fi
     [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
+    if [ -n "${DOC_SHOT_MODS:-}" ]; then
+        cp -r "$DOC_SHOT_MODS" "$R/data/enginex/mods"
+        mv "$R/data/enginex/mods/mods-state.json" "$R/data/enginex/ui/mods-state.json"
+    fi
     [ -z "${DOC_SHOT_SETTINGS_CONF:-}" ] || printf '%b\n' "$DOC_SHOT_SETTINGS_CONF" >> "$R/data/enginex/ui/settings.conf"
     if [ "${DOC_SHOT_COLOR_FX:-0}" = 1 ]; then
         # The hook of an all-in-one rewrites this file once a second while the channel knobs can play Color FX; stream-sync reads it.
@@ -530,7 +535,10 @@ if [ -n "${DOC_SHOT_CUSTOM_PROBE:-}" ]; then
     cp "$DOC_SHOT_CUSTOM_PROBE" "$W/probe.qml"
     pack=${DOC_SHOT_CUSTOM_PACK:-en}
     language=${DOC_SHOT_CUSTOM_LANG:-$pack}
-    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png"
+    status=0
+    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png" || status=$?
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/engine-$pack.log" "$W/stream-sync.log" "$DOC_SHOT_RAW_DIR"/ || true; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR"/; }
+    [ "$status" = 0 ] || exit "$status"
     mkdir -p "$(dirname "$DOC_SHOT_CUSTOM_OUT")"
     cp "$W/raw/$language-custom.png" "$DOC_SHOT_CUSTOM_OUT"
     echo "Updated: $DOC_SHOT_CUSTOM_OUT"
