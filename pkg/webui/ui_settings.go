@@ -1280,11 +1280,12 @@ func (s *Server) loadUI() uiSettings {
 	if v.ShareDecks && !playerBoards[imagePrefix(deviceCompatible())] {
 		v.ShareDecks = false // a stored or copied value means nothing on any other board
 	}
-	if board := imagePrefix(deviceCompatible()); board != "" {
-		for i, n := range v.dvsStarts() { // means nothing for a deck without an input for a turntable
-			if i >= dvsDecks(board) {
-				*n = uiDVSStartDefault
-			}
+	for i, n := range v.dvsStarts() {
+		if *n == uiDVSStartDefault {
+			continue // nobody chose: the model is not asked for (these settings are read all the time)
+		}
+		if board := imagePrefix(deviceCompatible()); board != "" && i >= dvsDecks(board) {
+			*n = uiDVSStartDefault // means nothing for a deck without an input for a turntable
 		}
 	}
 	if dvsAnyActive(v) {
