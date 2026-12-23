@@ -846,7 +846,13 @@ def stems_eq(on):
     return check(v == on, "Stems EQ Mode %s" % ("on" if on else "off"), v)
 
 
+def stems_pads():
+    pads_mode("STEMS")
+    time.sleep(0.7)  # until the pads say what the parts are: a pad is pressed for each one that looks out
+
+
 def centre():
+    stems_pads()
     for cc in (4, 6, 8):
         for v in (0, 30, 64, 80, 64):  # through the middle: Engine lets a knob wait until it passes the level the part has
             knob(cc, v)
@@ -1010,7 +1016,9 @@ def case_knobload():
         w = until(lambda: js("deck(1)"), lambda v: v["stemmed"] and v["loaded"], 10, 0.05)
         play()
         wait(9)
-        on, mode = js("parts()"), js("tr('/Engine/Mixer/Channel1/ChannelStrip/Mode').index")
+        stems_pads()
+        on = js("parts()")
+        mode, waits = js("['Mode', 'InSoftTakeOver'].map(n => tr('/Engine/Mixer/Channel1/ChannelStrip/' + n)).map((t, i) => i ? !!t.state : t.index)")
         x = pcm(at, frames() - at)[:, 0]
         keep("knobload-%s" % ("lock" if lock else "no"), at, len(x))
         tune, voice, n = level(x, HZ["melody"], 0.05), level(x, HZ["vocal"], 0.02), int(BEAT / (rate // 200))
@@ -1019,7 +1027,7 @@ def case_knobload():
         # A beat has the whole vocal, or nothing of it, or it is the one where that changes. An echo would be six and more beats in between.
         between = [v for v in beats if 0.03 < v < 0.93]
         check(not v["stemmed"] and w["stemmed"] and was == [False, True, True, True] and mode == 1 and len(beats) > 6 and len(between) < 3, how + ": no echo",
-              "parts before %s, now %s; the vocal in each beat of the new track: %s" % (was, on, " ".join("%.3f" % v for v in beats)))
+              "parts before %s, now %s, the knob waits %s; the vocal in each beat of the new track: %s" % (was, on, waits, " ".join("%.3f" % v for v in beats[:16])))
         turn(4, 0, 64)
     key_lock(True)
     centre()
