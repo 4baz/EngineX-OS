@@ -946,6 +946,31 @@ console.log(JSON.stringify({{missed: out.filter(o => o[0] && !o[1]).length, play
         self.assertEqual(len(re.findall(r"(?s)loopStatus & 0x0[12]\) \{.{0,90}?\} else \{\s+waveformView\.nowLinePositionInSamples", stock)), 2)
         self.assertEqual(len(re.findall(r"showLoop(?:In|Out) \? parent\.currentLoop(?:In|Out)Position : waveformView\.nowLinePositionInSamples", stock)), 2)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_tempo_out_of_sight_is_not_worked_out_at_every_step_of_the_pitch_fader(self):
+        text = self._new_text("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml", "readonly property var scBpm2: {")
+        shown = re.search(r"(?s)readonly property var scBpm2: \{(.*?)\n    \}", text).group(1)
+        pending = re.search(r"readonly property bool scBpmPending: (.*)", text).group(1)
+        got = self._node(f"""
+let reads = 0;
+const tr = (o) => ({{translator: o}}), bpmInfoView = {{bpmText: "124", bpmFractionalText: ".00"}};
+const scDeckData = {{songLoaded: true, speedState: 0}}, scLoaded = tr({{state: true}}), scLoading = tr({{state: false}}), scOrigBpm = tr({{unnormalized: 124}}),
+    scSpeed = tr({{unnormalized: 0}}), scMetaBpm = tr({{string: "124"}}), deckIndex = 1, root = {{scBpmDecimals: 2, scShadowHeadOf: () => ({{}})}};
+const scBpm = {{get translator() {{ reads++; return {{unnormalized: 126.5}} }}}};
+const at = (visible, analysed) => {{
+    const bpmInfo = {{visible: visible}}, scAnalyzed = tr({{state: analysed}});
+    reads = 0;
+    const scBpm2 = (() => {{ {shown} }})(), a = reads;
+    reads = 0;
+    const scBpmPending = {pending};
+    return [scBpm2, a > 0, scBpmPending, reads];
+}};
+console.log(JSON.stringify([at(false, true), at(true, true), at(false, false)]));
+""")
+        self.assertEqual(got[0], [None, False, False, 0])              # out of sight: nothing is read
+        self.assertEqual(got[1], [["126", "50"], True, False, 0])      # shown: the tempo as before; "Calculating" is not in question
+        self.assertEqual(got[2], [None, False, False, 0])
+
     def test_the_collection_check_looks_every_two_seconds_while_a_deck_plays(self):
         main = packs.SERVICES_MAIN
         self.assertIn("Timer { interval: root.scGcPlaying ? 2000 : root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }", main)
