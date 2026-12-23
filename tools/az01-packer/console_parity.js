@@ -12,8 +12,8 @@
   if (has('empty')) sessions = [];
   const ui = {version: '5.4.0.5', board: 'PRIME4PLUS', language: 'en', quality: 'flac', performanceMode: has('ultra') ? 'ultra' : has('club') ? 'club' : 'standard', safeMode: has('safe'), settingsUnsaved: has('full'),
     outputEq: true, outputEqLow: 5, outputEqMid: 0, outputEqHigh: -4, micFx: 'echo', micFxAmount: 35, micFxBeats: '0.5', masterLimiter: true, trackGain: 'off', trackGainLive: !has('gainoff'), loudnessOnDrive: true,
-    analyzer: 'beatgridx', stemsTarget: 'lan', stemsQuality: 'standard', dvsDeck1: 'serato', colorFxAvailable: true, colorFxSlot: 'all', pioneerFx: 'dub_echo', upfaderEcho: true, driveProtect: true,
-    sdHighSpeed: true, sdHighSpeedPending: true, bootFilm: true, readOnlyMedia: 'ask', phonoA: 'line', phonoB: 'line', beatFxNames: ['Echo', 'Delay', 'Roll', 'Reverb'], beatFxHidden: ['Delay'],
+    analyzer: 'beatgridx', stemsTarget: 'lan', stemsQuality: 'standard', dvsDeck1: 'serato', colorFxAvailable: !has('stopped'), colorFxSlot: 'all', pioneerFx: 'dub_echo', upfaderEcho: true, driveProtect: true,
+    sdHighSpeed: true, sdHighSpeedPending: true, bootFilm: true, readOnlyMedia: 'ask', phonoA: 'line', phonoB: 'line', beatFxNames: has('stopped') ? [] : ['Echo', 'Delay', 'Roll', 'Reverb'], beatFxHidden: ['Delay'],
     keyboardLayouts: ['en_US', 'ru_RU'], cloudAvailable: ['onedrive', 'googledrive'], featuresOff: [],
     capabilities: {outputEq: true, outputEqBooth: true, micFx: true, mixer: true, trackGain: true, remoteStems: true, dvs: true, dvsDecks: 4, jogWheel: true, stemsEq: true, apfsShadow: true}};
   const groups = {streaming: ['deemixd', 'rb-bridge', 'gateway'], engine: ['stems', 'stems-encode'], drives: ['mount-hook'], audio: ['dvs'], data: ['sqlite-tuning'], ui: ['ui-packs']};
@@ -27,10 +27,11 @@
     spotify: () => ({set: true, clientId: '65b7…87bd', redirectUri: 'http://127.0.0.1:4381/login'}), 'cloud/config': () => ({}),
     applemusic: () => has('apple') ? {configured: true, online: true, signedIn: false, loginState: '2fa', helperUrl: 'http://studio-pc.lan:8091', tokenSet: true, loginPageUrl: 'http://studio-pc.lan:8091/'} : {configured: true, online: true, signedIn: false, loginState: 'signed-out', helperUrl: 'http://studio-pc.lan:8091'},
     bluetooth: () => ({layers: ['Master', 'Booth', 'Zone'], assignLayer: 'Master'}), bpm: () => ({soundcloudSet: true}), nas: () => ({protocol: 'webdav', url: 'https://nas.lan:5006/music/dj', username: 'dj', hasPassword: true, enabled: true}),
-    broadcast: () => ({serverUrl: 'http://stream.example.com:8000', mountpoint: '/live', username: 'source', protocol: 'shoutcast', bitrate: 192, passwordSet: true, enabled: has('onair'), streaming: has('onair'), bytesSent: 49369088}),
+    broadcast: () => ({serverUrl: 'http://stream.example.com:8000', mountpoint: '/live', username: 'source', protocol: 'shoutcast', bitrate: 192, passwordSet: true, enabled: has('onair') || has('connecting') || has('refused') || has('recording'),
+      streaming: has('onair'), lastError: has('refused') ? 'dial tcp 192.0.2.1:8000: i/o timeout' : '', audioSupported: !has('player'), bytesSent: 49369088}),
     tailscale: () => ({supported: true, installed: !has('tsnew'), running: true, state: 'Running', enabled: !has('tsoff'), deviceName: 'prime-4-plus', ips: ['100.84.12.7'], authUrl: has('tslogin') ? 'https://login.example.com/a/x' : '', hostname: 'prime-4-plus', forward: {webui: true}}),
     ssh: () => ({enabled: true, running: true, port: 22, hasAuthorizedKey: true, hasPassword: true, canClearPassword: true}),
-    'hook-features': () => ({engineKnown: true, restartNeeded: false, features: Object.keys(groups).flatMap(g => groups[g].map(n => ({name: n, group: g, off: n === 'dvs' && has('dvsoff'), needs: n === 'stems-encode' ? ['stems'] : [], depth: n === 'stems-encode' ? 1 : 0, reboot: n === 'deemixd'})))}),
+    'hook-features': () => ({engineKnown: !has('stopped'), restartNeeded: false, features: Object.keys(groups).flatMap(g => groups[g].map(n => ({name: n, group: g, off: n === 'dvs' && has('dvsoff'), needs: n === 'stems-encode' ? ['stems'] : [], depth: n === 'stems-encode' ? 1 : 0, reboot: n === 'deemixd'})))}),
     'unlock-gen2': () => ({generation: 2, unlocked: false}),
     mods: () => ({safeModeQuarantined: has('quarantine'), mods: [{id: 'tailscale-remote', name: 'Tailscale / Headscale Remote Access', version: '1.104.5', author: 'EngineX Official', category: 'network', official: true, installed: true, enabled: true, qmlCount: 0},
       {id: 'dmx-studio', name: 'DMX Studio', version: '2.1.0', author: 'EngineX Official', category: 'lighting', official: true, installed: false}, {id: 'settings-polish', name: T0[5][0], version: '1.1.0', author: T0[5][1], installed: true, enabled: false, drive: 'internal', qmlCount: 3}],
@@ -74,6 +75,7 @@
     const url = new URL(String(u), 'http://deck.test/'), method = (o.method || 'GET').toUpperCase();
     log.push([method, url.pathname + url.search, text(o.body)]);
     if (has('gone')) throw new TypeError('Failed to fetch');
+    if (has('slow') && /\/(login|playlists|tracks)(\?|$)/.test(url.pathname)) await new Promise(r => setTimeout(r, 2000));
     return ok(answer(method, url.pathname, url.search, o.body));
   };
   window.XMLHttpRequest = class {
@@ -120,7 +122,7 @@
     choose: async (s, v) => { const e = all(s)[0]; e.value = v; e.dispatchEvent(new Event('change', {bubbles: true})); },
     pick: (s, i) => { const e = all(s)[0]; e.selectedIndex = i; e.dispatchEvent(new Event('change', {bubbles: true})); },
     slide: (s, v) => { const e = all(s)[0]; e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); },
-    put: (s, v) => { all(s)[0].value = v; }, submit: s => all(s)[0].requestSubmit(),
+    go: h => go(h), wait: ms => sleep(ms), put: (s, v) => { all(s)[0].value = v; }, submit: s => all(s)[0].requestSubmit(),
     fill: () => { for (const e of all('input[id]')) if (['text', 'password', 'number', 'search', 'url'].includes(e.type) && e.id !== 'find') e.value = e.type === 'number' ? '7' : /Code$/.test(e.id) ? '123456' : 'v-' + e.id; },
     files: (s, names) => { const d = new DataTransfer(); for (const n of names) d.items.add(new File(['12345'], n)); const e = all(s)[0]; e.files = d.files; e.dispatchEvent(new Event('change', {bubbles: true})); },
   };
@@ -176,8 +178,8 @@
           showUI(ui); await refreshSessions(); await settle(560);
         }
         job.answer = task.answer; log.length = asks.length = 0;
-        for (const [kind, ...args] of task.steps) { await kinds[kind](...args); await settle(kind === 'choose' || kind === 'slide' ? 420 : 560); }
-        done.push({log: log.slice(), asks: asks.slice()});
+        for (const [kind, ...args] of task.steps) if (kind.startsWith('now:')) await kinds[kind.slice(4)](...args); else { await kinds[kind](...args); await settle(kind === 'choose' || kind === 'slide' ? 420 : 560); }
+        done.push({log: log.slice(), asks: asks.slice(), seen: task.look ? (0, eval)(task.look) : null});
       }
       tell({done});
     } catch (e) { tell({error: String(e && e.stack || e), log, asks}); }

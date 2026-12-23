@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the Web Console could do before its redesign, it still can (pkg/webui/index.html).
 
-testdata/console_parity.json was recorded by this file from the page of 5.4.0.5: every id, choice, field, link and text, and what every control
+testdata/console_parity.json was recorded by this file from the last page before the redesign: every id, choice, field, link and text, and what every control
 asked the deck for (method, address, body) and asked the person. The tests hold today's page against that record. What is meant to differ is
 listed below, each with its reason. To record from a page:
 
@@ -440,6 +440,84 @@ class Pressed(unittest.TestCase):
             new = {w for place in new for w in ways.get(place, ())} - reached
             reached |= new
         self.assertEqual([p for p in PLACES if p not in reached], ["s-more.community"])  # stands open on the Mods page itself
+
+
+@unittest.skipUnless(CHROMIUM, "chromium is not installed")
+class Says(unittest.TestCase):
+    """What the page says is so, and an answer that comes late does no harm. Each of these was wrong once."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = PAGE.read_text(encoding="utf-8")
+
+    def look(self, *asked):
+        """[(state, steps, what to look at), ...] -> [(what was seen, what was sent), ...]"""
+        jobs = [{"what": "steps", "state": state, "tasks": [{"steps": steps, "answer": "yes", "look": look}]} for state, steps, look in asked]
+        answers = browse(self.page, jobs)
+        for a in answers:
+            self.assertNotIn("error", a)
+        return [(a["done"][0]["seen"], a["done"][0]["log"]) for a in answers]
+
+    def test_on_air_only_while_the_stream_has_arrived(self):
+        now = "[$('st3').textContent,$('airT').hidden,$('bcToggle').classList.contains('live'),$('bcDo').textContent]"
+        there = [["go", "s-remote"]]
+        off, wait, refused, on, player, recording = [seen for seen, _ in self.look(
+            ([], there, now), (["connecting"], there, now), (["refused"], there, now), (["onair"], there, now), (["player"], there, now), (["player", "recording"], there, now))]
+        self.assertEqual(off, ["Off air", True, False, "Start streaming"])
+        self.assertEqual(wait, ["connecting…", True, False, "Stop streaming"])
+        self.assertEqual(refused, ["connection failed", True, False, "Stop streaming"])
+        self.assertEqual(on, ["On air", False, True, "Stop streaming"])
+        self.assertEqual(player, ["Set tracklist", True, False, "Set tracklist\nTurn on"])  # no mixer, no sound to send
+        self.assertEqual(recording, ["Set tracklist", True, True, "Set tracklist\nTurn off"])
+
+    def test_the_streams_state_is_read_again_only_while_it_connects_and_live_is_open(self):
+        def reads(log):
+            return sum(r[:2] == ["GET", "/api/broadcast"] for r in log)
+        stay = [["go", "s-remote"], ["wait", 120_000]]
+        away = [["go", "s-remote"], ["wait", 3000], ["go", "s-music"], ["wait", 120_000]]
+        off, wait, left, refused, on = [reads(log) for _, log in self.look(([], stay, "0"), (["connecting"], stay, "0"), (["connecting"], away, "0"), (["refused"], stay, "0"), (["onair"], stay, "0"))]
+        self.assertEqual(off, 0)
+        self.assertLessEqual(wait, 21, "half a minute at most")
+        self.assertGreater(wait, 3)
+        self.assertLessEqual(left, 4)
+        self.assertEqual((refused, on), (1, 1), "once, when Live is opened")
+
+    def test_a_restart_settles_what_waited_for_one(self):
+        bar = "[$('nowBar').hidden,waits]"
+        (after, log), (quiet, _) = self.look(([], [["now:choose", "#srcMode", "cubic"], ["wait", 600], ["go", "s-deck"], ["click", "#restartNow"]], bar), ([], [["go", "s-deck"]], bar))
+        self.assertEqual((after, quiet), ([True, False], [True, False]))
+        self.assertIn(["POST", "/api/ui?restart=1", "{}"], log)
+
+    def test_a_late_answer_does_not_land_on_another_services_page(self):
+        # The stand-in deck takes two seconds. The person taps NetEase, goes back and taps Spotify half a second later;
+        # the page is looked at when NetEase's answer has come and Spotify's has not.
+        swap = [["now:click", '[data-provider="netease"]'], ["now:wait", 500], ["now:go", "s-music"], ["now:click", '[data-provider="spotify"]'], ["now:wait", 1800]]
+        shown = "(()=>{const l=$('login'),s=sessions.find(s=>s.id===loginSession);return [svcOf(),!l.hidden&&getComputedStyle(l).display!=='none'?s&&s.provider:'',$('rows').children.length,location.hash]})()"
+        inside = [["now:click", '[data-provider="spotify"]'], ["now:wait", 2600], ["now:named", "#rows", "open", 0], ["now:wait", 500], ["now:go", "s-music"], ["now:click", '[data-provider="netease"]'], ["now:wait", 1800]]
+        (code, _), (lists, _), (songs, _) = self.look((["signedout", "slow"], swap, shown), (["slow"], swap, shown), (["slow"], inside, shown))
+        self.assertEqual(code, ["spotify", "", 0, "#s-music.spotify"], "NetEase's QR code under the title Spotify")
+        self.assertEqual(lists, ["spotify", "", 0, "#s-music.spotify"], "NetEase's playlists under the title Spotify")
+        self.assertEqual(songs, ["netease", "", 0, "#s-music.netease"], "the songs of a Spotify playlist under the title NetEase")
+
+    def test_owner_and_guest_can_both_sign_in(self):
+        open_ = [["click", '[data-provider="spotify"]'], ["click", "#acctBox>summary"]]
+        (_, guest), = self.look(([], open_ + [["click", "#addGuest"]], "0"))
+        self.assertIn(["POST", "/api/sessions", '{"provider":"spotify","guest":true,"userId":""}'], guest)
+
+    def test_a_failure_that_was_looked_at_leaves_the_first_screen(self):
+        news = "[$('failBox').hidden,$('st0').textContent]"
+        (fresh, _), (seen, _) = self.look(([], [["wait", 100]], news), ([], [["go", "s-music.queue"], ["go", ""]], news))
+        self.assertEqual(fresh, [False, "3 arriving · 1 failed"])
+        self.assertEqual(seen, [True, "3 arriving"])
+
+    def test_a_stopped_engine_is_not_a_missing_effect(self):
+        said = "[...document.querySelectorAll('#s-deck [data-pg=fx] [data-lack]')].map(e=>e.textContent).join()"
+        (stopped, _), (running, _) = self.look((["safe", "stopped"], [["go", "s-deck.fx"]], said), ([], [["go", "s-deck.fx"]], said))
+        for text in (stopped, running):
+            self.assertNotIn("Color FX button", text)
+            self.assertNotIn("Beat FX in the effects list", text)
+        self.assertIn("is not running", stopped)
+        self.assertNotIn("is not running", running)
 
 
 if __name__ == "__main__":
