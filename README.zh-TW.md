@@ -1,6 +1,6 @@
 <!-- intro:begin readme -->
 <div align="center">
-<img src="./docs/assets/hero-banner.svg" alt="EngineX OS 5.4.0.5" width="100%">
+<img src="./docs/assets/hero-banner.png" alt="EngineX OS 5.4.0.5" width="100%">
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · **繁體中文**
 
