@@ -18,6 +18,7 @@
  *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
  *  8. When Engine sets the hardware up while the hook is about to ask, Engine's words reach it, all of them.
  *  9. While Engine has Zone on, CH3 is not asked for, and given back; and the status says so.
+ * 10. Auto-Gain does not press the raised master into the limiter.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -643,6 +644,43 @@ static void test_zone(const char *dir) {
     stop();
 }
 
+/* Auto-Gain brings the master up to -4.4 dBFS. On top of that the raised level would sit in the limiter all the time. */
+static uint32_t quiet_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
+    static long t;
+    (void)host; (void)context; (void)ic; (void)in;
+    for (int i = 0; i < frames; i++, t++) for (int c = 0; c < oc; c++) o[c][i] = (float)(.25 * sin(TURN * 97.0 * (double)t / FS)); /* -12 dBFS: two decks */
+    return (uint32_t)oc;
+}
+static void test_auto_gain(const char *dir) {
+    static float ch[MI_CH][N];
+    float *o[MI_CH];
+    static int32_t made[N * MI_CH], sent[N * MI_CH];
+    for (int c = 0; c < MI_CH; c++) o[c] = ch[c];
+    start(dir, "JC11");
+    dsp_originals[DSP_MASTER] = (void *)quiet_master;
+    gain_enabled = 1;
+    for (int way = 1; way <= 3; way++) { /* Engine's way, with CH3, and back */
+        mi.armed = 1; mi.sound = 1; mi.want = mi.now = way == 2; mi.level = 1.0f; mi.first = 0;
+        double top = 0, limited = 0, straight = 0;
+        for (int k = 0; k < 1500; k++) {
+            assert(hook_master_output(NULL, NULL, 0, NULL, MI_CH, o, N) == MI_CH);
+            for (int i = 0; i < N; i++) for (int c = 0; c < MI_CH; c++) made[i * MI_CH + c] = s32(ch[c][i]);
+            mi.unheard = 0;
+            mi_play(&mi, made, sent, N, FS);
+            for (int i = 0; i < N && k > 1400; i++) {
+                if (fabs(ch[0][i]) > top) top = fabs(ch[0][i]);
+                const double should = way == 2 ? ch[0][i] * MI_GAIN : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
+                if (fabs(should) < .5) { if (fabs(is - should) > limited) limited = fabs(is - should); straight++; }
+            }
+        }
+        assert(straight > 1000);
+        if (way == 2) assert(top < .2501 && limited < .001); /* the DJ's own level, and below the limiter's knee nothing is bent or turned down */
+        else assert(top > .55 && top < .65);
+    }
+    gain_enabled = 0;
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -693,6 +731,7 @@ int main(void) {
     test_told_again(dir);
     test_engine_and_hook_at_once(dir);
     test_zone(dir);
+    test_auto_gain(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;

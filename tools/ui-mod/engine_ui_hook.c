@@ -6290,7 +6290,9 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         }
     }
     int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
-    int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
+    // While a PRIME 4 hands CH3 over (mixer_inputs.h) the master gets 14 dB on its way out. Auto-Gain ahead of that would only press it into the
+    // limiter there: 7 dB of it, all the time. It rests, and changes over in the same silence.
+    int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED) && !MI_GET(mi.now);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
     // So does the Output EQ, on the pairs it plays on.
     int lim_all = gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
