@@ -2,12 +2,14 @@ package webui
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -219,6 +221,89 @@ func TestDVSStatusEndpointAndHookFeature(t *testing.T) {
 	s.ServeHTTP(w2, req)
 	if w2.Code != http.StatusOK || strings.TrimSpace(w2.Body.String()) != snap {
 		t.Fatalf("status mismatch: code=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
+
+// #506: the deck's page asked for the status up to sixty times a second and threw every answer away; Engine clears that memory with every waveform
+// standing still. It is answered when something has changed that it goes by.
+func TestDVSStatusWaitsForAChange(t *testing.T) {
+	old := dvsStatusPath
+	dvsStatusPath = filepath.Join(t.TempDir(), "dvs.json")
+	t.Cleanup(func() { dvsStatusPath = old })
+	s := New(Config{AccessToken: "t", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	var mu sync.Mutex
+	deck := map[string]any{"deck": 3, "active": true, "drive": true, "heard": true, "locked": true, "carrierHz": 1000, "speed": 1.04, "needleSeq": 1, "needleMs": 40000.0, "positionMs": 41000.0}
+	write := func(change map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		for k, v := range change {
+			deck[k] = v
+		}
+		b, _ := json.Marshal(map[string]any{"decks": []any{map[string]any{"deck": 1, "active": false}, deck}})
+		if err := os.WriteFile(dvsStatusPath+".new", b, 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(dvsStatusPath+".new", dvsStatusPath); err != nil {
+			t.Error(err)
+		}
+	}
+	ask := func(last string) (string, string, time.Duration) {
+		t.Helper()
+		target := "/v1/enginex/dvs/status"
+		if last != "" {
+			target += "?last=" + last
+		}
+		from, rec := time.Now(), httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d", rec.Code)
+		}
+		return rec.Body.String(), rec.Header().Get("X-DVS-Last"), time.Since(from)
+	}
+	write(nil)
+	_, last, took := ask("")
+	if last == "" || took > 200*time.Millisecond {
+		t.Fatalf("the first question is answered at once: %v, %q", took, last)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { // the record goes on
+		defer close(done)
+		for pos := 41000.0; ; pos += 16 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(16 * time.Millisecond):
+				write(map[string]any{"positionMs": pos, "pitch": 1.04 + math.Mod(pos, 3)/1000})
+			}
+		}
+	}()
+	if _, again, took := ask(last); again != last || took < dvsStatusHold {
+		t.Errorf("nothing but the position has changed: answered after %v, %q", took, again)
+	}
+	for name, change := range map[string]map[string]any{"a needle drop": {"needleSeq": 2, "needleMs": 70000.0}, "the record stops": {"heard": false}, "its speed": {"speed": 1.02}} {
+		_, last, _ = ask("")
+		go func() { time.Sleep(60 * time.Millisecond); write(change) }()
+		body, now, took := ask(last)
+		if now == last || took > dvsStatusHold*3/4 {
+			t.Errorf("%s: answered after %v, %q", name, took, now)
+		}
+		if name == "a needle drop" && !strings.Contains(body, `"needleSeq":2`) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+	write(map[string]any{"drive": false})
+	if _, last, _ = ask(""); last != "" {
+		t.Errorf("the page moves the deck itself and needs every answer: %q", last)
+	}
+	close(stop)
+	<-done
+	if err := os.Remove(dvsStatusPath); err != nil {
+		t.Fatal(err)
+	}
+	if body, last, _ := ask(""); last != "none" || !strings.Contains(body, `"decks":[]`) {
+		t.Errorf("no decoder: %q %s", last, body)
 	}
 }
 

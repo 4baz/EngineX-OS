@@ -1928,6 +1928,10 @@ SERVICES_MAIN = """
 		if (scDvsSpeedOf(d) !== v) root["scDvsSpeed" + d] = v
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
+	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
+	// plays costs two or three answers a second and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
+	// stands still meanwhile (#506).
+	property string scDvsLast: ""
 	function scDvsPollStatus() {
 		if (scDvsReq || typeof XMLHttpRequest !== "function") return
 		const x = new XMLHttpRequest()
@@ -1935,6 +1939,7 @@ SERVICES_MAIN = """
 		x.onreadystatechange = function() {
 			if (x.readyState !== XMLHttpRequest.DONE) return
 			root.scDvsReq = null
+			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
 			if (x.responseText) {
 				try {
 					const obj = JSON.parse(x.responseText)
@@ -1949,7 +1954,7 @@ SERVICES_MAIN = """
 				} catch (e) {}
 			}
 		}
-		x.open("GET", root.scDvsStatusUrl, true)
+		x.open("GET", root.scDvsStatusUrl + (root.scDvsLast ? "?last=" + root.scDvsLast : ""), true)
 		x.send()
 	}
 	// The record holds the deck (jog touch held, ticks from the timecode) only while its timecode is heard. A DVS

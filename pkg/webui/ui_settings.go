@@ -3592,18 +3592,65 @@ var dvsStatusPath = "/run/enginex-dvs.json"
 func (s *Server) dvsStatusGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	b, sig := readDVSStatus()
+	if last := r.URL.Query().Get("last"); last != "" {
+		// The deck's page, which asks again at once: it is answered when something it goes by has changed, or after dvsStatusHold. A reply
+		// every 16 ms was so much to throw away that Engine stopped all waveforms again and again to clear its memory (#506).
+		for end := time.Now().Add(dvsStatusHold); sig == last && time.Now().Before(end); b, sig = readDVSStatus() {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(dvsStatusLook):
+			}
+		}
+	}
+	w.Header().Set("X-DVS-Last", sig)
+	_, _ = w.Write(b)
+}
+
+const (
+	dvsStatusHold = 400 * time.Millisecond
+	dvsStatusLook = 12 * time.Millisecond
+)
+
+// readDVSStatus returns enginex-dvsd's status and, in short, what the deck's page does something about (scDvsDriveDeck, scDvsShowSpeed). The
+// position is not in it: with "drive" the hook moves the deck. Without, the page sends the jog's ticks itself and needs every reply: "" never waits.
+func readDVSStatus() ([]byte, string) {
+	none := []byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n")
 	f, err := os.Open(dvsStatusPath)
 	if err != nil {
-		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
-		return
+		return none, "none"
 	}
 	info, statErr := f.Stat()
 	b, readErr := io.ReadAll(io.LimitReader(f, 64*1024))
 	_ = f.Close()
-	if statErr != nil || readErr != nil || len(strings.TrimSpace(string(b))) == 0 ||
-		time.Since(info.ModTime()) > dvsStatusMaxAge {
-		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
-		return
+	if statErr != nil || readErr != nil || len(strings.TrimSpace(string(b))) == 0 || time.Since(info.ModTime()) > dvsStatusMaxAge {
+		return none, "none"
 	}
-	_, _ = w.Write(b)
+	var st struct {
+		Decks []struct {
+			Deck, CarrierHz, NeedleSeq    int
+			Active, Drive, Heard, Locked  bool
+			Speed, NeedleMs, NeedleSkipMs float64
+			LeadMs                        float64
+		} `json:"decks"`
+	}
+	if json.Unmarshal(b, &st) != nil {
+		return b, ""
+	}
+	var sig strings.Builder
+	for _, d := range st.Decks {
+		if !d.Active {
+			continue
+		}
+		if d.CarrierHz != 0 && !d.Drive {
+			return b, "" // a record that turns and a hook that does not move the deck
+		}
+		// A drop counts once its place is known, so "locked" matters only then.
+		fmt.Fprintf(&sig, "%d.%d.%t.%t.%d.%t.%.5f_", d.Deck, d.CarrierHz, d.Drive, d.Heard, d.NeedleSeq, d.NeedleSeq == 0 || d.Locked, d.Speed)
+	}
+	if sig.Len() == 0 {
+		return b, "none"
+	}
+	return b, sig.String()
 }

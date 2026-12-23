@@ -30113,6 +30113,30 @@ assert.equal(touch1.state, true, 'a hand that was there before the record starts
 scDvsDeck1 = 'off'; run(50); platter(true); platter(false); assert.equal(touch1.state, false, 'DVS off: as ever');
 """)
 
+    def test_the_status_is_asked_for_with_what_the_page_knows_already(self):
+        """#506 ("every once in a while the waveforms freeze"): with DVS on, the page asked for the status up to sixty times a second. Each answer was thrown away,
+        and Engine clears its memory with every waveform standing still. The service holds an answer back while `last` still says it all."""
+        poll = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons"), "scDvsPollStatus")
+        self.run_node(poll + r"""
+const asked = []; let open = null;
+class XMLHttpRequest { open(m, url) { this.url = url } send() { asked.push(this.url); open = this } getResponseHeader(n) { return n === 'X-DVS-Last' ? this.last : null }
+    answer(status, text, last) { Object.assign(this, {status, responseText: text, last, readyState: 4}); open = null; this.onreadystatechange() } }
+XMLHttpRequest.DONE = 4;
+globalThis.XMLHttpRequest = XMLHttpRequest;
+Object.assign(root, {scDvsStatusUrl: 'http://x/s', scDvsLast: ''});
+Object.defineProperty(root, 'scDvsReq', {get() { return globalThis.scDvsReq }, set(v) { globalThis.scDvsReq = v }}); globalThis.scDvsReq = null;
+scDvsPollStatus(); scDvsPollStatus();
+assert.deepEqual(asked, ['http://x/s'], 'one question at a time');
+open.answer(200, '{"decks":[{"deck":3,"needleSeq":7}]}', '3.1000.true.true.7.true.1.04000_');
+assert.equal(root.scDvsSnap[3].needleSeq, 7);
+scDvsPollStatus(); assert.equal(asked[1], 'http://x/s?last=3.1000.true.true.7.true.1.04000_', 'and then only for news');
+open.answer(0, '', ''); // the service starts anew
+assert.equal(root.scDvsSnap[3].needleSeq, 7, 'the last answer stays');
+scDvsPollStatus(); assert.equal(asked[2], 'http://x/s', 'asked for everything again');
+open.answer(200, '{"decks":[]}', null);
+scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4.0.5 r2: as ever');
+""")
+
     def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
         """Review of #506 (real PRIME 4 Engine): put down at 1.5 s the track starts at 0, so it runs 1.5 s behind the record and not 10. One groove skipped
         (1.8 s) counted as a new place and threw it back by 10.2 s; while the first beats were scratched, to its start. A needle that was lifted is a new place."""
