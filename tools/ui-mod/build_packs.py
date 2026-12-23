@@ -20572,6 +20572,29 @@ def edits(dev: bool):
         ("            cc: module.bassCC\n            output: ValueOutput {\n",
          "            cc: module.bassCC\n" + stem_xform + "            output: ValueOutput {\n"),
     ]
+    # #333: on LINE the mixer hardware of PRIME 4 / PRIME 4+ draws the channel's level meter, and its last lights stayed on when the
+    # channel came back to USB with a silent deck: Engine sends a level when it changes, and to Engine it had not.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/VUMeter.qml"] = [(
+        "        onStateChanged: send()\n",
+        "        onStateChanged: send()\n"
+        "\n"
+        "        // Back from LINE: the level again, for two seconds, as nothing says when the hardware lets go of the lights.\n"
+        "        readonly property bool scLineIn: module.vuMeterType === VUMeterType.Channel && mixerChannelConfig.inLineInMode\n"
+        "        onScLineInChanged: {\n"
+        "            scBackFromLine.left = 5\n"
+        "            scBackFromLine.running = !scLineIn\n"
+        "        }\n"
+        "        Timer {\n"
+        "            id: scBackFromLine\n"
+        "            property int left: 0\n"
+        "            interval: 400\n"
+        "            repeat: true\n"
+        "            onTriggered: {\n"
+        "                ledAssignment.send()\n"
+        "                running = --left > 0\n"
+        "            }\n"
+        "        }\n"
+    )]
     scaled["ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"] = [(
         "    property int ledType: LedType.None\n",
         "    property int ledType: LedType.None\n"

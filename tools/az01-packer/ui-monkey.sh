@@ -288,7 +288,7 @@ if [ "$mode" = usb ] || [ "$mode" = wait ] || [ "$mode" = drag ] || [ "$mode" = 
     for _ in $(seq 50); do grep -q ready "$O/drives.log" 2>/dev/null && break; sleep 0.1; done
 fi
 # The panel answers Engine's MIDI Identity Request with its family code and the firmware version the image ships, or Engine quits to
-# update the panel. The other boards' panels need more than an identity reply: they run without a panel.
+# update the panel. The other boards run without a panel (panel_identity.py knows their answers too; not tried here).
 case "$BOARD" in JP21) family=12 ;; JP20) family=11 ;; *) family= ;; esac
 if [ -z "${CTLSEQ_IDENTITY:-}" ] && [ -n "$family" ]; then
     version=$(python3 -I -c 'import json,sys; print(" ".join("%02X" % int(x) for x in json.load(open(sys.argv[1]))["version"].split(".")))' \

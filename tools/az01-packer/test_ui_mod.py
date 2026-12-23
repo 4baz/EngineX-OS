@@ -10168,6 +10168,48 @@ assert.deepEqual(stock[0].on, [1]); assert.equal(stock[0].slot, 1); assert.equal
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class LineMeterTest(unittest.TestCase):
+    """#333: PRIME 4 / PRIME 4+: a channel's level meter comes back from LINE with the level Engine has."""
+    REL = "ControlSurfaceModules/ControlSurfaceModules/VUMeter.qml"
+    patched = MotorizedPlatterRoleTest.patched
+
+    def test_the_stock_meter_is_only_added_to(self):
+        import difflib
+        stock, text = self.patched()
+        self.assertNotEqual(stock, text)
+        self.assertEqual([l for l in difflib.ndiff(stock.splitlines(), text.splitlines()) if l.startswith("- ")], [])
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for the level meter checks")
+    def test_the_level_is_sent_again_after_line_and_only_then(self):
+        _, text = self.patched()
+        script = "const assert = require('node:assert/strict');\nconst src = " + json.dumps({
+            "onLine": re.search(r"readonly property bool scLineIn: ([^\n]+)\n", text).group(1),
+            "changed": re.search(r"\n        onScLineInChanged: \{\n(.*?)\n        \}\n", text, re.S).group(1),
+            "tick": re.search(r"id: scBackFromLine\n.*?onTriggered: \{\n(.*?)\n            \}\n", text, re.S).group(1),
+        }) + ";\n" + r"""
+const VUMeterType = {Master: 0, Channel: 1, MainOrChannel: 2};
+const onLine = (type, config) => new Function('module', 'VUMeterType', 'mixerChannelConfig', 'return ' + src.onLine)({vuMeterType: type}, VUMeterType, config);
+assert.equal(onLine(VUMeterType.Channel, {inLineInMode: true}), true);
+assert.equal(onLine(VUMeterType.Channel, {inLineInMode: false}), false);
+assert.equal(onLine(VUMeterType.Master, undefined), false, 'a master meter has no mixer channel around it');
+let sent = 0;
+const timer = {left: 0, running: false}, led = {send: () => { sent++ }};
+const change = on => new Function('scLineIn', 'scBackFromLine', src.changed)(on, timer);
+const ticks = max => { let n = 0; while (timer.running && n < max) { new Function('ledAssignment', 'timer', 'with (timer) {' + src.tick + '}')(led, timer); n++ } return n };
+change(true);
+assert.equal(ticks(99), 0, 'on LINE the hardware draws');
+change(false);
+assert.equal(ticks(99), 5, 'back on USB: for two seconds, then no more');
+assert.equal(sent, 5);
+change(true); change(false); ticks(2); change(true);
+assert.equal(ticks(99), 0, 'on LINE again: at once no more');
+change(false);
+assert.equal(ticks(99), 5, 'a quick change of mind starts again');
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+
+
 class MasterLedStockTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node needed for the MASTER LED behavior checks")
     def test_own_master_path_keeps_stock_dim_level_and_manual_request(self):

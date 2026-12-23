@@ -146,13 +146,10 @@ if [ -n "${FXLED_MEDIA:-}" ]; then
 fi
 printf 'lang=en\n%s' "${FXLED_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/$arm/dbus.log" 2>&1 || true
-# The panel answers Engine's MIDI Identity Request with its family code (Engine's KnownDevices.xml names the board's
-# "<board> Controller" by it) and the firmware version the image ships, or Engine quits to update the panel firmware.
+# The panel's answer to Engine's MIDI Identity Request (panel_identity.py): without it Engine loads no controller file.
 if [ -z "${CTLSEQ_IDENTITY:-}" ]; then
-    case "$BOARD" in JP21) family=12 ;; JP20) family=11 ;; JP11) family=0C ;; *) family= ;; esac
-    version=$(python3 -I -c 'import json,sys; print(" ".join("%02X" % int(x) for x in json.load(open(sys.argv[1]))["version"].split(".")))' \
-        "$R/usr/Engine/Firmware/$BOARD Controller/firmware.json" 2>/dev/null || true)
-    [ -n "$family" ] && [ -n "$version" ] && export CTLSEQ_IDENTITY="F0 7E 00 06 02 00 02 0B $family 00 00 $version 00 F7"
+    CTLSEQ_IDENTITY=$(python3 -I "$REPO/tools/az01-packer/panel_identity.py" "$R" "$BOARD")
+    export CTLSEQ_IDENTITY
 fi
 ctl_env=()
 while IFS='=' read -r k v; do ctl_env+=("$k=$v"); done < <(env | grep '^CTLSEQ_' || true)
