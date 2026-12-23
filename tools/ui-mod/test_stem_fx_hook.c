@@ -121,10 +121,23 @@ static uint32_t engine_single(double at, void *self, uint32_t channels, float *o
     else engine_mix(self, pin, o, 1);
     return 1;
 }
+enum { LEVELS = 0x18 }; /* in StemAccessSource: the four levels in dB. Engine keeps them and the four switches together */
 static void pad(void *self, unsigned k) {
     unsigned d = (unsigned)(((unsigned char *)self - pads[0]) / sizeof pads[0]);
     parts_on[d] ^= 1u << (8 * k);
     PUT(sas[d], build->ls_sas_gain_off[k], float, parts_on[d] >> (8 * k) & 1 ? 1.0f : 0.0f);
+    PUT(sas[d], LEVELS + 4 * k, float, parts_on[d] >> (8 * k) & 1 ? 0.0f : -40.0f);
+}
+static void engine_levels(void *self, float vocal, float bass, float drums, float melody) { /* its slot 15 */
+    const unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
+    const float to[4] = {vocal, bass, drums, melody};
+    for (unsigned k = 0; k < 4; k++) {
+        if (*(float *)(sas[d] + LEVELS + 4 * k) == to[k]) continue;
+        const uint32_t on = to[k] > -40.0f;
+        PUT(sas[d], LEVELS + 4 * k, float, to[k]);
+        parts_on[d] = (parts_on[d] & ~(0xffu << (8 * k))) | on << (8 * k);
+        PUT(sas[d], build->ls_sas_gain_off[k], float, on ? powf(10.0f, to[k] / 20.0f) : 0.0f);
+    }
 }
 static void pad0(void *s, int fx) { (void)fx; pad(s, 0); }
 static void pad1(void *s, int fx) { (void)fx; pad(s, 1); }
@@ -136,7 +149,27 @@ static uint32_t pad_state(void *s) { return parts_on[((unsigned char *)s - pads[
 
 static void *slots_of_pads[6] = {(void *)hook_sfx_vocal, (void *)hook_sfx_bass, (void *)hook_sfx_drums, (void *)hook_sfx_melody, (void *)hook_sfx_arm, (void *)hook_sfx_end};
 static void press(unsigned d, unsigned slot, int with_fx) { ((sfx_pad_fn)slots_of_pads[slot])(pads[d], with_fx); }
-static void fx_pad(unsigned d, unsigned k) { press(d, ARM, 1); press(d, k, 0); } /* as the controller QML does */
+static int hooked = 1; /* 0: the same Engine without the hook, for comparison */
+/* An EQ knob on the Stems: one call for each of its parts (a bit each), with the others' levels as they are. */
+static void knob(unsigned d, unsigned parts, float db) {
+    for (unsigned k = 0; k < 4; k++) if (parts >> k & 1u) {
+        float v[4];
+        memcpy(v, sas[d] + LEVELS, sizeof v);
+        v[k] = db;
+        (hooked ? hook_sfx_levels : engine_levels)(sas[d], v[0], v[1], v[2], v[3]);
+    }
+}
+static int by_knob; /* set: what an FX pad does in a session, a knob does that goes to its bottom, or back, at once */
+static void fx_pad(unsigned d, unsigned k) {
+    if (by_knob) {
+        const int on = parts_on[d] >> (8 * k) & 1;
+        knob(d, 1u << k, -9.0f);
+        knob(d, 1u << k, on ? -40.0f : 0.0f);
+        return;
+    }
+    press(d, ARM, 1); /* as the controller QML does */
+    press(d, k, 0);
+}
 
 static const char sources[3][2]; /* objects to have addresses of */
 static int64_t swapped_at;      /* what deck 2 had heard when its new source was there */
@@ -154,7 +187,6 @@ static void *attach(void *self, void *source) { /* Engine's own: slot 11 */
 }
 static struct { int n; void *sas; int32_t place, entry; } kept; /* what Engine was told to keep in memory: slot 21 of StemAccessSource */
 static void keep(void *self, int32_t place, int32_t entry) { kept.n++; kept.sas = self; kept.place = place; kept.entry = entry; }
-static int hooked = 1; /* 0: the same Engine without the hook, for comparison */
 static void give(struct stems *reader, const void *source) {
     reader->vtable = stems_vtable;
     reader->stream = reader->state;
@@ -169,7 +201,7 @@ static void load(unsigned d, int track) {
     PUT(sas[d], build->ls_sas_start_sample_off, int64_t, track_at);
     PUT(sas[d], build->ls_sas_start_sample_off + 8, int64_t, stems_at);
     parts_on[d] = 0x01010101;
-    for (unsigned k = 0; k < 4; k++) { PUT(sas[d], build->ls_sas_gain_off[k], float, 1.0f); gain[d][k] = 1.0f; }
+    for (unsigned k = 0; k < 4; k++) { PUT(sas[d], build->ls_sas_gain_off[k], float, 1.0f); PUT(sas[d], LEVELS + 4 * k, float, 0.0f); gain[d][k] = 1.0f; }
 }
 static void engine_starts(void) {
     memset(ls_hook_decks, 0, sizeof ls_hook_decks);
@@ -197,6 +229,7 @@ static void engine_starts(void) {
     static const sfx_pad_fn own[6] = {pad0, pad1, pad2, pad3, acapella, instrumental};
     memcpy(sfx_pad_original, own, sizeof own);
     sfx_state = pad_state;
+    sfx_levels_original = engine_levels;
     stems_keep = keep;
 }
 
@@ -616,6 +649,104 @@ static void test_without_key_lock(void) {
     puts("without key lock, at any speed, and key lock switched while it rings: the same echo");
 }
 
+/* ---- the EQ knobs ---- */
+static float cc_db(int cc) { /* what a step of the knob is in dB: scTransformStemKnob in build_packs.py, on Engine's 0 .. 0.5 = -40 .. 0 dB */
+    return cc <= 0 ? -40.0f : cc >= 64 ? 0.0f : fminf(20.0f * log10f(0.01f + 0.99f * powf((float)cc * 2.0f / 127.0f, 1.163f)), -0.08f);
+}
+static int cc_now;
+static unsigned turned = 1u << VOCAL;
+static void turn(unsigned d, struct song *s, int to, uint32_t blocks) {
+    const int from = cc_now;
+    for (uint32_t b = 1; b <= blocks; b++) {
+        play(d, s, READ, READ);
+        const int cc = from + (to - from) * (int)b / (int)blocks;
+        if (cc != cc_now) knob(d, turned, cc_db(cc_now = cc));
+    }
+}
+static uint32_t turn_blocks = 20; /* a quarter of a second */
+static void down(unsigned d, struct song *s) { cc_now = 64; play(d, s, P, READ); turn(d, s, 0, turn_blocks); pressed_at = s->n; }
+static void s_turn(unsigned d, struct song *s) { down(d, s); play(d, s, 14 * BEAT, READ); }
+static void s_tremble(unsigned d, struct song *s) { /* at its end for three beats, and once more when the echo is over; it does not come to rest on the last step */
+    static const int at[] = {1, 0, 2, 0, 0, 1, 3, 0, 1, 1, 2, 1};
+    down(d, s);
+    knob(d, turned, cc_db(1)); /* before the deck was read again */
+    const uint32_t end = s->n + 14 * BEAT;
+    for (unsigned b = 0; b < 3 * BEAT / READ; b++) { play(d, s, READ, READ); knob(d, turned, cc_db(at[b % 12])); }
+    play(d, s, 9 * BEAT + 3000, READ);
+    for (unsigned b = 0; b < BEAT / READ; b++) { play(d, s, READ, READ); knob(d, turned, cc_db(at[b % 12])); }
+    play(d, s, end - s->n, READ);
+}
+static void s_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); turn(d, s, 64, 10); play(d, s, 3 * BEAT, READ); turn(d, s, 0, 20); pressed_at = s->n; play(d, s, BEAT, READ); }
+static void s_little_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); knob(d, turned, cc_db(5)); play(d, s, BEAT, READ); }
+static void s_knob_off(unsigned d, struct song *s) { stem_fx_settings(0); s_turn(d, s); turn(d, s, 64, 20); stem_fx_settings(1); }
+static void s_other_out(unsigned d, struct song *s) { cc_now = 64; play(d, s, P, READ); turn(d, s, 40, 10); turn(d, s, 64, 10); press(d, BASS, 0); play(d, s, 30 * READ, READ); turn(d, s, 0, 20); play(d, s, 3 * BEAT, READ); turn(d, s, 64, 20); play(d, s, BEAT, READ); }
+static void s_load_low(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, 2 * BEAT, READ); }
+static uint32_t set_after; /* Engine puts every level back, and sets the knob's again so many blocks later, where the knob still stands */
+static void s_load_and_down(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, set_after * READ, READ); knob(d, turned, -40.0f); play(d, s, 2 * BEAT, READ); }
+static void s_down_standing(unsigned d, struct song *s) { play(d, s, P, READ); sfx_ticks += 90; cc_now = 64; for (int cc = 63; cc >= 0; cc -= 7) knob(d, turned, cc_db(cc)); sfx_ticks += 900; play(d, s, 3 * BEAT, READ); }
+static void s_pad_after_knob(unsigned d, struct song *s) { cc_now = 64; play(d, s, P - 10 * READ, READ); turn(d, s, 30, 9); play(d, s, READ, READ); fx_pad(d, VOCAL); play(d, s, 3 * BEAT, READ); }
+static void test_knobs(void) {
+    static float clean[LONG];
+    const uint32_t F = SC_SFX_FADE + (single ? 2 * SFX_SINGLE : 0);
+    const struct { const char *name; unsigned parts; } c[] = {{"high", 1u << VOCAL}, {"mid", 1u << MELODY | 1u << BASS}, {"low", 1u << DRUMS}};
+    float rest, g;
+    for (unsigned i = 0; i < 3; i++) {
+        turned = c[i].parts;
+        for (unsigned k = 0; k < 4; k++) {
+            only((int)k);
+            both(s_turn);
+            const uint32_t Q = pressed_at;
+            CHECK(same(0, Q), "%s knob: something changed before it was down", c[i].name);
+            if (!(turned >> k & 1u)) { CHECK(same(0, heard.n), "%s knob: part %u changed", c[i].name, k); continue; }
+            g = match(k, Q + 1000, BEAT - 1000, AT - BEAT, &rest);
+            CHECK(fabsf(g - SC_SFX_FIRST) < (single ? 0.02f : 0.002f) && rest < (single ? 0.03f : 0.002f), "%s knob, part %u: the first repeat has %.4f of the part, as a pad's has %.2f; %.4f left over", c[i].name, k, g, SC_SFX_FIRST, rest);
+            CHECK(most(Q + 11 * BEAT, Q + 12 * BEAT - 600) > 0 && same(Q + 12 * BEAT + F, heard.n), "%s knob, part %u: not over after 12 beats", c[i].name, k);
+        }
+    }
+    only(-1);
+    turned = 1u << VOCAL;
+    sfx_decks[1].single = 0; /* both sessions begin with a new piece: without key lock an echo starts with one, and where they lie goes on from the last session */
+    both(s_turn);
+    const uint32_t Q = pressed_at;
+    for (uint32_t i = 0; i < heard.n; i++) clean[i] = added(i);
+    sfx_decks[1].single = 0;
+    both(s_tremble);
+    float far = 0;
+    for (uint32_t i = 0; i < heard.n; i++) far = fmaxf(far, fabsf(added(i) - clean[i]));
+    CHECK(far < 1e-5f, "a knob that trembles at its end changes the echo by %.4f", far);
+    both(s_up);
+    CHECK(most(Q, Q + 40 * READ) > 0.05f && same(Q + 41 * READ + F, pressed_at), "the knob is up again, and the echo goes on");
+    CHECK(most(pressed_at + 1000, pressed_at + BEAT - 1000) > 0.1f, "down a second time: no echo");
+    both(s_little_up);
+    CHECK(most(Q, Q + 40 * READ) > 0.05f && same(Q + 40 * READ + F, heard.n), "the knob is five steps up, and the echo goes on");
+    both(s_knob_off);
+    CHECK(same(0, heard.n), "the setting is off, and the knob does something");
+    both(s_load_low);
+    CHECK(most(Q, Q + 40 * READ) > 0.05f && same(Q + 40 * READ + F, heard.n), "a new track, and the knob at its end: the old echo goes on");
+    for (unsigned i = 0; i < 4; i++) {
+        set_after = (const uint32_t[]){0, 3, 40, 90}[i]; /* up to a second */
+        both(s_load_and_down);
+        CHECK(same(Q + 40 * READ + F, heard.n), "a new track whose part Engine takes out %u blocks after the load, for the knob stands at its end: an echo", set_after);
+    }
+    both(s_down_standing);
+    CHECK(same(0, heard.n), "turned down on a deck that stands: an echo at the next Play");
+    only(BASS);
+    both(s_other_out);
+    CHECK(same(0, heard.n), "a knob gives the part an echo that a pad took out before");
+    only(-1);
+    /* a slow turn is a fade: its echo is no louder than the part was about a second before it was gone. */
+    turn_blocks = 350; /* four seconds */
+    both(s_turn);
+    g = match(VOCAL, pressed_at + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
+    CHECK(g > powf(10.0f, cc_db(17) / 20) && g < powf(10.0f, cc_db(23) / 20), "a turn of four seconds: the echo is %.3f of the part", g);
+    turn_blocks = 20;
+    /* The FX pad as it was: its echo is as loud as the part was at the press, wherever the knob came from. */
+    both(s_pad_after_knob);
+    g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
+    CHECK(fabsf(g - powf(10.0f, cc_db(30) / 20)) < 0.01f, "an FX pad with the knob half down: %.3f of the part, not %.3f", g, powf(10.0f, cc_db(30) / 20));
+    printf("EQ knobs on the Stems%s: down leaves the pad's echo, a slow turn a quiet one, a trembling end starts none, up ends it\n", single ? ", without key lock" : "");
+}
+
 static void test_never(void) {
     for (the_part = 0; the_part < 4; the_part++) { both(s_plain); CHECK(same(0, heard.n), "the normal pad of part %u changed the sound", the_part); }
     the_part = VOCAL;
@@ -1005,12 +1136,26 @@ static void test_site(const char *file) {
         }
         /* Slot 21 keeps a place in memory in both readers, by the function their loads use for the start of a track; another one there is left alone. */
         CHECK(slots[21] == (uintptr_t)m + b->ls_keep_fn && *(uint32_t *)(slots[21] + 24) == 0xe590306cu && *(uint32_t *)(slots[21] + 92) == 0xe5943070u, "%s: slot 21 is another function", b->name);
+        /* Slot 15 sets the four levels, compares them with those in the object, and has -40 dB for its bottom. The knobs come in through the second base:
+         * its functions for one part's level each go on through slot 15 if that is another function. */
+        const uint32_t *lv = (const uint32_t *)slots[15];
+        const uintptr_t *second = (const uintptr_t *)((char *)slots + 0xa4);
+        CHECK(slots[15] == (uintptr_t)m + b->sfx_levels_fn && lv[8] == 0xedd07a06u && *(const float *)((const char *)&lv[16] + 8 + (lv[16] & 0xffu) * 4) == SFX_KNOB_OUT, "%s: slot 15 is another function", b->name);
+        CHECK((intptr_t)second[-2] == -16 && second[-1] == slots[-1], "%s: that is not the second base of StemAccessSource", b->name);
+        for (int k = 8; k < 12; k++) {
+            const uint32_t *f = (const uint32_t *)second[k];
+            int reads = 0, calls = 0;
+            for (int i = 0; i < 0xd0; i++) { reads += f[i] == 0xe591103cu; calls += f[i] == 0xe12fff11u; } /* ldr r1, [r1, #60]; bx r1 */
+            CHECK(reads == 1 && calls == 1, "%s: the level function %d does not go through slot 15", b->name, k - 8);
+        }
         ls_single_original = NULL;
         find_ls_single((uintptr_t)m);
         stems_keep = NULL;
+        sfx_levels_original = NULL;
         install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
         CHECK(sfx_sas_slots == slots && ls_single_slot == &slots[4] && ls_single_original == (ls_single_fn)slots[4], "%s: not found", b->name);
-        CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->ls_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn, "%s: Engine's reads are changed before the setting is on", b->name);
+        CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->ls_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn && slots[15] == (uintptr_t)m + b->sfx_levels_fn, "%s: Engine's reads are changed before the setting is on", b->name);
+        CHECK(sfx_levels_original == (sfx_levels_fn)slots[15], "%s: the levels are not found", b->name);
         CHECK(stems_keep == (void (*)(void *, int32_t, int32_t))slots[21], "%s: a place cannot be kept", b->name);
         for (int k = 0; k < 6; k++) { /* each function goes to its hook, and the hook on to the same function, with the two values it would have loaded */
             const uint32_t *now = (const uint32_t *)before[k], *stub = (const uint32_t *)(uintptr_t)sfx_pad_original[k];
@@ -1019,7 +1164,7 @@ static void test_site(const char *file) {
         }
         sfx_ready = 0;
         stem_fx_settings(1);
-        CHECK(slots[2] == (uintptr_t)hook_sfx_read && slots[4] == (uintptr_t)hook_ls_single && reader[11] == (uintptr_t)hook_sfx_attach && sfx_attach_original == (void *)(m + b->sfx_attach_fn), "%s: not switched on", b->name);
+        CHECK(slots[2] == (uintptr_t)hook_sfx_read && slots[4] == (uintptr_t)hook_ls_single && reader[11] == (uintptr_t)hook_sfx_attach && sfx_attach_original == (void *)(m + b->sfx_attach_fn) && slots[15] == (uintptr_t)hook_sfx_levels, "%s: not switched on", b->name);
         printf("site of %s: PASS\n", b->name);
     }
     CHECK(found == 1, "%s: %d builds match", file, found);
@@ -1049,16 +1194,25 @@ int main(int argc, char **argv) {
     ls_single_slot = table + 4;
     sfx_page = 4096;
     stem_fx_settings(0);
-    CHECK(!sfx_ready && !table[2] && !table[4], "off: Engine's reads are touched");
+    CHECK(!sfx_ready && !table[2] && !table[4] && !table[15], "off: Engine's reads or levels are touched");
     stem_fx_settings(1);
     assert(sfx_ready && sfx_enabled);
     CHECK(stems_vtable[11] == (void *)hook_sfx_attach, "the loads are not counted");
     CHECK(table[2] == (uintptr_t)hook_sfx_read && table[4] == (uintptr_t)hook_ls_single && !table[3] && !table[5], "not both ways of reading are taken");
-    test_press();
-    test_rate();
-    test_ends();
-    test_place();
-    test_without_key_lock();
+    CHECK(table[15] == (uintptr_t)hook_sfx_levels, "the EQ knobs are not seen");
+    for (by_knob = 0; by_knob < 2; by_knob++) { /* everything the echo has to do, by the pad and by the knob */
+        if (by_knob) puts("---- the same with an EQ knob");
+        test_press();
+        test_rate();
+        test_ends();
+        test_place();
+        test_without_key_lock();
+    }
+    by_knob = 0;
+    test_knobs();
+    single = 1.0;
+    test_knobs();
+    single = 0;
     test_never();
     test_reader();
     test_live();

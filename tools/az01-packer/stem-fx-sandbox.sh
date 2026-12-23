@@ -32,7 +32,7 @@ board_spec() {
         JP07) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;;
         JP11) echo 'gen1|fw-5.4.0/PRIMEGO|JP11|8|2|1280x800' ;;
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
-        NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|8|2|1280x800' ;;
+        NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|4|2|1280x800' ;; # its Engine writes four channels: with eight, half of every recorded block was not sound
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|JC11S|8|2|1280x800' ;;
         NH10) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROGO|NH10|8|2|1280x800' ;;

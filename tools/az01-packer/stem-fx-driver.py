@@ -169,7 +169,7 @@ def stemmed_deck():
     if not any(r[1] == 3 for r in have):
         for n in range(1, 9):
             js("load('/media/STICK/music/parts-%d.wav', 1)" % n)
-            v = until(lambda: js("deck(1)"), lambda v: abs((v["bpm"] or 0) - 126.85) < 0.1, 10, 0.5)
+            v = until(lambda: js("deck(1)"), lambda v: abs((v["bpm"] or 0) - 126.85) < 0.1, 30, 0.5)  # a busy host needs more than ten for it
             if abs((v["bpm"] or 0) - 126.85) < 0.1:
                 break
         if not check(abs((v["bpm"] or 0) - 126.85) < 0.1, "the test track is analysed", "copy %d, %s" % (n, v)):
@@ -297,9 +297,10 @@ def curve(hz):
     return [FIRST * NEXT ** m * float(abs(c / (1 - (1 - c) * np.exp(-1j * w)))) for m, c in enumerate(DARK)]
 
 
-def heard_echo(x, hz, beat):
+def heard_echo(x, hz, beat, turn=0.0):
     """The press in the sound itself (how long it takes to be heard depends on how busy the host is): where the part went out, in beats from
-    the start; how far that and the repeats' levels are from what was played; each repeat's level; and how many ms the repeats are beside the beat."""
+    the start; how far that and the repeats' levels are from what was played; each repeat's level; and how many ms the repeats are beside the beat.
+    turn: so many beats before that the part was already fading, by a knob: they are not looked at."""
     env, per = level(x, hz, 0.02 if hz > 500 else 0.05), beat / (rate // 200)
     t, first = np.arange(len(env)), env[:int(per)]
 
@@ -311,7 +312,10 @@ def heard_echo(x, hz, beat):
     def gain(o):
         m = np.floor((t - o) / per)
         return np.where(t < o, 1.0, np.where(m < 12, FIRST * NEXT ** np.maximum(m, 0), 0.0))
-    tries = [(float(np.sqrt(np.mean((env[on] - gain(o)[on] * was[on]) ** 2))) / was.max(), o) for o in np.arange(0.9 * per, len(env) - 6 * per)]
+    def misses(o):
+        s = on & ((t < o - turn * per) | (t >= o))
+        return float(np.sqrt(np.mean((env[s] - gain(o)[s] * was[s]) ** 2))) / was.max()
+    tries = [(misses(o), o) for o in np.arange((0.9 + turn) * per, len(env) - 6 * per)]
     misfit, out = min(tries)
     out = float(np.median([o for m, o in tries if m < misfit + 0.004 and abs(o - out) < per]))  # between two hits of the drums any moment fits
     levels = []
@@ -826,6 +830,219 @@ def case_knobs():
     ui("stemsEqMode=0")
 
 
+def turn(cc, a_, b_, seconds=0.2):
+    """A knob from one of its steps to another, as a hand does it: some of the steps between them, too."""
+    n = max(1, int(seconds / 0.02))
+    at = frames()
+    for i in range(1, n + 1):
+        knob(cc, round(a_ + (b_ - a_) * i / n))
+        time.sleep(0.02)
+    return at
+
+
+def stems_eq(on):
+    ui("stemsEqMode=%d" % on)
+    v = until(lambda: js("(function () { const t = tr('/Engine/Mixer/Channel1/ChannelStrip/Mode'); return t ? t.index : null })()"), lambda v: v == on, 10)
+    return check(v == on, "Stems EQ Mode %s" % ("on" if on else "off"), v)
+
+
+def stems_pads():
+    pads_mode("STEMS")
+    time.sleep(0.7)  # until the pads say what the parts are: a pad is pressed for each one that looks out
+
+
+def centre():
+    stems_pads()
+    for cc in (4, 6, 8):
+        for v in (0, 30, 64, 80, 64):  # through the middle: Engine lets a knob wait until it passes the level the part has
+            knob(cc, v)
+            time.sleep(0.03)
+    all_on()
+
+
+def holes(e):
+    """How long, in ms, a level stays below 0.95, each time it does."""
+    edge = np.diff(np.concatenate(([0], (e < 0.95).astype(int), [0])))
+    return [int(b - a_) * 5 for a_, b in zip(np.flatnonzero(edge == 1), np.flatnonzero(edge == -1))]
+
+
+def shares(x, hz):
+    """As quarters, for any part: [(beat, share of its first beat)]. The drums, whose hits are 20 ms long, by the height of the hits in each beat."""
+    env, per = level(x, hz, 0.02 if hz > 500 else 0.05), BEAT / (rate // 200)
+    if hz == HZ["drums"]:
+        return [(b, float(env[int(b * per):int((b + 1) * per)].max() / env[:int(per)].max())) for b in range(1, int(len(env) / per))]
+    was = np.interp(np.mod(np.arange(len(env)), per), np.arange(int(per)), env[:int(per)])
+    out = []
+    for q in range(4, int(len(env) / per * 4)):
+        s = slice(int(q * per / 4), int((q + 1) * per / 4))
+        if was[s].mean() > 0.3 * was.max():
+            out.append((q / 4, float(np.sum(env[s] * was[s]) / np.sum(was[s] ** 2))))
+    return out
+
+
+@case
+def case_knobfx():
+    """Stems EQ Mode and Stems FX together (#513, #511): an EQ knob turned all the way down takes its parts out (high: vocal, mid: melody and bass,
+    low: drums) and leaves the pad's echo, on the beat; up again they are back at once. With Stems FX off the knob is a plain fade. One echo, not
+    many, from a knob that trembles at its end."""
+    if a.board not in KNOBS:
+        return say("INFO", "no EQ knobs on this board")
+    knobs = {"high": (4, ["vocal"]), "mid": (6, ["melody", "bass"]), "low": (8, ["drums"])}
+
+    def down(how, name, beats=14.5, before=None, after=None):
+        cc, mine = knobs[name]
+        ready()
+        time.sleep(2)
+        if before:
+            before()
+        at = turn(cc, 64, 0)
+        out = until(lambda: js("parts()"), lambda v: not any(v[PARTS.index(p)] for p in mine), 5, 0.05)
+        check(out == [p not in mine for p in PARTS], "%s, %s knob: it takes out %s, and nothing else" % (how, name, " and ".join(mine)), out)
+        if after:
+            after(cc)
+        wait(beats)
+        x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT)
+        keep("knob-%s-%s" % (how.replace(", ", "-").replace(" ", "-"), name), at - 3 * BEAT, len(x))
+        return cc, mine, x[:, 0]
+
+    def echo_of(how, name, mine, x, seams=None):
+        seams = x[:2 * BEAT] if seams is None else seams
+        for part in mine:
+            hz, text = HZ[part], "%s, %s knob, %s" % (how, name, part)
+            o, misfit, got, beside = heard_echo(x, hz, BEAT, 1.0)
+            off, far = (0.2, 0.15) if part == "drums" else (0.10, 0.08)
+            check(misfit < far and all(abs(g / c - 1) < off for g, c in zip(got, curve(hz))), text + ": each repeat is as loud as the pad's",
+                  "%s of the part, misfit %.3f, out %.1f beats after the turn began" % (" ".join("%.3f" % g for g in got), misfit, o - 3))
+            if part in ("vocal", "drums"):
+                check(abs(beside) <= 10, text + ": the repeats are on the beat", "%d ms beside it" % beside)
+            tail = x[int((o + 12.4) * BEAT):int((o + 13.4) * BEAT)]
+            check(loud(tail, hz) < 0.003 * loud(x[:2 * BEAT], hz) + 1e-6, text + ": silent after 12 beats", db(loud(tail, hz)))
+        for other in ("melody", "bass"):
+            if other not in mine:
+                e, b = level(x[int((o - 1) * BEAT):int((o + 8) * BEAT)], HZ[other], 0.05), level(seams, HZ[other], 0.05)
+                was = np.median(b)
+                dips, before = holes(e / was), holes(b / was)  # in a loop the tones dip at every seam, some rounds deeper than others, without any echo too
+                ok = len(dips) <= len(before) + 2 and max(dips, default=0) <= max(before) + 10 if before else not dips
+                check(ok and e.max() < 1.05 * was, "%s, %s knob: %s plays on" % (how, name, other),
+                      "%.2f to %.2f of its level; ms of each dip %s, before the turn %s" % (e.min() / was, e.max() / was, dips, before))
+
+    def back(how, name):
+        """Up again 1.6 beats after it went out."""
+        cc, mine = knobs[name]
+        ready()
+        time.sleep(2)
+        at = turn(cc, 64, 0)
+        wait(1.6)
+        up = frames()
+        turn(cc, 0, 64, 0.1)
+        wait(6)
+        on = js("parts()")
+        x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT)[:, 0]
+        for part in mine:
+            q = shares(x, HZ[part])
+            rang = [v for b, v in q if 4 <= b < (up - at) / BEAT + 3 and 0.35 < v < 0.9]
+            tail = [v for b, v in q if b > (up - at) / BEAT + 3 + 1.5]
+            check(on == [True] * 4 and len(rang) >= 1 and tail and all(abs(v - 1) < (0.2 if part == "drums" else 0.1) for v in tail), "%s, %s knob up again: %s is back as it was, without an echo on top" % (how, name, part),
+                  " ".join("%.2f" % v for b, v in q if 2.5 <= b < 9))
+
+    centre()
+    setting(0)
+    stems_eq(1)
+    centre()
+    for name in knobs:
+        cc, mine, x = down("Stems FX off", name, 3)
+        for part in mine:
+            q = shares(x, HZ[part])
+            gone = next((b for b, v in q if v < 0.004), 99)
+            check(gone < 5 and all(v < 0.004 for b, v in q if b >= gone), "Stems FX off, %s knob: %s is gone, without an echo" % (name, part), " ".join("%.3f" % v for b, v in q if 2.5 <= b < 6))
+        turn(cc, 0, 64)
+    check(setting(1), "Stems FX on")
+    centre()
+    for name in knobs:
+        cc, mine, x = down("key lock", name)
+        echo_of("key lock", name, mine, x)
+        turn(cc, 0, 64)
+        centre()
+        back("key lock", name)
+    centre()
+
+    def shake(cc):
+        for i in range(60):
+            knob(cc, (1, 0, 2, 0, 1, 1, 3, 0)[i % 8])
+            time.sleep(0.02)
+        knob(cc, 0)
+    cc, mine, x = down("trembling at its end", "high", after=shake)
+    echo_of("trembling at its end", "high", mine, x)
+    turn(cc, 0, 64)
+    centre()
+
+    def loop():
+        js("act('Track/AutoLoopEnable')")
+        time.sleep(5.5)
+        rounds.append(pcm(frames() - 9 * BEAT, 9 * BEAT)[:, 0])
+    rounds = []
+    cc, mine, x = down("in a loop", "high", before=loop)
+    echo_of("in a loop", "high", mine, x, rounds[0])
+    js("act('Track/AutoLoopEnable')")
+    turn(cc, 0, 64)
+    centre()
+    key_lock(False)
+    for name in knobs:
+        cc, mine, x = down("no key lock", name)
+        echo_of("no key lock", name, mine, x)
+        turn(cc, 0, 64)
+        centre()
+    back("no key lock", "high")
+    key_lock(True)
+    centre()
+    stems_eq(0)
+
+
+@case
+def case_knobload():
+    """Tracks loaded on a playing deck while an EQ knob stands at its end, with Stems EQ Mode and Stems FX on: one without Stems, then one with.
+    Whatever Engine does with the part on the new track, a knob that did not move leaves no echo (#513)."""
+    if a.board not in KNOBS:
+        return say("INFO", "no EQ knobs on this board")
+    setting(1)
+    stems_eq(1)
+    for lock in (True, False, True, False):
+        key_lock(lock)
+        centre()
+        ready()
+        time.sleep(1)
+        full = float(level(pcm(frames() - 2 * BEAT, 2 * BEAT)[:, 0], HZ["vocal"], 0.02).max())
+        turn(4, 64, 0)
+        wait(13)
+        how, was = "a track loaded with the knob down, key lock %s" % ("on" if lock else "off"), js("parts()")
+        js("load('/media/STICK/music/other.wav', 1)")
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and not v["stemmed"], 10, 0.05)
+        play()
+        wait(2)
+        at = frames()
+        js("(load('/media/STICK/music/parts-1.wav', 1), tr('/Engine/Deck1/Play').state = true, 1)")
+        w = until(lambda: js("deck(1)"), lambda v: v["stemmed"] and v["loaded"], 10, 0.05)
+        play()
+        wait(9)
+        stems_pads()
+        on = js("parts()")
+        mode, waits = js("['Mode', 'InSoftTakeOver'].map(n => tr('/Engine/Mixer/Channel1/ChannelStrip/' + n)).map((t, i) => i ? !!t.state : t.index)")
+        x = pcm(at, frames() - at)[:, 0]
+        keep("knobload-%s" % ("lock" if lock else "no"), at, len(x))
+        tune, voice, n = level(x, HZ["melody"], 0.05), level(x, HZ["vocal"], 0.02), int(BEAT / (rate // 200))
+        began = int(np.flatnonzero(tune > 0.5 * tune.max())[0])
+        beats = [float(voice[b:b + n].max()) / full for b in range(began, len(voice) - n, n)]
+        # A beat has the whole vocal, or nothing of it, or it is the one where that changes. An echo would be six and more beats in between.
+        between = [v for v in beats if 0.03 < v < 0.93]
+        check(not v["stemmed"] and w["stemmed"] and was == [False, True, True, True] and mode == 1 and len(beats) > 6 and len(between) < 3, how + ": no echo",
+              "parts before %s, now %s, Stems on both tracks %s, mode %s, the knob waits %s; the vocal in each beat of the new track: %s" % (
+                  was, on, [v["stemmed"], w["stemmed"]], mode, waits, " ".join("%.3f" % v for v in beats[:16])))
+        turn(4, 0, 64)
+    key_lock(True)
+    centre()
+    stems_eq(0)
+
+
 def gains():
     for x in engine_parts():
         v = engine_part_state(x)
@@ -1255,7 +1472,7 @@ def case_probe():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
