@@ -25,6 +25,11 @@ func TestConsoleDVSStatusNamesTheRecord(t *testing.T) {
 	if row := regexp.MustCompile(`(?m)^dvsUnknown:\[.*$`).Find(page); strings.Count(string(row), "','") != 3 {
 		t.Fatalf("dvsUnknown is not there in four languages: %s", row)
 	}
+	for _, k := range []string{"dvsBound", "dvsRefused"} { // t() fills in {0}; "%1" stood on the page as it is
+		if row := regexp.MustCompile(`(?m)^` + k + `:\[.*$`).Find(page); strings.Count(string(row), "{0}") != 4 {
+			t.Errorf("%s has no place for its value in every language: %s", k, row)
+		}
+	}
 	script := `const el={},$=()=>el,t=(k,a)=>a===undefined?k:k+'('+a+')';` + string(fn) + `;renderDvsStatus(JSON.parse(process.argv[1]));process.stdout.write(el.textContent)`
 	const bound = `"captureBound":true,"rate":44100,"captureChannels":[0,0,0,0,5219,4908,0,0],"ringDropped":0,"mmapDupFrames":0`
 	for _, c := range []struct{ status, want string }{
