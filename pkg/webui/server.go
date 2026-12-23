@@ -3,6 +3,8 @@
 package webui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -249,6 +251,7 @@ type Server struct {
 	dropStop        chan struct{} // closed when a server with an upload starts to shut down
 	dropStopOnce    sync.Once
 	dropServers     sync.Map // *http.Server -> true once its shutdown hook is registered
+	dropSwept       sync.Map // drive -> when sweepDropParts looked through it
 	lanProbeWG      sync.WaitGroup
 	spotifyMDNSMu   sync.Mutex
 	spotifyMDNSStop chan struct{}
@@ -1485,9 +1488,26 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1))
 		return
 	}
+	w.Header().Set("Vary", "Accept-Encoding")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(consolePacked())
+		return
+	}
 	b, _ := assets.ReadFile("index.html")
 	w.Write(b)
 }
+
+// consolePacked is the console page packed, made when the first phone asks: a quarter of the bytes over a booth's Wi-Fi or the relay.
+var consolePacked = sync.OnceValue(func() []byte {
+	b, _ := assets.ReadFile("index.html")
+	var out bytes.Buffer
+	z := gzip.NewWriter(&out)
+	z.Write(b)
+	z.Close()
+	return out.Bytes()
+})
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
