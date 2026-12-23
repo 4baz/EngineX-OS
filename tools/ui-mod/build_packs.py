@@ -19075,7 +19075,7 @@ def edits(dev: bool):
             "    ScrollableText {\n        id: sortRoleTextItem\n",
             "    readonly property real scWidth: trackList.showOverView ? 180\n"
             "        : Math.max(180, Math.min(Math.ceil(scTextSize.advanceWidth) + 4, Math.floor(row.width * 0.4)))\n"
-            "    TextMetrics { id: scTextSize; font: sortRoleTextItem.font; text: displayData }\n\n"
+            "    TextMetrics { id: scTextSize; font: sortRoleTextItem.font; text: displayData.split(/[\\r\\n\\u2028]/)[0] }\n\n" # the row shows one line
             "    ScrollableText {\n        id: sortRoleTextItem\n        pauseDuration: 2000\n        speedMultiplier: 7.8\n",
         )],
         **{v + "BrowseView/Components/LayoutStates/%sLayoutDelegateState.qml" % layout: [("        width: 180\n", "        width: sortRoleItem.scWidth\n")]

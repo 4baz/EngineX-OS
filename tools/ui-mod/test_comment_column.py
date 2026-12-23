@@ -60,6 +60,17 @@ class CommentColumnTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout), [c[3] for c in CASES])
 
+    @unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
+    def test_only_the_first_line_of_a_comment_is_measured(self):
+        # The row shows one line. Measuring all of a comment with line breaks gave "128..." 40 % of the row, and the artist less.
+        said = ["", "warm-up", "128\nwarm up for the late set", "128\r\nwarm up", "128\rwarm up", "128\u2028warm up", "\nsecond line only"]
+        script = "const [b, said] = JSON.parse(process.argv[1]); console.log(JSON.stringify(said.map(displayData => eval(b))))"
+        for _, text in self.files(SORT_ROLE):
+            measured = re.search(r"TextMetrics \{.*?\btext: (.+) \}$", text, re.M).group(1)
+            r = subprocess.run(["node", "-e", script, json.dumps([measured, said])], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), ["", "warm-up", "128", "128", "128", "128", ""])
+
     def test_both_layouts_that_show_the_column_use_that_width(self):
         for layout in ("Default", "Comfortable"):
             for stock, text in self.files(LAYOUTS % layout):
