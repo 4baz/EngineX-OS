@@ -283,6 +283,7 @@ type Server struct {
 	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
 	ownerDeleted        map[string]bool
+	signOuts            atomic.Uint64 // counted before a login goes; see loadFor
 	logins              map[string]*loginFlow
 
 	soundCloudAuth *providers.SoundCloudAuth
