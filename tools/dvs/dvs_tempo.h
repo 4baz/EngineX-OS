@@ -19,7 +19,7 @@
 
 #define DVS_TEMPO_TURN 1.8           /* one turn at 33 1/3 rpm: seconds of the record */
 #define DVS_TEMPO_POINT 0.010        /* s: what is kept of the past */
-#define DVS_TEMPO_POINTS 640u        /* two turns at half speed, and then some */
+#define DVS_TEMPO_POINTS 900u        /* three turns at two thirds of the speed */
 #define DVS_TEMPO_SHORT 0.3          /* s: the speed right now */
 #define DVS_TEMPO_FIRST 0.5          /* s of steady turning before there is a number */
 #define DVS_TEMPO_STEADY 0.03        /* three tenths of a second within 3 %: nobody's hand is on the record */
@@ -30,6 +30,7 @@
 #define DVS_TEMPO_SLOPE 0.008        /* in two tenths of a second */
 #define DVS_TEMPO_LATE 0.1           /* s that are left out: a hand may just have come down on the record */
 #define DVS_TEMPO_STILL 0.0003       /* the last digit stands still */
+#define DVS_TEMPO_FINE 3.0           /* turns: then the number is set right once, to the last digit */
 #define DVS_TEMPO_EVERY 0.1          /* s between two numbers */
 
 struct dvs_tempo {
@@ -44,11 +45,13 @@ struct dvs_tempo {
     double steady;                   /* seconds of steady turning in a row */
     double moved;                    /* the slider was, since then: show the new speed before a whole turn is through; 0 = not */
     double told;                     /* when `speed` changed last */
+    int fine;                        /* `speed` is the mean of three turns */
     double speed;                    /* 1.0 = as it was cut; 0 = no number yet */
 };
 
 static inline void dvs_tempo_forget(struct dvs_tempo *t) {
     t->block = t->rest = t->way = t->time = t->since = t->steady = t->told = t->speed = t->moved = 0.0;
+    t->fine = 0;
     t->n = 0u;
     dvs_motion_stand(&t->motion);
 }
@@ -114,9 +117,16 @@ static inline void dvs_tempo_point(struct dvs_tempo *t, double step) {
     if (mean <= 0.0 || t->steady < DVS_TEMPO_FIRST || (t->speed > 0.0 && now - t->told < DVS_TEMPO_EVERY)) return;
     const int whole = span >= turn + DVS_TEMPO_LATE;
     if (whole) t->moved = 0.0;
+    if (!t->fine && span >= (DVS_TEMPO_FINE + 1.0) * turn) { /* the first turn may still hold the end of the change */
+        const double all = dvs_tempo_mean(t, DVS_TEMPO_FINE * turn + DVS_TEMPO_LATE, DVS_TEMPO_LATE);
+        t->fine = 1;
+        if (all > 0.0 && fabs(all / mean - 1.0) < DVS_TEMPO_MOVED) t->speed = all;
+        return;
+    }
     if (t->speed > 0.0 && fabs(mean / t->speed - 1.0) < (whole ? DVS_TEMPO_STILL : t->moved > 0.0 && now - t->moved > DVS_TEMPO_SURE ? 0.001 : DVS_TEMPO_AWAY)) return;
     t->speed = mean;
     t->told = now;
+    t->fine = 0;
 }
 
 /* One captured block of the deck's input. carrier: the record's tone in Hz, negative when it turns the other way; 0 = no record is known. */

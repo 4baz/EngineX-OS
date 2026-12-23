@@ -30053,6 +30053,10 @@ assert.ok(Math.abs(drop(10500) - 500) < 1e-6);
 assert.ok(Math.abs(drop(40000) - 30000) < 1e-6, 'ten seconds behind the record');
 assert.ok(Math.abs(drop(500000) - 59900) < 1e-6, 'past the end of the track: its last moment');
 assert.ok(Math.abs(drop(40000, {leadMs: 0}) - 40000) < 1e-6, 'a CD: as before');
+assert.ok(Math.abs(drop(40000, {positionMs: 40450}) - 30450) < 1e-6, 'a busy unit is late: the record went on meanwhile (real Engine: 0.45 s)');
+assert.ok(Math.abs(drop(6000, {positionMs: 6200}) - 200) < 1e-6, 'from the start of the track as well');
+assert.equal(drop(6000, {positionMs: 5900}), 0, 'turned back meanwhile: Engine takes no position before the start');
+assert.ok(Math.abs(drop(40000, {positionMs: -1}) - 30000) < 1e-6, 'no position at this moment');
 seek1.value = -1; run(3000);
 assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
 """)
@@ -30197,8 +30201,8 @@ function small(turns, externalBpm = false, bpmPropertyName = 'CurrentBPM') {
 assert.deepEqual(small(1.04), ['124', '80']);
 assert.deepEqual(small(1.04, false, 'OriginalBPM'), ['120', '00'], 'the beat grid editor shows the grid');
 assert.deepEqual(small(1.04, true), ['120', '00']);
-function percent(record, speedState) {
-    const scDeckIdx = 3, root = {scDvsSpeedOf: d => d === 3 ? record : 9};
+function percent(record, speedState, scDeckIdx = 3, deckSharedItems = undefined, control = undefined) {
+    const scRecordDeck = @DECK@, root = {scDvsSpeedOf: d => d === 3 ? record : 9};
     const scRecord = @RECORD@;
     const scShownSpeed = @SHOWN@;
     const isPositiveSpeed = @POSITIVE@;
@@ -30207,10 +30211,12 @@ function percent(record, speedState) {
 assert.equal(percent(1.04, 0), '+4.00%');
 assert.equal(percent(0.975, 6), '-2.50%');
 assert.equal(percent(0, 6), '+6.00%');
+assert.equal(percent(1.04, 0, 0, {deckData: {deckIndex: 3}}), '+4.00%', 'the layouts of DeckSharedItems');
+assert.equal(percent(1.04, 0, 0, undefined, {deckData: {deckIndex: 3}}), '+4.00%', 'DeckOverview');
 """
         lines = [l.strip() for l in small.splitlines() if "const record" in l or "if (record > 0" in l]
         self.assertEqual(len(lines), 2, small)
-        for k, v in {"BIG": body, "SMALL": "\n".join(lines), "RECORD": prop("scRecord"), "SHOWN": prop("scShownSpeed"), "POSITIVE": prop("isPositiveSpeed"), "NAME": percent.group(1)}.items():
+        for k, v in {"BIG": body, "SMALL": "\n".join(lines), "DECK": prop("scRecordDeck"), "RECORD": prop("scRecord"), "SHOWN": prop("scShownSpeed"), "POSITIVE": prop("isPositiveSpeed"), "NAME": percent.group(1)}.items():
             script = script.replace("@" + k + "@", v)
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

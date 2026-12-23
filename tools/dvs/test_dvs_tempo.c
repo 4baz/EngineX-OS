@@ -86,8 +86,10 @@ static void a_set(const char *name, int swapped, double hole) {
     NEAR(&k, 1.0, 0.01, "0.8 s after the platter has its speed");
     play(&k, 1.0, 1.0, 0.0, 3.0, 0, 0, swapped);
     NEAR(&k, 1.0, settle, "settled");
+    play(&k, 1.0, 1.0, 0.0, 5.0, 0, 0, swapped);
+    NEAR(&k, 1.0, hole > 0.0 ? 0.0002 : 0.0001, "after five turns, to the last digit"); /* 120.01 at most */
     play(&k, 1.0, 1.0, 0.0, 20.0, 0, 0, swapped);
-    CHECK(k.changes <= 2, "%s: %d changes in 20 s of a steady record (%.5f to %.5f)", name, k.changes, k.low, k.high);
+    CHECK(k.changes <= 1, "%s: %d changes in 20 s of a steady record (%.5f to %.5f)", name, k.changes, k.low, k.high);
     static const double slider[] = {1.02, 1.04, 1.08, 0.96, 1.005, 1.0, 1.35, 0.72};
     double was = 1.0;
     for (unsigned i = 0; i < sizeof slider / sizeof *slider; i++) {

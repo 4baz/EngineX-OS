@@ -2003,8 +2003,10 @@ SERVICES_MAIN = """
 			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
 				const lenMs = len / srVal * 1000
 				// #506: a vinyl has a lead-in: put down in its first 10 s (leadMs; none on a CD) the needle is at the start of the track, and the
-				// first beat can be scrubbed there; further in, the track is that much behind the record.
-				const target = Math.max(0, Math.min(ds.needleMs - (ds.leadMs || 0), Math.max(0, lenMs - 100)))
+				// first beat can be scrubbed there; further in, the track is that much behind the record. Engine takes no position before the start,
+				// but the record can be turned back past it. since: how far the record went on until this line had its turn; a busy unit was late by that much.
+				const since = ds.positionMs >= 0 && Math.abs(ds.positionMs - ds.needleMs) < 2000 ? ds.positionMs - ds.needleMs : 0
+				const target = Math.max(0, Math.min(Math.max(0, ds.needleMs - (ds.leadMs || 0)) + since, Math.max(0, lenMs - 100)))
 				st.seek.value = target / lenMs
 				st.seekAt = now
 				st.frameAt = now
@@ -21777,7 +21779,8 @@ def edits(dev: bool):
         ("    Text {\n        id: speedRangeText\n",
          '    readonly property int scDeckIdx: typeof deckPerformanceDataContent !== "undefined" && deckPerformanceDataContent && deckPerformanceDataContent.deckView && deckPerformanceDataContent.deckView.deckData ? deckPerformanceDataContent.deckView.deckData.deckIndex : (typeof deckTrackDataContent !== "undefined" && deckTrackDataContent ? deckTrackDataContent.deckIndex : (typeof scDisplay !== "undefined" && scDisplay ? scDisplay.deck : 0))\n'
          # #537: a deck that follows a control record: the record's %, not the fader's.
-         '    readonly property real scRecord: typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(scDeckIdx) : 0\n'
+         '    readonly property int scRecordDeck: scDeckIdx > 0 ? scDeckIdx : typeof deckSharedItems !== "undefined" && deckSharedItems && deckSharedItems.deckData ? deckSharedItems.deckData.deckIndex : typeof control !== "undefined" && control && control.deckData ? control.deckData.deckIndex : 0\n'
+         '    readonly property real scRecord: typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(scRecordDeck) : 0\n'
          '    readonly property real scShownSpeed: scRecord > 0 ? (scRecord - 1) * 100 : speedState\n'
          '    readonly property var scFineDeckProp: scDeckIdx > 0 ? Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + scDeckIdx) : null\n'
          '    readonly property real scFineDeckVal: scFineDeckProp && scFineDeckProp.translator ? scFineDeckProp.translator.value : 0\n'

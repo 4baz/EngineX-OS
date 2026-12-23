@@ -9,7 +9,7 @@
 #   2. Deck 1 tracks pitch change (+8% -> +1.08x);
 #   3. Deck 1 reverses (-1.00x);
 #   4. Stopping the timecode stops Deck 1 dead;
-#   5. A needle drop (+30 s jump to 40.0 s) relocks and Deck 1 jumps & follows;
+#   5. A needle drop (+30 s jump to 40.0 s) relocks and Deck 1 jumps & follows (on a vinyl to 30.0 s: its lead-in, #506);
 #   6. ZERO timecode audio reaches ANY of the 8 output channels (Master, Booth,
 #      Headphones, Zone) while the loaded 80 Hz musical track plays cleanly.
 #
@@ -473,7 +473,8 @@ if not (r_p8 > r_fwd + 0.03 and 0.95 <= r_p8 <= 1.25): errs.append(f"+8% rate {r
 if not (-1.15 <= r_rev <= -0.85): errs.append(f"rev rate {r_rev:.3f} out of [-1.15, -0.85]")
 if abs(p7 - p6) > 35.0: errs.append(f"stop drifted {abs(p7-p6):.1f} ms")
 if max_seq < 1: errs.append("needle drop never incremented needleSeq")
-if not (37000.0 <= p8 <= 43500.0): errs.append(f"needle drop did not jump near 40000 ms (got {p8:.1f})")
+at = 40000.0 - (10000.0 if scenario.startswith("traktor") else 0.0)  # a vinyl has a lead-in of 10 s (#506), a CD has none
+if not (at - 3000.0 <= p8 <= at + 3500.0): errs.append(f"needle drop did not jump near {at:.0f} ms (got {p8:.1f})")
 if not (0.85 <= r_nd <= 1.15): errs.append(f"post-needle follow rate {r_nd:.3f} out of [0.85, 1.15]")
 # A needle drop is a step in the track, and what that holds at 1 and 2 kHz is as loud as the track is. While the mixer hardware works as a computer's sound
 # card, Engine's channels are 14 dB up on their way to it (and it takes 20 dB off), so the same step is too.

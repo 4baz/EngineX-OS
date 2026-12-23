@@ -82,6 +82,7 @@ static void record(const char *name, double lead) {
     }
     static const double spins[] = {-1.0, -2.0, -4.0, -6.0};
     for (unsigned i = 0; i < sizeof spins / sizeof *spins; i++) { /* from 17 s back to 3 s, and on */
+        if (k.s.def->resolution * -spins[i] > 16000.0) continue; /* a tone the input cannot follow (Traktor's CD, 18 kHz) */
         up(&k, 0.5);
         down(&k, 17.0);
         turn(&k, 1.0, 0, 1.0);
