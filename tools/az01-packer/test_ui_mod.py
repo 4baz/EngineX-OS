@@ -21690,7 +21690,11 @@ function sequence() {
                     if name != "NH08" and state == 1:
                         # Turned on on every non-Mixstream board, Shift + LOOP enters the mode instead of PadModeButton1ShiftPressed; the rest is stock.
                         self.assertNotIn("/Engine/Deck1/PadModeButton1ShiftPressed trigger", got)
-                        self.assertEqual([g for g in got if g], [s for s in stock if s and "PadModeButton1ShiftPressed" not in s])
+                        want = [s for s in stock if s and "PadModeButton1ShiftPressed" not in s]
+                        # The last press leaves the mode with the button that is lit underneath: back to its first mode, so the other button first.
+                        self.assertEqual(want[-1], "/Engine/Deck1/PadModeButton3Pressed trigger")
+                        want[-1] = "/Engine/Deck1/PadModeButton0Pressed trigger, " + want[-1]
+                        self.assertEqual([g for g in got if g], want)
                     else:
                         # Off (the default on every board) or Mixstream (on-screen bank only): all stock.
                         self.assertEqual(got, stock)
@@ -21720,6 +21724,9 @@ for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP2
         assert.equal(module.scBeatJumpOn, false, name + ' button ' + i);
         assert.equal(globalConfig.scBeatJumpDecks, 1 << 3, name + ' Deck3 kept');
         assert.ok(writes.includes('/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'), name + ' ' + writes);
+        // The button that is lit underneath goes back to its mode, not on to its second one (HOT CUE gave CUES ROLL on PRIME 4 G2): the
+        // other button first, as after a reassigned button (#413). The rest stays one press.
+        assert.deepEqual(writes, (i === 0 ? ['/Engine/Deck1/PadModeButton1Pressed trigger'] : []).concat('/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'), name);
     }
     // Shift + the other pad mode buttons stay stock.
     for (const i of [0, 2, 3]) { writes = []; pressMode(i, true); assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton' + i + 'ShiftPressed trigger']) }

@@ -20790,7 +20790,8 @@ def edits(dev: bool):
         "                            ).translator.trigger()\n"
         "                        }\n",
         "                        } else {\n"
-        "                            if (module.scBeatJumpOn) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
+        "                            const wasBank = module.scBeatJumpOn\n"
+        "                            if (wasBank) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            const customMode = (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scPadModeSlot === \"function\")\n"
         "                                ? globalConfig.scPadModeSlot(model.index) : \"Default\"\n"
         "                            if (customMode !== \"Default\") {\n"
@@ -20859,7 +20860,7 @@ def edits(dev: bool):
         "                            // The modes this button has on this unit: SYSTEM ONE has ROLL and LOOPS on its second, PRIME 4 G2 has ROLL and FILTER ROLL on its third.\n"
         "                            const has = [\"primaryPadModes\", \"secondaryPadModes\"].map(function (k) { return Config.device[k] ? Config.device[k][model.index] : undefined })\n"
         "                            const ownMode = (has[0] || has[1] ? has : [[\"CUES\", \"LOOPS\", \"AUTO\", \"ROLL\"][model.index]]).indexOf(prevMode) >= 0\n"
-        "                            if (cppLit && ((wasCustomOwned || wasCustomBeatJump) || (module.scHasCustomPadModes && prevMode && prevMode !== \"STEMS\" && !ownMode))) {\n"
+        "                            if (cppLit && ((wasBank || wasCustomOwned || wasCustomBeatJump) || (module.scHasCustomPadModes && prevMode && prevMode !== \"STEMS\" && !ownMode))) {\n"
         "                                const other = (model.index + 1) % 4\n"
         "                                const pOther = Planck.getProperty(`${deckConfig.activeDeckPath}PadModeButton${other}Pressed`)\n"
         "                                if (pOther && pOther.translator) pOther.translator.trigger()\n"
