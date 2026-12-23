@@ -504,7 +504,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 - **可選 BeatGridX 分析引擎**：在 `設定檔 → 曲庫 → 分析引擎` 可選 `Engine`（預設）或 `BeatGridX`，資料夾與歌單支援一鍵 `分析`。
 - **Stems 管理與播放機快捷操作**：網頁主控台可統一管理與重算所有 Stems；播放機 Stems 清單支援左滑重算、右滑刪除。
 - **17 種 Color FX 與 Mixstream 殘響**：`設定檔 → 播放 → 全域 Color FX 風格` 新增 17 種效果並支援依按鍵指定；Mixstream Pro 系列 `Reverb` 濾波效果恢復出聲。
-- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**碟機 → 儲存裝置與曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
+- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**碟機 → 磁碟與曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
 - **更多操控與串流改進**：支援 `隱藏 Roll 三連音` 與 `同步保護容差`、OneDrive / Google Drive / Deezer 家庭帳號、`SYSTEM ONE` 直立螢幕排版最佳化與 `LC6000` 接 USB 集線器。
 
 ---
