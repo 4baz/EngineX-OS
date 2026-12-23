@@ -1144,7 +1144,9 @@ def case_monkey():
             if not problem and got == want:
                 break
         if problem or got != want:
-            wrong.append("%s after %s: %s%s" % (what, " / ".join(log[-4:]), problem, "" if got == want else "; %s instead of %s" % (got, want)))
+            place = [js("get('/Engine/Deck1/Track/TrackPosition')")["unnormalized"], time.sleep(0.3), js("get('/Engine/Deck1/Track/TrackPosition')")["unnormalized"]]
+            wrong.append("%s after %s: %s%s; deck %s, %+d in 0.3 s, later: %s" % (what, " / ".join(log[-4:]), problem, "" if got == want else "; %s instead of %s" % (got, want),
+                                                                                "plays" if js("deck(1)")["playing"] else "is paused", (place[2] or 0) - (place[0] or 0), look()[0] or "right"))
         log.append(what)
 
     ui("stemsEqMode=%d" % (seed % 2))
