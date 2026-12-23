@@ -10,6 +10,7 @@
 window.ENGINEX_INTRO = {
   "banner": "docs/assets/hero-banner.svg",
   "recordings": {
+    "startup": {"w": 1280, "h": 800, "sound": false},
     "dvs": {"w": 1280, "h": 800, "sound": true},
     "stems": {"w": 1280, "h": 800, "sound": true},
     "rekordbox": {"w": 1280, "h": 800, "sound": true},
@@ -627,6 +628,11 @@ window.ENGINEX_INTRO = {
     "gen1": { "s": "一代机：U 盘直接安装", "t": "一代機：隨身碟直接安裝", "e": "First generation: installs from a USB stick" },
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
     "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
+    "film": {
+      "s": "{v} 的开机动画。点一下屏幕即可跳过，也可以在网页控制台关闭。",
+      "t": "{v} 的開機動畫。點一下螢幕即可跳過，也可以在網頁主控台關閉。",
+      "e": "The start-up film of {v}. A touch skips it, and the Web Console switches it off."
+    },
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
     "back": {
