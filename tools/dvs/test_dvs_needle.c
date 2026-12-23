@@ -99,6 +99,12 @@ static void record(const char *name, double lead) {
     turn(&k, 0.03, 0.1, 6.0);        /* a hand that pushes the record along, slower than the needle can read */
     turn(&k, 0.0, 0.05, 3.0);
     turn(&k, 1.0, 0.05, 1.5);
+    CHECK(k.st.needle_seq == seq, "%s: pushed along slowly: %u needle drops, the last at %.2f s", name, k.st.needle_seq - seq, k.st.needle_ms / 1000.0);
+    seq = k.st.needle_seq;
+    turn(&k, 0.01, 0.05, 20.0);      /* so slowly that nothing is heard at all: 0.2 s of the record */
+    turn(&k, 1.0, 0.05, 1.5);
+    CHECK(k.st.needle_seq == seq, "%s: crept on unheard: %u needle drops, the last at %.2f s", name, k.st.needle_seq - seq, k.st.needle_ms / 1000.0);
+    seq = k.st.needle_seq;
     scrub(&k, 5.0, 5.0, 3.0);        /* a hard scratch */
     turn(&k, 1.0, 0.05, 1.0);
     CHECK(k.st.needle_seq == seq, "%s: a hand on the record in the lead-in: %u needle drops, the last at %.2f s", name, k.st.needle_seq - seq, k.st.needle_ms / 1000.0);
