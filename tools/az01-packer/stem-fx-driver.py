@@ -976,6 +976,18 @@ def case_knobfx():
             knob(cc, (1, 0, 2, 0, 1, 1, 3, 0)[i % 8])
             time.sleep(0.02)
         knob(cc, 0)
+    # A slow turn is a fade: what it leaves is as quiet as the part was about a second before it was gone, not the whole part again.
+    ready()
+    time.sleep(1)
+    full = float(level(pcm(frames() - 2 * BEAT, 2 * BEAT)[:, 0], HZ["vocal"], 0.02).max())
+    turn(4, 64, 0, 4)
+    at = until(lambda: frames(), lambda n: not js("parts()")[0], 5, 0.02)
+    wait(4)
+    voice, n = level(pcm(at, 4 * BEAT)[:, 0], HZ["vocal"], 0.02), int(BEAT / (rate // 200))
+    tops = [float(voice[i:i + n].max()) / full for i in range(0, len(voice) - n, n)]
+    check(0.08 < max(tops[1:]) < 0.3 and tops[-1] < 0.6 * max(tops), "a turn of four seconds: a quiet echo", "each beat after it, of the part: %s" % " ".join("%.3f" % v for v in tops))
+    turn(4, 0, 64)
+    centre()
     cc, mine, x = down("trembling at its end", "high", after=shake)
     echo_of("trembling at its end", "high", mine, x)
     turn(cc, 0, 64)

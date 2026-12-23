@@ -257,10 +257,11 @@ static void go(unsigned d, int64_t to) { /* a seek, or a loop's seam: what was r
     deck_reads(d, 17);
     while (line[d] < to + AHEAD) deck_reads(d, READ);
 }
+static unsigned ticks_a_block = 2; /* output blocks are longer on some models than on others */
 static void play(unsigned d, struct song *s, uint32_t frames, uint32_t block) { /* appends */
     for (uint32_t n; frames; frames -= n) {
         n = frames < block ? frames : block;
-        sfx_ticks += 2;
+        sfx_ticks += ticks_a_block;
         if (!ahead && !single) deck_reads(d, n);
         for (uint32_t i = 0; i < n; i++) {
             float out[2];
@@ -736,9 +737,12 @@ static void test_knobs(void) {
     only(-1);
     /* a slow turn is a fade: its echo is no louder than the part was about a second before it was gone. */
     turn_blocks = 350; /* four seconds */
-    both(s_turn);
-    g = match(VOCAL, pressed_at + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
-    CHECK(g > powf(10.0f, cc_db(17) / 20) && g < powf(10.0f, cc_db(23) / 20), "a turn of four seconds: the echo is %.3f of the part", g);
+    for (ticks_a_block = 1; ticks_a_block < 5; ticks_a_block++) {
+        both(s_turn);
+        g = match(VOCAL, pressed_at + 1000, BEAT - 1000, AT - BEAT, &rest) / SC_SFX_FIRST;
+        CHECK(g > powf(10.0f, cc_db(12) / 20) && g < powf(10.0f, cc_db(18) / 20), "a turn of four seconds, %u output blocks a read: the echo is %.3f of the part", ticks_a_block, g);
+    }
+    ticks_a_block = 2;
     turn_blocks = 20;
     /* The FX pad as it was: its echo is as loud as the part was at the press, wherever the knob came from. */
     both(s_pad_after_knob);

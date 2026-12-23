@@ -2115,7 +2115,7 @@ enum {
     SFX_REFILL_BEFORE = 512, // and how much of that lies before the place the deck jumps to
     SFX_SINGLE = 64,        // without key lock: frames of the track rendered at once
     SFX_STILL = 4096,       // and the output frames at one place that mean the deck was stopped, about 0.1 s
-    SFX_TURN = 6, SFX_TURN_STEP = 40 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many output blocks, a good second
+    SFX_TURN = 6, SFX_TURN_STEP = 8192 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many heard frames, about a second
 };
 static void stem_fx_settings(int on);
 static unsigned stems_wanted; // #513: decks (bits) where a pad took a part out; the main thread sees to them (stems_ahead)
@@ -7079,8 +7079,8 @@ struct sfx_deck {
     struct sc_sfx_part part[SC_SFX_PARTS];
     struct sc_sfx_tape tape;
     float level[SC_SFX_PARTS]; /* the last gain a part was heard at */
-    float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of time; `turn`: the step that runs */
-    unsigned turn;
+    float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of what was heard; `turn`: the step that runs */
+    int64_t turn;
     const void *track, *id;
     unsigned ticks, cuts_done, loads_seen;
     int backwards, taped;
@@ -7167,11 +7167,13 @@ static void sfx_block(struct sfx_deck *d, const void *sas) {
     const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
     if (ticks - d->ticks > SFX_STOOD_STILL) sfx_stopped(d);
     d->ticks = ticks;
-    const unsigned turn = ticks / SFX_TURN_STEP, gone = turn - d->turn;
-    for (unsigned i = 0; i < gone && i < SFX_TURN; i++) memset(d->most[(turn - i) % SFX_TURN], 0, sizeof d->most[0]);
-    d->turn = turn;
+    const int64_t step = d->tape.total / SFX_TURN_STEP; // not in ticks: an output block is longer on some models. After a jump this may be a step back
+    while (d->turn < step) {
+        d->turn = step - d->turn > SFX_TURN ? step - SFX_TURN + 1 : d->turn + 1;
+        memset(d->most[d->turn % SFX_TURN], 0, sizeof d->most[0]);
+    }
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
-        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float), *most = &d->most[turn % SFX_TURN][k];
+        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float), *most = &d->most[d->turn % SFX_TURN][k];
         if (g > 0.0f) d->level[k] = g;
         if (g > *most) *most = g;
     }
