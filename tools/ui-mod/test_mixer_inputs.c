@@ -326,7 +326,7 @@ static void test_does_not_follow(const char *dir) {
     run(6000);
     assert(mi_change.state == MI_REFUSED && !hw.believed && out.now > .999);
     no_harm("does not follow", FADE);
-    assert(out.longest < FS * 7 / 10);
+    assert(out.longest < FS * 6 / 5 && !strcmp(mi_change.why, "does not follow"));
     const int asks = told;
     look(); run(8000);
     assert(told == asks && out.longest == 0 && out.now > .999); /* left alone */
@@ -348,7 +348,7 @@ static void test_does_not_follow(const char *dir) {
 static void test_follows_slowly(const char *dir) {
     start(dir, "JC11");
     engine_sets_up();
-    hw.slow = 30; /* 0.17 s */
+    hw.slow = 60; /* 0.35 s */
     dvs_on(5);
     run(4000);
     assert(mi_change.state == MI_SECOND && hw.way == 1 && !hw.believed && fabs(out.now - .5) < .01);
@@ -356,6 +356,22 @@ static void test_follows_slowly(const char *dir) {
     run(1000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999);
     no_harm("follows slowly", FADE);
+    stop();
+}
+
+/* DVS is on at the start, and Engine's sound begins later than its mixer set-up. */
+static void test_sound_starts_late(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(12);
+    for (int i = 0; i < 2000; i++) mi_tick(clock_ms += 4); /* 8 s without a block */
+    assert(told == 2 && mi_change.state == MI_QUIET);
+    run(1000);
+    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
+    no_harm("sound starts late", FADE);
+    dvs_on(0);
+    for (int i = 0; i < 400; i++) mi_tick(clock_ms += 4); /* and it stops before DVS goes off: the hardware is told all the same */
+    assert(mi_change.state == MI_FIRST && hw.way == 2);
     stop();
 }
 
@@ -367,7 +383,7 @@ static void test_does_not_play_engine(const char *dir) {
     run(3500);
     assert(mi_change.state == MI_SECOND); /* it follows, and the decks are silent, */
     run(3000);
-    assert(mi_change.state == MI_REFUSED && hw.way == 2 && out.now > .999 && out.longest < FS * 5 / 2); /* for no more than two seconds and a half */
+    assert(mi_change.state == MI_REFUSED && hw.way == 2 && out.now > .999 && out.longest < FS * 5 / 2 && !strcmp(mi_change.why, "does not play the decks")); /* for no more than two seconds and a half */
     no_harm("does not play Engine", FADE);
     stop();
 }
@@ -383,7 +399,7 @@ static void test_goes_back_by_itself(const char *dir) {
         run(3500);
         assert(out.loud < FS / 40 && out.wrong < 5.01); /* what was on its way */
         if (k < 3) assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
-        else { assert(mi_change.state == MI_REFUSED && out.now > .999); break; } /* it does not hold: as Engine set it up */
+        else { assert(mi_change.state == MI_REFUSED && out.now > .999 && !strcmp(mi_change.why, "goes back by itself")); break; } /* it does not hold: as Engine set it up */
     }
     stop();
 }
@@ -479,6 +495,7 @@ int main(void) {
     test_two_turntables(dir, 100); /* the device takes part of every block */
     test_does_not_follow(dir);
     test_follows_slowly(dir);
+    test_sound_starts_late(dir);
     test_does_not_play_engine(dir);
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);

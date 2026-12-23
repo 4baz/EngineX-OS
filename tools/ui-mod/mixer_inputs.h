@@ -31,7 +31,7 @@ enum {
     MI_CH = 8,       /* interleaved 32-bit channels, both ways */
     MI_CHUNK = 256,  /* frames sorted at a time */
     MI_SURE = 3,     /* blocks in a row that decide what the hardware does (17 ms) */
-    MI_WAIT_MS = 250, /* for the hardware to follow; it takes one block of 8 samples, the messages and the streams about 30 ms */
+    MI_WAIT_MS = 500, /* for the hardware to follow; it takes one block of 8 samples, the messages and the streams about 30 ms on an idle unit */
     MI_TRIES = 2,
     MI_LOSSES = 3,   /* times a minute it may go back by itself before DVS leaves it alone */
     MI_UNPLAYED = 350 /* blocks (2 s) Engine may play without anything of it in the hardware's mix */
@@ -165,11 +165,12 @@ struct mi_change {
     enum mi_state state;
     int tries, losses;
     uint64_t since, lost; /* ms */
+    const char *why;      /* MI_REFUSED: what the hardware did */
 };
 
 /* wanted: a deck needs CH3. ready: Engine has set the hardware up and both sound streams are the known ones. Returns what to tell the hardware now. */
 static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wanted, int ready, unsigned rate, uint64_t now) {
-    const int quiet = MI_GET(m->silent) >= rate / 16u || now - c->since > 400u; /* 62 ms: what was written before has been played */
+    const int quiet = MI_GET(m->silent) >= rate / 16u; /* 62 ms: what was written before has been played */
     const int second = MI_GET(m->second) >= MI_SURE, first = MI_GET(m->first) >= MI_SURE;
     if (MI_GET(m->anew)) { /* silent until that is done, and a fresh start */
         MI_SET(m->sound, 0);
@@ -207,8 +208,8 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         c->since = now;
         c->state = MI_QUIET;
         return MI_TELL_NONE;
-    case MI_QUIET:
-        if (!quiet) return MI_TELL_NONE;
+    case MI_QUIET: /* for as long as the output stream takes to run */
+        if (!quiet || !MI_GET(m->now)) return MI_TELL_NONE;
         c->since = now;
         c->state = MI_ASKED;
         return MI_TELL_SECOND;
@@ -221,26 +222,34 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (now - c->since < MI_WAIT_MS) return MI_TELL_NONE;
         c->since = now;
         if (wanted && ++c->tries < MI_TRIES) return MI_TELL_SECOND;
-        c->state = MI_ASKED2; /* it does not follow: as before, and MI_REFUSED from there */
+        c->why = "does not follow";
+        c->state = MI_ASKED2; /* as before, and MI_REFUSED from there */
         return MI_TELL_FIRST;
     case MI_SECOND:
         c->tries = 0;
         if (first) { /* it went back by itself: Engine's sorting at once, and then again */
             if (now - c->lost > 60000u) c->losses = 0;
             c->lost = c->since = now;
-            if (++c->losses > MI_LOSSES) c->tries = MI_TRIES;
+            if (++c->losses > MI_LOSSES) {
+                c->tries = MI_TRIES;
+                c->why = "goes back by itself";
+            }
             c->state = c->losses > MI_LOSSES ? MI_ASKED2 : MI_FIRST;
             return c->losses > MI_LOSSES ? MI_TELL_FIRST : MI_TELL_NONE;
         }
-        if (MI_GET(m->unplayed) > MI_UNPLAYED) c->tries = MI_TRIES; /* nobody hears the decks: back, and MI_REFUSED from there */
-        else if (wanted) return MI_TELL_NONE;
+        if (MI_GET(m->unplayed) > MI_UNPLAYED) { /* nobody hears the decks: back, and MI_REFUSED from there */
+            c->tries = MI_TRIES;
+            c->why = "does not play the decks";
+        } else if (wanted) {
+            return MI_TELL_NONE;
+        }
         MI_SET(m->silent, 0u);
         MI_SET(m->sound, 0);
         c->since = now;
         c->state = MI_QUIET2;
         return MI_TELL_NONE;
     case MI_QUIET2:
-        if (!quiet) return MI_TELL_NONE;
+        if (!quiet && now - c->since < 400u) return MI_TELL_NONE; /* a stream that has stopped is silent as well */
         c->since = now;
         c->state = MI_ASKED2;
         return MI_TELL_FIRST;

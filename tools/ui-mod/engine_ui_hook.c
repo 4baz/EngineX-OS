@@ -2269,17 +2269,15 @@ static int mi_engine_says(void *handle, const uchar *e) {
     return hold;
 }
 
-/* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port, so nothing takes it
- * for a controller. */
+/* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port and no name, so
+ * Engine, which hears of new clients, has nothing to look at. */
 static int mi_send(const uchar *body, uint32_t len) {
     int (*open)(void **, const char *, int, int) = next_symbol(&mi_seq_fn[1], "snd_seq_open");
-    int (*name)(void *, const char *) = next_symbol(&mi_seq_fn[2], "snd_seq_set_client_name");
     int (*send)(void *, void *) = next_symbol(&seq_direct_cache, "snd_seq_event_output_direct");
     if (!open || !send) return 0;
     if (!mi_seq) {
         void *seq = NULL;
         if (open(&seq, "default", 1 /* output */, 1 /* never wait */) < 0 || !seq) return 0;
-        if (name) (void)name(seq, "EngineX inputs");
         mi_seq = seq;
     }
     uchar to[4][2];
@@ -4194,11 +4192,11 @@ static void mi_tick(uint64_t now_ms) {
         pthread_mutex_unlock(&dvs_bind_mu);
         led_replay(__atomic_load_n(&led_pct, __ATOMIC_RELAXED)); /* the hardware has sent its idea of the CUE and the FX select lights */
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
-        fprintf(stderr, card ? "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now; the master is 6 dB quieter\n"
-                             : "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
+        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
+        else fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
     }
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not work that way: CH4 is the only input\n");
+        fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
 }
 
 static void *dvs_worker_thread(void *arg) {
