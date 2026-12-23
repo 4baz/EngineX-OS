@@ -72,5 +72,12 @@ class Drive(unittest.TestCase):
         self.assertIn(struct.pack(">I", 139025), pco2)
 
 
+class Scenes(unittest.TestCase):
+    def test_the_recorder_knows_the_scenes_of_both_files(self):
+        with mock.patch.object(sys, "path", [str(HERE), *sys.path]):
+            scenes = load("clip_scenes").SCENES
+        self.assertLessEqual({"dvs", "fourdecks", "stems", "rekordbox", "streaming", "settings"}, set(scenes))
+
+
 if __name__ == "__main__":
     unittest.main()
