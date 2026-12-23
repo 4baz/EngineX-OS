@@ -20,6 +20,7 @@
 #define DVS_MK2_STREAK_MIN 110          /* a whole register of bits that each came as predicted */
 #define DVS_LISTEN_AFTER_MS 25.0        /* a signal but no position for this long: listen for a record again */
 #define DVS_MK2_LISTEN_AFTER_MS 60.0    /* the second generation costs more: after the others had their chance */
+#define DVS_LISTEN_SPEED 0.2            /* of the known record's speed: below, a hand moves it. Another record is faster: 1000 Hz against 3000 at the most */
 #define DVS_ASK_AGAIN_MS 500.0          /* a known sequence, but outside of the record: ask again after this */
 #define DVS_FORWARDS_MS 500.0           /* a platter that turns steadily for this long turns forwards, */
 #define DVS_BACKWARDS_MS 2200.0         /* and one that seems to turn backwards for this long as well */
@@ -864,8 +865,11 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     if (dec->tc_active)
         submit_frames_to_tc(dec, stereo_pcm, nframes);
 
-    /* No position for the signal (zero LUT RAM until a record is recognised). */
-    if (is_silent || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
+    /* No position for the signal (zero LUT RAM until a record is recognised). A record that is known and creeps under a hand has none either, and its bits,
+     * read at a tenth of their speed, look like any other maker's: the deck lost its record at a cue and stood still until it was recognised again.
+     * Another record is put on with the platter turning. */
+    const bool creeps = dec->had_lock && fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms; /* the block before this one */
+    if (is_silent || creeps || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
         if (dec->unlocked_signal_samples)
             sniffer_reset(dec);
         dec->same_again = 0;
@@ -930,7 +934,11 @@ void dvs_decoder_process(struct dvs_decoder *dec,
             const double went = pos_ms - dec->expected_pos_ms, stood = pos_ms - dec->last_pos_ms - dec->tempo.sure * 1000.0;
             const double crept = dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS ? 0.0 : dec->tempo.rest * 1000.0 * DVS_NEEDLE_UNSEEN;
             if (fmin(fabs(went), fabs(stood)) > DVS_NEEDLE_JUMP_MS + (crept < DVS_NEEDLE_UNSEEN_MAX_MS ? crept : DVS_NEEDLE_UNSEEN_MAX_MS)) {
-                if (dec->needle_pending &&
+                /* Three readings in a row are one and the same bit while the record creeps: they prove nothing. */
+                if (fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms) {
+                    dec->needle_pending = false;
+                    dec->needle_cand_hits = 0;
+                } else if (dec->needle_pending &&
                     fabs(pos_ms - (dec->needle_cand_ms + dt_ms * pitch)) < DVS_NEEDLE_CONFIRM_TOL_MS) {
                     dec->needle_cand_hits++;
                     dec->needle_cand_ms = pos_ms;

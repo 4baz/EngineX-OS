@@ -157,9 +157,53 @@ static void record(const char *name, double lead) {
         k.hum = 0.0;
         turn(&k, 1.0, 0, 1.0);
     }
+    /* Held and rocked at the cue, as slowly as a hand does it: it stays the record it is. Taken for another maker's, the deck let go of it. */
+    turn(&k, 1.0, 0, 1.0);
+    const int carrier = k.st.carrier_hz;
+    int lost = 0;
+    seq = k.st.needle_seq;
+    for (unsigned i = 0; i < 90; i++) {
+        static const double creep[] = {0.02, -0.03, 0.04, 0.03, -0.02, 0.06};
+        const double from = k.time;
+        turn(&k, creep[i % 6], 0.05, 0.4);
+        scrub(&k, 0.3 + 0.17 * (i % 9), 0.05 + 0.04 * (i % 11), 0.6);
+        if (k.st.carrier_hz != carrier || strcmp(k.st.profile, name)) {
+            lost++;
+            if (lost == 1) printf("%s: rocked at the cue from %.1f s on: now %s, %d Hz\n", name, from, k.st.profile, k.st.carrier_hz);
+            turn(&k, 1.0, 0.05, 3.0);
+        }
+    }
+    CHECK(!lost, "%s: lost %d times while a hand rocked it at the cue", name, lost);
+    turn(&k, 1.0, 0.05, 1.0);
+    CHECK(k.st.locked && k.st.needle_seq == seq, "%s: and it plays on from there: %u needle drops", name, k.st.needle_seq - seq);
     dvs_decoder_destroy(k.dec);
     dvs_decoder_free_all_luts();
     tc_synth_close(&k.s);
+}
+
+/* Another maker's record, put on after one with a tone up to three times as high, at any speed of the slider: recognised, and soon. */
+static void another(const char *first, const char *then, double speed) {
+    struct table k;
+    memset(&k, 0, sizeof k);
+    struct tc_synth other;
+    if (!tc_synth_open(&k.s, first, 200.0) || !tc_synth_open(&other, then, 200.0)) { CHECK(0, "no record %s or %s", first, then); return; }
+    k.t = (struct tc_turntable){.level = 6000, .gain_r = 0.85, .azimuth_cyc = 0.01, .noise = 40, .rumble = 120, .hum = 20, .rng = 5u};
+    k.dec = dvs_decoder_create(RATE, DVS_MODE_AUTO, NULL, false, NULL);
+    k.at = 20.0;
+    k.v = 1.0;
+    turn(&k, 1.0, 0, 3.0);
+    CHECK(k.st.locked && !strcmp(k.st.profile, first), "%s: %s", first, k.st.profile);
+    const struct tc_synth before = k.s;
+    up(&k, 5.0);
+    k.s = other;
+    down(&k, 30.0);
+    turn(&k, speed, 0, 3.0);
+    CHECK(k.st.locked && !strcmp(k.st.profile, then), "%s after %s at %.2f of the speed: %s, locked %d", then, first, speed, k.st.profile, k.st.locked);
+    k.s = before;
+    dvs_decoder_destroy(k.dec);
+    dvs_decoder_free_all_luts();
+    tc_synth_close(&k.s);
+    tc_synth_close(&other);
 }
 
 int main(int argc, char **argv) {
@@ -170,6 +214,12 @@ int main(int argc, char **argv) {
     verbose = argc > 1 && !strcmp(argv[argc - 1], "-v");
     for (unsigned i = 0; i < sizeof records / sizeof *records; i++)
         if (strstr(records[i].name, only)) record(records[i].name, records[i].lead);
+    if (!*only || !strcmp(only, "another")) {
+        another("traktor_mk2_cd", "serato_2a", 0.84);
+        another("traktor_mk2_a", "pioneer_a", 0.92);
+        another("traktor_a", "serato_2b", 1.0);
+        another("serato_2a", "traktor_a", 1.08);
+    }
     printf(failed ? "test_dvs_needle: %d FAILED\n" : "test_dvs_needle: OK\n", failed);
     return failed != 0;
 }

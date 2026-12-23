@@ -33,7 +33,7 @@ Item {
     function ms(d, what) { const sr = opt("/Engine/Deck" + d + "/Track/SampleRate"), v = opt("/Engine/Deck" + d + "/Track/" + what); return sr && v && sr.value > 0 ? v.unnormalized / sr.value * 1000 : -1 }
     function num(p) { const t = opt(p); return t ? t.unnormalized : null }
     function look(d) {
-        const p = "/Engine/Deck" + d, m = PlanckGUI.views.getPhaseMeter(d - 1), r = pack(), s = r && r.scDvsSnap ? r.scDvsSnap[d] : null
+        const p = "/Engine/Deck" + d, m = PlanckGUI.views.getPhaseMeter(d - 1), s = fresh[d] || null
         return {at: Date.now(), pos: ms(d, "TrackPosition"), bpm: num(p + "/CurrentBPM"), own: num(p + "/OriginalBPM"), speed: (opt(p + "/SpeedState") || {}).string, fader: (opt(p + "/Speed") || {}).value,
             sync: (opt(p + "/SyncMode") || {}).string, lead: !!(opt(p + "/DeckIsMaster") || {}).state, master: num("/Engine/Master/MasterTempo"), play: !!(opt(p + "/PlayState") || {}).state,
             held: !!(opt(p + "/ExternalScratchWheelTouch") || {}).state, loop: !!(opt(p + "/Track/LoopEnableState") || {}).state, phase: m ? [m.enabled, m.active, m.isAligned, m.phaseOffset] : null,
@@ -43,13 +43,30 @@ Item {
     property int watched: 0
     property var seen: []
     property var fz: null // what a check notes down for itself
+    property var taken: null
     function watch(d) { seen = []; watched = d }
     function watchEnd() { watched = 0; return seen }
+    // The decoder's own words, asked for here: the page's copy (scDvsSnap) is up to 0.4 s old while nothing has changed that the page goes by.
+    property var fresh: ({})
+    property var freshReq: null
+    property bool quiet: false // dvs-freeze-check.py: what is thrown away here counts as well
     Timer {
-        interval: 40; repeat: true; running: probe.watched > 0
+        interval: 40; repeat: true; running: !probe.quiet
         onTriggered: {
-            const s = pack().scDvsSnap[probe.watched] || {}
-            probe.seen.push([ms(probe.watched, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0, s.pitch || 0])
+            const r = probe.pack()
+            if (probe.freshReq || !r || !r.scDvsStatusUrl) return
+            const x = new XMLHttpRequest()
+            probe.freshReq = x
+            x.onreadystatechange = function() {
+                if (x.readyState !== 4) return
+                probe.freshReq = null
+                try { const m = {}; for (const k of JSON.parse(x.responseText).decks) m[k.deck] = k; probe.fresh = m } catch (e) { return }
+                if (!probe.watched) return
+                const s = probe.fresh[probe.watched] || {}
+                probe.seen.push([ms(probe.watched, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0, s.pitch || 0, s.carrierHz || 0])
+            }
+            x.open("GET", r.scDvsStatusUrl)
+            x.send()
         }
     }
     function answer(id, value) {

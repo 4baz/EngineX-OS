@@ -431,6 +431,21 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* The journal says so, and does not fill up: 40 lines, then one more every 15 s. */
+    for (int i = 0; i < 60; i++)
+        if (send_pcm(fd, pcm + (i % 2) * 256 * 170 * 2, 256 * 60, sr, 2) != 0) return test_finish(1);
+    sleep_us(50000);
+    {
+        static char said_so[65536];
+        read_file(test_log, said_so, sizeof said_so);
+        int lines = 0;
+        for (const char *at = said_so; (at = strstr(at, ": the needle skipped by ")) != NULL; at++) lines++;
+        if (!strstr(said_so, "Deck 1: reads serato_cd\n") || !strstr(said_so, "Deck 1: the needle skipped by +0.4 s, to ") || lines < 30 || lines > 40) {
+            fprintf(stderr, "FAIL: the journal has %d needle drops:\n%s\n", lines, said_so);
+            return test_finish(1);
+        }
+    }
+
     /* 2. Reverse playback */
     int16_t *rev = malloc(nframes * 2 * sizeof(int16_t));
     if (!rev) abort();

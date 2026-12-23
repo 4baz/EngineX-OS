@@ -66,6 +66,7 @@ class Ask:
         self.conf, self.trigger = root + "/data/enginex/ui/settings.conf", root + "/tmp/dvs-play-trigger"
         self.status_file = root + "/run/enginex-dvs.json"
         self.waiting, self.answers, self.number = queue.Queue(), {}, 0
+        self.turn = 0.0
         self.lock, self.failed, self.rate_in = threading.Lock(), [], RATE
         self.log = open(work + "/ask.log", "a")
         me = self
@@ -81,6 +82,9 @@ class Ask:
                     pass
 
             def do_GET(self):
+                if self.path == "/turn":  # sixty of them a second (dvs-freeze-check.py)
+                    time.sleep(max(0.0, me.turn - time.time())); me.turn = max(me.turn, time.time() - 0.05) + 1 / 60
+                    return self.reply(b"")
                 try:
                     self.reply(json.dumps(me.waiting.get(timeout=0.5)).encode())
                 except queue.Empty:
@@ -212,6 +216,25 @@ class Ask:
             if time.time() > end:
                 raise RuntimeError("the record stands at %.2f s, waited for %.2f" % (self.heard(), t))
             time.sleep(0.005)
+
+    def engine(self):
+        """[pid, seconds since it started, seconds of work of its interface thread]"""
+        for pid in (p for p in os.listdir("/proc") if p.isdigit()):
+            try:
+                if os.readlink("/proc/%s/exe" % pid).endswith("/usr/Engine/Engine"):
+                    f = open("/proc/%s/task/%s/stat" % (pid, pid)).read().rsplit(")", 1)[1].split()
+                    tick = os.sysconf("SC_CLK_TCK")
+                    return int(pid), float(open("/proc/uptime").read().split()[0]) - int(f[19]) / tick, (int(f[11]) + int(f[12])) / tick
+            except OSError:
+                pass
+        return 0, 0.0, 0.0
+
+    def calm(self, seconds):
+        """Before something is timed for so long: Engine's interface waits once for a second or more, 170 to 180 s after it has started, with DVS or without, for a
+        thread of its own. Not over that moment."""
+        age = self.engine()[1]
+        if age < 200 < age + seconds + 40:
+            time.sleep(200 - age)
 
     def stop(self, wait=2.6):
         """Nothing on the input any more, for long enough that the deck is the DJ's again."""
