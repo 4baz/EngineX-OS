@@ -4254,12 +4254,22 @@ SERVICES_MAIN = """
 		return scShadowLinkId
 	}
 	// The stock phase meter controller of deck d, what this deck's header draws (null before Engine builds it).
+	// scShadowTick asks up to 25 times a second for each deck, and a question costs far more than reading the answer (Qt looks every
+	// name up again): the controller is kept for a second, and asked for again at once when Engine has deleted it.
+	property var scPhaseMeterKept: ({})
 	function scPhaseMeterOf(d) {
-		return typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.getPhaseMeter ? PlanckGUI.views.getPhaseMeter(d - 1) : null
+		const kept = scPhaseMeterKept[d], now = Date.now()
+		if (kept && now - kept.at < 1000 && now >= kept.at && typeof kept.item.enabled === "boolean") return kept.item
+		const gui = typeof PlanckGUI !== "undefined" ? PlanckGUI : null, views = gui ? gui.views : null
+		const item = views && views.getPhaseMeter ? views.getPhaseMeter(d - 1) : null
+		scPhaseMeterKept[d] = item ? {at: now, item: item} : null
+		return item
 	}
-	// The stock waveform position item of deck d, what this deck's waveform draws (null before Engine builds it).
+	// The stock waveform position item of deck d, what this deck's waveform draws (null before Engine builds it). Not kept: a layout
+	// switch makes the items again, and the other player's lane stands on this position.
 	function scWaveformPositionOf(d) {
-		return typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.waveformPositionItem ? PlanckGUI.waveformPositionItem(d) : null
+		const gui = typeof PlanckGUI !== "undefined" ? PlanckGUI : null
+		return gui && gui.waveformPositionItem ? gui.waveformPositionItem(d) : null
 	}
 	property var scShadowTextAt: ({})
 	function scShadowProperties(d) {
@@ -4796,8 +4806,27 @@ SERVICES_MAIN = """
 	// here names it by its file name and analyses a key the source's library may not have. So the
 	// stock header items (BpmInfo, JP07SyncIndicator, ArtistSong, KeyInfo) read the source's here. Display only.
 	property var scShadowHead: ({})
+	// Each deck's part has a property of its own, written only when it says something new. Some thirty lines a deck ask for it, in every
+	// layout, shown or not: with one property for all, a peer's tempo moving on Deck 2 had the lines of all four decks worked out
+	// again, this unit's own too, up to sixteen times a second.
+	property var scShadowHead1: null
+	property var scShadowHead2: null
+	property var scShadowHead3: null
+	property var scShadowHead4: null
+	onScShadowHeadChanged: scShadowHeadShare(scShadowHead)
+	function scShadowHeadShare(head) {
+		const news = (was, h) => was !== h && (!was || !h || JSON.stringify(was) !== JSON.stringify(h))
+		const h1 = head[1] || null, h2 = head[2] || null, h3 = head[3] || null, h4 = head[4] || null
+		if (news(scShadowHead1, h1)) scShadowHead1 = h1
+		if (news(scShadowHead2, h2)) scShadowHead2 = h2
+		if (news(scShadowHead3, h3)) scShadowHead3 = h3
+		if (news(scShadowHead4, h4)) scShadowHead4 = h4
+	}
 	property var scShadowPhaseAge: ({})
-	function scShadowHeadOf(d) { return scShadowHead[d] || scShadowEmptyObject }
+	function scShadowHeadOf(d) {
+		const n = Number(d)
+		return (n === 1 ? scShadowHead1 : n === 2 ? scShadowHead2 : n === 3 ? scShadowHead3 : n === 4 ? scShadowHead4 : null) || scShadowEmptyObject
+	}
 	function scShadowPhaseAgeOf(d) { return (scShadowPhaseAge && scShadowPhaseAge[d]) || 0 }
 	// A shadow slot holding a track Engine loaded for it (not one of this unit's own decks).
 	function scShadowHeldBy(d) { return scFourDeckRole.indexOf(String(d)) < 0 && !!scShadowAt[d] && !!scShadowAt[d].path }
@@ -7500,7 +7529,7 @@ SERVICES_MAIN = """
 	}
 	function scSlotIcon(source, deck) {
 		// A shadow deck's copy is a local file (no source): it shows the mark of the service its source deck plays from.
-		const shadow = !source && deck > 0 && scShadowHead[deck] ? scShadowHead[deck].service || "" : ""
+		const shadow = !source && deck > 0 ? scShadowHeadOf(deck).service || "" : ""
 		if (shadow) return shadow === "tidal" || scServices.some(v => v.id === shadow) ? scIcon(shadow) : ""
 		const id = scOwnService(deck) || scScope
 		return source === "TIDAL" && id && id !== "tidal" ? scIcon(id) : ""

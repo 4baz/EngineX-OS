@@ -4847,7 +4847,7 @@ Object.assign(globalThis, {
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},
     scShadowMineRole: "?", scShadowMine: [], scShadowSampleSpare: {}, scShadowDeckProperties: {}, scShadowOwn: [],
     scShadowPostRequest: null, scShadowPollRequest: null, scShadowResponseVersion: "", scShadowPostPending: false,
-    scShadowLinkId: '', scShadowLinkAt: -Infinity, scShadowTextAt: {},
+    scShadowLinkId: '', scShadowLinkAt: -Infinity, scShadowTextAt: {}, scPhaseMeterKept: {},
     scShadowSent: [], scShadowFullAt: 0, scShadowPostFull: true, scShadowLive: {seen: 0},
     scShadowScratchTimer: {running: false, start() {this.running=true}, stop() {this.running=false}, tick() {}},
     scShadowNudgeTimer: {running: false, start() {this.running=true}, stop() {this.running=false}},
@@ -16608,6 +16608,7 @@ class StreamingSlotIconTest(unittest.TestCase):
     PRELUDE = r"""
 const assert = require('node:assert/strict');
 let scScope = '', scRekordboxName = '', scDeckService = {}, scTidalLoggedIn = false, scShadowHead = {};
+const scShadowHeadOf = d => scShadowHead[d] || {};
 const scT = s => s;
 const scServices = [{id: 'rekordbox', name: 'rekordbox'}, {id: 'tidal', name: 'TIDAL'}, {id: 'netease', name: 'NetEase Cloud Music'},
     {id: 'spotify', name: 'Spotify'}, {id: 'deezer', name: 'Deezer'}, {id: 'soundcloud', name: 'SoundCloud'},
@@ -23784,7 +23785,7 @@ const scServices = [
 ];
 const scRowLabels = {{'rekordbox': 'rekordbox', '网易云音乐': 'netease', 'Apple Music': 'applemusic'}};
 Object.assign(globalThis, {{
-    scServices, scRowLabels, scDeckService: {{}}, scShadowHead: {{}},
+    scServices, scRowLabels, scDeckService: {{}}, scShadowHeadOf: () => ({{}}),
     scUiLoaded: true, scSources: ['nas', 'spotify'], scLoggedIn: ['spotify'],
     scScope: 'spotify', scScopePending: 0, scTidalLoggedIn: false, scTidalSynthetic: false,
     scTidalLoginPending: false, scTidalLogoutPending: false, scAskedAt: 0,
