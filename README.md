@@ -319,9 +319,9 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 ## New in 5.4.0.5 r2
 
 - **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
+- **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
 - **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
 - **USB drives and SD cards are there at once again**: until now nearly every model waited ten seconds for an answer to a question that was outside the screen.
-- **Track Gain on Load works for streamed tracks**, also with your own TIDAL login.
 
 ### New in 5.4.0.5
 
@@ -339,16 +339,20 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 ### 5.4.0.5 r2
 
-Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench, not on a real unit yet.
+Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench; the new start has also run on a real SC LIVE 4.
 
 <!-- NEW-IN-5.4.0.5-r2: written by one list for the guide and the READMEs -->
 - **A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. **Find a setting** looks one up by its name. The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same.
+- **On the newer units the film plays while the unit loads**: on SC LIVE 2, SC LIVE 4, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro GO, PRIME 4 G2 and SYSTEM ONE our picture is there as soon as EngineX gets control, and the film ends when the unit is ready. It used to come after the loading and made the wait longer. EngineX also takes over at once instead of waiting two to four seconds for the official software to close, and the first tap on the decks works. On a real SC LIVE 4, from the power button: our picture came after 36.5 seconds and the unit was ready after 41; now it is 14.5 and 34 (film switched off).
+- **SC5000, SC6000, PRIME 4, PRIME 2, PRIME GO and Mixstream Pro** show a short piece of the film that stays no longer than the official start picture. A touch ends it.
+- **The decks are ready sooner**: about five seconds on PRIME 4, PRIME 4+, PRIME 2, PRIME GO and PRIME GO+, because the start no longer stands still for the recorder's sound input. On every model each waveform is built once, and what nobody sees yet is built right after the start.
 - **DVS: BPM and % follow your record**: while a control record drives a deck, the numbers show what you hear, the song's tempo at the speed of the record. Until now they stayed at the deck's own pitch fader. The beats in the waveform stand as far apart as they sound. `SYNC` still goes by that fader, so match the record by hand.
 - **DVS: the waveforms no longer stop every few seconds**: while a deck used DVS, every waveform stood still for a moment every few seconds, although the sound went on.
 - **DVS: `Track start`**: the first seconds of a control vinyl are the start of the track. Put the needle down anywhere in them and the track goes to its beginning, with room to scrub the first beat. 0 to 30 seconds for each deck, usually 10; 0 is how 5.4.0.5 did it. Further in, the track is that many seconds behind the record. Control CDs stay as they were.
 - **DVS: steadier under the hand**: a record held or rocked slowly at the cue no longer makes the deck stop or jump, a needle that skips a groove moves the track by just that much, brushing the unit's own platter no longer lets go of the record, and on PRIME 4 and PRIME 4+ the level comes up over four seconds when you switch DVS off instead of doubling at once.
 - **USB drives and SD cards are there at once again**: since 5.4.0.3 r5 every drive took ten seconds longer, because the unit asked whether to use it read-only, and on every model except SYSTEM ONE the question was outside the screen. A drive now goes in at once. If you want to be asked, choose `Profile → Library → Read-only media → Ask when inserted` once more: the question is at the top of the screen, and the unit remembers your answer for each drive, also when it is already in at power-on.
 - **`Track Gain on Load` works for streamed tracks**: we had said it did, and it did not. Tracks of Deezer, SoundCloud and the other EngineX services are measured while their small waveform is drawn: the value flashes, then it stands. Tracks of your own TIDAL login take the level TIDAL sends with them. A deck that already plays keeps its level; the next load has the gain.
+- **SC LIVE 4: each microphone has its own Mic FX**: `Settings → Mic / Aux → Mic 2 FX`, or in the Web Console. It is `Same as Mic 1` until you choose `Off`, `Reverb` or `Echo` with an amount of its own: the singer has reverb, the presenter stays dry.
 - **Older rekordbox sticks show a steady tempo again**: since 5.4.0.4 a steady track of 128.00 showed 127.93 and 128.21 in turn, and that was our fault. Tracks you had loaded with 5.4.0.4 or 5.4.0.5 keep the old number until you export them from rekordbox again. Cues, loops and rekordbox's own files stay as they are. New cues also reach rekordbox again on tracks you had worked on with 5.4.0.3 or older.
 - **A song you have just analysed keeps its key**: after an analysis the key could be missing in every list, and the unit analysed the song again. The official Engine 5.4.0 does that too.
 - **Streaming lists are there after a restart**: your lists of SoundCloud, Beatport, NetEase and Apple Music are kept on the deck for a day, and the deck now finds them again after a restart, also where the Wi-Fi is bad. Only the login that fetched them sees them.
@@ -395,7 +399,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **`Swap Loop / Beat Jump` and `Pitch Bend → Beat Jump`** work at once after you switch them, not up to ten seconds later.
 - **`FX Off on Track Load`** is no longer offered on PRIME 4, PRIME 4+ and PRIME 4 G2, where it could not do anything (their two effect units are shared by all channels).
 - **`Track Gain on Load` with big libraries**: a load no longer searches through the whole library on the drive.
-- **The start-up film can be switched off**: Web Console → **Deck → Screen and language → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
+- **The start-up film can be switched off**: Web Console → **Deck → Screen and language → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start.
 - **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
 - **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.
 - **Two small faults of the original Engine fixed**: a list sorted by Comment gives the comment the room it needs, and on second-generation models a button A / B / C with a drive on it no longer stays on the Prepare list.

@@ -563,6 +563,11 @@ window.ENGINEX_INTRO = {
         "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
       },
       {
+        "s": "**开机更快，我们的画面早早出现**：在一台真实的 SC LIVE 4 上，画面从第 36 秒提前到第 14 秒，准备好的时间从 41 秒缩短到 34 秒。",
+        "t": "**開機更快，我們的畫面早早出現**：在一台真實的 SC LIVE 4 上，畫面從第 36 秒提前到第 14 秒，準備好的時間從 41 秒縮短到 34 秒。",
+        "e": "**A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41."
+      },
+      {
         "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
         "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
         "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
@@ -571,11 +576,6 @@ window.ENGINEX_INTRO = {
         "s": "**U 盘和 SD 卡重新立即可用**：以前几乎所有机型都要为一个显示在屏幕外的问题等十秒。",
         "t": "**隨身碟和 SD 卡重新立即可用**：以前幾乎所有機型都要為一個顯示在螢幕外的問題等十秒。",
         "e": "**USB drives and SD cards are there at once again**: until now nearly every model waited ten seconds for an answer to a question that was outside the screen."
-      },
-      {
-        "s": "**载入曲目增益也用于流媒体曲目**，包括你自己的 TIDAL 账号。",
-        "t": "**載入曲目增益也用於串流曲目**，包括你自己的 TIDAL 帳號。",
-        "e": "**Track Gain on Load works for streamed tracks**, also with your own TIDAL login."
       }
     ],
     "before": {
@@ -653,9 +653,9 @@ window.ENGINEX_INTRO = {
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
     "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
     "film": {
-      "s": "{v} 的开机动画。点一下屏幕即可跳过，也可以在网页控制台关闭。",
-      "t": "{v} 的開機動畫。點一下螢幕即可跳過，也可以在網頁主控台關閉。",
-      "e": "The start-up film of {v}. A touch skips it, and the Web Console switches it off."
+      "s": "{v} 的开机动画，可以在网页控制台打开或关闭。",
+      "t": "{v} 的開機動畫，可以在網頁主控台開啟或關閉。",
+      "e": "The start-up film of {v}. The Web Console switches it on and off."
     },
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
