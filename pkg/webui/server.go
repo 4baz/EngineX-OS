@@ -1442,7 +1442,38 @@ func inputBounded(w http.ResponseWriter, r *http.Request, v any, limit int64) bo
 	return true
 }
 
-const consoleLoginPage = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EngineX OS</title><style>body{background:#0b0d10;color:#e7eaef;font:16px/1.5 system-ui,sans-serif;margin:0;padding:24px}main{max-width:460px;margin:12vh auto}h1{font-size:28px}label{display:block;font-weight:600}input,button{box-sizing:border-box;width:100%;padding:14px;margin-top:10px;border-radius:6px;font:inherit}input{background:#13161b;color:#fff;border:1px solid #5f6a7a}button{background:#2ee6d6;color:#04211e;border:0;font-weight:650;cursor:pointer}p{color:#a3acb9}#loginError{color:#ff7a7a}</style><main><h1>EngineX OS</h1><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><button id="submit">Sign in</button></form><p id="loginError" role="alert" hidden></p><p id="bootFallback" hidden></p><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+// consoleLoginPage is the console's first sight: the logo under its five stripes, and the code. fontFace stands where
+// index puts the console's own @font-face line.
+const consoleLoginPage = `<!doctype html><html lang="en" data-light="night"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1519"><title>EngineX OS</title><link rel="icon" href="/icons/enginex">
+<script id="early">try{var m=localStorage.getItem('enginex-console-light');if(m)document.documentElement.setAttribute('data-light',m)}catch(e){}</script>
+<style>
+/*fontFace*/
+:root{color-scheme:dark;--g:#0b1519;--tx:#fbf0cd;--dim:#b9c6bd;--f:#071013;--e:#6f8d92;--c0:#e2a42e;--c1:#efd58a;--c2:#ee8727;--c3:#e25c2c;--c4:#36a89d}
+[data-light=day]{color-scheme:light;--g:#f6e9c3;--tx:#0f1a1e;--dim:#4c5b58;--f:#fff;--e:#7d8570;--c0:#e09c1f;--c1:#f7cd58;--c2:#ee8224;--c3:#e0582b;--c4:#2f9f95}
+@media(prefers-color-scheme:light){[data-light=auto]{color-scheme:light;--g:#f6e9c3;--tx:#0f1a1e;--dim:#4c5b58;--f:#fff;--e:#7d8570;--c0:#e09c1f;--c1:#f7cd58;--c2:#ee8224;--c3:#e0582b;--c4:#2f9f95}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--g);color:var(--tx);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,"Segoe UI","PingFang SC","PingFang TC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:440px;margin:auto;padding:0 0 32px;overflow:hidden}h1,label,button,#token{font-family:Unbounded,system-ui,sans-serif}
+.arch{position:relative;width:390px;max-width:100%;max-width:min(100%,50vh);margin:0 auto 18px}.arch svg{display:block;width:100%;height:auto;overflow:visible;fill:none;stroke-width:20.6}
+.arch img{position:absolute;left:31.3%;top:42%;width:37.4%;height:auto;border-radius:23%}h1{position:absolute;left:0;right:0;top:80.5%;margin:0;text-align:center;font-size:19px;font-size:min(19px,3.4vh);font-weight:720;letter-spacing:-.03em}
+form,main>p{margin:0 20px 14px}label{display:block;font-size:21px;font-weight:720;line-height:1.2;letter-spacing:-.035em;margin:0 0 10px}
+#token{display:block;width:100%;height:62px;padding:0 16px;border:2px solid var(--e);border-radius:14px;background:var(--f);color:var(--tx);font-size:23px;font-weight:720;letter-spacing:.02em}#token::placeholder{color:var(--dim);opacity:.75}#token:focus{outline:0;border-color:var(--c0);box-shadow:0 0 0 2px var(--c0)}
+button{width:100%;min-height:54px;margin:12px 0 0;border:0;border-radius:16px 16px 34px 16px;background:var(--c0);color:#0f1a1e;font-size:16px;font-weight:720;letter-spacing:-.02em;cursor:pointer}button:focus-visible{outline:3px solid var(--tx);outline-offset:3px}button:disabled{opacity:.5}
+#loginError,#bootFallback{background:var(--c2);color:#0f1a1e;font-weight:600;border-radius:16px 16px 38px 16px;padding:14px 18px}#loginError{margin:12px 0 0}#hint{color:var(--dim);font-size:15px}
+</style>
+<main><div class="arch"><svg viewBox="0 0 390 432" aria-hidden="true"><path style="stroke:var(--c0)" d="M-13 432V230a208 208 0 0 1 416 0v202"/><path style="stroke:var(--c1)" d="M11.6 432V230a183.4 183.4 0 0 1 366.8 0v202"/><path style="stroke:var(--c2)" d="M36.2 432V230a158.8 158.8 0 0 1 317.6 0v202"/><path style="stroke:var(--c3)" d="M60.8 432V230a134.2 134.2 0 0 1 268.4 0v202"/><path style="stroke:var(--c4)" d="M85.4 432V230a109.6 109.6 0 0 1 219.2 0v202"/></svg><img src="/icons/enginex" width="146" height="146" alt=""><h1>EngineX OS</h1></div>
+<p id="bootFallback" role="status" hidden></p><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+
+// consoleFont is the @font-face line of the console page, so that the sign-in page shows the same letters without a
+// second copy of them.
+var consoleFont = func() string {
+	b, _ := assets.ReadFile("index.html")
+	_, rest, found := strings.Cut(string(b), "@font-face{")
+	line, _, _ := strings.Cut(rest, "\n")
+	if !found {
+		return ""
+	}
+	return "@font-face{" + line
+}()
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -1451,7 +1482,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if ok, _ := s.authorized(w, r); !ok {
-		io.WriteString(w, consoleLoginPage)
+		io.WriteString(w, strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1))
 		return
 	}
 	b, _ := assets.ReadFile("index.html")

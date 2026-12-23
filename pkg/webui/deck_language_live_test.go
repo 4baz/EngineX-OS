@@ -55,7 +55,7 @@ func TestConsoleDeckLanguageSwitchesLive(t *testing.T) {
 		t.Fatal("no segment send handler in index.html")
 	}
 	send := html[i : i+strings.Index(html[i:], "showUI(")]
-	if !strings.Contains(send, "if(g.dataset.seg==='lang'&&lastUI&&lastUI.performanceMode==='ultra'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}") {
+	if !strings.Contains(send, "if(g.dataset.seg==='lang'&&lastUI&&lastUI.performanceMode==='ultra'){if(!await confirm(t('restartAsk'),'perfRestart')){look();return}q+='&restart=1'}") {
 		t.Errorf("the language change must confirm and restart only in Ultra mode: %s", send)
 	}
 	if strings.Contains(send, "if(g.dataset.seg==='lang'){") {
