@@ -203,7 +203,7 @@ All 1062 rows, walked against the runs on the final tree (Appendix A):
 
 ## 4. Physical verification scope
 
-No real unit had run 5.4.0.5 before its release. First report from a real unit: `#536`'s reporter, PRIME 4 G2, 2026-12-23 14:21 UTC, updated, and the playing song stays on its deck (row 1071). Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). Rows 1 to 1018 and the new rows 1019 to 1071 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
+No real unit had run 5.4.0.5 before its release. First report from a real unit: `#536`'s reporter, PRIME 4 G2, 2026-12-23 14:21 UTC, updated, and the playing song stays on its deck (row 1071). Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). The live stream's titles and Auto Tracklist (row 865) are confirmed on a real PRIME GO+ with `v5.4.0.4-r4` (`#531`, 2026-12-23 21:53 UTC). Rows 1 to 1018 and the new rows 1019 to 1071 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 94 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
 
 ## 5. Issues commented or closed
 
