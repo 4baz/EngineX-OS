@@ -793,6 +793,9 @@ cat <<EOF > /run/systemd/system/engine.service.d/99-enginex.conf
 [Unit]
 Wants=enginex-stream-sync.service engine-guardian.service
 After=enginex-stream-sync.service
+# engine-ui-guard ends a crash loop: three crashes take the Mods out, three more end in safe mode, with the official Engine of every start
+# before them 8 starts. systemd gives up at the 6th within 10 s, and the unit stayed dark until its plug was pulled.
+StartLimitBurst=12
 
 [Service]
 UnsetEnvironment=LD_PRELOAD
