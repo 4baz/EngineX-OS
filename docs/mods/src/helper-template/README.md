@@ -60,7 +60,7 @@ CCButtonEntry {
 What to know:
 
 - **Size.** The tile is 256 x 104, or 536 x 104 when wide. EngineX sets the size and cuts off what is larger. UI Scale, portrait
-  screens and a full page are taken care of.
+  screens and a full page are taken care of. The background is there already; if you paint your own, give it `radius: 16`.
 - **It lives only while it is seen.** The tile is loaded when the Control Center is open on its first page, and removed when it is
   closed or another tab is chosen. A timer in it does not run in the background. Keep what must last in your helper and ask for it in
   `Component.onCompleted`.
