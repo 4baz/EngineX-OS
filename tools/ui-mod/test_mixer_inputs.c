@@ -12,6 +12,15 @@
  *     and Engine's answer to that ("software mixer again") is not passed on. With DVS off, or on Deck 4 alone, everything is as Engine set it up.
  *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
  *     never asked.
+ *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
+ *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
+ *     stay silent for it.
+ *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
+ *  8. When Engine sets the hardware up while the hook is about to ask, Engine's words reach it, all of them.
+ *  9. While Engine has Zone on, CH3 is not asked for, and given back; and the status says so.
+ * 10. Auto-Gain does not press the raised master into the limiter.
+ * 11. A deck keeps its record when CH3 comes for another deck, and when it goes.
+ * 12. When CH3 is wanted and cannot be asked for, the status and the journal say why.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -30,6 +39,7 @@ static const double TURN = 6.283185307179586;
 static struct {
     int way;              /* 1 external USB, 2 software mixer */
     int deaf;             /* does not follow */
+    int lost;             /* so many messages do not reach it */
     int slow, next, wait; /* follows so many blocks later */
     long believed;        /* blocks in which the hook took it for way 1 and it was not */
     int mute;             /* does not play Engine in way 1 */
@@ -38,6 +48,7 @@ static struct {
     int filled;           /* blocks in the queue */
     long played;          /* frames */
     double noise, tone3, tone4; /* levels of the two raw inputs */
+    int dither;           /* the largest value of a channel that carries nothing, in steps of 32 bits */
 } hw;
 
 /* What came out since the last look. */
@@ -55,8 +66,8 @@ static int paused;            /* Engine plays nothing */
 static double phones_at(long t) { return .08 * sin(TURN * 131.0 * (double)t / FS) + .01; }
 static int32_t s32(double v) { return (int32_t)(v * 2147483647.0); }
 
+static double before = 1.0;   /* the ratio of the frame before */
 static void hw_play(const int32_t *b) {
-    static double before = 1.0;
     for (int i = 0; i < N; i++, b += MI_CH, hw.played++) {
         const double gain = hw.way == 1 ? hw.mute ? 0.0 : .1 : 1.0;
         const double main = gain * b[0] / 2147483647.0, phones = gain * b[hw.way == 1 ? 2 : 4] / 2147483647.0;
@@ -94,7 +105,7 @@ static void hw_capture(int32_t *b) {
         } else {
             ch[0] = ch[1] = mix; ch[4] = l4; ch[5] = r4;
         }
-        for (int c = 0; c < MI_CH; c++) b[c] = s32(ch[c]);
+        for (int c = 0; c < MI_CH; c++) b[c] = s32(ch[c]) + (hw.dither ? (int)((seed >> (c * 2) & 0xffff) % (unsigned)(2 * hw.dither + 1)) - hw.dither : 0);
     }
 }
 
@@ -128,6 +139,10 @@ static int fake_prepare(void *pcm) { (void)pcm; return 0; }
 /* ---- the sequencer ---- */
 static int engine_seq, engine_panel, own_seq, own_open, told_way[64], told;
 static int lit, light[16]; /* messages to the panel, and the FX select lights (12-15) */
+static void hw_changes(void) { /* it dims the FX select lights each time */
+    if (hw.way != hw.next) for (int n = 12; n < 16; n++) light[n] = 1;
+    hw.way = hw.next;
+}
 static int fake_client(void *seq) { return seq == (void *)&engine_seq ? 128 : 129; }
 static int fake_open(void **seq, const char *name, int streams, int mode) { assert(!strcmp(name, "default") && streams == 1 && mode == 1); own_open++; *seq = &own_seq; return 0; }
 struct query { uchar root[2], addr[2]; int type, index; };
@@ -137,8 +152,10 @@ static void fake_q_free(void *q) { (void)q; }
 static void fake_q_root(void *q, const uchar *a) { memcpy(((struct query *)q)->root, a, 2); }
 static void fake_q_type(void *q, int t) { ((struct query *)q)->type = t; }
 static void fake_q_index(void *q, int i) { ((struct query *)q)->index = i; }
+static void (*meanwhile)(void); /* what Engine does while the hook is about to say something */
 static int fake_q_ask(void *seq, void *q) {
     struct query *x = q;
+    if (meanwhile) { void (*f)(void) = meanwhile; meanwhile = NULL; f(); }
     assert(seq == (void *)&own_seq && x->type == 0);
     if (x->root[0] != 128 || x->root[1] != 7 || x->index) return -2; /* Engine's port 7 has one reader, the mixer hardware */
     x->addr[0] = 20; x->addr[1] = 0;
@@ -163,10 +180,10 @@ static int fake_send(void *seq, void *event) {
     assert(b[0] == 0xF0 && b[ext.len - 1] == 0xF7);
     if (b[6] != 0x63) return SEQ_EV_SIZE;
     told_way[told++ & 63] = b[9];
-    if (hw.deaf) return SEQ_EV_SIZE;
+    if (hw.deaf || (hw.lost && hw.lost--)) return SEQ_EV_SIZE;
     hw.next = b[9] == 1 ? 1 : 2; /* 0 captures as 2 does */
     hw.wait = hw.slow;
-    if (!hw.wait) hw.way = hw.next;
+    if (!hw.wait) hw_changes();
     if (b[9] == 1) hw.answers = 1;
     return SEQ_EV_SIZE;
 }
@@ -174,6 +191,13 @@ static void engine_lights(int channel, int note, int velocity) {
     uchar e[SEQ_EV_SIZE] = {6};
     e[13] = 1; e[14] = 254; e[15] = 253; e[16] = (uchar)channel; e[17] = (uchar)note; e[18] = (uchar)velocity;
     assert(snd_seq_event_output_direct(&engine_panel, e) == SEQ_EV_SIZE);
+}
+static void engine_zone(int on) { /* zoneOutActivated of JC11*_Mixer_Assignments.qml */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t cc[2] = {0x65, on ? 4 : 0};
+    e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+    memcpy(e + 20, cc, sizeof cc);
+    assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
 }
 static int engine_says(int way) {
     uchar b[11] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x63, 0x00, 0x01, (uchar)way, 0xF7}, e[SEQ_EV_SIZE] = {SEQ_SYSEX, 4, 0, 253};
@@ -189,17 +213,21 @@ static long engine_t;           /* the frame Engine makes next */
 static double heard_mix;        /* Engine's captured mix against the usual one, largest and smallest */
 static int engine_hears_input;  /* a raw input came through to Engine */
 static int check_capture = 1;
+static int no_capture;          /* Engine does not capture for so many blocks (-1: ever) */
+static int no_ticks;            /* the worker does not come to look */
 static int peak[4];             /* what reached the decoder, by pair */
 static void block(void) {
     static int32_t in[N * MI_CH], made[N * MI_CH];
-    if (hw.wait && !--hw.wait) hw.way = hw.next;
+    if (hw.wait && !--hw.wait) hw_changes();
     if (hw.filled) { /* the hardware plays the oldest block */
         hw_play(hw.queue[0]);
         memmove(hw.queue[0], hw.queue[1], sizeof hw.queue[0] * (size_t)--hw.filled);
     }
     const long t0 = capture_t;
-    assert(snd_pcm_readi(&in_pcm, in, N) == N);
-    for (int i = 0; i < N && check_capture; i++) {
+    const int captured = !no_capture;
+    if (no_capture > 0) no_capture--;
+    if (captured) assert(snd_pcm_readi(&in_pcm, in, N) == N);
+    for (int i = 0; i < N && check_capture && captured; i++) {
         const double usual = .7 * master_at(t0 + i);
         if (fabs(usual) > .02) heard_mix = in[i * MI_CH] / 2147483647.0 / usual;
         for (int c = 2; c < MI_CH; c++) if (hw.way == 1 && in[i * MI_CH + c]) engine_hears_input = 1;
@@ -221,12 +249,13 @@ static void block(void) {
         for (unsigned p = 0; p < 4; p++) for (unsigned i = 0; i < nf * 2; i++) if (abs(s[p][i]) > peak[p]) peak[p] = abs(s[p][i]);
     for (int k = 0; k < 2; k++) { /* 5.8 ms a block; the worker looks every 3 ms or so */
         clock_ms += 3;
-        mi_tick(clock_ms);
+        if (!no_ticks) mi_tick(clock_ms);
     }
     if (mi_card && hw.way != 1) hw.believed++;
     if (hw.answers) { /* JC11_Mixer_Device.qml: any answer but "0" and it says 2 again */
         hw.answers = 0;
         assert(engine_says(2) == SEQ_EV_SIZE);
+        if (mi_engine.ms > clock_ms) mi_engine.ms = clock_ms; /* the clock of this test */
     }
 }
 static void run(int ms) { for (int i = 0; i < ms * FS / 1000 / N + 1; i++) block(); }
@@ -288,7 +317,7 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     dvs_on(12); /* Deck 3 as well */
     run(1000);
     assert(hw.way == 1 && asked(1) && told == 3 && mi_card && mi_change.state == MI_SECOND);
-    assert(dvs_rt_deck_pair(&dvs_ring, 2) == 0u && dvs_rt_deck_pair(&dvs_ring, 3) == 1u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 2) == 1u && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
     memset(light, 0, sizeof light); lit = 0; /* the hardware has dimmed them all */
     engine_lights(0, 10, 40);
     assert(lit == 5 && light[13] == 127 && light[12] == 1 && light[14] == 1 && light[15] == 1); /* back with Engine's next message, */
@@ -301,14 +330,15 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     run(500);
     assert(!engine_hears_input && fabs(heard_mix - 1.0) < .01); /* the recording is as loud as ever and has no timecode */
     assert(told == 3 && hw.way == 1); /* Engine said "software mixer" to the answer: not passed on */
-    assert(peak[0] > 6000 && peak[0] < 6700 && peak[1] > 3000 && peak[1] < 3400); /* both records reach the decks as they are */
+    assert(peak[1] > 6000 && peak[1] < 6700 && peak[2] > 3000 && peak[2] < 3400); /* both records reach the decks as they are */
     no_harm("both records", FADE); assert(out.longest == 0);
     paused = 1; run(5000); paused = 0; run(200); /* no deck plays for a while: nothing changes */
     assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
 
     look();
     dvs_on(0);
-    run(1000);
+    for (int k = 0; k < 170; k++) { block(); engine_lights(0, 10, 40 + k % 2); } /* 1 s, in which Engine's meters go on */
+    assert(light[13] == 127 && light[12] == 1); /* and the lights are right afterwards as well */
     assert(hw.way == 2 && asked(2) && told == 4 && !mi_card && !mi.armed);
     no_harm("off", FADE);
     assert(out.now > .999 && out.longest > 0 && out.longest < FS / 6);
@@ -371,7 +401,7 @@ static void test_sound_starts_late(const char *dir) {
     no_harm("sound starts late", FADE);
     dvs_on(0);
     for (int i = 0; i < 400; i++) mi_tick(clock_ms += 4); /* and it stops before DVS goes off: the hardware is told all the same */
-    assert(mi_change.state == MI_FIRST && hw.way == 2);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && told == 4); /* once: what was captured before that says nothing about what came of it */
     stop();
 }
 
@@ -454,26 +484,319 @@ static void test_other_units(const char *dir) {
     stop();
 }
 
+/* Channels that carry nothing are not quite zero: less than a tenth of a 16-bit step, which no log of a real unit would show. */
+static void test_silence_is_not_zero(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.dither = 6000;
+    hw.deaf = 1;
+    dvs_on(1);
+    run(6000);
+    assert(mi_change.state == MI_REFUSED && !hw.believed && out.now > .999);
+    no_harm("does not follow, not quite silent", FADE);
+    hw.deaf = 0; hw.mute = 1;
+    dvs_on(0); run(500); dvs_on(1); run(7500);
+    assert(mi_change.state == MI_REFUSED && hw.way == 2 && !strcmp(mi_change.why, "does not play the decks"));
+    hw.mute = 0;
+    dvs_on(0); run(500); dvs_on(1); run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("follows later, not quite silent", FADE);
+    look(); hw.way = 2;
+    run(3500);
+    assert(out.loud < FS / 40 && mi_change.state == MI_SECOND && hw.way == 1); /* seen when it goes back by itself */
+    look();
+    dvs_on(0); run(1000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && out.longest < FS / 6);
+    no_harm("off, not quite silent", FADE);
+    stop();
+}
+
+/* The sound card is lost and comes back: Engine opens its output anew, and its capture some blocks later. */
+static void opened_again(int later) {
+    assert(MI_GET(mi_out) == (uintptr_t)&out_pcm);
+    mi_out = 0;
+    hw.filled = 0; half_n = 0; hw.played = engine_t;
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    no_capture = later;
+    look(); before = 0.0;
+}
+static void test_opened_again(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && out.now < .51);
+    opened_again(12); /* the hardware is as it was: the sound returns as soon as it is heard, and nothing is asked */
+    const int asks = told;
+    run(60);
+    assert(out.silent > 0 && out.top < .001);
+    run(200);
+    assert(mi_change.state == MI_SECOND && told == asks && fabs(out.now - .5) < .01);
+    no_harm("opened again", FADE);
+
+    hw.way = 2; /* it has started anew and works as Engine will set it up: never a raised block */
+    opened_again(12);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < FS / 2);
+    no_harm("opened again, the hardware anew", FADE);
+
+    opened_again(-1); /* Engine plays and does not capture any more: the decks must not stay silent */
+    run(2500);
+    assert(hw.way == 2 && mi_change.state == MI_REFUSED && !strcmp(mi_change.why, "cannot be heard") && out.now > .999 && out.longest < 2 * FS);
+    no_harm("no capture", FADE);
+    no_capture = 0; run(1000); /* and when it does: asked again */
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("captures again", FADE);
+    stop();
+
+    start(dir, "JC11"); /* the capture alone stops, and then the hardware goes back */
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    no_capture = 40;
+    run(100); look();
+    hw.way = 2; run(100);
+    no_harm("the capture stops", FADE);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    stop();
+}
+
+/* The message to go back is lost, once or for long. */
+static void test_told_again(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND);
+    look(); hw.lost = 1;
+    dvs_on(0); run(1500);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed && out.longest < FS);
+    no_harm("told again", FADE);
+
+    dvs_on(4); run(1000);
+    assert(mi_change.state == MI_SECOND);
+    look(); hw.deaf = 1;
+    dvs_on(0); run(3000);
+    assert(hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < 2 * FS); /* it stays: the decks are heard, at the right places and as sorted for it */
+    const int asks = told;
+    run(20000);
+    assert(told == asks);
+    hw.deaf = 0;
+    run(12000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed);
+    no_harm("goes back later", FADE);
+    hw.deaf = 1; dvs_on(4); run(1000); hw.deaf = 0; run(3000); /* and none of that is left over when CH3 is wanted again */
+    dvs_on(0); run(500); dvs_on(4); run(1500);
+    assert(mi_change.state == MI_SECOND && mi_card);
+    stop();
+}
+
+/* A deck that plays from its record on CH4 goes on when CH3 comes for another deck, and when it goes: the decoder starts anew whenever the number of a
+ * deck's input changes, and the deck stands still until the record is known again. */
+static double turned(unsigned d) { return dvs_ring.motion[d].turned; }
+static void test_a_playing_deck_goes_on(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    hw.tone4 = .1;
+    dvs_on(8);
+    run(4000);
+    assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && turned(3) > 0);
+    for (int k = 0; k < 2; k++) { /* DVS of Deck 3 on and off */
+        dvs_on(k ? 8 : 12);
+        long still = 0, most = 0;
+        double was = turned(3);
+        for (int i = 0; i < 300; i++) {
+            block();
+            assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
+            still = turned(3) == was ? still + 1 : 0;
+            if (still > most) most = still;
+            was = turned(3);
+        }
+        assert(hw.way == (k ? 2 : 1) && most <= 2); /* the hardware changes over in the middle of a block */
+    }
+    /* Deck 1 has found the one record, on CH4. Zone goes on and off: it stays with it. */
+    dvs_on(1); run(3000);
+    assert(mi_change.state == MI_SECOND);
+    pthread_mutex_lock(&dvs_pair_mu); dvs_pair_now[0] = 3u; dvs_pairs_publish(); pthread_mutex_unlock(&dvs_pair_mu); /* what the worker does when it hears it */
+    hw.tone3 = .2; engine_hears_input = 0; run(200);
+    assert(!engine_hears_input); /* the other input, which no deck reads, does not get to Engine either */
+    engine_zone(1); run(1000);
+    assert(hw.way == 2 && dvs_rt_deck_pair(&dvs_ring, 0) == 2u);
+    engine_zone(0); run(1000);
+    assert(hw.way == 1 && dvs_rt_deck_pair(&dvs_ring, 0) == 2u);
+    dvs_on(9); /* and Deck 4's own input goes to Deck 4 when that wants it */
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
+    stop();
+}
+
+/* CH3 is wanted and cannot be asked for: the page and the journal say why, once. */
+static void test_says_why(const char *dir) {
+    char path[300], text[4096];
+    snprintf(path, sizeof path, "%s/journal", dir);
+    const int err = dup(2);
+    assert(err >= 0 && freopen(path, "w", stderr));
+    start(dir, "JC11"); /* Engine has not said anything to the hardware, */
+    stop();
+    dvs_on(1);
+    for (int i = 0; i < 7500; i++) mi_tick(clock_ms += 4); /* and for half a minute it has no sound: it starts */
+    fflush(stderr);
+    struct stat journal;
+    const int quiet = stat(path, &journal) == 0 && journal.st_size == 0;
+    dvs_pcm_record_capture(&in_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    run(2000);
+    const int early = mi_ch3;
+    run(18000);
+    engine_sets_up();
+    run(4000);
+    const int then = mi_ch3, state = mi_change.state;
+    stop();
+    start(dir, "JC11");
+    engine_sets_up();
+    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, 32 /* S24_3LE */, 3, 1);
+    dvs_on(1);
+    run(20000);
+    const int form = mi_ch3;
+    dvs_on(8); run(100);
+    const int alone = mi_ch3;
+    stop();
+    fflush(stderr);
+    assert(dup2(err, 2) == 2 && !close(err));
+    FILE *f = fopen(path, "r");
+    assert(f);
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    assert(quiet && early == DVS_CH3_SETUP && then == DVS_CH3_USED && state == MI_SECOND && form == DVS_CH3_FORMAT && alone == DVS_CH3_USED);
+    const char *a = strstr(text, "has not set the mixer hardware up"), *b = strstr(text, "another form (output 8 channels, format 32");
+    assert(a && !strstr(a + 1, "has not set the mixer hardware up") && b && !strstr(b + 1, "another form"));
+}
+
+/* Engine sets the hardware up at the very moment the hook asks for CH3: its own words count, and they are never cut in half. */
+static void test_engine_and_hook_at_once(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    run(4000);
+    dvs_on(4);
+    mi_tick(clock_ms);
+    no_ticks = 1; run(100); no_ticks = 0;
+    assert(mi_change.state == MI_QUIET && MI_GET(mi.now) && MI_GET(mi.silent) >= FS / 16u); /* silent: the next tick asks */
+    const int asks = told;
+    mi_engine.ms = clock_ms + 1; /* Engine has begun: "0" is on its way out, and it has not come as far as saying that it is new */
+    mi_tick(clock_ms);
+    assert(told == asks && !mi_holds);
+    assert(engine_says(0) == SEQ_EV_SIZE && engine_says(2) == SEQ_EV_SIZE && told == asks + 2 && asked(2)); /* and "2" reaches the hardware */
+    mi_engine.ms = clock_ms;
+    run(1500);
+    assert(hw.way == 2 && out.now > .999);
+    run(3000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1);
+    no_harm("at once", FADE);
+
+    dvs_on(0); run(1000);
+    mi_engine.ms = clock_ms + 100; /* it has spoken after this tick has looked at the clock */
+    dvs_on(4);
+    mi_tick(clock_ms);
+    assert(mi_change.state == MI_FIRST);
+    mi_engine.ms = clock_ms;
+    run(200);
+    assert(mi_change.state == MI_FIRST && out.now > .999);
+
+    look();
+    meanwhile = engine_sets_up; /* all of Engine's words between the hook's decision and its message: way 1 is the hardware's last, and Engine's counts */
+    run(6500);
+    assert(!meanwhile && mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("in between", FADE);
+    stop();
+}
+
+/* With Zone on, Engine plays Deck 4 on the Zone channels, which only Engine's way of the hardware plays: CH3 has to wait, and is given back. */
+static void test_zone(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    engine_zone(1);
+    dvs_on(1);
+    run(5000);
+    assert(told == 2 && !mi.armed && out.longest == 0 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
+    engine_zone(0);
+    run(1000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && mi_ch3 == DVS_CH3_USED);
+    engine_zone(1);
+    run(1000);
+    assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
+    no_harm("zone", FADE);
+    dvs_on(8); run(100);
+    assert(mi_ch3 == DVS_CH3_USED); /* Deck 4 alone does not need CH3 */
+    engine_zone(0);
+    stop();
+}
+
+/* Auto-Gain brings the master up to -4.4 dBFS. On top of that the raised level would sit in the limiter all the time. */
+static uint32_t quiet_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
+    static long t;
+    (void)host; (void)context; (void)ic; (void)in;
+    for (int i = 0; i < frames; i++, t++) for (int c = 0; c < oc; c++) o[c][i] = (float)(.25 * sin(TURN * 97.0 * (double)t / FS)); /* -12 dBFS: two decks */
+    return (uint32_t)oc;
+}
+static void test_auto_gain(const char *dir) {
+    static float ch[MI_CH][N];
+    float *o[MI_CH];
+    static int32_t made[N * MI_CH], sent[N * MI_CH];
+    for (int c = 0; c < MI_CH; c++) o[c] = ch[c];
+    start(dir, "JC11");
+    dsp_originals[DSP_MASTER] = (void *)quiet_master;
+    gain_enabled = 1;
+    for (int way = 1; way <= 3; way++) { /* Engine's way, with CH3, and back */
+        mi.armed = 1; mi.sound = 1; mi.want = mi.now = way == 2; mi.level = 1.0f; mi.first = 0;
+        double top = 0, limited = 0, straight = 0;
+        for (int k = 0; k < 1500; k++) {
+            assert(hook_master_output(NULL, NULL, 0, NULL, MI_CH, o, N) == MI_CH);
+            for (int i = 0; i < N; i++) for (int c = 0; c < MI_CH; c++) made[i * MI_CH + c] = s32(ch[c][i]);
+            mi.unheard = 0;
+            mi_play(&mi, made, sent, N, FS);
+            for (int i = 0; i < N && k > 1400; i++) {
+                if (fabs(ch[0][i]) > top) top = fabs(ch[0][i]);
+                const double should = way == 2 ? ch[0][i] * MI_GAIN : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
+                if (fabs(should) < .5) { if (fabs(is - should) > limited) limited = fabs(is - should); straight++; }
+            }
+        }
+        assert(straight > 1000);
+        if (way == 2) assert(top < .2501 && limited < .001); /* the DJ's own level, and below the limiter's knee nothing is bent or turned down */
+        else assert(top > .55 && top < .65);
+    }
+    gain_enabled = 0;
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
         uint8_t home[4], order[4];
         uint32_t pair[4] = {0};
         dvs_rt_pairs_for_card(on, home, order);
-        assert(home[2] == 0u && home[3] == 1u && order[0] == 0u && order[1] == 1u && order[2] == DVS_RT_PAIR_INVALID);
+        assert(home[2] == 1u && home[3] == 2u && order[0] == 1u && order[1] == 2u && order[2] == DVS_RT_PAIR_INVALID);
         (void)dvs_pairs_choose(home, order, on, 0u, 0u, 1, pair);
         int used = 0, decks = 0, readers[2] = {0};
         for (unsigned d = 0; d < 4; d++) {
             if (!(on >> d & 1u)) continue;
             decks++;
-            if (pair[d] >= 1u && pair[d] <= 2u) readers[pair[d] - 1u]++;
+            if (pair[d] >= 2u && pair[d] <= 3u) readers[pair[d] - 2u]++;
         }
         used = (readers[0] > 0) + (readers[1] > 0);
         assert(readers[0] <= 1 && readers[1] <= 1 && used == (decks < 2 ? 1 : 2));
-        if ((on & 0xcu) == 0u && (on & 1u)) assert(pair[0] == 1u); /* left deck, left input */
-        if ((on & 0xcu) == 0u && (on & 2u)) assert(pair[1] == 2u);
+        if ((on & 0xcu) == 0u && (on & 1u)) assert(pair[0] == 2u); /* left deck, left input */
+        if ((on & 0xcu) == 0u && (on & 2u)) assert(pair[1] == 3u);
+        for (uint32_t other = 0; other < 256; other++) { /* wherever they were when the inputs came or went: never two on one input */
+            uint32_t q[4];
+            int twice = 0;
+            for (unsigned d = 0; d < 4; d++) q[d] = other >> (2u * d) & 3u ? (other >> (2u * d) & 3u) + 1u : (uint32_t)DVS_RT_PAIR_INVALID;
+            for (unsigned d = 0; d < 4; d++) for (unsigned o = 0; o < d; o++) if ((on >> d & 1u) && (on >> o & 1u) && q[d] == q[o] && q[d] <= 4u) twice = 1;
+            if (twice) continue; /* not a state the decks can be in */
+            dvs_pairs_keep(home, on, q);
+            for (unsigned d = 0; d < 4; d++) for (unsigned o = 0; o < d; o++) assert(!(on >> d & 1u) || !(on >> o & 1u) || q[d] != q[o] || q[d] > 4u);
+        }
         if (decks == 1) { /* one record: found on either input */
-            for (uint32_t p = 0; p < 2; p++) {
+            for (uint32_t p = 1; p < 3; p++) {
                 uint32_t q[4];
                 memcpy(q, pair, sizeof q);
                 (void)dvs_pairs_choose(home, order, on, 1u << p, 0u, 0, q);
@@ -499,6 +822,14 @@ int main(void) {
     test_does_not_play_engine(dir);
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);
+    test_silence_is_not_zero(dir);
+    test_opened_again(dir);
+    test_told_again(dir);
+    test_engine_and_hook_at_once(dir);
+    test_zone(dir);
+    test_a_playing_deck_goes_on(dir);
+    test_says_why(dir);
+    test_auto_gain(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;

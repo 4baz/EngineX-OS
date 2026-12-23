@@ -3,7 +3,7 @@
 
   python3 -I dvs-mixer-check.py <work directory>
 
-hw.rec is four int16 a frame: master, booth, headphones, and how the mixer hardware works (1 = as a computer's sound card, else as Engine sets it up);
+hw.rec is five int16 a frame: master, booth, headphones, zone, and how the mixer hardware works (1 = as a computer's sound card, else as Engine sets it up);
 engine.log has the probe's marks, dvs-status-snapshot.json what the decoder locked to, ctlseq-trace.log every message to and from the panel.
 The track is an 80 Hz tone at a steady level, so the level of one period (551 frames) is the level of the master.
 """
@@ -18,8 +18,8 @@ RATE, PERIOD = 44100, 551
 
 def main():
     w = Path(sys.argv[1])
-    raw = array.array("h", (w / "hw.rec").read_bytes()[: (w / "hw.rec").stat().st_size // 8 * 8])
-    master, booth, phones, way = (raw[k::4] for k in range(4))
+    raw = array.array("h", (w / "hw.rec").read_bytes()[: (w / "hw.rec").stat().st_size // 10 * 10])
+    master, booth, phones, _, way = (raw[k::5] for k in range(5))
     log = (w / "engine.log").read_text(errors="replace")
     marks = {m[1]: (int(m[3]), m[2]) for m in re.finditer(r"DVSSBX\|MIX (\S+)(.*?) at=(\d+)\|", log)}
     bad = []
@@ -57,7 +57,7 @@ def main():
         want(most <= usual * (2 * math.pi * 80 / RATE + 1 / 441) * 1.1 + 2, "and there is no click in it (largest step %d)" % most)
     status = next((w / n for n in ("dvs-status-snapshot.json", "enginex-dvs.json") if (w / n).exists()), None)
     status = status.read_text(errors="replace") if status else ""
-    for deck, name, pair in ((3, "traktor_a", 1), (4, "serato_2a", 2)):
+    for deck, name, pair in ((3, "traktor_a", 2), (4, "serato_2a", 3)):
         m = re.search(r'\{"deck":%d,[^}]*\}' % deck, status)
         want(bool(m) and '"locked":true' in m[0] and '"profile":"%s"' % name in m[0] and '"pair":%d,' % pair in m[0], "Deck %d follows the record on CH%d (%s)" % (deck, deck, name))
     states = {k: marks[k][1].strip() for k in marks if "pfl=" in marks[k][1]}
@@ -68,6 +68,10 @@ def main():
     trace = (w / "ctlseq-trace.log").read_text(errors="replace")
     told = re.findall(r"OUT F0 00 02 0B 00 08 63 00 01 0([012]) F7 \(mixer\)", trace)
     want(told[-2:] == ["1", "2"] and "1" not in told[:-2], "the hook asked for CH3 and gave it back, and Engine's own word did not come between (%s)" % " ".join(told))
+    # The light of CUE of CH1: Engine sends its colour to the panel; the mixer hardware leaves it alone while a computer's sound card is what it is.
+    light = re.findall(r"OUT F0 00 02 0B 7F 08 03 00 05 00 0D (.. .. ..) F7", trace)
+    light = [c for k, c in enumerate(light) if k == 0 or c != light[k - 1]][-5:]
+    want(len(light) == 5 and light[0] == light[2] == light[4] and light[1] == light[3], "the light of CUE follows each press, with DVS on and off (%s)" % ", ".join(light))
     if bad:
         sys.exit("FAIL: " + "; ".join(bad))
     print("PASS: DVS on CH3 and CH4, switched on and off while a deck plays")

@@ -4,7 +4,7 @@
  *  - "Software mixer", what Engine plays with: Engine's eight output channels are the finished master, booth, headphones and zone, and of the
  *    unit's inputs only CH4 comes back, on capture 5/6.
  *  - "External USB", what Engine chooses when the unit becomes a computer's controller: CH3 comes back on capture 1/2 and CH4 on 3/4, as they
- *    are, wherever the LINE / USB switches stand, and the unit's own mix on 5/6. Output 1/2 is the master and 3/4 the headphones, both 20 dB
+ *    are, wherever the LINE / USB switches stand, and the unit's own mix on 5/6 (put back to where the first way has it before anyone looks: mi_place). Output 1/2 is the master and 3/4 the headphones, both 20 dB
  *    lower than before; booth and zone play the master.
  * Everything else is the same in both: channels on LINE, microphones, volumes, lights and buttons (seen in the hardware's own program).
  *
@@ -12,11 +12,12 @@
  * here put Engine's channels where the hardware expects them, and the hardware's where Engine does.
  *
  * The master must never come out at the raised level while the hardware is not in the second way. What it does is seen in its own sound: capture 3/4
- * is digital silence in the first way and an input, which is never quite silent, in the second. So the change is made in silence, the sound comes back
- * only when capture 3/4 says that the hardware has followed, and it goes at once when that stops. Nor must the decks go silent for it: when Engine plays
+ * is silence in the first way and an input, which is never quite silent, in the second. So the change is made in silence, the sound comes back
+ * only when capture 3/4 says that the hardware has followed, and it goes at once when that stops, when nothing is captured any more, and when Engine opens
+ * its output anew. Nor must the decks go silent for it: when Engine plays
  * and the hardware's own mix stays digital silence, it is set back.
  *
- * mi_play, mi_hear and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
+ * mi_play, mi_hear, mi_place and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -33,6 +34,8 @@ enum {
     MI_SURE = 3,     /* blocks in a row that decide what the hardware does (17 ms) */
     MI_WAIT_MS = 500, /* for the hardware to follow; it takes one block of 8 samples, the messages and the streams about 30 ms on an idle unit */
     MI_TRIES = 2,
+    MI_BACKS = 3,    /* times it is told to go back, one after the other. It is still heard in the second way: the decks play on there, and then */
+    MI_BACK_MS = 30000, /* it is told once in this time, until it is seen to go */
     MI_LOSSES = 3,   /* times a minute it may go back by itself before DVS leaves it alone */
     MI_UNPLAYED = 350 /* blocks (2 s) Engine may play without anything of it in the hardware's mix */
 };
@@ -49,6 +52,7 @@ struct mixer_inputs {
     int anew;                  /* 1: Engine sets the hardware up */
     /* capture side */
     uint32_t second, first;    /* blocks in a row that show the second way, or the first */
+    uint32_t unheard;          /* frames played since the last captured block: with none, nobody can say what the hardware does */
     uint32_t unplayed;         /* blocks since the hardware's mix was last heard, Engine playing */
     /* playback side */
     int now;                   /* what the output is sorted for */
@@ -62,17 +66,22 @@ struct mixer_inputs {
 #define MI_GET(field) __atomic_load_n(&(field), __ATOMIC_ACQUIRE)
 #define MI_SET(field, value) __atomic_store_n(&(field), (value), __ATOMIC_RELEASE)
 
+/* 0 for silence: less than an eighth of a 16-bit step. An open input is 4 to 10 whole steps in the logs of real units. Those logs end at whole steps, so
+ * they do not prove exact zeros where the hardware sends nothing. */
+static inline uint32_t mi_heard(int32_t v) { return ((uint32_t)v + 8192u) >> 14; }
+
 /* Before anything else touches a captured block. Returns 1 when it comes from a hardware in the second way. */
 static inline int mi_hear(struct mixer_inputs *m, const int32_t *in, uint32_t frames) {
-    int32_t any = 0, mix = 0;
+    uint32_t any = 0, mix = 0;
     for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
-        any |= in[2] | in[3];
-        mix |= in[4] | in[5] | in[6] | in[7];
+        any |= mi_heard(in[2]) | mi_heard(in[3]);
+        mix |= mi_heard(in[4]) | mi_heard(in[5]) | mi_heard(in[6]) | mi_heard(in[7]);
     }
     const uint32_t second = any ? m->second + (m->second < UINT32_MAX) : 0u;
     const uint32_t first = any ? 0u : m->first + (m->first < UINT32_MAX);
     MI_SET(m->second, second);
     MI_SET(m->first, first);
+    MI_SET(m->unheard, 0u);
     if (!any || mix) MI_SET(m->unplayed, 0u);
     else if (MI_GET(m->loud)) MI_SET(m->unplayed, m->unplayed + 1u);
     return any != 0;
@@ -84,12 +93,24 @@ static inline int32_t mi_round(float v) { /* -1..1 to 32 bits */
     return v > -2147483648.0f ? (int32_t)v : INT32_MIN;
 }
 
-/* A block of the second way, for Engine, after the timecode was taken out of it: the unit's mix is on 1/2, where Engine records it. */
+/* A block of the second way, before the decks read their records: the mix on 1/2 and CH4 on 5/6, as in the first way, and CH3 on 3/4, where nothing is
+ * then. So a deck's input keeps its number whatever way the hardware works in, and a record that plays is not lost when that changes. */
+static inline void mi_place(int32_t *in, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
+        const int32_t ch3[2] = {in[0], in[1]}, ch4[2] = {in[2], in[3]};
+        in[0] = in[4]; in[1] = in[5];
+        in[2] = ch3[0]; in[3] = ch3[1];
+        in[4] = ch4[0]; in[5] = ch4[1];
+        in[6] = in[7] = 0;
+    }
+}
+
+/* And after they have, for Engine: only the unit's mix, which Engine records. */
 static inline void mi_sort(int32_t *in, uint32_t frames) {
     const float back = 10.0f / MI_GAIN / 2147483648.0f; /* a recording is as loud as ever */
     for (uint32_t i = 0; i < frames; i++, in += MI_CH) {
-        in[0] = mi_round((float)in[4] * back);
-        in[1] = mi_round((float)in[5] * back);
+        in[0] = mi_round((float)in[0] * back);
+        in[1] = mi_round((float)in[1] * back);
         for (unsigned c = 2; c < MI_CH; c++) in[c] = 0;
     }
 }
@@ -98,7 +119,9 @@ static inline void mi_sort(int32_t *in, uint32_t frames) {
 static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *out, uint32_t frames, unsigned rate) {
     if (!rate) rate = 44100u;
     const int want = MI_GET(m->want);
-    const int lost = m->now && (MI_GET(m->first) || MI_GET(m->anew)); /* the hardware is no longer in the second way: too loud now */
+    const uint32_t before = MI_GET(m->unheard), unheard = before + frames < before ? UINT32_MAX : before + frames;
+    MI_SET(m->unheard, unheard);
+    const int lost = m->now && (MI_GET(m->first) || MI_GET(m->anew) || unheard > rate / 20u); /* the hardware is no longer (known to be) in the second way: too loud now */
     const int on = MI_GET(m->sound) && want == m->now && !lost;
     const float step = (on ? 1.0f : lost ? -10.0f : -1.0f) / (0.01f * (float)rate); /* 10 ms, 1 ms when it must be quick */
     const float scale = MI_GAIN / 2147483648.0f;
@@ -148,6 +171,13 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
     MI_SET(m->loud, loud);
 }
 
+/* Engine opens its output (anew): silent in the second way until a captured block shows that the hardware is still in it. */
+static inline void mi_opened(struct mixer_inputs *m) {
+    m->level = 0.0f;
+    MI_SET(m->second, 0u);
+    MI_SET(m->first, 1u);
+}
+
 /* ---- when to change over: a few times a second, on a thread that may wait ---- */
 
 enum mi_state {
@@ -157,13 +187,14 @@ enum mi_state {
     MI_SECOND,    /* external USB, Engine playing */
     MI_QUIET2,    /* fading out, to go back */
     MI_ASKED2,    /* told to go back */
-    MI_REFUSED    /* it did not follow; asked again when DVS is switched off and on, or Engine sets it up anew */
+    MI_REFUSED    /* it did not follow; asked again when DVS is switched off and on, or Engine sets it up or opens its streams anew */
 };
 enum { MI_TELL_NONE, MI_TELL_SECOND, MI_TELL_FIRST };
 
 struct mi_change {
     enum mi_state state;
-    int tries, losses;
+    int tries, losses, unseen; /* unseen: refused because nothing was captured */
+    int stays;            /* times in a row it was told to go back and did not */
     uint64_t since, lost; /* ms */
     const char *why;      /* MI_REFUSED: what the hardware did */
 };
@@ -181,11 +212,13 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         } else if (c->state != MI_FIRST) {
             c->since = now;
             c->state = MI_ASKED2;
+            MI_SET(m->second, 0u);
         }
     }
     switch (c->state) {
     case MI_REFUSED:
-        if (!wanted) c->state = MI_FIRST;
+        /* streams that are opened again are a new start as well, and so is a capture that goes on */
+        if (!wanted || !ready || (c->unseen && MI_GET(m->unheard) <= rate / 20u)) c->state = MI_FIRST;
         return MI_TELL_NONE;
     case MI_FIRST:
         if (MI_GET(m->armed) && (MI_GET(m->want) || !MI_GET(m->sound))) { /* back from a change: the sound returns, sorted as Engine sent it */
@@ -196,11 +229,12 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
             if (MI_GET(m->armed) && !MI_GET(m->now) && now - c->since > 400u) MI_SET(m->armed, 0);
             return MI_TELL_NONE;
         }
-        c->tries = 0;
+        c->tries = c->unseen = 0;
         MI_SET(m->silent, 0u);
         MI_SET(m->second, 0u);
         MI_SET(m->first, 0u);
         MI_SET(m->unplayed, 0u);
+        MI_SET(m->unheard, 0u);
         if (!MI_GET(m->armed)) m->level = 1.0f;
         MI_SET(m->sound, 0);
         MI_SET(m->want, 1);
@@ -216,6 +250,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
     case MI_ASKED:
         if (second && MI_GET(m->now)) {
             MI_SET(m->sound, 1);
+            c->stays = 0;
             c->state = MI_SECOND;
             return MI_TELL_NONE;
         }
@@ -224,6 +259,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (wanted && ++c->tries < MI_TRIES) return MI_TELL_SECOND;
         c->why = "does not follow";
         c->state = MI_ASKED2; /* as before, and MI_REFUSED from there */
+        MI_SET(m->second, 0u);
         return MI_TELL_FIRST;
     case MI_SECOND:
         c->tries = 0;
@@ -240,7 +276,14 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (MI_GET(m->unplayed) > MI_UNPLAYED) { /* nobody hears the decks: back, and MI_REFUSED from there */
             c->tries = MI_TRIES;
             c->why = "does not play the decks";
+        } else if (MI_GET(m->unheard) > rate) { /* Engine plays and captures nothing, so the decks would stay silent: back */
+            c->tries = MI_TRIES;
+            c->unseen = 1;
+            c->why = "cannot be heard";
         } else if (wanted) {
+            c->stays = 0;
+            return MI_TELL_NONE;
+        } else if (c->stays && now - c->since < MI_BACK_MS) {
             return MI_TELL_NONE;
         }
         MI_SET(m->silent, 0u);
@@ -252,9 +295,19 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
         if (!quiet && now - c->since < 400u) return MI_TELL_NONE; /* a stream that has stopped is silent as well */
         c->since = now;
         c->state = MI_ASKED2;
+        MI_SET(m->second, 0u); /* only what is captured from now on counts; perhaps nothing is */
         return MI_TELL_FIRST;
     case MI_ASKED2:
         if (!first && now - c->since < MI_WAIT_MS) return MI_TELL_NONE;
+        if (!first && second && MI_GET(m->want)) { /* a message can be lost. Sorted as Engine sent it, the decks would be 20 dB too quiet and in the wrong places. */
+            c->since = now;
+            MI_SET(m->second, 0u);
+            if (++c->stays < MI_BACKS) return MI_TELL_FIRST;
+            MI_SET(m->sound, 1);
+            c->state = MI_SECOND;
+            return MI_TELL_NONE;
+        }
+        c->stays = 0;
         MI_SET(m->want, 0);
         MI_SET(m->sound, 1);
         c->since = now;

@@ -18,6 +18,8 @@
 #   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4)
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
 #       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
+#   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
+#   SBX_KEEP=1 ... Deck 4 plays from the record on CH4 while DVS goes on and off for Deck 3: dvs-keep-check.py listens whether it goes on
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
 #       dvs-feel.py prints the deck's latency and speed ripple against it.
 #   SBX_TONES=1 ...: a different tone on every capture channel; prints which of them each mixer channel's LINE plays.
@@ -48,6 +50,10 @@ TONES="${SBX_TONES:-0}"
 SWITCH="${SBX_SWITCH:-0}"
 MIXER="${SBX_MIXER:-1}"
 [ "$BOARD" != JP24 ] && [ "$TONES" = 0 ] || MIXER=0
+ZONE="${SBX_ZONE:-0}"
+KEEP="${SBX_KEEP:-0}"
+[ "$ZONE$KEEP" = 00 ] || [ "$MIXER" = 1 ] || { echo "SBX_ZONE and SBX_KEEP need the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }
+[ "$KEEP" = 0 ] || export SBX_MULTI=1
 [ "$SWITCH" = 0 ] || { export SBX_MULTI=1; [ "$MIXER" = 1 ] || { echo "SBX_SWITCH needs the mixer stand-in (JC11 or JC11S)" >&2; exit 2; }; }
 
 case "$SCENARIO" in
@@ -323,6 +329,8 @@ PY
     if [ "${SBX_MULTI:-0}" = 1 ]; then
         cp "$W/pair3-tc.wav" "$W/dvs-pair3.wav"
     fi
+    # Here the decks are looked at when DVS goes off, which on a busy host is anywhere in the scenario: a record that turns all the time, not one that stops.
+    if [ "$SWITCH$KEEP" != 00 ]; then cp "$W/src-tc.wav" "$W/dvs-scenario.wav"; fi
 
     export ENGINEX_OUTER_MNTNS ENGINEX_OUTER_NETNS
     ENGINEX_OUTER_MNTNS=$(readlink /proc/self/ns/mnt)
@@ -345,6 +353,14 @@ PY
         python3 -I "$HERE/dvs-mixer-check.py" "$W"
         exit
     fi
+    if [ "$ZONE" = 1 ]; then
+        python3 -I "$HERE/dvs-zone-check.py" "$W"
+        exit
+    fi
+    if [ "$KEEP" = 1 ]; then
+        python3 -I "$HERE/dvs-keep-check.py" "$W"
+        exit
+    fi
     if [ "$FEEL" = 1 ]; then
         echo "=== How closely deck $DECK followed the record ($SCENARIO) ==="
         python3 -I "$HERE/dvs-feel.py" "$W" | tee "$W/feel.json"
@@ -352,7 +368,6 @@ PY
     fi
 
     echo "=== Verifying DVS sandbox results ($SCENARIO) ==="
-    export SBX_MIXER_ON=$MIXER
 python3 -I - "$W" "$SCENARIO" <<'PY'
 import re, sys
 
@@ -371,8 +386,7 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
     assert '"deck":4,"mode":"serato","active":true' in status, status
     assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
     assert status.count('"locked":true') >= 2, status
-    pairs = (1, 2) if __import__("os").environ.get("SBX_MIXER_ON") == "1" else (2, 3)  # the mixer hardware sends CH3 and CH4 as a computer's card does
-    assert re.search(r'"deck":3,[^}]*"pair":%d,' % pairs[0], status) and re.search(r'"deck":4,[^}]*"pair":%d,' % pairs[1], status), status
+    assert re.search(r'"deck":3,[^}]*"pair":2,', status) and re.search(r'"deck":4,[^}]*"pair":3,', status), status  # whatever way the mixer hardware works in
     kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
     assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
     for c in range(8):
@@ -447,8 +461,11 @@ if abs(p7 - p6) > 35.0: errs.append(f"stop drifted {abs(p7-p6):.1f} ms")
 if max_seq < 1: errs.append("needle drop never incremented needleSeq")
 if not (37000.0 <= p8 <= 43500.0): errs.append(f"needle drop did not jump near 40000 ms (got {p8:.1f})")
 if not (0.85 <= r_nd <= 1.15): errs.append(f"post-needle follow rate {r_nd:.3f} out of [0.85, 1.15]")
-if max_1k > -50.0: errs.append(f"1000 Hz leakage detected: {max_1k:.2f} dBFS")
-if max_2k > -50.0: errs.append(f"2000 Hz leakage detected: {max_2k:.2f} dBFS")
+# A needle drop is a step in the track, and what that holds at 1 and 2 kHz is as loud as the track is. While the mixer hardware works as a computer's sound
+# card, Engine's channels are 14 dB up on their way to it (and it takes 20 dB off), so the same step is too.
+limit = -36.0 if "the mixer hardware sends CH3 and CH4 now" in open(f"{W}/engine.log", errors="replace").read() else -50.0
+if max_1k > limit: errs.append(f"1000 Hz leakage detected: {max_1k:.2f} dBFS")
+if max_2k > limit: errs.append(f"2000 Hz leakage detected: {max_2k:.2f} dBFS")
 
 if errs:
     print("FAIL:", "; ".join(errs), file=sys.stderr)
@@ -551,9 +568,13 @@ PROBE="$HERE/dvs-sandbox-probe.qml"
 [ "$FEEL" = 1 ] && PROBE="$HERE/dvs-feel-probe.qml"
 [ "$TONES" = 1 ] && PROBE="$HERE/dvs-tones-probe.qml"
 [ "$SWITCH" = 1 ] && PROBE="$HERE/dvs-mixer-probe.qml"
+[ "$ZONE" = 1 ] && PROBE="$HERE/dvs-zone-probe.qml"
+[ "$KEEP" = 1 ] && PROBE="$HERE/dvs-keep-probe.qml"
 sed "s/@DECK@/$DECK/g" "$PROBE" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-if [ "$SWITCH" = 1 ]; then
+if [ "$SWITCH" = 1 ] || [ "$ZONE" = 1 ]; then
     printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+elif [ "$KEEP" = 1 ]; then
+    printf 'lang=en\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "${SBX_MULTI:-0}" = 1 ]; then
     printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "$TONES" = 1 ]; then
@@ -580,9 +601,9 @@ for _ in range(150):
 PY
 
 # Tiny HTTP trigger helper so the QML probe can arm capture playback cleanly.
-python3 -I - "$R/tmp/dvs-play-trigger" "$R/data/enginex/ui/settings.conf" <<'PY' &
+python3 -I - "$R/tmp/dvs-play-trigger" "$R/data/enginex/ui/settings.conf" "$R/run/enginex-dvs.json" <<'PY' &
 import http.server, os, sys
-trig, conf = sys.argv[1:]
+trig, conf, status = sys.argv[1:]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/start":
@@ -591,7 +612,8 @@ class H(http.server.BaseHTTPRequestHandler):
             open(conf + ".new", "w").write("lang=en\n" + "".join(x + "\n" for x in self.path[5:].split("&") if x))
             os.rename(conf + ".new", conf)
         try:
-            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+            self.send_response(200); self.end_headers()
+            self.wfile.write(open(status, "rb").read() if self.path == "/status" and os.path.exists(status) else b"ok")
         except BrokenPipeError:  # the probe does not wait for the answer
             pass
     def log_message(self, *a): pass

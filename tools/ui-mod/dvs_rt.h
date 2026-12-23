@@ -134,7 +134,7 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
  * whenever no deck moves, CH4 on pair 3 (channels 5/6), and digital silence on the pairs 2 and 4 with a record on CH3. That
  * is all the mixer hardware sends the way Engine sets it up. As a computer's sound card it sends LINE 3, LINE 4 and the mix
  * (VirtualDJ's manual, and its own program), so while a deck other than Deck 4 uses DVS it is set to that: mixer_inputs.h, and
- * dvs_rt_pairs_for_card below. Pair 2 is Deck 3's place until then. Reading or
+ * dvs_rt_pairs_for_card below. Pair 2 is Deck 3's place, silent until then. Reading or
  * muting pair 1 would take the mix away from whoever records it. The contiguous Deck N -> pair N of the first releases sent CH4
  * to Deck 3 and gave Deck 4 nothing. The other listed all-in-one profiles construct one stereo input path; Engine presents
  * it to the first logical mixer channel, so only Deck 1 can bind pair 0 there. Relevant constructors: FUN_016694c0
@@ -167,17 +167,17 @@ static inline int dvs_rt_is_prime4(const char *board_code) {
     return dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S");
 }
 
-/* The same while the PRIME 4s' mixer hardware works as a computer's sound card (mixer_inputs.h): pair 1 is CH3 and pair 2 is
- * CH4. They are Deck 3's and Deck 4's; Deck 1 starts on the left one and Deck 2 on the right one, or on what the other decks
- * leave. active: the decks with DVS on, bit 0 = Deck 1. */
+/* The same while the PRIME 4s' mixer hardware works as a computer's sound card (mixer_inputs.h, which gives the inputs the places
+ * they have otherwise): pair 2 is CH3 and pair 3 is CH4. They are Deck 3's and Deck 4's; Deck 1 starts on the left one and Deck 2
+ * on the right one, or on what the other decks leave. active: the decks with DVS on, bit 0 = Deck 1. */
 static inline void dvs_rt_pairs_for_card(uint32_t active, uint8_t home[4], uint8_t order[4]) {
     const uint32_t own = active >> 2 & 3u;
     for (unsigned d = 0u; d < 4u; d++) {
-        home[d] = (uint8_t)(d & 1u);
-        order[d] = d < 2u ? (uint8_t)d : (uint8_t)DVS_RT_PAIR_INVALID;
+        home[d] = (uint8_t)(1u + (d & 1u));
+        order[d] = d < 2u ? (uint8_t)(1u + d) : (uint8_t)DVS_RT_PAIR_INVALID;
     }
     for (unsigned d = 0u; d < 2u; d++) /* Deck 3 has the input of Deck 1, or Deck 4 the one of Deck 2 */
-        if (own & (UINT32_C(1) << d)) home[d] = own == 3u || (active & (UINT32_C(2) >> d)) ? (uint8_t)DVS_RT_PAIR_INVALID : (uint8_t)(1u - d);
+        if (own & (UINT32_C(1) << d)) home[d] = own == 3u || (active & (UINT32_C(2) >> d)) ? (uint8_t)DVS_RT_PAIR_INVALID : (uint8_t)(2u - d);
 }
 
 static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const char *name) {
@@ -544,6 +544,18 @@ static inline int dvs_pairs_choose(const uint8_t home[4], const uint8_t order[4]
     return changed;
 }
 
+/* The inputs come or go while the same decks have DVS on: a deck stays on the input it has, except on one that is another deck's own. */
+static inline void dvs_pairs_keep(const uint8_t home[4], uint32_t active, uint32_t pair[4]) {
+    uint32_t next[4];
+    for (unsigned d = 0u; d < 4u; d++) {
+        const uint32_t own = home[d] == DVS_RT_PAIR_INVALID ? (uint32_t)DVS_RT_PAIR_INVALID : home[d] + 1u;
+        int keep = (active & (UINT32_C(1) << d)) != 0u && pair[d] >= 1u && pair[d] <= 4u;
+        for (unsigned o = 0u; o < 4u; o++) if (o != d && (active & (UINT32_C(1) << o)) && home[o] + 1u == pair[d]) keep = 0;
+        next[d] = keep ? pair[d] : own;
+    }
+    for (unsigned d = 0u; d < 4u; d++) pair[d] = next[d];
+}
+
 /* Wire header for streaming captured stereo frames from libengine-ui-hook.so's
  * off-RT feeder thread to the standalone GPL-3.0 enginex-dvsd process (#333). */
 /* "DVS3": per-channel peaks, the pair each deck reads, ring counters, and an answer from the daemon (#333, #506). The
@@ -553,6 +565,9 @@ static inline int dvs_pairs_choose(const uint8_t home[4], const uint8_t order[4]
 #define DVS_IPC_FLAG_CAPTURE_BOUND UINT16_C(1)
 #define DVS_IPC_SOCK_PATH          "/run/enginex-dvs.sock"
 #define DVS_IPC_MAX_FRAMES         512u
+
+enum { DVS_CH3_USED = 0 /* or nobody needs it */, DVS_CH3_ZONE, DVS_CH3_REFUSED,
+       DVS_CH3_SETUP /* Engine has not set the mixer hardware up, or its sound streams are not open */, DVS_CH3_FORMAT /* they are, in a form nobody knows here */ };
 
 struct dvs_ipc_hdr {
     uint32_t magic;
@@ -565,7 +580,8 @@ struct dvs_ipc_hdr {
     uint8_t  pair[4];         /* physical pair per deck, 1..4; 0 = none */
     uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks */
     uint8_t  heard;           /* bit i: deck i+1's record turned within the last 0.15 s */
-    uint8_t  pad[2];
+    uint8_t  ch3;             /* PRIME 4 / PRIME 4+: why the turntable on CH3 is not used although a deck needs it, DVS_CH3_* */
+    uint8_t  pad[1];
     uint32_t at;              /* frames captured before this packet's; a jump means blocks were lost, not a needle drop */
     uint32_t dropped;         /* ring overruns since the hook loaded */
     uint32_t dup_frames;      /* mmap frames skipped as already tapped */

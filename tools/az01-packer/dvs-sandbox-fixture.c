@@ -380,7 +380,7 @@ static void recmix_fill(int32_t *out, unsigned long frames) {
  * 3/4, the mix on 5/6. (Way 2 as in the logs of #333 and #506, both by the hardware's own program.) What is played takes the two periods the stream holds
  * to get there, and a captured period was under way when it changed.
  * SBX_LINE=3 or 4: the socket the record is on; with a second record (SBX_SCENARIO_PAIR3_WAV) the first is on CH3 and that one on CH4. An open input is never
- * quite silent. SBX_HW=<file>: what the sockets give, four int16 a frame: master, booth, headphones (left), and the way. */
+ * quite silent. SBX_HW=<file>: what the sockets give, five int16 a frame: master, booth, headphones, zone (left), and the way. */
 enum { HW_RING = 4096, HW_QUEUE = 512 };
 static int32_t hw_mix[HW_RING][2], hw_late[HW_RING][5];
 static uint64_t hw_mix_w, hw_mix_r, hw_late_w;
@@ -406,11 +406,12 @@ static void mixer_play(const int32_t *data, unsigned long frames) {
     for (unsigned long i = 0; i < frames; i++, hw_late_w++, w++) {
         int32_t *now = hw_late[hw_late_w % HW_RING];
         const int32_t *f = data + i * 8u, *was = hw_late[(hw_late_w - HW_QUEUE) % HW_RING];
-        now[0] = f[0]; now[1] = f[1]; now[2] = f[2]; now[3] = f[4]; now[4] = f[3];
+        now[0] = f[0]; now[1] = f[1]; now[2] = f[2]; now[3] = f[4]; now[4] = f[6];
         for (unsigned c = 0u; c < 2u; c++) hw_mix[w % HW_RING][c] = (int32_t)(gain * .61 * was[c]);
         if (!fp) continue;
-        const int16_t row[4] = {(int16_t)lrint(gain * was[0] / 65536.0), (int16_t)lrint(gain * was[way == 1 ? 0 : 2] / 65536.0),
-                                (int16_t)lrint(gain * was[way == 1 ? 2 : 3] / 65536.0), (int16_t)way};
+        const int16_t row[5] = {(int16_t)lrint(gain * was[0] / 65536.0), (int16_t)lrint(gain * was[way == 1 ? 0 : 2] / 65536.0),
+                                (int16_t)lrint(gain * was[way == 1 ? 2 : 3] / 65536.0),
+                                (int16_t)lrint(gain * was[way == 1 ? 0 : 4] / 65536.0), (int16_t)way};
         fwrite(row, sizeof row, 1, fp);
     }
     __atomic_store_n(&hw_mix_w, w, __ATOMIC_RELEASE);

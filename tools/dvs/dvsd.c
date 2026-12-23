@@ -106,6 +106,7 @@ static void read_capture_refusal(char *dst, size_t cap) {
 struct dvs_capture_tel {
     uint16_t chan_peaks[DVS_RT_MAX_CHANNELS];
     uint8_t pair[4];  /* the stereo pair each deck reads, 1..4; 0 = none */
+    uint8_t ch3;      /* DVS_CH3_* */
     uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
     uint32_t dropped;
     uint32_t dup_frames;
@@ -145,7 +146,10 @@ static void publish_status(const char *status_path,
     fputs(",\"captureChannels\":[", fp);
     for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++)
         fprintf(fp, "%s%u", c ? "," : "", tel ? (unsigned)tel->chan_peaks[c] : 0u);
-    fprintf(fp, "],\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",
+    static const char *const ch3[] = {[DVS_CH3_ZONE] = "zone", [DVS_CH3_REFUSED] = "refused", [DVS_CH3_SETUP] = "setup", [DVS_CH3_FORMAT] = "format"};
+    fputc(']', fp);
+    if (tel && tel->ch3 && tel->ch3 < sizeof ch3 / sizeof *ch3) fprintf(fp, ",\"ch3\":\"%s\"", ch3[tel->ch3]);
+    fprintf(fp, ",\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",
             tel ? (unsigned)tel->dropped : 0u, tel ? (unsigned)tel->dup_frames : 0u);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
@@ -331,6 +335,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     struct dvs_capture_tel tel;
     memcpy(tel.chan_peaks, hdr->chan_peak, sizeof tel.chan_peaks);
     memcpy(tel.pair, hdr->pair, sizeof tel.pair);
+    tel.ch3 = hdr->ch3;
+    urgent |= tel.ch3 != ctx->tel.ch3;
     tel.drive = hdr->drive;
     tel.heard = hdr->heard;
     tel.dropped = hdr->dropped;
