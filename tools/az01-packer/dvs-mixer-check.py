@@ -68,6 +68,10 @@ def main():
     trace = (w / "ctlseq-trace.log").read_text(errors="replace")
     told = re.findall(r"OUT F0 00 02 0B 00 08 63 00 01 0([012]) F7 \(mixer\)", trace)
     want(told[-2:] == ["1", "2"] and "1" not in told[:-2], "the hook asked for CH3 and gave it back, and Engine's own word did not come between (%s)" % " ".join(told))
+    # The light of CUE of CH1: Engine sends its colour to the panel; the mixer hardware leaves it alone while a computer's sound card is what it is.
+    light = re.findall(r"OUT F0 00 02 0B 7F 08 03 00 05 00 0D (.. .. ..) F7", trace)
+    light = [c for k, c in enumerate(light) if k == 0 or c != light[k - 1]][-5:]
+    want(len(light) == 5 and light[0] == light[2] == light[4] and light[1] == light[3], "the light of CUE follows each press, with DVS on and off (%s)" % ", ".join(light))
     if bad:
         sys.exit("FAIL: " + "; ".join(bad))
     print("PASS: DVS on CH3 and CH4, switched on and off while a deck plays")
