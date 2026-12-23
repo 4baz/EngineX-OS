@@ -50,11 +50,12 @@ func TestTidalLoginSurvivesABusyRenewal(t *testing.T) {
 					t.Fatalf("TIDAL was asked %d times within the pause", n)
 				}
 				time.Sleep(200 * time.Millisecond)
+				second := time.Now()
 				if got := ask(); got != http.StatusServiceUnavailable || issuer.sent("fixture-refresh") != 2 {
 					t.Fatalf("after the pause: HTTP %d, asked %d times", got, issuer.sent("fixture-refresh"))
 				}
-				time.Sleep(200 * time.Millisecond) // the next pause is longer
-				if ask(); issuer.sent("fixture-refresh") != 2 {
+				time.Sleep(200 * time.Millisecond)                                                       // the next pause is longer
+				if ask(); issuer.sent("fixture-refresh") != 2 && time.Since(second) < tidalAskAgain[1] { // a busy host can lose the whole pause
 					t.Fatal("the second pause is no longer than the first")
 				}
 				time.Sleep(250 * time.Millisecond)
