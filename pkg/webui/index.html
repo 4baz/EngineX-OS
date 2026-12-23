@@ -1580,7 +1580,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  const fxList=Array.isArray(v.mixstreamFx)&&v.mixstreamFx.length===4?v.mixstreamFx:['Echo','Flanger','Delay','Phaser'];
  for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.closest('.setting').hidden=!isMixstream;el.value=fxList[i-1]||'Echo'}
  $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
- setVal('readOnlyMedia',v.readOnlyMedia||'ask');
+ setVal('readOnlyMedia',v.readOnlyMedia||'normal');
  setVal('profileLoadMode',v.profileLoadMode||'ask');
  tg('apfsShadow').closest('.setting').hidden=!caps.apfsShadow;
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
@@ -1633,7 +1633,7 @@ for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
  // there cannot apply it: save only, and say so under the switch.
  const want=e.checked,hook=e.dataset.toggle==='rollHideTriplets',safe=hook&&!!(lastUI&&lastUI.safeMode);
  const restart=!safe&&(e.dataset.toggle==='verboseLog'||hook);if(restart&&!await confirm(t('restartAsk'),'perfRestart')){e.checked=!want;return}e.checked=want;e.disabled=true;try{why(e);const v=await post('ui?'+e.dataset.toggle+'='+(want?1:0)+(restart?'&restart=1':''));showUI(v);if(safe)why(e,t('safeModeApply'));else if(restart&&v.settingsUnsaved)why(e,t('storageFullNoRestart'));else if(restart)restarted(true)}catch(err){e.checked=!want;why(e,srvText(err.message))}finally{e.disabled=false;look()}};
-$('readOnlyMedia').onchange=()=>{return action(async()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'ask',next=el.value;if(next==='always'&&prev!=='always'&&!await confirm(t('sReadOnlyMedia'))){el.value=prev;return}try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
+$('readOnlyMedia').onchange=()=>{return action(async()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'normal',next=el.value;if(next==='always'&&prev!=='always'&&!await confirm(t('sReadOnlyMedia'))){el.value=prev;return}try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
 $('profileLoadMode').onchange=()=>action(async()=>showUI(await post('ui?profileLoadMode='+encodeURIComponent($('profileLoadMode').value))));
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(await confirm(t('restartAsk'),'perfRestart','perfLater'))q+='&restart=1';showUI(await post('ui?'+q));restarted(/restart=1/.test(q))});
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}

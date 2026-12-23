@@ -562,11 +562,17 @@ def start_namespace_holder(side: str, src_dir: Path) -> int:
     for d in ("root", "upper", "work", "data", "tmp", "run", "logs"):
         (sdir / d).mkdir(parents=True, exist_ok=True)
 
+    # SHADOW_TWIN_PANEL: how the panel stands, in the words of its device tree. 270 on the players, SC LIVE and PRIME GO, 90 on PRIME 4, PRIME 2 and
+    # Mixstream Pro, 180 on SYSTEM ONE; Engine turns its picture back by as much. Unset: upright, as no model has it.
+    panel = int(os.environ.get("SHADOW_TWIN_PANEL", "0"))
     screen_cfg = {
         "device": "/dev/dri/" + os.environ.get("SHADOW_TWIN_CARD", "card0"),
-        "headless": os.environ.get("SHADOW_TWIN_HEADLESS", "1280x800"),
+        "headless": os.environ.get("SHADOW_TWIN_HEADLESS", "800x1280" if panel % 180 else "1280x800"),
         "hwcursor": False,
     }
+    if panel:
+        (sdir / "tmp/panel-rotation").write_bytes(panel.to_bytes(4, "big"))
+        screen_cfg["outputs"] = [{"name": "qt_Headless", "rotation": "/tmp/panel-rotation", "primary": True, "virtualIndex": 0}]
     (sdir / "ScreenConfiguration.json").write_text(json.dumps(screen_cfg, indent=2))
     irqs = {41: "ttyS0", 42: "dwc3", 43: "fea10000.dma-controller"} if ARM64 else {41: "ttyS0"}
     (sdir / "interrupts").write_text("           CPU0\n" + "".join(f" {n}:        100     GICv2  32 Level     {name}\n" for n, name in irqs.items()))
