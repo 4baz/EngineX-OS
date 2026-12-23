@@ -69,6 +69,103 @@ func TestDVSDecksOfAUnitWithOneTurntableInput(t *testing.T) {
 	}
 }
 
+// "Track start" (#333, #506): whole seconds, 0 to 30, a deck each, 10 when nobody chose or the value is wrong; kept over a restart.
+func TestDVSTrackStart(t *testing.T) {
+	oldCompat := deviceCompatiblePath
+	defer func() { deviceCompatiblePath = oldCompat }()
+	unit := func(code, conf string) (*Server, string) {
+		dir := t.TempDir()
+		deviceCompatiblePath = filepath.Join(dir, "compatible")
+		file := filepath.Join(dir, "settings.conf")
+		for name, text := range map[string]string{deviceCompatiblePath: "inmusic," + code + "\x00", file: conf} {
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := New(Config{AccessToken: "t", UIDir: dir, StateDir: t.TempDir()}, nil)
+		t.Cleanup(func() { s.Close() })
+		return s, file
+	}
+	starts := func(s *Server) (out [4]int) {
+		v := s.loadUI()
+		for i, n := range v.dvsStarts() {
+			out[i] = *n
+		}
+		return out
+	}
+	set := func(s *Server, query string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+query, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	for conf, want := range map[string][4]int{
+		"":                              {10, 10, 10, 10},
+		"dvs_start1=0\ndvs_start4=30\n": {0, 10, 10, 30},
+		"dvs_start1=31\ndvs_start2=-1\ndvs_start3=5.5\ndvs_start4=ten\n": {10, 10, 10, 10},
+		"dvs_start2=\ndvs_start3= 7\n":                                   {10, 10, 7, 10},
+	} {
+		if s, _ := unit("jc11", conf); starts(s) != want {
+			t.Errorf("%q reads as %v, want %v", conf, starts(s), want)
+		}
+	}
+
+	s, file := unit("jc11", "dvs_deck1=auto\n")
+	if code, body := set(s, "dvsStart1=0&dvsStart2=17&dvs_start3=30"); code != http.StatusOK || !strings.Contains(body, `"dvsStart1":0`) || !strings.Contains(body, `"dvsStart2":17`) || !strings.Contains(body, `"dvsStart4":10`) {
+		t.Fatalf("setting them: %d %s", code, body)
+	}
+	raw, _ := os.ReadFile(file)
+	for _, line := range []string{"dvs_deck1=auto\n", "dvs_start1=0\n", "dvs_start2=17\n", "dvs_start3=30\n"} {
+		if !strings.Contains(string(raw), line) {
+			t.Errorf("settings.conf has no %q:\n%s", line, raw)
+		}
+	}
+	if strings.Contains(string(raw), "dvs_start4") {
+		t.Errorf("the usual 10 s is not written:\n%s", raw)
+	}
+	again := New(Config{AccessToken: "t", UIDir: filepath.Dir(file), StateDir: t.TempDir()}, nil)
+	defer again.Close()
+	if got := starts(again); got != [4]int{0, 17, 30, 10} {
+		t.Errorf("after a restart: %v", got)
+	}
+	if code, _ := set(s, "dvsDeck1=off"); code != http.StatusOK || starts(s) != [4]int{0, 17, 30, 10} {
+		t.Errorf("DVS off for the deck: %d, %v: the choice stays for the next time", code, starts(s))
+	}
+	if code, _ := set(s, "dvsStart1=10&dvsStart2=10&dvsStart3=10"); code != http.StatusOK {
+		t.Errorf("back to the usual: %d", code)
+	}
+	if raw, _ := os.ReadFile(file); strings.Contains(string(raw), "dvs_start") {
+		t.Errorf("back to the usual, nothing is left:\n%s", raw)
+	}
+	for _, bad := range []string{"31", "-1", "5.5", "ten", ""} {
+		if code, _ := set(s, "dvsStart1="+bad); code != http.StatusBadRequest {
+			t.Errorf("dvsStart1=%s gives %d", bad, code)
+		}
+	}
+
+	aux, _ := unit("jp21", "dvs_start1=5\ndvs_start2=20\n") // one input for a turntable, Deck 1's
+	if got := starts(aux); got != [4]int{5, 10, 10, 10} {
+		t.Errorf("SC LIVE 4: %v", got)
+	}
+	if code, _ := set(aux, "dvsStart2=5"); code != http.StatusBadRequest {
+		t.Errorf("SC LIVE 4, Deck 2: %d", code)
+	}
+	player, _ := unit("jp07", "dvs_start1=5\n")
+	if got := starts(player); got != [4]int{10, 10, 10, 10} {
+		t.Errorf("a player: %v", got)
+	}
+
+	// Settings Copy leaves the decks' DVS modes behind, so their track start as well.
+	v := s.loadUI()
+	for key := range copyUIExport(v) {
+		if strings.HasPrefix(key, "dvs") {
+			t.Errorf("Settings Copy takes %s", key)
+		}
+	}
+}
+
 // A DVS setting left from an earlier version on a unit without such an input: shown as off, no decoder, and refused anew.
 func TestDVSSettingOnAUnitWithoutATurntableInput(t *testing.T) {
 	oldCompat := deviceCompatiblePath

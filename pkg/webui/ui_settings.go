@@ -289,6 +289,8 @@ var (
 	uiTrackGainDefault = "off"
 	uiDVSModes         = []string{"off", "auto", "serato", "traktor", "pioneer"}
 	uiDVSDefault       = "off"
+	uiDVSStartDefault  = 10
+	uiDVSStartMax      = 30
 	// readOnlyMedia (#466, #477): how removable USB/SD drives mount.
 	// ask (default): prompt on the deck on insert (10 s timeout -> normal);
 	// always: mount every USB/SD read-only without prompting;
@@ -547,6 +549,12 @@ type uiSettings struct {
 	DVSDeck2 string `json:"dvsDeck2"`
 	DVSDeck3 string `json:"dvsDeck3"`
 	DVSDeck4 string `json:"dvsDeck4"`
+	// DVSStart1..4: so many seconds at the beginning of a control vinyl are the start of the track (#333, #506), whole ones, 0 to
+	// uiDVSStartMax. 0: the track begins at the very first groove. A control CD has no such part.
+	DVSStart1 int `json:"dvsStart1"`
+	DVSStart2 int `json:"dvsStart2"`
+	DVSStart3 int `json:"dvsStart3"`
+	DVSStart4 int `json:"dvsStart4"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other
 	// services' playlists, to the streaming browser (#62). Off by default.
 	OmniSource bool `json:"omniSource"`
@@ -822,6 +830,17 @@ func uiFxTimeInteger(text string) (int64, error) {
 // off (or on) by default, change this one constant: settings.conf stores a value only when it differs from the default.
 const uiPauseHiddenWaveformsDefault = true
 
+// dvsStarts are the four "Track start" settings, Deck 1 first.
+func (v *uiSettings) dvsStarts() [4]*int {
+	return [4]*int{&v.DVSStart1, &v.DVSStart2, &v.DVSStart3, &v.DVSStart4}
+}
+
+// dvsStart reads one of them: whole seconds, 0 to uiDVSStartMax.
+func dvsStart(raw string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	return n, err == nil && n >= 0 && n <= uiDVSStartMax
+}
+
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
@@ -832,6 +851,7 @@ func (s *Server) loadUI() uiSettings {
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5",
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
+		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
@@ -973,6 +993,12 @@ func (s *Server) loadUI() uiSettings {
 			if slices.Contains(uiDVSModes, mode) {
 				v.DVSDeck4 = mode
 			}
+		case "dvs_start1", "dvs_start2", "dvs_start3", "dvs_start4":
+			n, ok := dvsStart(val)
+			if !ok {
+				n = uiDVSStartDefault
+			}
+			*v.dvsStarts()[key[len(key)-1]-'1'] = n
 		case "omni_source":
 			v.OmniSource = val == "1"
 		case "remote_load":
@@ -1253,6 +1279,13 @@ func (s *Server) loadUI() uiSettings {
 	if v.ShareDecks && !playerBoards[imagePrefix(deviceCompatible())] {
 		v.ShareDecks = false // a stored or copied value means nothing on any other board
 	}
+	if board := imagePrefix(deviceCompatible()); board != "" {
+		for i, n := range v.dvsStarts() { // means nothing for a deck without an input for a turntable
+			if i >= dvsDecks(board) {
+				*n = uiDVSStartDefault
+			}
+		}
+	}
 	if dvsAnyActive(v) {
 		if board := imagePrefix(deviceCompatible()); board != "" {
 			// Left from a version that offered DVS here, or on this deck (#333): off, and out of the file with the next change.
@@ -1458,6 +1491,11 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.DVSDeck4 != "" && v.DVSDeck4 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck4) {
 		text += "dvs_deck4=" + v.DVSDeck4 + "\n"
+	}
+	for i, n := range v.dvsStarts() {
+		if *n != uiDVSStartDefault && *n >= 0 && *n <= uiDVSStartMax {
+			text += fmt.Sprintf("dvs_start%d=%d\n", i+1, *n)
+		}
 	}
 	if v.OmniSource {
 		text += "omni_source=1\n"
@@ -2042,6 +2080,9 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if !v.Capabilities.DVS {
 		v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4 = uiDVSDefault, uiDVSDefault, uiDVSDefault, uiDVSDefault
+		for _, n := range v.dvsStarts() {
+			*n = uiDVSStartDefault
+		}
 	}
 	if v.DVSDeck1 == "" {
 		v.DVSDeck1 = uiDVSDefault
@@ -3163,6 +3204,28 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			*dk.dst = mode
 		}
+	}
+	for i, start := range v.dvsStarts() {
+		camel, snake := fmt.Sprintf("dvsStart%d", i+1), fmt.Sprintf("dvs_start%d", i+1)
+		if !q.Has(camel) && !q.Has(snake) {
+			continue
+		}
+		raw := q.Get(camel)
+		if !q.Has(camel) {
+			raw = q.Get(snake)
+		}
+		n, ok := dvsStart(raw)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		if board := imagePrefix(deviceCompatible()); n != uiDVSStartDefault && board != "" && i >= dvsDecks(board) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("this deck has no input for a turntable"))
+			return
+		}
+		*start = n
 	}
 	if q.Has("rekordboxShare") {
 		if !validRekordboxShare(q.Get("rekordboxShare")) {

@@ -152,6 +152,9 @@ class Ask:
         os.rename(self.conf + ".new", self.conf)
         want = kv.get("dvs_deck%d" % self.deck, "off")
         self.until('pack()["scDvsDeck%d"] === "%s"' % (self.deck, want), 20)  # the interface asks for the settings every few seconds
+        for d in range(1, 5):
+            if "dvs_start%d" % d in kv:
+                self.until('pack()["scDvsStart%d"] === %d' % (d, kv["dvs_start%d" % d]), 20)
         end = time.time() + 10
         while bool(self.dvs().get("active")) != (want != "off") and time.time() < end:
             time.sleep(0.1)

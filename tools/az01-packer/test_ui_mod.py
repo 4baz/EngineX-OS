@@ -29950,7 +29950,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     so the platter could never let go of the deck. The record holds a deck only while its timecode is heard; the #333
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
-    NAMES = ("scDvsModeFor", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
+    NAMES = ("scDvsModeFor", "scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -29987,8 +29987,9 @@ function watched(path) {
     return t;
 }
 var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
+var scDvsStart1 = 10, scDvsStart2 = 10, scDvsStart3 = 10, scDvsStart4 = 10;
 var scDvsAt = {}, scDvsSnap = {};
-const root = { scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
+const root = { scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
     scDvsHoldRefs: [1, 2, 3, 4], scDvsTellHold: (d, on) => scDvsTellHold(d, on) };
 deck(1, 60000); deck(2, 60000);
 for (let d = 1; d <= 4; d++) props['/GUI/Scripted/EngineXRecordHolds' + d] = tr();
@@ -30136,6 +30137,72 @@ scDvsPollStatus(); assert.equal(asked[2], 'http://x/s', 'asked for everything ag
 open.answer(200, '{"decks":[]}', null);
 scDvsPollStatus(); assert.equal(asked[3], 'http://x/s', 'a service of before 5.4.0.5 r2: as ever');
 """)
+
+    def test_track_start_is_each_decks_own_choice(self):
+        """#333, #506: "Track start", 0 to 30 s: the first N seconds of a control vinyl are the start of the track, further in the track is N seconds behind the
+        record. 0 is what 5.4.0.5 did. A CD has no such part. Another choice while a record plays counts from the next needle that is put down."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000}, s);
+const seek = [null, seek1, props['/Engine/Deck2/Track/SetSongPosition']], seq = [0, 1, 1];
+scDvsDeck2 = 'auto';
+for (const d of [1, 2]) { props['/Engine/Deck' + d + '/Track/TrackLength'].unnormalized = 600 * 44100; status(d, on({needleSeq: 1, needleMs: 6000})) }
+run(100);
+function drop(d, ms, more) { seek[d].value = -1; status(d, on(Object.assign({needleSeq: ++seq[d], needleMs: ms, positionMs: ms}, more))); run(50); return Math.round(seek[d].value * 600000) }
+for (const n of [0, 5, 10, 30]) {
+    scDvsStart1 = n;
+    for (const at of [0, 400, 4900, 5100, 9900, 12000, 29000, 31000, 120000]) assert.equal(drop(1, at), Math.max(0, at - n * 1000), n + ' s, needle at ' + at);
+    assert.equal(drop(1, 40000, {positionMs: 40200}), 40200 - n * 1000, n + ' s on a busy unit');
+    for (const at of [400, 12000, 120000]) assert.equal(drop(1, at, {leadMs: 0}), at, n + ' s: a control CD goes where it says');
+}
+scDvsStart1 = 5; scDvsStart2 = 20;
+assert.equal(drop(1, 60000), 55000); assert.equal(drop(2, 60000), 40000, 'each deck has its own');
+seek[1].value = -1; scDvsStart1 = 30; status(1, on({needleSeq: seq[1], needleMs: 60000, positionMs: 65000})); run(3000);
+assert.equal(seek[1].value, -1, 'chosen while the record plays: the track does not jump');
+assert.equal(drop(1, 61000), 31000, 'it counts from the next needle that is put down');
+scDvsStart1 = 0; const posP = props['/Engine/Deck1/Track/TrackPosition'];
+drop(1, 3000); posP.unnormalized = 200 * 44100; run(1000); // a hot cue
+seek[1].value = -1; status(1, on({needleSeq: ++seq[1], needleMs: 9000, positionMs: 9000, needleSkipMs: -1800})); run(50);
+assert.equal(Math.round(seek[1].value * 600000), 198200, 'at 0 as well a skipped groove takes the track along by as much');
+""")
+
+    def test_track_start_reads_only_whole_seconds_from_0_to_30(self):
+        main = bp.SERVICES_MAIN
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in ("scDvsStartNormalize", "scDvsStartValues"))
+        usual = re.search(r"property var scDvsStartUsual: (.*)", main).group(1)
+        result = subprocess.run(["node", "-e", "const assert = require('node:assert/strict'), scDvsStartUsual = " + usual + ";\n" + code + r"""
+for (const [v, want] of [[0, 0], ['0', 0], [' 7 ', 7], [30, 30], ['30', 30], ['31', 10], ['-1', 10], ['5.5', 10], ['', 10], ['ten', 10], [undefined, 10], [null, 10], ['100', 10]])
+    assert.equal(scDvsStartNormalize(v), want, String(v));
+for (const n of [0, 5, 10, 15, 20, 30]) assert.equal(scDvsStartValues(n), scDvsStartUsual, 'the same buttons, not new ones, under the finger');
+assert.deepEqual(scDvsStartValues(7), ['0 s', '5 s', '7 s', '10 s', '15 s', '20 s', '30 s'], 'a value of the Web Console has a button of its own');
+assert.deepEqual(scDvsStartValues(29).slice(-2), ['29 s', '30 s']);
+"""], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Read when Engine starts (settings.conf), when the console has it (JSON) and at once when the row is pressed.
+        for d in "1234":
+            for line in (f'key === "dvs_start{d}") root.scDvsStart{d} = root.scDvsStartNormalize(val)', f"if (v.dvsStart{d} !== undefined) scDvsStart{d} = scDvsStartNormalize(v.dvsStart{d})",
+                         f'key === "dvsStart{d}") scDvsStart{d} = scDvsStartNormalize(val)'):
+                self.assertEqual(main.count(line), 1, line)
+        self.assertIn("root.scDvsStart1 = root.scDvsStart2 = root.scDvsStart3 = root.scDvsStart4 = 10\n", main)
+
+    def test_each_deck_has_a_row_of_buttons_for_the_track_start(self):
+        src = (REPO / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = re.findall(r'\t\tEntryBase\.ListEntry \{\n((?:\t\t\t[^\n]*\n)+)\t\t\},\n', src)
+        for d in "1234":
+            at = next(i for i, row in enumerate(rows) if f'text: "DVS Deck {d}"' in row)
+            row = rows[at + 1]
+            self.assertIn('text: "Track start"', row, "right under the deck's DVS row")
+            self.assertIn(f'visible: root.scDvsDecks >= {d} && root.scDvsDeck{d} !== "off"', row)
+            self.assertIn(f"values: root.scDvsStartValues(root.scDvsStart{d})", row)
+            self.assertIn(f'currentValue: root.scDvsStart{d} + " s"', row)
+            self.assertIn(f'root.scCall("dvsStart{d}=" + parseInt(values[index]))', row)
+        # ListEntry makes a stepper of more than eight values: the six usual ones and one of the Web Console stay buttons.
+        self.assertEqual(len(json.loads(re.search(r"property var scDvsStartUsual: (.*)", src).group(1))), 6)
+        tsv = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()]
+        hint = next(l for l in tsv if l[0].startswith("Track start: "))
+        self.assertIn('text: "' + hint[0] + '"', src)
+        for line in (hint, next(l for l in tsv if l[0] == "Track start")):
+            self.assertEqual(len(line), 4)
+            self.assertEqual(len({*line}), 4, "a text of its own in each language")
 
     def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
         """Review of #506 (real PRIME 4 Engine): put down at 1.5 s the track starts at 0, so it runs 1.5 s behind the record and not 10. One groove skipped

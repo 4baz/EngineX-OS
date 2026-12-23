@@ -1857,6 +1857,19 @@ SERVICES_MAIN = """
 	property string scDvsDeck2: "off"
 	property string scDvsDeck3: "off"
 	property string scDvsDeck4: "off"
+	// "Track start" (#333, #506): so many seconds at the beginning of a control vinyl are the start of the deck's track, 0 to 30 (0: the very first groove).
+	property int scDvsStart1: 10
+	property int scDvsStart2: 10
+	property int scDvsStart3: 10
+	property int scDvsStart4: 10
+	function scDvsStartOf(d) { return d === 1 ? scDvsStart1 : d === 2 ? scDvsStart2 : d === 3 ? scDvsStart3 : d === 4 ? scDvsStart4 : 10 }
+	function scDvsStartNormalize(v) { const s = String(v === undefined || v === null ? "" : v).trim(); return /^[0-9]{1,2}$/.test(s) && Number(s) <= 30 ? Number(s) : 10 }
+	// The buttons of the row. A value of the Web Console that is none of them has a button of its own. (One array for good: the row builds its buttons
+	// anew for another one, also under the finger that has just pressed one.)
+	readonly property var scDvsStartUsual: ["0 s", "5 s", "10 s", "15 s", "20 s", "30 s"]
+	function scDvsStartValues(n) {
+		return scDvsStartUsual.indexOf(n + " s") >= 0 ? scDvsStartUsual : scDvsStartUsual.concat([n + " s"]).sort((a, b) => parseInt(a) - parseInt(b))
+	}
 	// The models with an input for a turntable that Engine hears by itself (dvs_rt.h). PRIME GO, GO+ and PRIME 2 capture only their finished mix.
 	readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs") && ["JC11", "JC11S", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
 	// Hardware reason: SC LIVE 4 and SYSTEM ONE have one input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); PRIME 4 G2 has two.
@@ -2020,17 +2033,18 @@ SERVICES_MAIN = """
 			const len = st.len ? st.len.unnormalized : 0
 			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
 				const lenMs = len / srVal * 1000
-				// #506: a vinyl has a lead-in: put down in its first 10 s (leadMs; none on a CD) the needle is at the start of the track, and the
-				// first beat can be scrubbed there; further in, the track is that much behind the record. Engine takes no position before the start,
+				// #506: a vinyl has a lead-in (leadMs; none on a CD): put down in its first seconds ("Track start", 10 if nobody chose) the needle is at the
+				// start of the track, and the first beat can be scrubbed there; further in, the track is that much behind the record. It is read here and
+				// nowhere else: another choice while a record plays counts from the next needle that is put down. Engine takes no position before the start,
 				// but the record can be turned back past it. since: how far the record went on until this line had its turn; a busy unit was late by that much.
 				const since = ds.positionMs >= 0 && Math.abs(ds.positionMs - ds.needleMs) < 2000 ? ds.positionMs - ds.needleMs : 0
-				const lead = ds.leadMs || 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
+				const vinyl = ds.leadMs > 0, lead = vinyl ? root.scDvsStartOf(d) * 1000 : 0, rec = ds.needleMs + since, skip = ds.needleSkipMs || 0
 				let goal = Math.max(0, ds.needleMs - lead) + since
 				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
 				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
 				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
 				// Nor is posMs known while Engine is still on its way after the last one.
-				if (lead > 0 && held && skip && Math.abs(skip) < 20000 && st.pos)
+				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos)
 					goal = now - st.seekAt < 500 || Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
 				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
 				st.needleApart = target - rec
@@ -8338,9 +8352,13 @@ SERVICES_MAIN = """
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "dvsDeck1" || key === "dvs_deck1") scDvsDeck1 = scDvsNormalize(val)
+			else if (key === "dvsStart1") scDvsStart1 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck2" || key === "dvs_deck2") scDvsDeck2 = scDvsNormalize(val)
+			else if (key === "dvsStart2") scDvsStart2 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck3" || key === "dvs_deck3") scDvsDeck3 = scDvsNormalize(val)
+			else if (key === "dvsStart3") scDvsStart3 = scDvsStartNormalize(val)
 			else if (key === "dvsDeck4" || key === "dvs_deck4") scDvsDeck4 = scDvsNormalize(val)
+			else if (key === "dvsStart4") scDvsStart4 = scDvsStartNormalize(val)
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
 				if (scHasMixer && !scHasHardwareFaderFxButtons && scTransitionFxView && !!scTransitionFxView.enabled !== on)
@@ -8931,9 +8949,13 @@ SERVICES_MAIN = """
 		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
 		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
 		if (v.dvsDeck1 !== undefined) scDvsDeck1 = scDvsNormalize(v.dvsDeck1)
+		if (v.dvsStart1 !== undefined) scDvsStart1 = scDvsStartNormalize(v.dvsStart1)
 		if (v.dvsDeck2 !== undefined) scDvsDeck2 = scDvsNormalize(v.dvsDeck2)
+		if (v.dvsStart2 !== undefined) scDvsStart2 = scDvsStartNormalize(v.dvsStart2)
 		if (v.dvsDeck3 !== undefined) scDvsDeck3 = scDvsNormalize(v.dvsDeck3)
+		if (v.dvsStart3 !== undefined) scDvsStart3 = scDvsStartNormalize(v.dvsStart3)
 		if (v.dvsDeck4 !== undefined) scDvsDeck4 = scDvsNormalize(v.dvsDeck4)
+		if (v.dvsStart4 !== undefined) scDvsStart4 = scDvsStartNormalize(v.dvsStart4)
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
 		if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true
 		scAutoAnalyze = !!v.autoAnalyze
@@ -9195,6 +9217,7 @@ SERVICES_MAIN = """
 		root.scDvsDeck2 = "off"
 		root.scDvsDeck3 = "off"
 		root.scDvsDeck4 = "off"
+		root.scDvsStart1 = root.scDvsStart2 = root.scDvsStart3 = root.scDvsStart4 = 10
 		root.scHotCueParameterStems = false
 		root.scStemsFx = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
@@ -9245,9 +9268,13 @@ SERVICES_MAIN = """
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "dvs_deck1") root.scDvsDeck1 = root.scDvsNormalize(val)
+			else if (key === "dvs_start1") root.scDvsStart1 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck2") root.scDvsDeck2 = root.scDvsNormalize(val)
+			else if (key === "dvs_start2") root.scDvsStart2 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck3") root.scDvsDeck3 = root.scDvsNormalize(val)
+			else if (key === "dvs_start3") root.scDvsStart3 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck4") root.scDvsDeck4 = root.scDvsNormalize(val)
+			else if (key === "dvs_start4") root.scDvsStart4 = root.scDvsStartNormalize(val)
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -12933,12 +12960,28 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			onSelected: function(index) { root.scCall("dvsDeck1=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart1"
+			text: "Track start"
+			visible: root.scDvsDecks >= 1 && root.scDvsDeck1 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart1)
+			currentValue: root.scDvsStart1 + " s"
+			onSelected: function(index) { root.scCall("dvsStart1=" + parseInt(values[index])) }
+		},
+		EntryBase.ListEntry {
 			text: "DVS Deck 2"
 			visible: root.scDvsDecks >= 2
 			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
 			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck2))]
 			onSelected: function(index) { root.scCall("dvsDeck2=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart2"
+			text: "Track start"
+			visible: root.scDvsDecks >= 2 && root.scDvsDeck2 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart2)
+			currentValue: root.scDvsStart2 + " s"
+			onSelected: function(index) { root.scCall("dvsStart2=" + parseInt(values[index])) }
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 3"
@@ -12949,12 +12992,37 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			onSelected: function(index) { root.scCall("dvsDeck3=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart3"
+			text: "Track start"
+			visible: root.scDvsDecks >= 3 && root.scDvsDeck3 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart3)
+			currentValue: root.scDvsStart3 + " s"
+			onSelected: function(index) { root.scCall("dvsStart3=" + parseInt(values[index])) }
+		},
+		EntryBase.ListEntry {
 			text: "DVS Deck 4"
 			visible: root.scDvsDecks >= 4
 			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
 			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck4))]
 			onSelected: function(index) { root.scCall("dvsDeck4=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_DvsStart4"
+			text: "Track start"
+			visible: root.scDvsDecks >= 4 && root.scDvsDeck4 !== "off"
+			values: root.scDvsStartValues(root.scDvsStart4)
+			currentValue: root.scDvsStart4 + " s"
+			onSelected: function(index) { root.scCall("dvsStart4=" + parseInt(values[index])) }
+		},
+		Text {
+			visible: root.scDvsAnyActive
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: "Track start: the first seconds of a control vinyl are the start of the track, so there is a safe place for the needle. Choose more if your record's outer edge is hard to hit. A control CD has no such part."
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
