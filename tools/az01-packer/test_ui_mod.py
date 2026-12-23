@@ -30061,6 +30061,21 @@ seek1.value = -1; run(3000);
 assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
 """)
 
+    def test_needle_drops_count_after_dvs_was_off_and_on(self):
+        """#506 (real Engine, all three units): DVS off and on again starts a new decoder, which counts its needle drops from 0. The follower still had the
+        old count, so as many drops as there had been before did nothing: the needle went to the start of the record and the track played on."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, needleMs: 0}, s);
+status(1, on({needleSeq: 0})); run(100);
+status(1, on({needleSeq: 1, needleMs: 30000})); run(100);
+status(1, on({needleSeq: 2, needleMs: 40000})); run(100);
+scDvsDeck1 = 'off'; status(1, {active: false}); run(500);
+scDvsDeck1 = 'auto'; seek1.value = -1; status(1, on({needleSeq: 0})); run(300);
+assert.equal(seek1.value, -1, 'the first record starts where the deck stands');
+status(1, on({needleSeq: 1, needleMs: 12000})); run(100);
+assert.ok(Math.abs(seek1.value * 60000 - 12000) < 1e-6, 'the first needle drop after that moves the track (' + seek1.value * 60000 + ')');
+""")
+
     def test_a_lost_daemon_hands_the_deck_back(self):
         """enginex-dvsd stops answering (no status for the deck) while the record held it: the jog gets it back."""
         self.run_node(r"""

@@ -1997,6 +1997,8 @@ SERVICES_MAIN = """
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
 		}
+		// DVS off and on, or a decoder that started anew, counts from 0 again: without this its first needle drops were taken for old ones (#506).
+		if ((ds.needleSeq || 0) < st.lastNeedleSeq) st.lastNeedleSeq = ds.needleSeq || 0
 		if (ds.locked && ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq) {
 			st.lastNeedleSeq = ds.needleSeq
 			const len = st.len ? st.len.unnormalized : 0
