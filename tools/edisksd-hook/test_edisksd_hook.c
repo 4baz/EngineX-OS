@@ -3891,21 +3891,62 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(count_runtime("apfs-")==0&&hfs_gen2_find_record(target,&rec));
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
     unsetenv("TEST_APFS_FAIL");
-    // 5d. Pure read-only media mode (read_only_media=always) with apfs-shadow enabled: still mounts
-    //     through apfs-shadow (not stock mount), skips rekordbox conversion and writable /data overlay.
+    // 5d. "Always read-only" decides for APFS what it decides for a read-only HFS+ drive: a
+    //     rekordbox drive has its tracks and the deck's cues, from a library on /data; Engine DJ's
+    //     own drive stays read-only and nothing is healed on it; the drive is never written. Both
+    //     drivers. (The setting once meant no library on /data for any drive; 934 ended that.)
     write_file(media_settings,"read_only_media=always\n");
-    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
-    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);views0=count_views();assert(!make_dirs(target));
-    memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
-    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
-    assert(access(blog,F_OK)==-1&&errno==ENOENT);
-    assert(count_views()==views0);
-    join(p,target,"Music/a.mp3");expect_file(p,"audio");
-    join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
-    dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
-    assert(!unmount_dispatch(&c,real_unmount));
-    assert(count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
-    mnt_free_context(&c);unlink(media_settings);assert(!make_dirs(target));
+    char ro_libs[PATH_MAX],saved_libs[PATH_MAX];snprintf(saved_libs,sizeof saved_libs,"%s",test_library);
+    snprintf(bsh,sizeof bsh,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "echo \"$v $1\" >> '%s'\nd=\"$2/Engine Library/Database2\"\nmkdir -p \"$d\" || exit 0\n[ -s \"$d/m.db\" ] || cat \"$2/PIONEER/rekordbox/export.pdb\" > \"$d/m.db\"\n",blog);
+    write_file(test_rb_bridge,bsh);assert(!chmod(test_rb_bridge,0700));
+    // Engine DJ's own, with a rekordbox export beside a library that has tracks.
+    char own_disk[PATH_MAX];join(own_disk,root,"apfs-own-disk");join(p,own_disk,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,own_disk,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb\n");join(p,own_disk,"Engine Library/Database2");assert(!make_dirs(p));
+    join(p,own_disk,"Engine Library/Database2/m.db");write_bytes(p,ENGINE_EMPTY_DB_MAX+4096);
+    join(p,own_disk,"Music");assert(!make_dirs(p));join(p,own_disk,"Music/a.mp3");write_file(p,"audio");
+    for(int sh=0;sh<2;sh++) {
+        snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",sh?"":drv);snprintf(test_apfs_shadow_bin,sizeof test_apfs_shadow_bin,"%s",sh?drv:"");
+        snprintf(ro_libs,sizeof ro_libs,"%s/apfs-ro-libraries-%d",root,sh);snprintf(test_library,sizeof test_library,"%s",ro_libs);
+        setenv("TEST_APFS_DISK",disk,1);snprintf(test_disk,sizeof test_disk,"%s",disk);snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+        views0=count_views();
+        for(int insert=0;insert<3;insert++) {
+            unlink(logf);unlink(pidf);unlink(exf);unlink(blog);assert(!make_dirs(target));
+            memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
+            assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+            expect_file(blog,"private --mount-path\n"); // converted before Engine sees the drive
+            assert(count_views()==views0+1);
+            join(p,target,"Engine Library/Database2/m.db");expect_file(p,"pdb\n");
+            join(p,target,"Music/a.mp3");expect_file(p,"audio");
+            join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
+            join(p,target,"PIONEER/rekordbox/export.pdb");assert(open(p,O_WRONLY|O_CLOEXEC)<0&&errno==EROFS);
+            join(p,target,"Engine Library/Database2/cues");
+            if(insert)expect_file(p,"set on the deck");else write_file(p,"set on the deck");
+            dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
+            join(p,target,"Music/a.mp3");held=open(p,O_RDONLY|O_CLOEXEC);assert(held>=0);
+            if(insert<2) { // Eject: refused with a track open, then done
+                assert(unmount_dispatch(&c,real_unmount)!=0&&count_views()==views0+1&&kill(dpid,0)==0);
+                close(held);assert(!unmount_dispatch(&c,real_unmount));
+            } else {       // pulled with a track open
+                assert(!mnt_context_enable_lazy(&c,1));assert(!unmount_dispatch(&c,real_unmount));close(held);
+            }
+            assert(count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+            mnt_free_context(&c);
+        }
+        join(p,disk,"Engine Library");assert(access(p,F_OK)==-1&&errno==ENOENT); // the drive is never written
+        // Engine DJ's own drive: as before, its own library, read-only, no view, no tool run on it.
+        setenv("TEST_APFS_DISK",own_disk,1);snprintf(test_disk,sizeof test_disk,"%s",own_disk);
+        unlink(logf);unlink(pidf);unlink(exf);unlink(blog);assert(!make_dirs(target));
+        memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
+        assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+        assert(access(blog,F_OK)==-1&&errno==ENOENT&&count_views()==views0);
+        join(p,target,"Engine Library/Database2/m.db");assert(open(p,O_WRONLY|O_CLOEXEC)<0&&errno==EROFS);
+        dpid=read_pidfile(pidf);assert(!unmount_dispatch(&c,real_unmount));
+        assert(count_mounts(target)==0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+        mnt_free_context(&c);assert(!make_dirs(target));
+    }
+    unlink(media_settings);snprintf(test_library,sizeof test_library,"%s",saved_libs);
+    setenv("TEST_APFS_DISK",disk,1);snprintf(test_disk,sizeof test_disk,"%s",disk);
     test_apfs_shadow_bin[0]=0;
     snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);
 
