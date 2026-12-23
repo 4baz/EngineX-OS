@@ -15,6 +15,7 @@
 #   SFX_NO_DRAW=1        the screen is not painted: much faster on a busy host, but no screenshots
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
+#   SFX_SLOW=<ms>        every read of a Stems file takes that long, while the case `slow` runs (stem-fx-slow.c)
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
 #   SFX_TRACK_SECONDS (default 120) how long the test track is; a work directory keeps the one it was made with
 set -euo pipefail
@@ -53,6 +54,7 @@ if [ "${2:-}" != --inner ]; then
         "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/alsa.so" "$HERE/../shadow-twin/alsa_null_fixture.c" -ldl -lpthread
         "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/identity.so" "$HERE/cc-fit-identity.c"
         [ "$1" = bin64 ] || "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
+        "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/slow.so" "$HERE/stem-fx-slow.c" -ldl
     }
     hook() { CROSS=$2 OUT=$W/$1/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$W/$1-hook.log" 2>&1; }
     suite() { (go_env "$2"; cd "$REPO"; go build -trimpath -ldflags="-s -w" -o "$W/$1/enginex-suite" ./cmd/enginex-suite); }
@@ -169,6 +171,7 @@ if [ "$kind" != az04 ]; then # the panel's MIDI: the board's own controller file
     preload=$preload:/mnt/ex/ctlseq.so
     panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
 fi
+if [ -n "${SFX_SLOW:-}" ]; then cp "$B/slow.so" "$R/mnt/ex/slow.so"; preload=$preload:/mnt/ex/slow.so; fi
 if [ -n "${SFX_PRELOAD:-}" ]; then cp "$SFX_PRELOAD" "$R/mnt/ex/extra.so"; preload=$preload:/mnt/ex/extra.so; fi
 if [ "$kind" != gen1 ]; then
     mkdir -p "$R/content" "$R/secure-media"; mount -t tmpfs tmpfs "$R/content"; mount -t tmpfs tmpfs "$R/secure-media"

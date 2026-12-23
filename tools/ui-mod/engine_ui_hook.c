@@ -2014,6 +2014,8 @@ enum {
     SFX_STOOD_STILL = 40
 };
 static void stem_fx_settings(int on);
+static unsigned stems_wanted; // #513: decks (bits) where a pad took a part out; the main thread sees to them (stems_ahead)
+static void stems_ahead(void);
 #endif
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
 static int mfx_type;
@@ -3263,6 +3265,9 @@ static int rest_hidden_drop(void *item) {
 // QQuickItem::update(), as Engine calls it (GUI thread only, as Qt requires).
 __attribute__((visibility("default"))) void _ZN10QQuickItem6updateEv(void *self) {
     void (*real)(void *) = (void (*)(void *))next_symbol_ver(&qqi_update_cache, "_ZN10QQuickItem6updateEv", "Qt_6");
+#if !defined(__aarch64__)
+    if (__atomic_load_n(&stems_wanted, __ATOMIC_RELAXED)) stems_ahead();
+#endif
     if (rest_hidden_drop(self)) return;
     if (real) real(self);
 }
@@ -4255,6 +4260,7 @@ struct engine_build {
     uchar ls_deck_ctor_prefix[16];
     uint32_t ls_deck_idx_off, ls_deck_sas_off, ls_deck_stemmed_qobj_off;
     uint32_t ls_stem_read_slot, ls_stem_read_fn;
+    uint32_t ls_keep_fn; // the same vtable's slot 21: keep a place of the track, and the pieces before and after it, in memory (stems_ahead)
     uint32_t ls_single_fn; // the same vtable's slot 4: one frame of a deck without key lock, at a place between two frames of its track
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
@@ -5987,7 +5993,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // soft limiter, native 5.4.0 FFmpegResampler, and S32_LE DAC conversion.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
 #if !defined(__aarch64__)
-    if (__atomic_load_n(&sfx_ready, __ATOMIC_RELAXED)) __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED);
 #endif
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
     int tg_inst = __atomic_load_n(&tg.installed, __ATOMIC_ACQUIRE);
@@ -6529,6 +6535,8 @@ struct ls_hook_deck {
     int live_active;
     int published_slot; // 0 = none, 1 = slots[0], 2 = slots[1]
     int rt_busy_slot;   // Dekker hazard slot held by hook_ls_stem_read
+    int32_t place;       // where the deck reads its track (its render thread writes it)
+    unsigned place_tick; // and in which output block that was
     struct ls_map_slot slots[2];
     struct ls_deck_rt_state rt;
     float *mono_scratch; // LS_MAX_BLOCK, behind rt.scratch in the same block
@@ -6614,6 +6622,13 @@ static int ls_in_reverse(const void *sas) {
     return pb && *(const uint32_t *)((const char *)pb + build->ls_sas_direction_off);
 }
 
+static void ls_here(struct ls_hook_deck *d, int64_t place) {
+    __atomic_store_n(&d->place, (int32_t)place, __ATOMIC_RELAXED);
+#if !defined(__aarch64__)
+    __atomic_store_n(&d->place_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+#endif
+}
+
 static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels,
                              int64_t start_sample, uint32_t num_frames) {
     int ret = ls_stem_read_original(self, channels, num_channels, start_sample, num_frames);
@@ -6630,6 +6645,7 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
         }
     }
     if (!d) return ret;
+    ls_here(d, start_sample);
 
     const struct ls_map_slot *slot = ls_hold(d, self);
     if (!slot) {
@@ -6678,7 +6694,7 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
 }
 
 /* A deck without key lock, one output frame at a time (vtable slot 4). Engine's function is only replaced when a deck gets Live Stems, or Stems
- * FX is switched on, for the first time. */
+ * FX is switched on, or a Stems pad is pressed on a deck that is not read in blocks, for the first time. */
 typedef uint32_t (*ls_single_fn)(double at, void *self, uint32_t channels, float *out);
 static ls_single_fn ls_single_original; // NULL: not this Engine
 static uintptr_t *ls_single_slot;
@@ -6692,6 +6708,7 @@ static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *
     unsigned i = 0;
     while (i < LS_INDEX_DECKS && __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) != self) i++;
     if (i == LS_INDEX_DECKS) return ret;
+    if ((int32_t)at != ls_hook_decks[i].place) ls_here(&ls_hook_decks[i], (int64_t)at); // a deck that stands is read all the same
     const struct ls_map_slot *slot = ls_hold(&ls_hook_decks[i], self);
     if (slot || ls_singles[i].wet > 0.f) {
         const int64_t start = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
@@ -7112,6 +7129,42 @@ static struct sfx_deck *sfx_pad_deck(const void *pads) {
     return NULL;
 }
 
+/* A pad takes a part out while Engine plays the whole track (#513). Engine then asks for the piece of the Stems at the deck's place, a third of a
+ * second long, and plays the whole track on until it is in memory. Where loading one takes about as long as playing it, the deck is always gone
+ * by then, and the part is not heard to go out for seconds, depending on where in a piece the press came: the light is out, and the next pad
+ * seems to take both parts out. So Engine is told where the deck will be in a second, by its own function for that, and has the piece there when
+ * the deck comes. STEMS_COMING is the entry it keeps the place of a jump in: "the deck is about to be here".
+ *
+ * Engine writes that table on its main thread and nowhere else, and the pads come on the thread of the panel's MIDI. So a pad only leaves its deck's
+ * bit in stems_wanted, and QQuickItem::update, which is the main thread's and is called all the time while a deck plays, goes on from there. If the
+ * parts are playing by then, as they are after some 20 ms where the storage keeps up, there is nothing to do. */
+enum { STEMS_COMING = 1 };
+static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // NULL: not this Engine
+static void stems_want(const void *pads) { // a part is out now
+    if (!stems_keep || !SFX_FIELD(pads, build->ls_can_use_stems_cb_off, void *)) return;
+    const void *stemmed = SFX_FIELD(pads, build->ls_can_use_stems_qobj_off, void *);
+    for (unsigned i = 0; stemmed && i < LS_INDEX_DECKS; i++)
+        if (__atomic_load_n(&ls_hook_decks[i].stemmed_qobj, __ATOMIC_ACQUIRE) == stemmed) {
+            if (__atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) - __atomic_load_n(&ls_hook_decks[i].place_tick, __ATOMIC_ACQUIRE) > SFX_STOOD_STILL)
+                ls_take_single(sfx_page); // it stands, or it runs without key lock and was never asked where it is: it is, from the next pad on
+            __atomic_fetch_or(&stems_wanted, 1u << i, __ATOMIC_RELEASE);
+            return;
+        }
+}
+static void stems_ahead(void) {
+    if (syscall(SYS_gettid) != getpid()) return; // not Engine's main thread
+    const unsigned want = __atomic_exchange_n(&stems_wanted, 0, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        const struct ls_hook_deck *d = &ls_hook_decks[i];
+        void *sas = want >> i & 1u ? __atomic_load_n(&d->sas, __ATOMIC_ACQUIRE) : NULL;
+        if (!sas || SFX_FIELD(sas, build->ls_sas_active_src_off, uint32_t)) continue; // its parts are what plays
+        if (__atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) - __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE) > SFX_STOOD_STILL) continue; // it stands
+        const double rate = sfx_rate(sas);
+        const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
+        stems_keep(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED) + (ls_in_reverse(sas) ? -second : second), STEMS_COMING);
+    }
+}
+
 static void sfx_pad(unsigned k, void *pads, int with_fx) {
     struct sfx_deck *d = sfx_pad_deck(pads);
     uint64_t armed = d ? __atomic_exchange_n(&d->armed_ms, 0, __ATOMIC_ACQ_REL) : 0;
@@ -7121,7 +7174,9 @@ static void sfx_pad(unsigned k, void *pads, int with_fx) {
         __atomic_fetch_or(&d->want, 1u << k, __ATOMIC_ACQ_REL);
     }
     sfx_pad_original[k](pads, with_fx);
-    if (d && (sfx_state(pads) >> (8 * k) & 0xffu)) __atomic_fetch_and(&d->want, ~(1u << k), __ATOMIC_ACQ_REL); // it is back, or never went
+    const unsigned back = sfx_state(pads) >> (8 * k) & 0xffu;
+    if (d && back) __atomic_fetch_and(&d->want, ~(1u << k), __ATOMIC_ACQ_REL); // it is back, or never went
+    if (!back) stems_want(pads);
 }
 static void hook_sfx_vocal(void *pads, int with_fx) { sfx_pad(0, pads, with_fx); }
 static void hook_sfx_bass(void *pads, int with_fx) { sfx_pad(1, pads, with_fx); }
@@ -7187,6 +7242,7 @@ static void install_stem_fx(uintptr_t base, size_t page) {
     sfx_tempo_vtable = base + build->sfx_tempo_vtable;
     sfx_attach_original = (void *(*)(void *, void *))reader[11];
     sfx_page = page;
+    if (build->ls_keep_fn && sas[21] == base + build->ls_keep_fn) stems_keep = (void (*)(void *, int32_t, int32_t))sas[21];
     for (unsigned i = 0; i < 6; i++) redirect_function(HF_STEMS, pads[i], hooks[i], page);
     sfx_sas_slots = sas; // the reads: stem_fx_settings
     fprintf(stderr, "engine-ui-hook: Stems FX pads installed\n");
@@ -7322,11 +7378,38 @@ static void ls_poll_once(const char *index_path) {
     }
 }
 
+/* For the log (#513): a playing deck has a part switched off, and a second later Engine still plays the whole track; and when that ended. Looked at
+ * ten times a second, never on an audio thread. */
+static struct { int32_t place; unsigned looks; int said; } stems_late[LS_INDEX_DECKS];
+enum { STEMS_LATE = 10 };
+static void stems_watch(void) {
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        const void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        const int32_t place = __atomic_load_n(&ls_hook_decks[i].place, __ATOMIC_RELAXED);
+        const int moves = place != stems_late[i].place;
+        stems_late[i].place = place;
+        if (!sas) continue;
+        const int parts = __atomic_load_n((const uint32_t *)((const char *)sas + build->ls_sas_active_src_off), __ATOMIC_ACQUIRE) != 0;
+        const int chosen = __atomic_load_n((const uint32_t *)((const char *)sas + build->ls_sas_pending_src_off), __ATOMIC_ACQUIRE) != 0;
+        if (!parts && chosen) {
+            if (!moves) continue; // it stands: nothing is late
+            if (++stems_late[i].looks != STEMS_LATE) continue;
+            stems_late[i].said = 1;
+            fprintf(stderr, "engine-ui-hook: deck %u: a Stems part is off, but the whole track still plays: its Stems are not loaded in time\n", i + 1);
+            continue;
+        }
+        if (stems_late[i].said) fprintf(stderr, "engine-ui-hook: deck %u: %s after %.1f s\n", i + 1, parts ? "the part went out" : "every part is on again", stems_late[i].looks / 10.0);
+        stems_late[i].looks = 0;
+        stems_late[i].said = 0;
+    }
+}
+
 static void *ls_poll_thread(void *arg) {
     (void)arg;
     struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
     for (;;) {
         ls_poll_once(LS_DECK_INDEX_PATH);
+        stems_watch();
         nanosleep(&ts, NULL);
     }
     return NULL;
@@ -8306,7 +8389,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1c5b6e8, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350, .ls_single_fn = 0xfea544,
+     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350, .ls_single_fn = 0xfea544, .ls_keep_fn = 0xfeaa30,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
@@ -8374,7 +8457,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1ccbc78, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840, .ls_single_fn = 0xffbde8,
+     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840, .ls_single_fn = 0xffbde8, .ls_keep_fn = 0xffc2d4,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},

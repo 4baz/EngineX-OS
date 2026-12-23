@@ -534,7 +534,8 @@ def engine_part_state(at):
     u, i = np.frombuffer(b, dtype="<u4"), np.frombuffer(b, dtype="<i4")
     g = np.frombuffer(b, dtype="<f4")
     return {"now": int(u[25]), "next": int(u[26]), "readers": [int(u[27]) != 0, int(u[28]) != 0], "on": [bool(x) for x in b[20:24]], "end": int(i[126]),
-            "place": int(i[127]), "stems": int(u[128]), "ready": b[516], "silent": b[517], "gain": [round(float(g[k]), 3) for k in (0xc4 // 4, 0xf4 // 4, 0x124 // 4, 0x154 // 4)]}
+            "place": int(i[127]), "stems": int(u[128]), "ready": b[516], "silent": b[517], "gain": [round(float(g[k]), 3) for k in (0xc4 // 4, 0xf4 // 4, 0x124 // 4, 0x154 // 4)],
+            "applied": [round(float(g[k]), 3) for k in (0xc0 // 4, 0xf0 // 4, 0x120 // 4, 0x150 // 4)]}  # the gain a part is played at now, on its way to `gain`
 
 
 @case
@@ -567,6 +568,163 @@ def case_mutes():
             check(v["now"] == 1 and v["on"][[0, 3, 1, 2][pad - 1]] is False, "Stems FX %s, a pad %s: the part goes out" % ("on" if on else "off", how),
                   "%d ms" % took if v["now"] == 1 else "%s, before it %s%s" % (v, before, then))
     setting(0)
+
+
+def engine_on(state):
+    return [state["on"][k] for k in (0, 3, 1, 2)]  # Engine: vocal, bass, drums, melody
+
+
+def agree(sas, deck=1):
+    """What the pads show, Engine's switches, what is played, and the gains that are really applied: one line for each contradiction."""
+    v, lights = engine_part_state(sas), js("[1, 2, 3, 4].map(n => { const t = tr('/Engine/Deck%d/Pads/Pad' + n + '/BackgroundActive'); return !!(t && t.state) })" % deck)
+    on, bad = engine_on(v), []
+    if lights != on:
+        bad.append("the lights say %s, Engine %s" % (lights, on))
+    if not all(on) and v["now"] != 1:
+        bad.append("%s, but the whole track plays" % on)
+    applied = [round(v["applied"][k], 2) for k in (0, 3, 1, 2)]
+    if not all(on) and applied != [float(x) for x in on]:
+        bad.append("%s, but the parts are applied at %s" % (on, applied))
+    return bad, on, v
+
+
+@case
+def case_fresh():
+    """A pad right after a load, from the moment the pads light up, also with a part still out from the last track: it does what it shows."""
+    ready()
+    press(1)
+    time.sleep(0.5)
+    mine = [x for x in engine_parts() if engine_part_state(x)["on"] != [True] * 4 and engine_part_state(x)["stems"] == 1]
+    if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
+        return
+    gaps = []
+    sas, wrong, r, end = mine[0], [], random.Random(int(os.environ.get("SFX_SEED", "1"))), time.time() + int(os.environ.get("SFX_MONKEY", "50"))
+    n = 0
+    while time.time() < end:
+        n += 1
+        keep_out, wait_, pad = r.random() < 0.4, r.choice((0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8)), r.randint(1, 4)
+        if not keep_out:
+            all_on()
+        play(False)
+        js("load('/media/STICK/music/other.wav', 1)")
+        until(lambda: js("deck(1)"), lambda v: v["loaded"] and not v["stemmed"], 10, 0.05)
+        if r.random() < 0.5:
+            press(r.randint(1, 4))  # a pad while the deck has no Stems
+        before, trail, last, t = engine_part_state(sas), [], None, time.time()
+        js("(tr('/Client/Librarian/LoadToDeck1').state = true, tr('/Engine/Deck1/Play').state = true, 1)")
+        lit = there = stemmed = 0
+        pressed, mode_ = 0, r.choice(("time", "light", "light"))
+        while time.time() < t + 3.0:
+            v = engine_part_state(sas)
+            now = (v["stems"], v["readers"][1], v["now"], v["next"], v["ready"], v["silent"], tuple(v["on"]))
+            if now != last:
+                trail.append((int(1000 * (time.time() - t)), now))
+                last = now
+            flag, light = js("[deck(1).stemmed, tr('/Engine/Deck1/Pads/Pad1/State').state && tr('/Engine/Deck1/Pads/Pad1/BackgroundActive').state]")
+            lit, stemmed = lit or (light and int(1000 * (time.time() - t))), stemmed or (flag and int(1000 * (time.time() - t)))
+            if v["stems"] == 1 and not there:
+                there = int(1000 * (time.time() - t))
+            if not pressed and lit and (mode_ == "light" or time.time() - t > wait_):
+                press(pad)
+                pressed = int(1000 * (time.time() - t))
+            time.sleep(0.003)
+        wait_ = pressed / 1000
+        play()
+        time.sleep(0.5)
+        bad, on, v = agree(sas)
+        want = list(engine_on(before))
+        want[pad - 1] = not want[pad - 1]
+        if on != want and not (keep_out and on == [k != pad for k in (1, 2, 3, 4)]):  # a load may bring every part back
+            bad.append("%s instead of %s" % (on, want))
+        if bad:
+            wrong.append((bad, "pad %d %.2f s after the load, kept out %s, lit %s there %s" % (pad, wait_, keep_out, lit, there), before, trail, v))
+        gaps.append((stemmed, lit, there, pressed, [k + 1 for k, x in enumerate(on) if not x], pad))
+        if n <= 2:
+            say("INFO", "load %d" % n, ["pad %d %.2f s" % (pad, wait_), before["on"], trail, on])
+    for x in wrong[:6]:
+        say("INFO", "wrong", x)
+    say("INFO", "ms after the load: Stemmed, pad 1 lit, Stems ready, pressed; the parts that are out, the pad", gaps)
+    check(not wrong, "pads right after a load", "%d of %d wrong" % (len(wrong), n))
+
+
+@case
+def case_two():
+    """The pads of both decks, one after the other and together: each switches its own deck's part, and that is what is played."""
+    ready()
+    js("(tr('/Client/Librarian/LoadToDeck2').state = true, 1)")
+    v = until(lambda: js("deck(2)"), lambda v: v["loaded"] and v["stemmed"], 10, 0.3)
+    js("(tr('/Engine/Deck2/Pads/View').string = 'STEMS', tr('/Engine/Deck2/Play').state = true, 1)")
+    time.sleep(1.5)
+    say("INFO", "deck 2", js("deck(2)"))
+    all_ = [x for x in engine_parts() if engine_part_state(x)["stems"] == 1 and engine_part_state(x)["readers"] == [True, True]]
+    if not check(len(all_) == 2, "both decks' parts are found", len(all_)):
+        return
+    ch = panel[0]
+
+    def hit(deck, n):
+        for v in (127, 0):
+            urllib.request.urlopen("http://127.0.0.1:8098/note?ch=%d&note=%d&vel=%d" % (ch + deck - 1, panel[1] + n, v), timeout=5).read()
+    hit(1, 1)
+    time.sleep(0.8)
+    one = next((x for x in all_ if engine_part_state(x)["on"] != [True] * 4), None)
+    if not check(one is not None, "deck 1's pad reaches its deck", [engine_part_state(x)["on"] for x in all_]):
+        return
+    sas = {1: one, 2: next(x for x in all_ if x != one)}
+    hit(1, 1)
+    r, wrong, n, end = random.Random(int(os.environ.get("SFX_SEED", "1"))), [], 0, time.time() + int(os.environ.get("SFX_MONKEY", "50"))
+    want = {1: [True] * 4, 2: [True] * 4}
+    while time.time() < end:
+        for deck in r.choice(((1,), (2,), (1, 2), (2, 1))):
+            k = r.randint(1, 4)
+            hit(deck, k)
+            want[deck][k - 1] = not want[deck][k - 1]
+            n += 1
+        time.sleep(r.choice((0.7, 0.9, 2.0)))
+        for deck in (1, 2):
+            bad, on, v = agree(sas[deck], deck)
+            if bad or on != want[deck]:
+                wrong.append((deck, bad, on, want[deck], v))
+                want[deck] = list(on)
+    for x in wrong[:6]:
+        say("INFO", "wrong", x)
+    check(not wrong, "pads of both decks", "%d wrong of %d presses" % (len(wrong), n))
+
+
+@case
+def case_slow():
+    """Stems on slow storage: SFX_SLOW ms (250) for every read of their file. Engine asks for a piece of them, a third of a second long, where the
+    deck is, and plays the whole track until it is there; by then the deck may be gone. A part has to go out all the same, wherever in a piece the
+    pad comes (#513: "sometimes a stem won't mute when pressing a single pad")."""
+    ready()
+    press(1)
+    time.sleep(0.5)
+    mine = [x for x in engine_parts() if engine_part_state(x)["on"] != [True] * 4 and engine_part_state(x)["stems"] == 1]
+    if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
+        return
+    slow, r, end = int(os.environ.get("SFX_SLOW", "250")), random.Random(int(os.environ.get("SFX_SEED", "1"))), int(os.environ.get("SFX_MONKEY", "50"))
+    for lock in (True, False):
+        all_on()
+        key_lock(lock)
+        press(1)  # without key lock the hook asks Engine for a deck's place from the first pad on
+        time.sleep(1)
+        open(a.root + "/tmp/slow.txt", "w").write(str(slow))
+        took, until_ = [], time.time() + end / 2
+        while time.time() < until_:
+            all_on()
+            if r.random() < 0.5:
+                seek(r.uniform(0.05, 0.8))
+            time.sleep(r.uniform(0.6, 1.3))
+            t = time.time()
+            press(r.randint(1, 4))
+            v = until(lambda: engine_part_state(mine[0]), lambda v: v["now"] == 1, 4.0, 0.005)
+            took.append(int(1000 * (time.time() - t)) if v["now"] == 1 else 9999)
+        open(a.root + "/tmp/slow.txt", "w").write("0")
+        took.sort()
+        late = [x for x in took if x > 1200]
+        check(took and not late, "%d ms a read, key lock %s: the part goes out after every one of %d presses" % (slow, "on" if lock else "off", len(took)),
+              "%d late or never (9999), all in ms: %s" % (len(late), took))
+        time.sleep(1)
+    key_lock(True)
 
 
 @case
@@ -697,6 +855,9 @@ def case_monkey():
             return "%s, but the whole track plays: %s" % (on, v), lights
         if [g > 0 for g in gain] != on:
             return "%s, but the parts are at %s" % (on, gain), lights
+        applied = [v["applied"][0], v["applied"][3], v["applied"][1], v["applied"][2]]
+        if not all(on) and [x > 0.01 for x in applied] != on:
+            return "%s, but the parts are applied at %s" % (on, applied), lights
         return "", lights
 
     def pads_(kind):
@@ -1094,7 +1255,7 @@ def case_probe():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "monkey")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -1107,7 +1268,7 @@ try:
     if analysed_deck() if a.cases == ["live"] else stemmed_deck():
         play()
         time.sleep(1)
-        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey"):  # nothing is measured in the sound: only what Engine says
+        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two"):  # nothing is measured in the sound: only what Engine says
             CASES[a.cases[0]]()
             raise SystemExit
         time.sleep(2)

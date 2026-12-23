@@ -152,6 +152,8 @@ static void *attach(void *self, void *source) { /* Engine's own: slot 11 */
     ((struct stems *)self)->rate = song_rate;
     return self;
 }
+static struct { int n; void *sas; int32_t place, entry; } kept; /* what Engine was told to keep in memory: slot 21 of StemAccessSource */
+static void keep(void *self, int32_t place, int32_t entry) { kept.n++; kept.sas = self; kept.place = place; kept.entry = entry; }
 static int hooked = 1; /* 0: the same Engine without the hook, for comparison */
 static void give(struct stems *reader, const void *source) {
     reader->vtable = stems_vtable;
@@ -195,6 +197,7 @@ static void engine_starts(void) {
     static const sfx_pad_fn own[6] = {pad0, pad1, pad2, pad3, acapella, instrumental};
     memcpy(sfx_pad_original, own, sizeof own);
     sfx_state = pad_state;
+    stems_keep = keep;
 }
 
 /* ---- playing ---- */
@@ -825,6 +828,102 @@ static void test_four_decks_and_blocks(void) {
     puts("four decks, any block size");
 }
 
+/* A part goes out while the whole track plays: Engine is told where the deck will be in a second, so that the Stems are there when it comes (#513). */
+static void main_thread(void) { if (stems_wanted) stems_ahead(); } /* QQuickItem::update */
+static void *other_thread(void *nothing) { stems_ahead(); return nothing; }
+static void test_ahead(void) {
+    for (int fx = 1; fx >= 0; fx--) for (int lock = 1; lock >= 0; lock--) {
+        const char *how = fx ? lock ? "" : ", no key lock" : lock ? ", Stems FX off" : ", Stems FX off, no key lock";
+        stem_fx_settings(fx);
+        struct song s = song();
+        engine_starts();
+        single = lock ? 0 : 1.0;
+        go(1, track_at + 3 * BEAT);
+        memset(&kept, 0, sizeof kept);
+        stems_wanted = 0;
+        play(1, &s, P, READ);
+        CHECK(!kept.n, "something is kept without a pad%s", how);
+        const int64_t at = lock ? line[1] - READ : head[1]; // the last place the deck was read at
+        press(1, VOCAL, 0);
+        CHECK(!kept.n, "the pad's own thread writes Engine's table%s", how);
+        pthread_t other;
+        assert(!pthread_create(&other, NULL, other_thread, NULL) && !pthread_join(other, NULL));
+        CHECK(!kept.n && stems_wanted == 2, "a thread that is not the main one writes Engine's table%s", how);
+        main_thread();
+        CHECK(!stems_wanted, "the pad is not done with%s", how);
+        CHECK(kept.n == 1 && kept.sas == sas[1] && kept.place == at + 48000 && kept.entry == 1, "a part goes out at %lld: %d times, place %d, entry %d%s", (long long)at, kept.n, kept.place, kept.entry, how);
+        PUT(sas[1], build->ls_sas_active_src_off, uint32_t, 0); /* the Stems are not there yet, and the DJ presses again */
+        press(1, BASS, 0); main_thread();
+        CHECK(kept.n == 2, "a second pad while the whole track still plays: %d times%s", kept.n, how);
+        play(1, &s, 4 * READ, READ);
+        press(1, DRUMS, 0); main_thread();
+        press(1, DRUMS, 0); main_thread();
+        CHECK(kept.n == 2, "the parts are what plays: %d times%s", kept.n, how);
+        press(1, VOCAL, 0); main_thread();
+        press(1, BASS, 0); main_thread();
+        play(1, &s, 40 * READ, READ); /* every part is in again */
+        PUT(playback[1], build->ls_sas_direction_off, uint32_t, 1);
+        play(1, &s, READ, READ);
+        press(1, MELODY, 0); main_thread();
+        CHECK(kept.n == 3 && kept.place == (lock ? line[1] - READ : head[1]) - 48000, "backwards: place %d%s", kept.place, how);
+        PUT(playback[1], build->ls_sas_direction_off, uint32_t, 0);
+        press(1, MELODY, 0); main_thread();
+        play(1, &s, 40 * READ, READ);
+        const int n = kept.n;
+        press(1, VOCAL, 0);
+        play(1, &s, READ, READ); /* the parts are there before the main thread is */
+        main_thread();
+        CHECK(kept.n == n, "fast storage: %d times%s", kept.n - n, how);
+        press(1, VOCAL, 0);
+        play(1, &s, 40 * READ, READ);
+        readers[1][0].rate = 0.0; /* nothing is known about the track */
+        press(1, VOCAL, 0); main_thread();
+        CHECK(kept.n == n + 1 && kept.place == (lock ? line[1] - READ : head[1]) + 44100, "no rate: %d times, place %d%s", kept.n - n, kept.place, how);
+        press(1, VOCAL, 0); main_thread();
+        const int m = kept.n;
+        if (single) for (int i = 0; i < 100; i++) { float out[2]; sfx_ticks++; hook_ls_single(at_now[1] - single, sas[1], 2, out); }
+        else sfx_ticks += 90;
+        PUT(sas[1], build->ls_sas_active_src_off, uint32_t, 0);
+        press(1, VOCAL, 0); main_thread();
+        CHECK(kept.n == m, "the deck stands: the place it jumped to is the one to keep%s", how);
+        stems_keep = NULL;
+        play(1, &s, READ, READ);
+        press(1, VOCAL, 0); main_thread(); /* another Engine */
+        free(s.x); free(s.pos); free(s.at);
+    }
+    single = 0;
+    stem_fx_settings(1);
+    puts("Stems ahead of the deck");
+}
+
+/* The line in the deck's log, when that did not help. */
+static void test_watch(void) {
+    FILE *f = tmpfile();
+    int err = dup(2);
+    assert(f && err >= 0 && !fflush(stderr) && dup2(fileno(f), 2) == 2);
+    engine_starts();
+    memset(stems_late, 0, sizeof stems_late);
+    for (int i = 0; i < 80; i++) { /* a look every tenth of a second */
+        const int waits = (i >= 5 && i < 14) || i >= 20; /* nine looks: soon enough */
+        if (i != 40) ls_hook_decks[1].place += 4410;
+        PUT(sas[1], build->ls_sas_pending_src_off, uint32_t, waits || i >= 14);
+        PUT(sas[1], build->ls_sas_active_src_off, uint32_t, (i >= 14 && i < 20) || i >= 55);
+        PUT(sas[2], build->ls_sas_pending_src_off, uint32_t, 1); /* this deck stands */
+        stems_watch();
+    }
+    fflush(stderr);
+    assert(dup2(err, 2) == 2 && !close(err));
+    char text[1024] = "";
+    rewind(f);
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    CHECK(!strcmp(text, "engine-ui-hook: deck 2: a Stems part is off, but the whole track still plays: its Stems are not loaded in time\n"
+                        "engine-ui-hook: deck 2: the part went out after 3.4 s\n"), "the log says \"%s\"", text);
+    engine_starts();
+    puts("the log line");
+}
+
 static void test_settings(void) {
     static char path[] = "/tmp/enginex-test-stemfx-conf", code[] = "/tmp/enginex-test-stemfx-board";
     FILE *b = fopen(code, "w");
@@ -904,11 +1003,15 @@ static void test_site(const char *file) {
             CHECK(!sfx_sas_slots && !memcmp(words[0], (void *)before[0], sizeof words[0]), "%s: installed on code that is not the known one (%d)", b->name, bad);
             *w ^= change;
         }
+        /* Slot 21 keeps a place in memory in both readers, by the function their loads use for the start of a track; another one there is left alone. */
+        CHECK(slots[21] == (uintptr_t)m + b->ls_keep_fn && *(uint32_t *)(slots[21] + 24) == 0xe590306cu && *(uint32_t *)(slots[21] + 92) == 0xe5943070u, "%s: slot 21 is another function", b->name);
         ls_single_original = NULL;
         find_ls_single((uintptr_t)m);
+        stems_keep = NULL;
         install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
         CHECK(sfx_sas_slots == slots && ls_single_slot == &slots[4] && ls_single_original == (ls_single_fn)slots[4], "%s: not found", b->name);
         CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->ls_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn, "%s: Engine's reads are changed before the setting is on", b->name);
+        CHECK(stems_keep == (void (*)(void *, int32_t, int32_t))slots[21], "%s: a place cannot be kept", b->name);
         for (int k = 0; k < 6; k++) { /* each function goes to its hook, and the hook on to the same function, with the two values it would have loaded */
             const uint32_t *now = (const uint32_t *)before[k], *stub = (const uint32_t *)(uintptr_t)sfx_pad_original[k];
             CHECK(now[0] == 0xe51ff004u && now[1] == (uint32_t)(uintptr_t)slots_of_pads[k], "%s: pad function %d does not go to its hook", b->name, k);
@@ -960,6 +1063,8 @@ int main(int argc, char **argv) {
     test_reader();
     test_live();
     test_four_decks_and_blocks();
+    test_ahead();
+    test_watch();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);
     if (argc < 2) puts("no Engine given: site test skipped");
