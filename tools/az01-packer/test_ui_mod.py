@@ -25526,6 +25526,33 @@ btns[2].press();
 writes.length = 0;
 btns[0].press();
 assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
+
+// A button left on Default keeps every mode it has on this unit: while Engine is in one of them, a press goes to Engine alone,
+// so the second press reaches the second mode (SYSTEM ONE: ROLL, then LOOPS; PRIME 4 G2: ROLL, then FILTER ROLL).
+const boards = {{
+    RMZ2: [['CUES', 'ROLL', 'SAMPLER', 'STEMS'], ['', 'LOOPS', '', 'SLICER']],
+    JP24: [['CUES', 'LOOPS', 'ROLL', 'STEMS'], ['CUES_ROLL', 'SAMPLER', 'FILTER_ROLL', 'XY_FX']],
+}};
+for (const [board, [primary, secondary]] of Object.entries(boards)) {{
+    Config.device.primaryPadModes = primary;
+    Config.device.secondaryPadModes = secondary;
+    for (let i = 0; i < 4; i++) {{
+        g.scPadModeSlots = [0, 1, 2, 3].map(k => k === (i + 1) % 4 ? 'BEAT_JUMP' : 'Default');
+        for (const mode of [primary[i], secondary[i], 'SLICER_LOOP']) {{
+            // STEMS on the first four-pad button is its own path (tested above and in PadModeSelectStemsPageTest).
+            if (!mode || mode === 'STEMS') continue;
+            deckConfig.pPadsView.translator._str = mode;
+            prop('/Engine/Deck1/PadModeButton' + i + 'Lit').translator._s = true;
+            clock += 5000;
+            writes.length = 0;
+            btns[i].press();
+            const own = ['/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'];
+            // A mode this button does not have was not set by it: the other button first, as before (#413).
+            const want = mode === 'SLICER_LOOP' ? ['/Engine/Deck1/PadModeButton' + (i + 1) % 4 + 'Pressed trigger'].concat(own) : own;
+            assert.deepEqual(writes, want, board + ' button ' + (i + 1) + ' in ' + mode);
+        }}
+    }}
+}}
 console.log('OK');
 """
         self.assertIn("OK", self._node(script))
