@@ -43,15 +43,9 @@
 
 **适用机型**：PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [在指南中查看](https://enginexdj.com/?lang=s#dvs)
 
-<table>
-<tr>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems 四轨分离"></a>
-
-<sub>PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。打开声音效果最好。分轨事先由电脑完成。</sub>
-
 ### Stems 四轨分离
+
+<a href="https://enginexdj.com/?lang=s#h-stems"><img src="./docs/assets/videos/stems.webp" align="right" width="400" alt="Stems 四轨分离"></a>
 
 把人声、旋律、贝斯或鼓组从曲目里拿掉，再放回来，用打击垫，或者用 EQ 旋钮。
 
@@ -61,14 +55,13 @@
 
 **适用机型**：全部 16 款；EQ 旋钮控制适用于所有一体机 · [在指南中查看](https://enginexdj.com/?lang=s#stems)
 
-</td>
-<td width="50%" valign="top">
+<sub>► PRIME 4，已开启 `分轨效果打击垫`：人声消失再回来，然后鼓组消失、留下回声。打开声音效果最好。分轨事先由电脑完成。</sub>
 
-<a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
-
-<sub>歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐；真机上下载和分析需要更久。</sub>
+<br clear="both">
 
 ### 七个流媒体服务，加上你的网盘和 NAS
+
+<a href="https://enginexdj.com/?lang=s#h-streaming"><img src="./docs/assets/videos/streaming.webp" align="right" width="400" alt="七个流媒体服务，加上你的网盘和 NAS"></a>
 
 TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Music 列在同一页，大多数用手机扫码就能登录。
 
@@ -78,16 +71,13 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#streaming)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► 歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐；真机上下载和分析需要更久。</sub>
 
-<a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox U 盘与 Pro DJ Link"></a>
-
-<sub>插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。真机第一次插入时需要先读一会儿，曲库越大越久。</sub>
+<br clear="both">
 
 ### rekordbox U 盘与 Pro DJ Link
+
+<a href="https://enginexdj.com/?lang=s#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" align="right" width="400" alt="rekordbox U 盘与 Pro DJ Link"></a>
 
 插上用 rekordbox 5、6 或 7 准备好的 U 盘，歌单、Cue、Loop、网格、封面和波形都在，不用重新分析。
 
@@ -96,14 +86,13 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#rekordbox)
 
-</td>
-<td width="50%" valign="top">
+<sub>► 插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。真机第一次插入时需要先读一会儿，曲库越大越久。</sub>
 
-<a href="https://enginexdj.com/?lang=s#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" width="100%" alt="四条碟轨与联机碟机"></a>
-
-<sub>PRIME 4 自己的四条碟轨：三条依次同步到第一条，然后是一个 Loop，再跳到一个 Hot Cue。</sub>
+<br clear="both">
 
 ### 四条碟轨与联机碟机
+
+<a href="https://enginexdj.com/?lang=s#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" align="right" width="400" alt="四条碟轨与联机碟机"></a>
 
 两台联机的播放器会在自己的屏幕上显示对方的曲目、波形、Cue 和 Loop，一直实时跟随。
 
@@ -112,14 +101,13 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · [在指南中查看](https://enginexdj.com/?lang=s#views)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► PRIME 4 自己的四条碟轨：三条依次同步到第一条，然后是一个 Loop，再跳到一个 Hot Cue。</sub>
 
-<a href="https://enginexdj.com/?lang=s#h-effects"><img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" width="100%" alt="旋钮和打击垫上的更多效果"></a>
+<br clear="both">
 
 ### 旋钮和打击垫上的更多效果
+
+<a href="https://enginexdj.com/?lang=s#h-effects"><img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" align="right" width="400" alt="旋钮和打击垫上的更多效果"></a>
 
 滤波旋钮有 17 种 Color FX 可选，从 `Dub Echo`、`Space` 到 `Mobius Saw`，可以全局使用，也可以给每个按键各配一种。
 
@@ -129,14 +117,11 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：所有一体机；各效果的适用机型见下表 · [在指南中查看](https://enginexdj.com/?lang=s#fx)
 
-</td>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=s#h-screen"><img src="./docs/assets/videos/settings.webp" width="100%" alt="按你的习惯布置屏幕"></a>
-
-<sub>控制中心、界面缩放、中英文切换，最后是 RGB 波形，全程曲目不停。</sub>
+<br clear="both">
 
 ### 按你的习惯布置屏幕
+
+<a href="https://enginexdj.com/?lang=s#h-screen"><img src="./docs/assets/videos/settings.webp" align="right" width="400" alt="按你的习惯布置屏幕"></a>
 
 波形可选 Denon、RGB 或 3-Band 配色，界面可缩放 75–110%，五组视图随时切换，重启后仍是上次用的那一组。
 
@@ -145,14 +130,13 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#controls)
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+<sub>► 控制中心、界面缩放、中英文切换，最后是 RGB 波形，全程曲目不停。</sub>
 
-<a href="https://enginexdj.com/?lang=s#h-console"><img src="./docs/assets/videos/console.jpg" height="380" alt="网页控制台、Wi-Fi 传歌与 Mod"></a>
+<br clear="both">
 
 ### 网页控制台、Wi-Fi 传歌与 Mod
+
+<a href="https://enginexdj.com/?lang=s#h-console"><img src="./docs/assets/videos/console.jpg" align="right" height="380" alt="网页控制台、Wi-Fi 传歌与 Mod"></a>
 
 用手机或电脑打开设备自己的页面：无线传歌、管理 Stems、修改设置、下载日志。
 
@@ -161,12 +145,11 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#webui)
 
-</td>
-<td width="50%" valign="top">
-
-<a href="https://enginexdj.com/?lang=s#h-safe"><img src="./docs/assets/screenshots/zh-CN/25-profile-safety.png" width="100%" alt="保护你的磁盘，演出时反应更快"></a>
+<br clear="both">
 
 ### 保护你的磁盘，演出时反应更快
+
+<a href="https://enginexdj.com/?lang=s#h-safe"><img src="./docs/assets/screenshots/zh-CN/25-profile-safety.png" align="right" width="400" alt="保护你的磁盘，演出时反应更快"></a>
 
 借来的 U 盘可以用只读方式打开：照常播放，盘上什么都不会写入。插盘时设备会问你一次。
 
@@ -176,9 +159,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#readonly)
 
-</td>
-</tr>
-</table>
+<br clear="both">
 
 <a id="benchmarks"></a>
 
