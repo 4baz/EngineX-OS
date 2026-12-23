@@ -355,12 +355,14 @@ static void deck_at(int64_t place, int lock) { /* one output block of a playing 
     if (lock) assert(hook_ls_stem_read(fake_sas, ptrs, 2u, place, 256) == 1);
     else for (int i = 0; i < 256; i++) assert(((ls_single_fn)fake_vtable[4])((double)(place + i), fake_sas, 2u, l) == 1);
     __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED); /* hook_master_output */
+    stems_test_ms += 5;
 }
 static void *update_elsewhere(void *lock) {
     for (int i = 0; i < 20; i++) { deck_at(110000 + 256 * i, *(int *)lock); _ZN10QQuickItem6updateEv(lock); }
     return NULL;
 }
 static void put_word(unsigned off, uintptr_t v) { memcpy(fake_sas + off, &v, sizeof v); }
+static void an_update_before(void *item) { _ZN10QQuickItem6updateEv(item); __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED); stems_test_ms += 5; } /* the picture before, and an output block since */
 static void test_ahead(void) {
     static uintptr_t reader[8], item[8];
     const double rates[] = {48000.0, 96000.0, 0.0};
@@ -382,6 +384,9 @@ static void test_ahead(void) {
         pthread_t th;
         assert(!pthread_create(&th, NULL, update_elsewhere, &lock) && !pthread_join(th, NULL));
         assert(!kept.n && fake_vtable[4] == (uintptr_t)fake_single); /* Engine writes that place on its main thread and nowhere else */
+        stems_test_ms += 120;
+        an_update_before(item); /* the first look after a pause cannot tell whether the output still runs */
+        assert(!kept.n && fake_vtable[4] == (uintptr_t)fake_single);
         _ZN10QQuickItem6updateEv(item);
         if (!lock) { /* Engine's way without key lock was not looked at so far: it is now */
             assert(!kept.n && fake_vtable[4] == (uintptr_t)hook_ls_single);
@@ -420,6 +425,19 @@ static void test_ahead(void) {
         deck_at(at + 256, lock);
         _ZN10QQuickItem6updateEv(item);
         assert(kept.n == 5); /* and plays on */
+        /* Engine quits: after the last output block its decks go. Nothing of theirs is used then, however recently one played. */
+        deck_at(at + 300000, lock);
+        stems_test_ms += 120;
+        for (int i = 0; i < 5; i++) { _ZN10QQuickItem6updateEv(item); stems_test_ms += 3; }
+        assert(kept.n == 5);
+        stems_test_ms += 120; /* and not at the first look either, which sees that there were blocks since the last one */
+        sfx_ticks++;
+        for (int i = 0; i < 5; i++) { _ZN10QQuickItem6updateEv(item); stems_test_ms += 3; }
+        assert(kept.n == 5);
+        deck_at(at + 300256, lock);
+        _ZN10QQuickItem6updateEv(item);
+        assert(kept.n == 6); /* it was only a pause of the sound card */
+        kept.n = 5;
         stems_keep = NULL; /* another Engine */
         deck_at(at + 500000, lock);
         _ZN10QQuickItem6updateEv(item);

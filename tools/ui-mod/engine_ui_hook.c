@@ -2115,10 +2115,10 @@ enum {
     SFX_REFILL_BEFORE = 512, // and how much of that lies before the place the deck jumps to
     SFX_SINGLE = 64,        // without key lock: frames of the track rendered at once
     SFX_STILL = 4096,       // and the output frames at one place that mean the deck was stopped, about 0.1 s
-    SFX_TURN = 6, SFX_TURN_STEP = 40 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many output blocks, a good second
+    SFX_TURN = 6, SFX_TURN_STEP = 8192 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many heard frames, about a second
 };
 static void stem_fx_settings(int on);
-static unsigned stems_wanted; // #513: decks (bits) where a pad took a part out; the main thread sees to them (stems_ahead)
+static unsigned stems_wanted; // #513: decks (bits) where a pad or an EQ knob took a part out; the main thread sees to them (stems_ahead)
 static void stems_ahead(void);
 #endif
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
@@ -7041,6 +7041,27 @@ static void ls_take_single(size_t page) {
     fprintf(stderr, "engine-ui-hook: decks without key lock are read through hook_ls_single\n");
 }
 
+/* Whether the output runs, for the main thread before it uses a deck's objects (stems_ahead, stems_look). While Engine quits, its decks are destroyed
+ * after the last output block; sfx_ticks stands still from then on, and a deck that played until then never looks like one that stands. So another
+ * block has to be seen, less than 100 ms ago. The first look after a pause sees a new number too, and cannot tell when it came: the next one can. */
+#ifdef ENGINE_UI_HOOK_TEST
+static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does not decide what they see
+#define STEMS_NOW stems_test_ms
+#else
+#define STEMS_NOW mono_ms_now()
+#endif
+static int stems_output_runs(void) {
+    static unsigned last;
+    static uint64_t moved, looked; // 0: not seen moving
+    const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
+    const uint64_t now = STEMS_NOW, before = looked;
+    looked = now;
+    if (now - before >= 100) moved = 0;
+    else if (ticks != last) moved = now;
+    last = ticks;
+    return moved && now - moved < 100;
+}
+
 /* #511: EngineX's own Stems FX. A pad takes one part out of a playing deck and leaves its echo (stem_fx.h). Off by default (stems_fx=1).
  *
  * Pads. Engine's own part switch does the muting: StemsPadController has one function per part, which flips the part and shows it on the pad
@@ -7056,7 +7077,7 @@ static void ls_take_single(size_t page) {
  * them stays on a tape: that beat is what the echo repeats.
  *
  * EQ knobs. While a channel's knobs are on its Stems (high = Vocal, mid = Melody and Bass, low = Drums), a knob at its bottom takes its part out by
- * the same switch as the pad, and leaves the same echo: hook_sfx_levels.
+ * the same switch as the pad, and leaves the same echo: hook_sfx_levels. After a slow turn, a fade, there is none (SFX_QUICK).
  *
  * Until the setting is on for the first time, Engine's way to read a deck is not touched at all. */
 #if !defined(__aarch64__)
@@ -7079,8 +7100,8 @@ struct sfx_deck {
     struct sc_sfx_part part[SC_SFX_PARTS];
     struct sc_sfx_tape tape;
     float level[SC_SFX_PARTS]; /* the last gain a part was heard at */
-    float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of time; `turn`: the step that runs */
-    unsigned turn;
+    float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of what was heard; `turn`: the step that runs */
+    int64_t turn;
     const void *track, *id;
     unsigned ticks, cuts_done, loads_seen;
     int backwards, taped;
@@ -7159,6 +7180,7 @@ static void sfx_stopped(struct sfx_deck *d) { // nothing old may go on ringing, 
     d->pending = 0;
     sc_sfx_forget(&d->tape);
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) sc_sfx_drop(&d->part[k]);
+    memset(d->most, 0, sizeof d->most); // a knob may have been turned meanwhile
     d->refilling = 0;
 }
 
@@ -7167,11 +7189,13 @@ static void sfx_block(struct sfx_deck *d, const void *sas) {
     const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
     if (ticks - d->ticks > SFX_STOOD_STILL) sfx_stopped(d);
     d->ticks = ticks;
-    const unsigned turn = ticks / SFX_TURN_STEP, gone = turn - d->turn;
-    for (unsigned i = 0; i < gone && i < SFX_TURN; i++) memset(d->most[(turn - i) % SFX_TURN], 0, sizeof d->most[0]);
-    d->turn = turn;
+    const int64_t step = d->tape.total / SFX_TURN_STEP; // not in ticks: an output block is longer on some models. After a jump this may be a step back
+    while (d->turn < step) {
+        d->turn = step - d->turn > SFX_TURN ? step - SFX_TURN + 1 : d->turn + 1;
+        memset(d->most[d->turn % SFX_TURN], 0, sizeof d->most[0]);
+    }
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
-        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float), *most = &d->most[turn % SFX_TURN][k];
+        float g = SFX_FIELD(sas, build->ls_sas_gain_off[k], float), *most = &d->most[d->turn % SFX_TURN][k];
         if (g > 0.0f) d->level[k] = g;
         if (g > *most) *most = g;
     }
@@ -7305,6 +7329,7 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
 #define SFX_KNOB_OUT (-40.0f) // dB: Engine's own bottom of a part's level, where it takes the part out
 #define SFX_KNOB_UP (-28.0f)  // and where the part is back: some three steps of a knob further up, so that one that trembles at its end does not start and stop the echo
 #define SFX_BACK 0.0398f      // the same as a gain. A part that a pad brings back has 1
+#define SFX_QUICK 0.5f        // a part that was already quieter than this, -6 dB, about a second before its knob took it out was faded out: no echo
 
 // Adds what rings of the parts that are out to a block of the deck; `now`: its first frame, in heard frames. mixing: Engine plays the parts.
 static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now, float *l, float *r, uint32_t frames) {
@@ -7320,10 +7345,10 @@ static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now
         const int by_knob = want >> k & 0x10u, is_out = !(gain > (by_knob ? SFX_BACK : 0.0f)); // a knob may tremble at its end
         if (cuts != d->cuts_done || gain > SFX_BACK) sc_sfx_cut(p);
         if ((want >> k & 1u) && is_out && mixing && !p->beat) {
-            float level = d->level[k]; // next to nothing, where a knob took the part out: as loud as it was before the turn
+            float level = d->level[k]; // next to nothing, where a knob took the part out: what counts is how loud it was before the turn
             for (unsigned i = 0; by_knob && i < SFX_TURN; i++) if (d->most[i][k] > level) level = d->most[i][k];
             __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
-            sc_sfx_start(p, sfx_beat_frames(d, sas), level, now);
+            if (!by_knob || level >= SFX_QUICK) sc_sfx_start(p, sfx_beat_frames(d, sas), level, now);
         }
         sc_sfx_add(p, &d->tape, k, now, l, r, frames);
     }
@@ -7468,7 +7493,7 @@ static void stems_want(const void *pads) { // a part is out now
         }
 }
 static void stems_ahead(void) {
-    if (syscall(SYS_gettid) != getpid()) return; // not Engine's main thread
+    if (syscall(SYS_gettid) != getpid() || !stems_output_runs()) return; // not Engine's main thread, or not yet: at the next update
     const unsigned want = __atomic_exchange_n(&stems_wanted, 0, __ATOMIC_ACQUIRE);
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
         const struct ls_hook_deck *d = &ls_hook_decks[i];
@@ -7519,6 +7544,7 @@ static sfx_levels_fn sfx_levels_original; // NULL: not this Engine
 static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) {
     struct sfx_deck *d = __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) ? sfx_deck_of(sas) : NULL;
     const float to[SC_SFX_PARTS] = {vocal, bass, drums, melody};
+    int out = 0;
     for (unsigned k = 0; d && k < SC_SFX_PARTS; k++) {
         const float was = SFX_FIELD(sas, SFX_LEVELS + 4 * k, float);
         if (to[k] == was) continue; // another part's knob
@@ -7528,9 +7554,11 @@ static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, flo
         } else if (!(to[k] > SFX_KNOB_OUT) && __atomic_fetch_and(&d->stood, ~(1u << k), __ATOMIC_RELAXED) >> k & 1u) { // it goes out now: as sfx_pad
             __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
             __atomic_fetch_or(&d->want, 0x11u << k, __ATOMIC_ACQ_REL);
+            out = 1;
         }
     }
     sfx_levels_original(sas, vocal, bass, drums, melody);
+    if (out && stems_keep) __atomic_fetch_or(&stems_wanted, 1u << (d - sfx_decks), __ATOMIC_RELEASE); // as stems_want, for a pad
 }
 
 // Settings thread. The tapes (2 MB a deck) and the two reads are there from the first time the setting is on, and stay: a render thread
@@ -7609,6 +7637,7 @@ static void stems_look(void) {
             late |= 1u << i;
     }
     if (!(late | asked) || syscall(SYS_gettid) != getpid()) return; // nothing to do, or not Engine's main thread
+    if (late && !stems_output_runs()) return;
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
         const struct ls_hook_deck *d = &ls_hook_decks[i];
         const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
