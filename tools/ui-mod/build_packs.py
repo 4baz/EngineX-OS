@@ -1892,12 +1892,20 @@ SERVICES_MAIN = """
 		}
 		return scDvsAt[d]
 	}
+	// #506: the deck's own platter. Its touch and the record hold the deck by the same property, so a hand that brushed the platter let go of the
+	// record: the track stood still for a moment. JogWheel.qml passes no touch on while this says that a record holds the deck.
+	readonly property var scDvsHoldRefs: [1, 2, 3, 4].map(d => Planck.createProperty("EngineXRecordHolds" + d, false, 1))
+	function scDvsTellHold(d, on) {
+		const t = root.scDvsHoldRefs ? root.scTr("/GUI/Scripted/EngineXRecordHolds" + d) : null
+		if (t && !!t.state !== on) t.state = on
+	}
 	function scDvsReleaseDeck(d) {
 		const st = scDvsAt[d]
 		if (!st || !st.engaged) return
 		if (st.tc && st.tc.state) st.tc.state = false
 		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
 		st.engaged = false
+		root.scDvsTellHold(d, false)
 		st.rem = 0
 		st.targetMs = -1
 		st.calTicks = 0
@@ -1986,6 +1994,7 @@ SERVICES_MAIN = """
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
 			st.engaged = true
+			root.scDvsTellHold(d, true)
 			st.frameAt = now
 			st.rem = 0
 			st.targetMs = posMs
@@ -20536,6 +20545,17 @@ def edits(dev: bool):
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
         '    property var pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        # #506: a control record holds the deck (scDvsTellHold in EmbeddedMain.qml). The page makes these after this file is read.
+        '    property var pRecordHolds: []\n'
+        '    function scFindRecordHolds() {\n'
+        '        if (scGlobalConfig.pRecordHolds.length === 4) return\n'
+        '        const p = [1, 2, 3, 4].map(d => Planck.getProperty("/GUI/Scripted/EngineXRecordHolds" + d))\n'
+        '        if (p.every(x => x && x.translator)) scGlobalConfig.pRecordHolds = p\n'
+        '    }\n'
+        '    function scRecordHolds(deck) {\n'
+        '        const p = scGlobalConfig.pRecordHolds[parseInt(deck) - 1]\n'
+        '        return !!(p && p.translator && p.translator.state)\n'
+        '    }\n'
         '    property int scLiveStemsMask: 0\n'
         '    function scSyncLiveStemsMaskFromState() {\n'
         '        if (!scGlobalConfig.pLiveStemsMask || !scGlobalConfig.pLiveStemsMask.translator)\n'
@@ -20655,6 +20675,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
         '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
+        '            scGlobalConfig.scFindRecordHolds()\n'
         '        }\n'
         '    }\n'
         '    Timer {\n'
@@ -20708,10 +20729,18 @@ def edits(dev: bool):
     ]
     # #213: per-deck jog wheel inversion using stock HighSpeedJogWheelAssignment.invert
     # (and swapped Shift+Jog track-search targets on models with hasTrackSearch).
+    # #506: while a control record holds the deck, neither the touch of its own platter nor the release of it reaches Engine. Only another output does that
+    # (as stock's AutoLoopKnob.qml has two). An ActionOutput keeps the property of its last touch and gives it every release that comes, also while the
+    # assignment is switched off and while its path names another property (real JC11 Engine).
     scaled["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"] = [
         ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
          '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
-         '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'),
+         '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
+         '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'),
+        ('        output: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n',
+         '        output: module.scRecordHolds ? scNoTouch : scTouch\n'
+         '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) {} }\n'
+         '        readonly property QtObject scTouch: ActionOutput {\n            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'),
         ('        master: device\n',
          '        master: device\n        invert: module.scReverseJogActive\n'),
         ('                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekBackward"\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekForward"\n                }\n',

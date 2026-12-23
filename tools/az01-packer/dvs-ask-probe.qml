@@ -42,6 +42,7 @@ Item {
     // Where the track and its record are, read in one moment, 25 times a second: a busy host answers questions too slowly for that.
     property int watched: 0
     property var seen: []
+    property var fz: null // what a check notes down for itself
     function watch(d) { seen = []; watched = d }
     function watchEnd() { watched = 0; return seen }
     Timer {

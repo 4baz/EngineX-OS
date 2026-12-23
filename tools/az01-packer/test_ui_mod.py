@@ -9933,10 +9933,18 @@ class StockJogControlsTest(unittest.TestCase):
     def test_jog_and_vinyl_keep_stock_grid_edit_behavior(self):
         # #157 stays closed with stock behavior, including during playback; JogWheel.qml (#213) only
         # adds invert + Shift+Jog track-search target swap on 5.3.0+ and keeps Jog Touch & BeatGrid Edit stock.
+        path = '            target: PropertyTarget {\n                path: module.scratchWheelPath + "Touch"\n'
+        stock_touch = '        output: ActionOutput {\n' + path
+        touch_line = ('        output: module.scRecordHolds ? scNoTouch : scTouch\n'
+                      '        readonly property QtObject scNoTouch: QtObject { function setValue(channel, value, assignmentEnabled) {} }\n'
+                      '        readonly property QtObject scTouch: ActionOutput {\n') + path
         expected_jog_patches = [
             ('    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n',
              '    readonly property string scratchWheelPath: deckConfig.activeDeckPath + "ExternalScratchWheel"\n'
-             '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'),
+             '    readonly property bool scReverseJogActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scIsReverseJog ? !!globalConfig.scIsReverseJog(deckConfig.name) : false\n'
+             '    readonly property bool scRecordHolds: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scRecordHolds ? globalConfig.scRecordHolds(deckConfig.activeDeckIndex) : false\n'),
+            # #506: a hand on the platter of a deck that a control record holds.
+            (stock_touch, touch_line),
             ('        master: device\n',
              '        master: device\n        invert: module.scReverseJogActive\n'),
             ('                targetLeft: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekBackward"\n                }\n                targetRight: PropertyTarget {\n                    path: deckConfig.activeDeckTrackPath + "SeekForward"\n                }\n',
@@ -9962,13 +9970,16 @@ class StockJogControlsTest(unittest.TestCase):
                 patched = stock
                 for old, new in bp.edits(False)[rel]:
                     patched = bp.patch(patched, old, new, rel)
-                # ValueNoteAssignment ("Jog Touch") and HighSpeedJogWheelAssignment enabled/propertyPath/target stay byte-identical.
+                # ValueNoteAssignment ("Jog Touch") and HighSpeedJogWheelAssignment enabled/propertyPath/target stay byte-identical, but for the
+                # output that takes the touch while a control record holds the deck (#506).
+                touch = patched.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0]
+                self.assertEqual(touch.count(touch_line), 1)
                 self.assertEqual(
-                    patched.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0],
+                    touch.replace(touch_line, stock_touch),
                     stock.split("    ValueNoteAssignment {", 1)[1].split("    HighSpeedJogWheelAssignment {", 1)[0],
                 )
                 self.assertEqual(
-                    patched.split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
+                    patched.replace(touch_line, stock_touch).split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
                     stock.split("        channel: deckConfig.midiChannel\n        enabled:", 1)[1].split("        master: device", 1)[0],
                 )
                 self.assertEqual(
@@ -29939,7 +29950,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     so the platter could never let go of the deck. The record holds a deck only while its timecode is heard; the #333
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
-    NAMES = ("scDvsModeFor", "scDvsDeckProps", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
+    NAMES = ("scDvsModeFor", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -29977,8 +29988,10 @@ function watched(path) {
 }
 var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
 var scDvsAt = {}, scDvsSnap = {};
-const root = { scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null };
+const root = { scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
+    scDvsHoldRefs: [1, 2, 3, 4], scDvsTellHold: (d, on) => scDvsTellHold(d, on) };
 deck(1, 60000); deck(2, 60000);
+for (let d = 1; d <= 4; d++) props['/GUI/Scripted/EngineXRecordHolds' + d] = tr();
 const touch1 = watched('/Engine/Deck1/ExternalScratchWheelTouch'), vinyl1 = watched('/Engine/Deck1/ExternalScratchWheelScratchEnable');
 const move1 = props['/Engine/Deck1/ExternalScratchWheelMove'], seek1 = props['/Engine/Deck1/Track/SetSongPosition'];
 const touch2 = watched('/Engine/Deck2/ExternalScratchWheelTouch');
@@ -30059,6 +30072,45 @@ assert.equal(drop(6000, {positionMs: 5900}), 0, 'turned back meanwhile: Engine t
 assert.ok(Math.abs(drop(40000, {positionMs: -1}) - 30000) < 1e-6, 'no position at this moment');
 seek1.value = -1; run(3000);
 assert.equal(seek1.value, -1, 'and nothing but a needle drop moves the track: hot cues and loops stay');
+""")
+
+    def test_a_hand_that_brushes_the_platter_does_not_let_go_of_the_record(self):
+        """#506 (PRIME 4 owner, one hour with DVS only): the top of the deck's own platter is touched by accident, or by a hand that passes over it, and the
+        track stands still for a moment. Touch and record hold the deck by the same property, so letting go of the platter let go of the record.
+        Runs the page's own follower and the assignment of the platter's touch as the pack has it."""
+        jog = bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/JogWheel.qml"]
+        touch = next((new for old, new in jog if 'Path + "Touch"' in old), "        output: scTouch\n")
+        holds = re.search(r"readonly property bool scRecordHolds: (.*)", "".join(new for _, new in jog))
+        config = "".join(new for old, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        functions = "\n".join(m.group(0) for m in re.finditer(r"    function (?:scFindRecordHolds|scRecordHolds)\([^\n]*\n(?:        [^\n]*\n)*    \}", config))
+        self.run_node(functions + r"""
+let made = false;
+const Planck = {getProperty: p => ({translator: made ? props[p] : null})}, scGlobalConfig = {pRecordHolds: []}, deckConfig = {inDJMode: true, activeDeckIndex: '1'};
+const globalConfig = {scRecordHolds: typeof scRecordHolds === 'function' ? scRecordHolds : null};
+const module = {scratchWheelPath: '/Engine/Deck1/ExternalScratchWheel', get scRecordHolds() { return """ + (holds.group(1) if holds else "false") + r""" }};
+// "Jog Touch". Engine's ActionOutput gives every release to the property of its last touch, whatever its path or the assignment say by then.
+let last = null; const scTouch = {setValue(c, on) { if (on) last = touch1; if (last) last.state = !!on }}, scNoTouch = {setValue() {}};
+const output = () => (""" + touch.split("output: ", 1)[1].split("\n", 1)[0] + r""");
+function platter(on) { output().setValue(4, on ? 127 : 0, true) }
+if (typeof scFindRecordHolds === 'function') scFindRecordHolds(); // before the page is there
+made = true; if (typeof scFindRecordHolds === 'function') scFindRecordHolds();
+platter(true); assert.equal(touch1.state, true, 'no record: the platter works as ever'); platter(false); assert.equal(touch1.state, false);
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000});
+run(500); assert.equal(touch1.state, true, 'the record holds the deck');
+const from = clock;
+platter(true); run(200); platter(false);
+assert.equal(touch1.state, true, 'the hand is off the platter and the record still holds the deck');
+run(200);
+assert.deepEqual(touch1.writes.filter(w => w[0] >= from), [], 'Engine hears nothing of it');
+deckConfig.activeDeckIndex = '2'; assert.equal(module.scRecordHolds, false, 'the deck on the other layer has no record');
+deckConfig.activeDeckIndex = '1';
+platter(true); // the hand rests there while the record stops
+status(1, {}); run(2500);
+assert.equal(touch1.state, false, 'the record lets go after two seconds');
+platter(false); platter(true); assert.equal(touch1.state, true, 'and the platter works again'); platter(false); assert.equal(touch1.state, false);
+platter(true); status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}); run(100); platter(false);
+assert.equal(touch1.state, true, 'a hand that was there before the record starts and leaves after it');
+scDvsDeck1 = 'off'; run(50); platter(true); platter(false); assert.equal(touch1.state, false, 'DVS off: as ever');
 """)
 
     def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
