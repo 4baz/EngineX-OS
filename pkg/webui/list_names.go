@@ -12,7 +12,7 @@ import (
 // caches, the journal and the offline library stays that one: a list is known by its
 // ID, and its name is chosen here each time it is shown.
 var ownListNames = map[string][4]string{
-	"soundcloud:likes":                          {"Liked Tracks & Sets", "我点赞的音乐", "我按讚的音樂", "Pistas y sets que me gustan"},
+	"soundcloud:likes":                          {"Liked Tracks & Sets", "我点赞的音乐", "我按讚的音樂", "Pistas que me gustan"},
 	"spotify:" + providers.SpotifyLikedID:       {"Liked Songs", "已点赞的歌曲", "已點讚的歌曲", "Canciones que te gustan"},
 	"applemusic:" + providers.AppleMusicLikedID: {"Library Songs", "资料库歌曲", "資料庫歌曲", "Canciones de la biblioteca"},
 }

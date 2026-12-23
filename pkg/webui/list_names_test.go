@@ -75,9 +75,9 @@ func TestOwnListNamesFollowTheLanguage(t *testing.T) {
 	}{
 		{"soundcloud", []providers.Playlist{{ID: "likes", Title: "Liked Tracks & Sets"}, {ID: "5", Title: "Mine 专辑"}, {ID: "6", Title: "【收藏】Saved"}}, map[string]string{
 			"en": "Liked Tracks & Sets|Mine 专辑|Liked: Saved", "zh-Hans": "我点赞的音乐|Mine 专辑|【收藏】Saved",
-			"zh-Hant": "我按讚的音樂|Mine 专辑|【收藏】Saved", "es": "Pistas y sets que me gustan|Mine 专辑|Me gusta: Saved"}},
+			"zh-Hant": "我按讚的音樂|Mine 专辑|【收藏】Saved", "es": "Pistas que me gustan|Mine 专辑|Me gusta: Saved"}},
 		{"soundcloud", []providers.Playlist{{ID: "likes", Title: "Liked Tracks & Sets（我点赞的音乐）"}}, map[string]string{
-			"en": "Liked Tracks & Sets", "zh-Hans": "我点赞的音乐", "zh-Hant": "我按讚的音樂", "es": "Pistas y sets que me gustan"}},
+			"en": "Liked Tracks & Sets", "zh-Hans": "我点赞的音乐", "zh-Hant": "我按讚的音樂", "es": "Pistas que me gustan"}},
 		{"spotify", []providers.Playlist{{ID: "liked", Title: "已點讚的歌曲 (Liked Songs)"}, {ID: "x", Title: "Liked Songs"}}, map[string]string{
 			"en": "Liked Songs|Liked Songs", "zh-Hans": "已点赞的歌曲|Liked Songs", "zh-Hant": "已點讚的歌曲|Liked Songs", "es": "Canciones que te gustan|Liked Songs"}},
 		{"applemusic", []providers.Playlist{{ID: "liked", Title: "资料库歌曲 (Library Songs)"}, {ID: "l.1", Title: "【专辑】LP"}}, map[string]string{
