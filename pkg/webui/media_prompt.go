@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +17,10 @@ const (
 	mediaPromptDefaultTimeout = 10 * time.Second
 	mediaPromptWaitHold       = 25 * time.Second
 	mediaPromptWaiterGrace    = 5 * time.Second
+	// The mount hook gives up on an answer after 12 s (MEDIA_PROMPT_TIMEOUT_MS) and mounts the
+	// drive. A question must not stand, nor promise time, for longer than that.
+	mediaPromptHookWait = 11500 * time.Millisecond
+	mediaPromptTooShort = 2 * time.Second // nobody reads and answers a question in less
 )
 
 // mediaPromptView is the JSON payload handed to the deck UI when an insert-time
@@ -29,7 +36,9 @@ type mediaPromptEntry struct {
 	id     string
 	drive  string
 	last   string
+	asked  time.Time   // when the mount hook asked
 	until  time.Time   // when the drive goes in without an answer; set once the question is up
+	late   bool        // its turn came when the hook had next to no time left
 	choice chan string // buffered 1: "ro" or "normal"
 }
 
@@ -93,13 +102,28 @@ func (b *mediaPromptBroker) waiterAliveLocked(now time.Time) bool {
 	return !b.lastWaiter.IsZero() && now.Sub(b.lastWaiter) <= b.graceDuration()
 }
 
-func (b *mediaPromptBroker) advanceLocked() {
-	if b.active != nil || len(b.queue) == 0 {
-		return
+// showLocked puts a question up for as long as it can be answered: the hook of a drive that
+// went in together with another has waited since then, and does not wait longer for its turn.
+func (b *mediaPromptBroker) showLocked(e *mediaPromptEntry) {
+	now := time.Now()
+	e.until = now.Add(b.promptTimeout())
+	if end := e.asked.Add(mediaPromptHookWait); end.Before(e.until) {
+		e.until = end
+		if e.late = end.Sub(now) < mediaPromptTooShort; e.late {
+			b.signalLocked()
+			return
+		}
 	}
-	b.active = b.queue[0]
-	b.queue = b.queue[1:]
+	b.active = e
 	b.signalLocked()
+}
+
+func (b *mediaPromptBroker) advanceLocked() {
+	for b.active == nil && len(b.queue) > 0 {
+		e := b.queue[0]
+		b.queue = b.queue[1:]
+		b.showLocked(e)
+	}
 }
 
 func (b *mediaPromptBroker) removeLocked(e *mediaPromptEntry) {
@@ -127,32 +151,36 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 		b.mu.Unlock()
 		return last, "no-ui"
 	}
+	if b.seq == 0 { // a page that still shows a question from before a restart must not answer another drive's
+		b.seq = uint64(time.Now().UnixNano())
+	}
 	b.seq++
 	e := &mediaPromptEntry{
 		id:     "mp-" + strconv.FormatUint(b.seq, 10),
 		drive:  drive,
 		last:   last,
+		asked:  time.Now(),
 		choice: make(chan string, 1),
 	}
 	if b.active == nil {
-		b.active = e
-		b.signalLocked()
+		b.showLocked(e)
 	} else {
 		b.queue = append(b.queue, e)
 	}
 	b.mu.Unlock()
 
-	// Wait until this entry becomes active before starting its 10 s display window,
-	// so two simultaneous inserts each get a full 10 s popup.
+	// Wait until this entry becomes active; its display window starts then (showLocked).
+	var until time.Time
 	for {
 		b.mu.Lock()
-		isActive := b.active == e
-		if isActive {
-			e.until = time.Now().Add(b.promptTimeout())
-		}
+		late := e.late
+		until = e.until
 		ch := b.notifyChLocked()
 		b.mu.Unlock()
-		if isActive {
+		if late {
+			return last, "timeout"
+		}
+		if !until.IsZero() {
 			break
 		}
 		select {
@@ -175,7 +203,7 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 		}
 	}
 
-	timer := time.NewTimer(b.promptTimeout())
+	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	select {
 	case c := <-e.choice:
@@ -187,7 +215,12 @@ func (b *mediaPromptBroker) ask(ctx context.Context, closed <-chan struct{}, dri
 		b.mu.Lock()
 		b.removeLocked(e)
 		b.mu.Unlock()
-		return last, "timeout"
+		select {
+		case c := <-e.choice: // he answered as the time ran out
+			return c, "reply"
+		default:
+			return last, "timeout"
+		}
 	case <-ctx.Done():
 		b.mu.Lock()
 		b.removeLocked(e)
@@ -335,4 +368,46 @@ func (s *Server) handleMediaPromptReply(w http.ResponseWriter, r *http.Request) 
 	}
 	accepted := s.mediaPrompt.reply(id, choice)
 	respond(w, map[string]any{"ok": accepted, "choice": choice})
+}
+
+// readOnlyDrives names the drives (/media/<name>) in the kernel's list of mounts that are
+// mounted read-only. Of two at one place the last lies on top. A line:
+// "36 25 8:1 / /media/MY\040USB ro,nosuid shared:1 - vfat /dev/sda1 ro,utf8".
+func readOnlyDrives(mountinfo string) []string {
+	readOnly, order := map[string]bool{}, []string{}
+	for line := range strings.SplitSeq(mountinfo, "\n") {
+		f := strings.Fields(line)
+		dash := slices.Index(f, "-")
+		if dash < 6 || len(f) < dash+4 {
+			continue
+		}
+		name, ok := strings.CutPrefix(f[4], "/media/")
+		if !ok || name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		drive := "/media/" + mountEscape.ReplaceAllStringFunc(name, func(o string) string {
+			n, _ := strconv.ParseUint(o[1:], 8, 8)
+			return string([]byte{byte(n)})
+		})
+		if _, seen := readOnly[drive]; !seen {
+			order = append(order, drive)
+		}
+		mount, _, _ := strings.Cut(f[5], ",")
+		super, _, _ := strings.Cut(f[dash+3], ",")
+		readOnly[drive] = mount == "ro" || super == "ro"
+	}
+	return slices.DeleteFunc(order, func(d string) bool { return !readOnly[d] })
+}
+
+var mountEscape = regexp.MustCompile(`\\[0-3][0-7]{2}`)
+
+// handleMediaReadOnly tells the deck's page which drives are mounted read-only (#466). It asks
+// the kernel's list only, never a drive: one that hangs does not hold it up.
+func (s *Server) handleMediaReadOnly(w http.ResponseWriter, _ *http.Request) {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	respond(w, map[string]any{"drives": readOnlyDrives(string(b))})
 }
