@@ -720,6 +720,7 @@ class Fits(unittest.TestCase):
             self.assertNotIn("error", a)
             for what in a["found"]:
                 found.setdefault(what, []).append(f"{w} {lang} {light}")
+        self.maxDiff = None  # a machine with other letters: the whole list, not its first forty letters
         self.assertEqual("\n".join(f"{what}  [{', '.join(at)}]" for what, at in found.items()), "")
 
     def test_names_from_outside_neither_become_markup_nor_push_the_page_apart(self):
