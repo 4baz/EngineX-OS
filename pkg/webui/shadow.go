@@ -216,6 +216,7 @@ type deckState struct {
 	libraryPath     string
 	libraryIdentity shadowFileIdentity
 	loadedAt        time.Time
+	analysedAt      time.Time // since when this deck's Engine says without a break that this load is analysed; zero: it does not
 	// PerfGen names the analysis /perf serves for a rekordbox Link deck. The
 	// audio copy remains reusable while a changed generation refreshes its sidecars.
 	PerfGen string `json:"perfGen,omitempty"`
@@ -1106,10 +1107,16 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		if d.Key == "" && !strings.HasPrefix(d.Net, "net://") {
 			d.Analysed = nil // no track. One on another unit's drive has no key here: that unit waits for this analysis too
 		}
+		if d.Key != "" && d.Analysed != nil && *d.Analysed && !d.SongLoading {
+			d.analysedAt = time.Now()
+			if was := prevByDeck[d.Deck]; was.Key == d.Key && !was.analysedAt.IsZero() {
+				d.analysedAt = was.analysedAt
+			}
+		}
 		if d.Key != "" {
 			d.PerfGen = s.perfGen(r.Context(), d)
 			if d.rbxAnalysis == "" && d.Path != "" {
-				d.GridGen = s.gridGen(r.Context(), d.Path)
+				d.GridGen = s.gridGenOf(r.Context(), d.Path, d.analysisStands())
 			}
 		}
 		d.LightTag, d.LightCues = s.shadow.lightTag(d.Deck, d.Path, d.Key)
@@ -2500,6 +2507,17 @@ const shadowStreamAnalysisWait = 3 * time.Minute
 
 var errTempLibraryStale = errors.New("temp file library mapping no longer valid")
 
+// shadowUnmarkedAfter: Engine 5.4.0 stores a new track's whole analysis and now and then leaves the row's mark (isAnalyzed)
+// at 0 for good, 3 of 50 loads in the real Engine (2026-12-23). The deck plays and shows the track as analysed, no row here was
+// good enough, and the other player's lane stayed empty until something else was loaded. In the other 47 the mark was there
+// with the deck's word, so a row without it counts once the deck has said "analysed" for this long. Not sooner, and never on
+// the row alone: while Engine works, the row holds a stand-in (120 BPM, an empty overview).
+var shadowUnmarkedAfter = 2 * time.Second
+
+func (d deckState) analysisStands() bool {
+	return !d.analysedAt.IsZero() && time.Since(d.analysedAt) >= shadowUnmarkedAfter
+}
+
 func (s *Server) perfAnalysisPending(d deckState, err error, rbxWasRunning bool) bool {
 	if errors.Is(err, errTempLibraryStale) {
 		return true
@@ -2509,6 +2527,12 @@ func (s *Server) perfAnalysisPending(d deckState, err error, rbxWasRunning bool)
 	}
 	if errors.Is(err, bridge.ErrOnDemandUnavailable) {
 		return true
+	}
+	if d.PerfGen != "" {
+		return true // this deck's posts name an analysis: it is there, only not to be read at this moment (Engine writes the library)
+	}
+	if !d.analysedAt.IsZero() && !d.analysisStands() {
+		return true // a row without its mark is not taken yet, see shadowUnmarkedAfter
 	}
 	if d.SongLoading {
 		return true
@@ -2801,6 +2825,9 @@ func (s *Server) ownReadyDeckPerfPair(ctx context.Context, d deckState, sig shad
 		if sig.stmID.ok && sig.relPath != "" && tryDB(sig.stmPath, "path", sig.relPath) {
 			return
 		}
+		if sig.mdbID.ok && sig.relPath != "" && d.analysisStands() && tryDB(sig.mdbPath, "path-unmarked", sig.relPath) {
+			return
+		}
 		if sig.uri != "" {
 			// Only a row of the loaded track, told by its title: streaming IDs are per player, and a player browsing this
 			// deck's stick over Link stores its own rows there under its own IDs. With no title known, no row is served
@@ -3020,6 +3047,7 @@ var gridGenEvery = 500 * time.Millisecond
 
 type gridGenEntry struct {
 	at              time.Time
+	unmarked        bool
 	mdb, rel        string
 	dbSize, dbMod   int64
 	walSize, walMod int64
@@ -3039,6 +3067,11 @@ func statFileSig(path string) (size, mod int64) {
 // every gridGenEvery; SQLite is only opened read-only when m.db or m.db-wal
 // actually changes. Hot-cue-only edits leave (bpm, beatData) and the hash equal.
 func (s *Server) gridGen(ctx context.Context, path string) string {
+	return s.gridGenOf(ctx, path, false)
+}
+
+// gridGenOf: with unmarked a row without its mark counts too (deckState.analysisStands).
+func (s *Server) gridGenOf(ctx context.Context, path string, unmarked bool) string {
 	sh := s.shadow
 	now := time.Now()
 	sh.gridGenMu.Lock()
@@ -3047,7 +3080,7 @@ func (s *Server) gridGen(ctx context.Context, path string) string {
 	if ok && e.gen != "" && now.Sub(e.at) < gridGenEvery {
 		return e.gen
 	}
-	if ok && e.mdb != "" {
+	if ok && e.mdb != "" && (e.unmarked == unmarked || e.gen != "") {
 		dbSize, dbMod := statFileSig(e.mdb)
 		walSize, walMod := statFileSig(e.mdb + "-wal")
 		if dbSize >= 0 && dbSize == e.dbSize && dbMod == e.dbMod && walSize == e.walSize && walMod == e.walMod {
@@ -3060,13 +3093,13 @@ func (s *Server) gridGen(ctx context.Context, path string) string {
 			return e.gen
 		}
 	}
-	gen, mdb, rel := s.readLibraryGridGen(ctx, path, e.mdb, e.rel)
+	gen, mdb, rel := s.readLibraryGridGen(ctx, path, e.mdb, e.rel, unmarked)
 	var dbSize, dbMod, walSize, walMod int64 = -1, 0, -1, 0
 	if mdb != "" {
 		dbSize, dbMod = statFileSig(mdb)
 		walSize, walMod = statFileSig(mdb + "-wal")
 	}
-	next := gridGenEntry{at: now, mdb: mdb, rel: rel, dbSize: dbSize, dbMod: dbMod, walSize: walSize, walMod: walMod, gen: gen}
+	next := gridGenEntry{at: now, unmarked: unmarked, mdb: mdb, rel: rel, dbSize: dbSize, dbMod: dbMod, walSize: walSize, walMod: walMod, gen: gen}
 	sh.gridGenMu.Lock()
 	if sh.gridGens == nil {
 		sh.gridGens = map[string]gridGenEntry{}
@@ -3079,9 +3112,9 @@ func (s *Server) gridGen(ctx context.Context, path string) string {
 	return gen
 }
 
-func (s *Server) readLibraryGridGen(ctx context.Context, f, hintDB, hintRel string) (gen, mdb, rel string) {
+func (s *Server) readLibraryGridGen(ctx context.Context, f, hintDB, hintRel string, unmarked bool) (gen, mdb, rel string) {
 	if hintDB != "" && hintRel != "" {
-		if g, ok := s.dbGridGen(ctx, hintDB, hintRel); ok {
+		if g, ok := s.dbGridGen(ctx, hintDB, hintRel, unmarked); ok {
 			return g, hintDB, hintRel
 		}
 	}
@@ -3103,21 +3136,21 @@ func (s *Server) readLibraryGridGen(ctx context.Context, f, hintDB, hintRel stri
 		if candidate == hintDB && slashRel == hintRel {
 			continue
 		}
-		if g, ok := s.dbGridGen(ctx, candidate, slashRel); ok {
+		if g, ok := s.dbGridGen(ctx, candidate, slashRel, unmarked); ok {
 			return g, candidate, slashRel
 		}
 	}
 	if orig, ok := inMusicTempOrig(f, sh.dataRoot); ok {
 		if st, statErr := os.Stat(f); statErr == nil {
 			if real := resolveInMusicTempPath(ctx, orig, st.Size(), sh.dataRoot); real != "" && real != f {
-				return s.readLibraryGridGen(ctx, real, "", "")
+				return s.readLibraryGridGen(ctx, real, "", "", unmarked)
 			}
 		}
 	}
 	return "", fallbackDB, slashRel
 }
 
-func (s *Server) dbGridGen(ctx context.Context, mdb, rel string) (string, bool) {
+func (s *Server) dbGridGen(ctx context.Context, mdb, rel string, unmarked bool) (string, bool) {
 	if _, err := os.Stat(mdb); err != nil {
 		return "", false
 	}
@@ -3131,7 +3164,7 @@ func (s *Server) dbGridGen(ctx context.Context, mdb, rel string) (string, bool) 
 	var beats []byte
 	err = db.QueryRowContext(ctx, `SELECT coalesce(t.bpmAnalyzed, t.bpm), p.beatData
 		FROM Track t JOIN PerformanceData p ON p.trackId = t.id
-		WHERE t.path = ? AND t.isAnalyzed = 1 AND length(p.beatData) > 4`, rel).Scan(&bpm, &beats)
+		WHERE t.path = ? AND (t.isAnalyzed = 1 OR ?) AND length(p.beatData) > 4`, rel, unmarked).Scan(&bpm, &beats)
 	if err != nil || !(bpm.Float64 > 0 && bpm.Float64 < 1000) || len(beats) <= 4 {
 		return "", false
 	}
@@ -3154,7 +3187,7 @@ func (s *Server) refreshOwnGridGens(ctx context.Context, own []deckState) {
 		if d.Key == "" || d.Path == "" || d.rbxAnalysis != "" {
 			continue
 		}
-		if g := s.gridGen(ctx, d.Path); g != "" && g != d.GridGen {
+		if g := s.gridGenOf(ctx, d.Path, d.analysisStands()); g != "" && g != d.GridGen {
 			updates = append(updates, update{deck: d.Deck, path: d.Path, key: d.Key, gg: g})
 		}
 	}
@@ -3696,6 +3729,8 @@ func dbPerfPairByCol(ctx context.Context, mdb, col, val string) (native, expf []
 	defer db.Close()
 	where := "t.path = ? AND t.isAnalyzed = 1"
 	switch col {
+	case "path-unmarked":
+		where = "t.path = ?" // the deck that holds the track vouches for it, see shadowUnmarkedAfter
 	case "uri":
 		// A streamed row's analysis is complete once stored: Engine saved the grid, overview and BPM of WebDAV
 		// tracks but left isAnalyzed 0 and no key or length (real deck, 2026-11-28), and showed the key from memory.
@@ -4705,6 +4740,11 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		pair, err := s.peerAnalysisPair(analysisCtx, perfURL, p)
 		analysisCancel()
+		if errors.Is(err, errAnalysisUnavailable) && p.PerfGen != "" && (pair.noFill == "" || pair.noFill == "http 404") {
+			// The source names an analysis and had none to give: its Engine was writing the library when it looked (releases up to
+			// 5.4.0.5 say 404 then). Taken as final, nothing would ever wake this copy: such a source has nothing new to say.
+			err = errPerfPending
+		}
 		if err != nil {
 			if errors.Is(err, errAnalysisUnavailable) && pair.noFill != "" && pair.noFill != "not a player" {
 				log.Printf("stream-sync: shadow: copy %s %q native analysis unavailable (%s)", key, name, pair.noFill)

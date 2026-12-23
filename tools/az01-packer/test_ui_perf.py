@@ -1047,6 +1047,115 @@ console.log(JSON.stringify([start, looks, during, runs.length - start, runs[runs
         self.assertLessEqual(got[4], 4000)
 
 
+class LinkedPlayersCostTest(unittest.TestCase):
+    """Hunt 2026-12-23 (two linked SC5000, real 5.4.0 Engine): what the screens do for the other player's decks took 35 to 40 ms of the
+    main thread a second on every linked player: the same objects asked for 25 times a second, and every answer of the other player
+    worked out the lines of all four decks again, this player's own too."""
+
+    def _function(self, name):
+        m = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", packs.SERVICES_MAIN)
+        self.assertIsNotNone(m, name)
+        line = packs.SERVICES_MAIN[m.start():packs.SERVICES_MAIN.index("\n", m.start())]
+        return line if line.rstrip().endswith("}") else packs.SERVICES_MAIN[m.start():packs.SERVICES_MAIN.index("\n\t}", m.end()) + 3]
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_an_answer_about_one_deck_wakes_the_lines_of_that_deck_only(self):
+        main = packs.SERVICES_MAIN
+        names = re.findall(r"(?m)^\tproperty var (scShadowHead\d?): ", main)
+        handlers = dict(re.findall(r"(?m)^\ton(ScShadowHead\d?)Changed: (.*)$", main))
+        share = self._function("scShadowHeadShare") if "function scShadowHeadShare(" in main else ""
+        got = self._node(f"""
+// QML in small: a binding is worked out again when a property it read has been written, a handler runs at the write.
+const root = globalThis, values = {{}}, readers = {{}}, bindings = [], scShadowEmptyObject = {{}};
+let reading = null;
+const handlers = {{{", ".join(json.dumps(k[0].lower() + k[1:]) + ": () => { " + v + " }" for k, v in handlers.items())}}};
+for (const n of {json.dumps(names)}) {{
+    values[n] = n === "scShadowHead" ? {{}} : null; readers[n] = new Set();
+    Object.defineProperty(globalThis, n, {{get() {{ if (reading) readers[n].add(reading); return values[n] }},
+        set(v) {{ values[n] = v; if (handlers[n]) handlers[n](); const wake = [...readers[n]]; readers[n].clear(); wake.forEach(b => b.run()) }}}});
+}}
+{share}
+{self._function("scShadowHeadOf")}
+const bind = (deck, f) => {{ const b = {{deck: deck, times: 0, run() {{ b.times++; const was = reading; reading = b; try {{ b.value = f(scShadowHeadOf(deck)) }} finally {{ reading = was }} }}}}; bindings.push(b); b.run(); return b }};
+for (const d of [1, 2, 3, 4]) {{ bind(d, h => h.liveBpm || 0); bind(d, h => h.title || "") }}
+const count = f => {{ bindings.forEach(b => b.times = 0); f(); return [1, 2, 3, 4].map(d => bindings.filter(b => b.deck === d).reduce((n, b) => n + b.times, 0)) }};
+const show = () => [1, 2, 3, 4].map(d => bindings.filter(b => b.deck === d).map(b => b.value));
+const out = {{}};
+out.arrive = count(() => {{ scShadowHead = {{2: {{title: "A", liveBpm: 128}}, 4: {{title: "B", liveBpm: 124}}}} }});
+out.tempo = count(() => {{ scShadowHead = {{2: {{title: "A", liveBpm: 128.4}}, 4: {{title: "B", liveBpm: 124}}}} }});
+out.shown = show();
+out.gone = count(() => {{ scShadowHead = {{4: {{title: "B", liveBpm: 124}}}} }});
+out.after = show();
+out.text = scShadowHeadOf("4").title;
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got["tempo"], [0, 2, 0, 0])       # Deck 2's tempo moved: nothing of Decks 1, 3 and 4 is worked out
+        self.assertEqual(got["arrive"], [0, 2, 0, 2])
+        self.assertEqual(got["gone"], [0, 2, 0, 0])
+        self.assertEqual(got["shown"], [[0, ""], [128.4, "A"], [0, ""], [124, "B"]])
+        self.assertEqual(got["after"], [[0, ""], [0, ""], [0, ""], [124, "B"]])
+        self.assertEqual(got["text"], "B")
+
+    def test_no_line_of_a_deck_hangs_on_all_four_decks_headers(self):
+        old = packs.ROOT
+        try:
+            packs.ROOT = "Skins/Embedded/"
+            edits = packs.edits(False)
+        finally:
+            packs.ROOT = old
+        for rel, edit in edits.items():
+            if not rel.endswith("EmbeddedMain.qml"):
+                for new in [edit] if isinstance(edit, str) else [pair[-1] for pair in edit]:   # a whole file, or (old, new)
+                    self.assertNotRegex(new, r"\bscShadowHead\b", rel)
+        self.assertNotRegex(self._function("scSlotIcon"), r"\bscShadowHead\b")   # asked by every deck's title line
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_the_phase_meter_is_asked_for_once_a_second_and_again_when_engine_made_a_new_one(self):
+        got = self._node(f"""
+let now = 5000, asked = 0, looked = 0;
+Date.now = () => now;
+globalThis.scPhaseMeterKept = {{}};
+const make = n => ({{n: n, enabled: true, active: true, isAligned: false, phaseOffset: 0}});
+let meters = {{1: make(1), 3: make(3)}};
+const views = {{getPhaseMeter(i) {{ asked++; return meters[i + 1] || null }}}};
+Object.defineProperty(globalThis, "PlanckGUI", {{get() {{ looked++; return {{views: views}} }}}});
+{self._function("scPhaseMeterOf")}
+const out = {{}};
+for (let i = 0; i < 25; i++) {{ scPhaseMeterOf(1); scPhaseMeterOf(3); now += 40 }}
+out.second = asked; out.right = [scPhaseMeterOf(1).n, scPhaseMeterOf(3).n, scPhaseMeterOf(2)];
+meters[1].phaseOffset = 0.25; out.live = scPhaseMeterOf(1).phaseOffset;       // the object itself, never a copy of its values
+now += 100; scPhaseMeterOf(1);
+const gone = meters[1]; meters[1] = make(11); for (const k of ["enabled", "active", "isAligned", "phaseOffset"]) delete gone[k];
+out.anew = scPhaseMeterOf(1).n;                                               // Engine deleted the old one: at once
+meters[1] = make(12); now += 1000; out.later = scPhaseMeterOf(1).n;           // replaced without being deleted: within a second
+now -= 60000; out.back = scPhaseMeterOf(1).n;                                 // the clock was set back
+console.log(JSON.stringify(out));
+""")
+        self.assertLessEqual(got.pop("second"), 2)
+        self.assertEqual(got, {"right": [1, 3, None], "live": 0.25, "anew": 11, "later": 12, "back": 12})
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_the_position_a_deck_draws_is_asked_for_every_time_with_few_lookups(self):
+        got = self._node(f"""
+let looked = 0, asked = 0, item = {{currentPosition: 1}};
+const gui = {{waveformPositionItem(d) {{ asked++; return d === 1 ? item : null }}}};
+Object.defineProperty(globalThis, "PlanckGUI", {{configurable: true, get() {{ looked++; return gui }}}});
+{self._function("scWaveformPositionOf")}
+const first = scWaveformPositionOf(1); item = {{currentPosition: 2}};           // a layout switch made the items again
+const out = [first.currentPosition, scWaveformPositionOf(1).currentPosition, scWaveformPositionOf(2), asked, looked / 3];
+delete globalThis.PlanckGUI;
+out.push(scWaveformPositionOf(1));
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[:4] + got[5:], [1, 2, None, 3, None])
+        self.assertLessEqual(got[4], 2)
+
+
 class Gen1PerfAndModesQmlTest(unittest.TestCase):
     """Gen-1 scene-graph reduction, idle polling, UI-busy yielding, and 4-level Performance Mode QML tests."""
 
