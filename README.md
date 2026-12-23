@@ -367,6 +367,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing.
 - **Your own server over WebDAV**: the invisible files a Mac leaves beside your songs, and the server's own folders, no longer show up as songs and playlists.
 - **A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist.
+- **A tap in the Offline Library no longer replaces the playing song**: with `Profile → Safety → Lock Playing Deck` on, the buttons `D1` to `D4` leave a playing deck alone and show the hint of the official software. Until now they ignored the lock, and the music stopped. A tap on a song's row takes the first deck that is not playing.
 - **Streaming lists**: songs of SoundCloud, Spotify and the other services show their own mark, tempo and key in the list again (missing since Engine 5.4.0), and lists such as your liked songs have their name in your language.
 - **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
 - **Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck.
