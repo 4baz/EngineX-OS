@@ -17,6 +17,10 @@
  * its output anew. Nor must the decks go silent for it: when Engine plays
  * and the hardware's own mix stays digital silence, it is set back.
  *
+ * And the way back is 6 dB up: with MASTER turned up for the quieter way, that is a blow to the speakers in the middle of a set (#506). So however the
+ * second way ends, Engine's sound returns as quiet as it was there, on every output, and comes up in four seconds of music. A deck that starts after a
+ * break comes up as well: until then nobody has heard how loud it is.
+ *
  * mi_play, mi_hear, mi_place and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
@@ -37,12 +41,14 @@ enum {
     MI_BACKS = 3,    /* times it is told to go back, one after the other. It is still heard in the second way: the decks play on there, and then */
     MI_BACK_MS = 30000, /* it is told once in this time, until it is seen to go */
     MI_LOSSES = 3,   /* times a minute it may go back by itself before DVS leaves it alone */
+    MI_RISE_S = 4,   /* seconds in which the way back comes up to full level */
     MI_UNPLAYED = 350 /* blocks (2 s) Engine may play without anything of it in the hardware's mix */
 };
 
 /* The hardware takes 20 dB off, and full scale is the end. A single track at full level comes out of Engine 18 dB below it, so giving back all 20 dB
  * would clip it. 14 dB leave 4 dB for what two decks add up to; the limiter takes the rest. The master is 6 dB quieter than without. */
 #define MI_GAIN 5.0f
+#define MI_LOW (MI_GAIN / 10.0f)
 
 struct mixer_inputs {
     /* set off the audio threads */
@@ -57,6 +63,9 @@ struct mixer_inputs {
     /* playback side */
     int now;                   /* what the output is sorted for */
     float level;               /* the fade, 0 to 1 */
+    float rise;                /* Engine's way: the decks come back from the quieter way, MI_LOW to 1 */
+    int rising;                /* and are not there yet */
+    int lower;                 /* the second way has been heard since */
     uint32_t silent;           /* frames written since the fade ended */
     int loud;                  /* the last block had something to hear in it (above -48 dB) */
     struct sc_lim lim[2];      /* master, headphones */
@@ -126,7 +135,11 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
     const float step = (on ? 1.0f : lost ? -10.0f : -1.0f) / (0.01f * (float)rate); /* 10 ms, 1 ms when it must be quick */
     const float scale = MI_GAIN / 2147483648.0f;
     uint32_t silent = MI_GET(m->silent);
-    int loud = 0;
+    int loud = 0, rising = m->rising;
+    float rise = m->rise, up = 0.0f;
+    if (rising && !m->now)
+        for (uint32_t i = 0; i < frames * MI_CH && up == 0.0f; i++) /* master, booth or zone: something comes out of a speaker */
+            if ((i & 6u) != 4u && (in[i] > 1 << 23 || in[i] < -(1 << 23))) up = (1.0f - MI_LOW) / ((float)MI_RISE_S * (float)rate);
     while (frames) {
         const uint32_t n = frames < MI_CHUNK ? frames : MI_CHUNK;
         if (m->now) {
@@ -152,10 +165,15 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
                 for (unsigned c = 0; c < 4; c++) o[c] = mi_round(m->x[c][i] * level);
                 for (unsigned c = 4; c < MI_CH; c++) o[c] = 0;
                 loud |= o[0] > 1 << 23 || o[0] < -(1 << 23);
-            } else if (level == 1.0f) {
+            } else if (level == 1.0f && !rising) {
                 for (unsigned c = 0; c < MI_CH; c++) o[c] = f[c];
             } else {
-                for (unsigned c = 0; c < MI_CH; c++) o[c] = mi_round((float)f[c] * (level / 2147483648.0f));
+                if (rising) {
+                    rise += up;
+                    if (rise >= 1.0f) rising = 0;
+                }
+                const float gain = (rising ? level * rise : level) / 2147483648.0f;
+                for (unsigned c = 0; c < MI_CH; c++) o[c] = mi_round((float)f[c] * gain);
             }
         }
         m->level = level;
@@ -163,8 +181,19 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
         out += n * MI_CH;
         frames -= n;
     }
+    if (m->now) {
+        if (m->level > 0.0f) MI_SET(m->lower, 1);
+    } else {
+        m->rise = rise;
+        MI_SET(m->rising, rising);
+    }
     if (m->level <= 0.0f && m->now != want) { /* in silence only */
         m->lim[0].env = m->lim[1].env = 0.0f;
+        if (m->lower && !want) {
+            m->rise = MI_LOW;
+            MI_SET(m->rising, 1);
+            MI_SET(m->lower, 0);
+        }
         MI_SET(m->now, want);
     }
     MI_SET(m->silent, silent);
@@ -226,7 +255,7 @@ static inline int mi_step(struct mi_change *c, struct mixer_inputs *m, int wante
             MI_SET(m->sound, 1);
         }
         if (!wanted || !ready) {
-            if (MI_GET(m->armed) && !MI_GET(m->now) && now - c->since > 400u) MI_SET(m->armed, 0);
+            if (MI_GET(m->armed) && !MI_GET(m->now) && !MI_GET(m->rising) && now - c->since > 400u) MI_SET(m->armed, 0);
             return MI_TELL_NONE;
         }
         c->tries = c->unseen = 0;

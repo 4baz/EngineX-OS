@@ -13,6 +13,7 @@
  *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
  *     never asked.
  *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
+ *  7. Whichever way it goes back, the decks return as quiet as they were (6 dB down) and come up in four seconds of music, on every output alike.
  *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
  *     stay silent for it.
  *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
@@ -59,6 +60,7 @@ static struct {
     double now;           /* the last ratio */
     long silent, longest; /* frames in a row without a master */
     double wrong;         /* anything in the headphones that is not Engine's headphones */
+    double apart;         /* booth, headphones or zone at another level than the master, in Engine's way */
 } out;
 
 static double master_at(long t) { return .11 * sin(TURN * 97.0 * (double)t / FS) + .012; } /* never 0 for long; -18 dB, as one track is */
@@ -85,6 +87,10 @@ static void hw_play(const int32_t *b) {
         if (fabs(p) > .02) {
             const double r = phones / p;
             if (r < -.001 || r > 1.001) out.wrong = fabs(r) > out.wrong ? fabs(r) : out.wrong;
+            if (hw.way != 1 && fabs(m) > .02) {
+                const double all[4] = {main / m, b[2] / 2147483647.0 / m, b[6] / 2147483647.0 / m, r};
+                for (int c = 1; c < 4; c++) if (fabs(all[c] - all[0]) > out.apart) out.apart = fabs(all[c] - all[0]);
+            }
         }
     }
 }
@@ -302,6 +308,32 @@ static void no_harm(const char *what, double jump) {
 }
 static const double FADE = 1.05 / (.01 * FS); /* 10 ms */
 
+/* The hardware has been told to go back, or went: Engine's sound returns 6 dB down and comes up in 4 s, on every output alike. */
+static void comes_up(const char *what) {
+    int i = 0;
+    while ((hw.way != 2 || !out.silent) && i++ < 1200) block(); /* 7 s: silence, in Engine's way */
+    assert(hw.way == 2 && out.silent);
+    look(); before = 0.0;
+    for (i = 0; i < 400 && out.now < .4; i++) block();
+    run(20);
+    const double low = out.now;
+    if (low < .499 || low > .52) printf("%s: the decks return at %.3f\n", what, low);
+    assert(low > .499 && low < .52);
+    double was = low;
+    for (int k = 1; k < 40; k++) { /* tenths of a second */
+        run(94);
+        const double should = low + .0125 * k;
+        if (out.now < was || fabs(out.now - should) > .03) printf("%s: after %.1f s at %.3f, should be %.3f\n", what, k * .1, out.now, should);
+        assert(out.now >= was && fabs(out.now - should) < .03);
+        was = out.now;
+    }
+    run(400);
+    if (out.apart > .002) printf("%s: an output is %.3f apart from the master\n", what, out.apart);
+    assert(out.now > .999 && out.apart < .002 && !out.loud && out.jump <= FADE);
+    look(); run(500);
+    assert(out.top < 1.001 && out.now > .999 && out.longest == 0);
+}
+
 static void test_two_turntables(const char *dir, unsigned long part) {
     takes = part;
     start(dir, "JC11");
@@ -339,9 +371,12 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     dvs_on(0);
     for (int k = 0; k < 170; k++) { block(); engine_lights(0, 10, 40 + k % 2); } /* 1 s, in which Engine's meters go on */
     assert(light[13] == 127 && light[12] == 1); /* and the lights are right afterwards as well */
-    assert(hw.way == 2 && asked(2) && told == 4 && !mi_card && !mi.armed);
+    assert(hw.way == 2 && asked(2) && told == 4 && !mi_card);
     no_harm("off", FADE);
-    assert(out.now > .999 && out.longest > 0 && out.longest < FS / 6);
+    assert(out.now > .55 && out.now < .65 && out.longest > 0 && out.longest < FS / 6); /* on its way up, */
+    run(3600);
+    assert(!mi.armed && out.now > .999); /* and then Engine's blocks go out untouched again */
+    no_harm("off, and up", FADE);
     assert(own_open == 1);
     stop();
     takes = N;
@@ -365,7 +400,7 @@ static void test_does_not_follow(const char *dir) {
     assert(mi_change.state == MI_SECOND && hw.way == 1); /* off and on: asked again */
     no_harm("follows later", FADE);
     hw.way = 2; hw.deaf = 1; /* it goes back and is deaf again, */
-    run(3000);
+    run(6000);
     assert(mi_change.state == MI_REFUSED && out.now > .999);
     hw.deaf = 0;
     engine_sets_up(); /* until it is set up anew, as after a restart of its own */
@@ -383,7 +418,7 @@ static void test_follows_slowly(const char *dir) {
     run(4000);
     assert(mi_change.state == MI_SECOND && hw.way == 1 && !hw.believed && fabs(out.now - .5) < .01);
     dvs_on(0);
-    run(1000);
+    run(5300);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999);
     no_harm("follows slowly", FADE);
     stop();
@@ -412,7 +447,7 @@ static void test_does_not_play_engine(const char *dir) {
     dvs_on(3);
     run(3500);
     assert(mi_change.state == MI_SECOND); /* it follows, and the decks are silent, */
-    run(3000);
+    run(6000);
     assert(mi_change.state == MI_REFUSED && hw.way == 2 && out.now > .999 && out.longest < FS * 5 / 2 && !strcmp(mi_change.why, "does not play the decks")); /* for no more than two seconds and a half */
     no_harm("does not play Engine", FADE);
     stop();
@@ -426,7 +461,7 @@ static void test_goes_back_by_itself(const char *dir) {
     assert(mi_change.state == MI_SECOND);
     for (int k = 0; k < 5; k++) {
         look(); hw.way = 2;
-        run(3500);
+        run(k < 3 ? 3500 : 5500);
         assert(out.loud < FS / 40 && out.wrong < 5.01); /* what was on its way */
         if (k < 3) assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
         else { assert(mi_change.state == MI_REFUSED && out.now > .999 && !strcmp(mi_change.why, "goes back by itself")); break; } /* it does not hold: as Engine set it up */
@@ -451,7 +486,7 @@ static void test_engine_sets_up_anew(const char *dir) {
         assert(told > before && engine_says(2) == SEQ_EV_SIZE);
         mi_engine.ms = clock_ms;
         run(1500);
-        assert(hw.way == 2 && out.now > .999); /* as Engine set it up, */
+        assert(hw.way == 2 && out.now > .55 && out.now < .75); /* as Engine set it up, */
         no_harm("set up anew", 10 * FADE);
         look(); run(3000);
         assert(hw.way == 1 && mi_change.state == MI_SECOND); /* and CH3 again when it has finished */
@@ -497,6 +532,7 @@ static void test_silence_is_not_zero(const char *dir) {
     hw.deaf = 0; hw.mute = 1;
     dvs_on(0); run(500); dvs_on(1); run(7500);
     assert(mi_change.state == MI_REFUSED && hw.way == 2 && !strcmp(mi_change.why, "does not play the decks"));
+    run(4500);
     hw.mute = 0;
     dvs_on(0); run(500); dvs_on(1); run(4000);
     assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
@@ -505,7 +541,7 @@ static void test_silence_is_not_zero(const char *dir) {
     run(3500);
     assert(out.loud < FS / 40 && mi_change.state == MI_SECOND && hw.way == 1); /* seen when it goes back by itself */
     look();
-    dvs_on(0); run(1000);
+    dvs_on(0); run(5000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && out.longest < FS / 6);
     no_harm("off, not quite silent", FADE);
     stop();
@@ -541,7 +577,7 @@ static void test_opened_again(const char *dir) {
     no_harm("opened again, the hardware anew", FADE);
 
     opened_again(-1); /* Engine plays and does not capture any more: the decks must not stay silent */
-    run(2500);
+    run(6200);
     assert(hw.way == 2 && mi_change.state == MI_REFUSED && !strcmp(mi_change.why, "cannot be heard") && out.now > .999 && out.longest < 2 * FS);
     no_harm("no capture", FADE);
     no_capture = 0; run(1000); /* and when it does: asked again */
@@ -570,7 +606,7 @@ static void test_told_again(const char *dir) {
     run(4000);
     assert(mi_change.state == MI_SECOND);
     look(); hw.lost = 1;
-    dvs_on(0); run(1500);
+    dvs_on(0); run(5800);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed && out.longest < FS);
     no_harm("told again", FADE);
 
@@ -583,7 +619,7 @@ static void test_told_again(const char *dir) {
     run(20000);
     assert(told == asks);
     hw.deaf = 0;
-    run(12000);
+    run(16000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed);
     no_harm("goes back later", FADE);
     hw.deaf = 1; dvs_on(4); run(1000); hw.deaf = 0; run(3000); /* and none of that is left over when CH3 is wanted again */
@@ -693,7 +729,7 @@ static void test_engine_and_hook_at_once(const char *dir) {
     assert(mi_change.state == MI_SECOND && hw.way == 1);
     no_harm("at once", FADE);
 
-    dvs_on(0); run(1000);
+    dvs_on(0); run(5000);
     mi_engine.ms = clock_ms + 100; /* it has spoken after this tick has looked at the clock */
     dvs_on(4);
     mi_tick(clock_ms);
@@ -722,12 +758,64 @@ static void test_zone(const char *dir) {
     run(1000);
     assert(mi_change.state == MI_SECOND && hw.way == 1 && mi_ch3 == DVS_CH3_USED);
     engine_zone(1);
-    run(1000);
+    run(5000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
     no_harm("zone", FADE);
     dvs_on(8); run(100);
     assert(mi_ch3 == DVS_CH3_USED); /* Deck 4 alone does not need CH3 */
     engine_zone(0);
+    stop();
+}
+
+/* A PRIME 4 owner (#506): MASTER is turned up while DVS makes the decks quieter, and whatever ends that makes everything 6 dB louder at once. */
+static void in_second(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    dvs_on(4);
+    run(4000);
+    assert(mi_change.state == MI_SECOND && fabs(out.now - .5) < .01);
+}
+static void test_comes_up_slowly(const char *dir) {
+    in_second(dir); dvs_on(0); comes_up("DVS off"); assert(!mi.armed); stop();
+    in_second(dir); dvs_on(8); comes_up("DVS on Deck 4 alone"); assert(!mi.armed); stop();
+    in_second(dir); engine_zone(1); comes_up("Zone on"); engine_zone(0); stop();
+    in_second(dir); hw.way = 2; hw.deaf = 1; comes_up("the hardware goes back and stays there"); stop();
+    in_second(dir); hw.mute = 1; comes_up("the hardware does not play the decks any more"); stop();
+    in_second(dir); no_capture = -1; comes_up("nothing is captured any more"); no_capture = 0; stop();
+    in_second(dir); hw.way = 2; hw.deaf = 1; opened_again(12); comes_up("the sound card comes back"); stop();
+    in_second(dir); hw.lost = 1; dvs_on(0); comes_up("told twice"); stop();
+    in_second(dir); /* Engine sets the hardware up, as after a loose plug of the panel, and DVS goes off meanwhile */
+    pthread_t t;
+    const int was = told;
+    assert(!pthread_create(&t, NULL, engine_thread, NULL));
+    for (int i = 0; i < 400 && __atomic_load_n(&told, __ATOMIC_ACQUIRE) == was; i++) { block(); usleep(300); }
+    assert(!pthread_join(t, NULL) && engine_says(2) == SEQ_EV_SIZE);
+    mi_engine.ms = clock_ms;
+    dvs_on(0); comes_up("set up anew"); stop();
+
+    in_second(dir); /* DVS off in a break: the next track must not begin 6 dB louder either */
+    paused = 1; run(500); dvs_on(0); run(20000);
+    assert(mi_change.state == MI_FIRST && mi.rising);
+    paused = 0; look(); before = 0.0;
+    run(300);
+    assert(out.top < .55 && out.now > .5);
+    run(4000);
+    assert(out.now > .999 && !mi.armed);
+    stop();
+
+    in_second(dir); /* on again before it is up: from where it is, and quiet the next time as well */
+    dvs_on(0); run(2000);
+    assert(out.now > .65 && out.now < .8);
+    look(); dvs_on(4); run(2000);
+    assert(mi_change.state == MI_SECOND && fabs(out.now - .5) < .01 && out.top < .8);
+    no_harm("on again on the way up", FADE);
+    dvs_on(0); comes_up("off again"); stop();
+
+    start(dir, "JC11"); /* a hardware that does not follow was never quieter: full level at once, as before the attempt */
+    engine_sets_up();
+    hw.deaf = 1;
+    dvs_on(4); run(4500);
+    assert(mi_change.state == MI_REFUSED && !mi.rising && out.now > .999);
     stop();
 }
 
@@ -828,6 +916,7 @@ int main(void) {
     test_engine_and_hook_at_once(dir);
     test_zone(dir);
     test_a_playing_deck_goes_on(dir);
+    test_comes_up_slowly(dir);
     test_says_why(dir);
     test_auto_gain(dir);
     test_other_units(dir);

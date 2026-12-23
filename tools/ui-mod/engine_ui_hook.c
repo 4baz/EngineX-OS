@@ -1625,8 +1625,8 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
     unsigned long done = 0;
     while (done < size) {
         const unsigned long left = size - done, n = left < 2 * MI_CHUNK ? left : 2 * MI_CHUNK;
-        const float level = mi.level;
-        const int now = mi.now;
+        const float level = mi.level, rise = mi.rise;
+        const int now = mi.now, rising = mi.rising, lower = mi.lower;
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
@@ -1634,8 +1634,11 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
         if (taken < n) {
             mi.level = level;
+            mi.rise = rise;
+            MI_SET(mi.lower, lower);
             mi.lim[0] = lim[0];
             mi.lim[1] = lim[1];
+            MI_SET(mi.rising, rising);
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);
             MI_SET(mi.unheard, unheard);
@@ -1862,7 +1865,7 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     }
     int dvs_muted = 0;
     if (dvs_ref) {
-        const int card = MI_GET(mi.armed) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc);
+        const int card = MI_GET(mi.armed) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc) && (MI_GET(mi.want) || MI_GET(mi.now));
         if (card) mi_place(buffer, (uint32_t)rc);
         dvs_muted = dvs_rt_capture_tap_and_mute(&dvs_ring, buffer, (uint32_t)rc,
                                                 dvs_info.format, dvs_info.channels,
@@ -4242,7 +4245,7 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
     }
     if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up\n");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 6 dB in 4 s of music" : "");
     if (before == MI_ASKED2 && mi_change.state == MI_SECOND && mi_change.stays == MI_BACKS)
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
