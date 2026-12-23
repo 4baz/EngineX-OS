@@ -6,6 +6,7 @@ package bridge
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -344,6 +345,63 @@ func TestWaitingCueThroughAFullWindowOnAnotherDeck(t *testing.T) {
 				t.Errorf("his waiting cue: %d of %d tracks written", res.TracksChanged, len(tracks))
 			}
 			for i, tr := range tracks {
+				rules8Edit(t, mount, tr.id, 3, 1500, 1800001000+int64(i))
+			}
+			if res := tempoWriteBack(t, mount); res.TracksChanged != len(tracks) {
+				t.Errorf("his next cue: %d of %d tracks written", res.TracksChanged, len(tracks))
+			}
+		})
+	}
+}
+
+// The same deck and the same window, but his cue is in rekordbox's files already: nothing waits, and the row has to stay
+// one that write-back knows. His next cue shows it.
+func TestWrittenCueThroughAFullWindowOnAnotherDeck(t *testing.T) {
+	for _, saved := range []string{"", "and Engine has saved the row again since"} {
+		t.Run("written"+saved, func(t *testing.T) {
+			tracks := tempoTracks()
+			mount := tempoStick(t, tracks)
+			notedRows(t, mount, tracks)
+			if saved != "" { // the same bytes packed by another program
+				db := openStickDB(t, mount)
+				for _, tr := range tracks {
+					raw, err := enginedb.QUncompress(tr.filled.beats, 8<<20)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var packed bytes.Buffer
+					packed.Write(binary.BigEndian.AppendUint32(nil, uint32(len(raw))))
+					z, err := zlib.NewWriterLevel(&packed, zlib.BestSpeed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					z.Write(raw)
+					z.Close()
+					if bytes.Equal(packed.Bytes(), tr.filled.beats) {
+						t.Fatal("packed the same way")
+					}
+					if _, err = db.Exec(`UPDATE PerformanceData SET beatData=? WHERE trackId=?`, packed.Bytes(), tr.id); err != nil {
+						t.Fatal(err)
+					}
+					tr.filled = readPerfRow(t, mount, tr.id)
+				}
+				db.Close()
+			}
+			leaveOlderBuild(t, mount)
+			anotherDeck(t)
+			mountNow(t, mount, MountOptions{OnDemand: true, Full: true})
+			for i, tr := range tracks {
+				if rec := trackOf(t, snapshot(t, mount), tr.rel); deferredCoordinates(rec) {
+					t.Errorf("%s: write-back is stopped for this track", tr.name)
+				}
+				now := readPerfRow(t, mount, tr.id)
+				for what, blobs := range map[string][2][]byte{"grid": {now.beats, tr.filled.beats}, "cues": {now.cues, tr.filled.cues}} {
+					is, err := enginedb.QUncompress(blobs[0], 8<<20)
+					was, err2 := enginedb.QUncompress(blobs[1], 8<<20)
+					if err != nil || err2 != nil || !bytes.Equal(is, was) {
+						t.Errorf("%s: the window changed its %s (%v, %v)", tr.name, what, err, err2)
+					}
+				}
 				rules8Edit(t, mount, tr.id, 3, 1500, 1800001000+int64(i))
 			}
 			if res := tempoWriteBack(t, mount); res.TracksChanged != len(tracks) {

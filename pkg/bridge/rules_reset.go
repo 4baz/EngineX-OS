@@ -621,6 +621,12 @@ func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack,
 		}
 	}
 	ok, err := b.RealignImport(w.ctx, t.EngineID, row, old, next, locked, settled)
+	if err == nil && !ok && settled { // nothing waits in it, so only its grid can say that 5.4.0.4 or 5.4.0.5 filled it
+		if old, next, outcome = w.renderRulePair(t, vt, true); outcome != migrateDone {
+			return outcome, w.ctx.Err()
+		}
+		ok, err = b.RealignImport(w.ctx, t.EngineID, row, old, next, locked, settled)
+	}
 	if err != nil {
 		return migrateRetry, err
 	}
