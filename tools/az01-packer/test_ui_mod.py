@@ -29662,6 +29662,11 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
         listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
         self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
+        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one.
+        one = re.search(r'property int scDvsDecks: !scHasDvs \? 0 : (\[[^\]]*\])\.indexOf\(scBoard\) >= 0 \? 1 : 4', src)[1]
+        self.assertEqual(json.loads(one), ["JP21", "RMZ2"])
+        for deck in range(1, 5):
+            self.assertRegex(src, r'text: "DVS Deck %d"\n\s*visible: root\.scDvsDecks >= %d\n' % (deck, deck))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
         self.assertIn('ExternalScratchWheelTouch', src)

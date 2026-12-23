@@ -32,6 +32,41 @@ func TestBoardCapabilitiesDVS(t *testing.T) {
 	}
 }
 
+// SC LIVE 4 and SYSTEM ONE have one input for a turntable, for Deck 1. The other decks' rows took a record type and nothing followed.
+func TestDVSDecksOfAUnitWithOneTurntableInput(t *testing.T) {
+	for board, want := range map[string]int{"PRIME4": 4, "PRIME4PLUS": 4, "PRIME4G2": 4, "SCLIVE4": 1, "SYSTEMONE": 1, "PRIMEGO": 0, "SC5000": 0} {
+		if got := boardCapabilities(board).DVSDecks; got != want {
+			t.Errorf("%s offers DVS on %d decks, want %d", board, got, want)
+		}
+	}
+	oldCompat := deviceCompatiblePath
+	defer func() { deviceCompatiblePath = oldCompat }()
+	for _, code := range []string{"jp21", "rmz2"} {
+		dir := t.TempDir()
+		deviceCompatiblePath = filepath.Join(dir, "compatible")
+		if err := os.WriteFile(deviceCompatiblePath, []byte("inmusic,"+code+"\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("dvs_deck1=serato\ndvs_deck2=auto\ndvs_deck4=traktor\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := New(Config{AccessToken: "t", UIDir: dir, StateDir: t.TempDir()}, nil)
+		defer s.Close()
+		if v := s.loadUI(); v.DVSDeck1 != "serato" || v.DVSDeck2 != "off" || v.DVSDeck3 != "off" || v.DVSDeck4 != "off" {
+			t.Errorf("%s: a saved choice reads as %q %q %q %q", code, v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4)
+		}
+		for query, want := range map[string]int{"dvsDeck1=traktor": 200, "dvsDeck2=serato": 400, "dvsDeck3=auto": 400, "dvsDeck4=pioneer": 400, "dvsDeck2=off": 200} {
+			req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+query, nil)
+			req.RemoteAddr = "127.0.0.1:9999"
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Errorf("%s: %s gives %d, want %d: %s", code, query, w.Code, want, w.Body.String())
+			}
+		}
+	}
+}
+
 // A DVS setting left from an earlier version on a unit without such an input: shown as off, no decoder, and refused anew.
 func TestDVSSettingOnAUnitWithoutATurntableInput(t *testing.T) {
 	oldCompat := deviceCompatiblePath

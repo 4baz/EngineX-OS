@@ -1341,8 +1341,8 @@ function showUI(v){lastUI=v;
  $('jogNudgeCurve').closest('.setting').hidden=jogNudgeHide;$('jogNudgeMax').closest('.setting').hidden=jogNudgeHide;
  setVal('jogNudgeCurve',v.jogNudgeCurve||'stock');setVal('jogNudgeMax',v.jogNudgeMax||'100');
  const dvsShow=(caps.dvs!==undefined?!!caps.dvs:!v.player)&&!off.includes('dsp-guards')&&!off.includes('dvs');
- const dvsFour=dvsShow&&(caps.fourDeck!==false);
- for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).closest('.setting').hidden=!(i<=2?dvsShow:dvsFour);setVal(k,v[k]||'off')}
+ const dvsDecks=!dvsShow?0:caps.dvsDecks!==undefined?Number(caps.dvsDecks)||0:caps.fourDeck!==false?4:2;
+ for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).closest('.setting').hidden=i>dvsDecks;setVal(k,v[k]||'off')}
  $('dvsStatusRow').hidden=!dvsShow;showDvsStatus().catch(()=>{});
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;
  const hasDualJog=hasJog&&(caps.mixer!==undefined?!!caps.mixer:!v.player);

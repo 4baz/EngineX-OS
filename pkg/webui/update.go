@@ -553,6 +553,18 @@ var az04Boards = map[string]bool{"PRIME4G2": true, "SYSTEMONE": true}
 // have no such input; the players have none at all.
 var dvsBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true, "SCLIVE4": true, "SYSTEMONE": true}
 
+// dvsDecks is how many decks, from Deck 1 on, a turntable can play on a board: SC LIVE 4 and SYSTEM ONE have one input for it (AUX),
+// and that is Deck 1's (dvs_rt_capture_pair_for_board).
+func dvsDecks(board string) int {
+	switch {
+	case !dvsBoards[board]:
+		return 0
+	case board == "SCLIVE4" || board == "SYSTEMONE":
+		return 1
+	}
+	return 4
+}
+
 // motorizedBoards use motorized platters (HighSpeedMotorAssignment / timecode) rather
 // than capacitive jog wheels with HighSpeedJogWheelAssignment.invert (#213).
 var motorizedBoards = map[string]bool{"SC5000M": true, "SC6000M": true, "SYSTEMONE": true}

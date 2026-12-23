@@ -98,6 +98,8 @@ type uiCapabilities struct {
 	TrackGain  bool `json:"trackGain"`
 	APFSShadow bool `json:"apfsShadow"`
 	DVS        bool `json:"dvs"`
+	// DVSDecks: the decks that have an input for a turntable (Deck 1 only, or all four).
+	DVSDecks int `json:"dvsDecks"`
 	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. OutputEQBooth: the models
 	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
 	OutputEQ      bool `json:"outputEq"`
@@ -121,6 +123,7 @@ func boardCapabilities(board string) uiCapabilities {
 			SDHighSpeed:      true,
 			TrackGain:        true,
 			DVS:              true,
+			DVSDecks:         4,
 			OutputEQ:         true,
 			StemsFX:          true,
 		}
@@ -145,6 +148,7 @@ func boardCapabilities(board string) uiCapabilities {
 		TrackGain:        trackGainBoardOn(board),
 		APFSShadow:       isAZ04,
 		DVS:              dvsBoards[board],
+		DVSDecks:         dvsDecks(board),
 		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
@@ -1240,9 +1244,13 @@ func (s *Server) loadUI() uiSettings {
 		v.ShareDecks = false // a stored or copied value means nothing on any other board
 	}
 	if dvsAnyActive(v) {
-		if board := imagePrefix(deviceCompatible()); board != "" && !dvsBoards[board] {
-			// Left from a version that offered DVS here (#333): off, and out of the file with the next change.
-			v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4 = uiDVSDefault, uiDVSDefault, uiDVSDefault, uiDVSDefault
+		if board := imagePrefix(deviceCompatible()); board != "" {
+			// Left from a version that offered DVS here, or on this deck (#333): off, and out of the file with the next change.
+			for i, mode := range []*string{&v.DVSDeck1, &v.DVSDeck2, &v.DVSDeck3, &v.DVSDeck4} {
+				if i >= dvsDecks(board) {
+					*mode = uiDVSDefault
+				}
+			}
 		}
 	}
 	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
@@ -3107,7 +3115,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.PhonoB = mode
 	}
-	for _, dk := range []struct {
+	for i, dk := range []struct {
 		camel string
 		snake string
 		dst   *string
@@ -3132,6 +3140,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			if mode != uiDVSDefault && board != "" && !boardCapabilities(board).DVS {
 				s.uiMu.Unlock()
 				s.failUI(w, 400, errors.New("this unit has no input for a turntable that Engine hears by itself"))
+				return
+			}
+			if mode != uiDVSDefault && board != "" && i >= dvsDecks(board) {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("this unit has one input for a turntable, and Deck 1 has it"))
 				return
 			}
 			*dk.dst = mode
