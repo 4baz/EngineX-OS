@@ -33,9 +33,11 @@ KNOWN = {
         "a theme that draws its screens anew: no Track Gain badge, no Tap waveform to preview, hidden Beat FX are listed (#457)", None),
     "practice-mode 1.0.1": (
         "hides nothing a DJ sees: one line in each file does the same in other words (#530), and three are ours from before 5.4.0.5, "
-        "which work a phase or a tempo out of sight out as well",
+        "which work a phase or a tempo out of sight out as well; its waveform is the one that is built for both directions, as stock does, "
+        "so with the Mod on a start takes a little longer",
         {"Skins/Embedded/Items/Bpm.qml": 1, "Skins/Embedded/Views/MainView/PhaseMeter.qml": 2,
-         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 3}),
+         "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml": 3,
+         "Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml": 5}),
 }
 
 

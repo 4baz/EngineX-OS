@@ -163,6 +163,37 @@ def verify_boot_ready_loader(text):
         raise ValueError("boot-ready: stock splash loader is missing or already declares an id")
 
 
+# Start speed: what a start need not show is built once Engine takes commands. Stock builds the whole screen first, with every page,
+# menu and deck nobody sees yet, before its first picture. Each such place is a Loader with three rules (later_loader()):
+# built at once when it is shown, at the latest from root.scLater on, and never taken down again. The decks come first, because a loaded
+# track shows them; the views that need a finger first (root.scLast) a little later.
+START_LATER = """
+    // Engine is unlocked and its event loop runs (no timer fires before that): the rest of the screen is built from here on.
+    property bool scLater: false
+    property bool scLast: false
+    Timer {
+        property int ticks: 0
+        interval: 100; repeat: true; running: !root.scLast
+        onTriggered: {
+            const splash = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
+            ticks++
+            if (root.scLater) root.scLast = ticks >= 15
+            else if (ticks >= 100 || (splash && splash.viewModel && splash.viewModel.isUnlocked)) { root.scLater = true; ticks = 0 }
+        }
+    }
+"""
+
+
+def later_loader(shown: str, wanted: str, indent: str, when: str = "scLater") -> str:
+    """The lines of a Loader whose content waits for root.scLater (or scLast). shown: it is on the screen now; wanted: stock's own condition for having it at all.
+    Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once."""
+    return (f"{indent}property bool scBuilt: false\n"
+            f"{indent}readonly property bool scShown: {shown}\n"
+            f"{indent}asynchronous: !scShown\n"
+            f"{indent}onScShownChanged: if (scShown) scBuilt = true\n"
+            f"{indent}active: {wanted} && (scShown || scBuilt || typeof root === \"undefined\" || root.{when})")
+
+
 FX_CONTROLLER = r'''
     property var scFxControllers: []
     // Track loading briefly republishes the stock FX type before the deck's
@@ -18593,6 +18624,7 @@ def edits(dev: bool):
                 '    function destroyForegroundChildren() {\n        const dlgs = root.scServerDlgs.slice()\n        for (let j = 0; j < dlgs.length; ++j) { const d = dlgs[j]; if (d) { if (d.close) d.close(); if (d.destroy) d.destroy() } }\n        root.scServerStop()\n        root.scLogin = ""\n        root.scLoginOpen = ""\n'),
                ('    readonly property bool foregroundHasChildren: foreground.children.length > 0\n',
                 '    readonly property bool foregroundHasChildren: foreground.children.length > 0 || root.scLogin !== "" || root.scServerTyping || root.scServerDlgs.length > 0\n')]),
+            ("    property alias transformed: uiContainer\n", "    property alias transformed: uiContainer\n" + START_LATER),
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
@@ -22989,6 +23021,10 @@ def edits(dev: bool):
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"] = [(
         "            layer.enabled: deck.contentOpacity < 1\n",
         "            layer.enabled: false\n",
+    ), (
+        "        id: contentLoader\n        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
+        "        id: contentLoader\n" + later_loader("deck.visible", "true", " " * 8) + "\n"
+        "        sourceComponent: deck.useLayoutProxyDeck ? newDeckContentComponent : legacyDeckContentComponent\n",
     )]
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"] = [(
         "                visible: lockedDeckHint.active\n",
@@ -23101,9 +23137,8 @@ def edits(dev: bool):
     readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
     readonly property int scRawCount: control.waveformViews.filter(""",
     )]
-    # A hidden vertical bank still binds four waveform renderers to each
-    # layer change. Leave its loaders in place and recreate their content
-    # only when entering vertical view. Keep other boards on the stock path.
+    # Stock keeps the waveforms of both directions and of all decks. Those out of sight wait for root.scLater; a hidden vertical bank
+    # still binds four waveform renderers to each layer change, so in the four-player view it is only there while it is shown.
     vertical = []
     for bank in ("left", "right"):
         anchor = f"""                id: {bank}WaveformLoader
@@ -23115,10 +23150,13 @@ def edits(dev: bool):
                 readonly property PerformanceViewWaveformInterface waveformView: control.getWaveformView(modelData)
                 readonly property PerformanceViewDeckDataInterface deckData: waveformView && waveformView.deckData
 
-                active: waveformView"""
-        vertical.append((anchor, anchor + """ && !(Config.device.name === "JP07" &&
+"""
+        vertical.append((anchor + "                active: waveformView", anchor + later_loader(
+            """!!waveformView && waveformView.visible && verticalWaveforms.control.waveformOrientation === Qt.Vertical &&
+                    waveformView.isActiveOnScreen(planckQuickView.screenLocation, verticalWaveforms.deckStyle)""",
+            """waveformView && !(Config.device.name === "JP07" &&
                     !Config.device.isPlayer && !verticalWaveforms.isPortrait &&
-                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)"""))
+                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)""", " " * 16)))
     scaled[wave_dir + "VerticalWaveforms.qml"] = vertical
     scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
         "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
@@ -23126,18 +23164,33 @@ def edits(dev: bool):
                         Config.device.name === "JP07" && !Config.device.isPlayer &&
                         !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
                             ? waveformsContainer.calculateHeight(true) : parent.height) -""",
+    ), (
+        "                    active: waveformView\n",
+        later_loader(
+            """!!waveformView && waveformView.visible && horizontalWaveforms.control.waveformOrientation === Qt.Horizontal &&
+                        waveformView.isActiveOnScreen(planckQuickView.screenLocation, horizontalWaveforms.deckStyle)""",
+            "waveformView", " " * 20) + "\n",
     )]
-    # Each horizontal Waveform also owns a second, invisible vertical
-    # subtree. Its slip renderer still processes active-deck changes.
+    # Stock builds every Waveform twice, lying and standing, and shows the one of its container's direction, which never changes
+    # (HorizontalWaveforms and VerticalWaveforms name it as a constant). The other one is not built: it cost half of the waveforms' share
+    # of a start and went on following its deck unseen (#461 measured it at layer changes).
     scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"].extend([
-        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Horizontal\n",
          """        Loader {
             anchors.fill: parent
-            active: !(Config.device.name === "JP07" && !Config.device.isPlayer &&
-                !waveform.isPortrait && waveform.waveformOrientation === Qt.Horizontal)
+            active: waveform.waveformOrientation === Qt.Horizontal
             sourceComponent: Item {
             anchors.fill: parent
-            visible: waveform.waveformOrientation === Qt.Vertical
+"""),
+        ("        }\n\n        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+         """            }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: waveform.waveformOrientation === Qt.Vertical
+            sourceComponent: Item {
+            anchors.fill: parent
 """),
         ("        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor",
          "            }\n        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor"),
@@ -23192,7 +23245,7 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                deckIndex: modelData\n",
          "            model: deckPads.persistent ? deckPads.scPersistentDecks : deckPads.padsModel\n\n"
-         "            Pads {\n"
+         "            Loader {\n"
          "                required property int index\n"
          "                required property var modelData\n"
          "                readonly property int scDeckNum: Number(modelData)\n"
@@ -23204,7 +23257,8 @@ def edits(dev: bool):
          "                Layout.preferredWidth: 400\n"
          "                Layout.row: 0\n"
          "                Layout.column: deckPads.persistent ? (scSlot >= 0 ? scSlot : 0) : index\n"
-         "                deckIndex: scDeckNum\n"),
+         + later_loader("visible", "true", " " * 16) + "\n"
+         "                sourceComponent: Pads { deckIndex: scDeckNum }\n"),
     ]
     scaled["Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml"] = [(
         "                    active: control.padsVisible &&\n"
@@ -23344,14 +23398,14 @@ def edits(dev: bool):
          "        Loader {\n"
          "            id: mainLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scGrouped || control.scSplit\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main", "(control.scGrouped || control.scSplit)", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Main\n"
          "            sourceComponent: control.scSplit ? splitMainDeckComp : groupedMainDeckComp\n"
          "        }\n\n"
          "        Loader {\n"
          "            id: miniLoader\n"
          "            anchors.fill: parent\n"
-         "            active: control.scCanMini\n"
+         + later_loader("control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini", "control.scCanMini", " " * 12) + "\n"
          "            visible: active && control.visible && control.scSizeMode === PerformanceViewDeckInterface.Mini\n"
          "            sourceComponent: control.scSplit ? splitMiniDeckComp : groupedMiniDeckComp\n"
          "        }\n\n"
@@ -23371,7 +23425,8 @@ def edits(dev: bool):
     ]
     scaled[bj + "DeckOverview/DeckOverview.qml"].extend([
         ("            active: false\n            visible: active && control.deckData.songLoaded\n",
-         "            active: control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split\n"
+         later_loader("control.visible && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini",
+                        "control.deckView.deckGroupMode === PerformanceViewDeckControllerInterface.Split", " " * 12) + "\n"
          "            visible: active && control.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini && control.deckData.songLoaded\n"),
         ("            PropertyChanges {\n                target: rightComponentLoader\n                active: true\n            }\n", ""),
     ])
@@ -23402,6 +23457,35 @@ def edits(dev: bool):
         "                        }\n"
         "                    }\n",
     )]
+    # The beat grid editor and the Touch FX view: a tenth of a start's building, and nobody opens them before the first track.
+    # The shell of the editor (Overlay.qml, shared with other dialogs, which stay as they are) is there from the start, its content waits.
+    scaled[ROOT + "Items/Base/Overlay.qml"] = [
+        ("    property Component contentComponent\n", "    property Component contentComponent\n    property bool scWaits: false // the content is not needed at a start\n"),
+        ("    Loader {\n        width: parent.width\n        height: parent.height\n",
+         "    Loader {\n        width: parent.width\n        height: parent.height\n"
+         + later_loader("!dialog.scWaits || dialog.shown", "true", " " * 8, "scLast") + "\n"),
+        ("            topMargin: dialog.topMargin\n", "            topMargin: dialog.topMargin\n            scSlices: dialog.scWaits && !dialog.shown\n")]
+    # The two parts belong to the dialog's own file, so Qt does not count them to this Loader's slices: each says it itself.
+    scaled[ROOT + "Items/Base/OverlayContent.qml"] = [
+        ("    property real bottomMargin: 60\n", "    property real bottomMargin: 60\n    property bool scSlices: false\n"),
+        *((f"        id: {i}\n", f"        id: {i}\n        asynchronous: scSlices\n") for i in ("headerLoader", "contentLoader"))]
+    scaled.setdefault(ROOT + "Views/Common/BeatGridEditView/BeatGridEditView.qml", []).append((
+        '    objectName: "UniversalBeatGridEditor"\n', '    objectName: "UniversalBeatGridEditor"\n    scWaits: true\n'))
+    scaled[ROOT + "Views/TouchFx/TouchFxViewLoader.qml"] = [
+        ("    active: true\n", later_loader(
+            """{ const p = Planck.getProperty("/GUI/TouchFxViewEnabled"); return !!(p && p.translator && p.translator.state) }""", "true", "    ", "scLast") + "\n")]
+    # Built in slices, a Loader's item may come after the state that asks for it: stock turned the two sides over blindly and
+    # would leave both of them empty then.
+    scaled[ROOT + "Items/TimeInfo.qml"].extend([
+        ("            front.item.showing = !front.item.showing\n            back.item.showing = !back.item.showing\n"
+         "            implicitHeight = Qt.binding(_ => (front.item.showing ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (front.item.showing ? front.implicitWidth : back.implicitWidth))\n",
+         "            if (front.item) front.item.showing = side === Flipable.Front\n            if (back.item) back.item.showing = side === Flipable.Back\n"
+         "            implicitHeight = Qt.binding(_ => (side === Flipable.Front ? front.implicitHeight : back.implicitHeight))\n"
+         "            implicitWidth = Qt.binding(_ => (side === Flipable.Front ? front.implicitWidth : back.implicitWidth))\n"),
+        ("            onItemChanged: if (item) item.showing = true\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Front\n"),
+        ("            onItemChanged: if (item) item.showing = false\n", "            onItemChanged: if (item) item.showing = flipable.side === Flipable.Back\n"),
+    ])
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/AlbumArt.qml"] = [(
         "        id: image\n"
         "        anchors.fill: parent\n"

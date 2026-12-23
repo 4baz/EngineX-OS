@@ -4471,7 +4471,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_SRC_DIRECT, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_SRC_DIRECT, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_INPUT_WAIT, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -5321,6 +5321,7 @@ static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
+static uint32_t input_wait_jump[2]; // prepare_input_wait
 static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
 static uint32_t jog_motor_off_jump[2]; // #391 MotorizedPlatterScratchControl Motor-Off, see jog_nudge.h
 
@@ -8252,6 +8253,16 @@ static int mixstream_board(void) {
     if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
     return mixstream_board_for(code, build->name);
 }
+// The all-in-ones whose sound card gives its input as a device of its own (the finished mix for the recorder, on PRIME 4 and 4+ the turntables
+// too): only there the start waits for the input. The others open both together, the players have none.
+static int own_input_board_for(const char *code, const char *profile) {
+    if (!strcmp(profile, "5.4.0")) return !strcmp(code, "JC11") || !strcmp(code, "JC16") || !strcmp(code, "JP11");
+    return !strcmp(profile, "5.4.0-sclive4") && (!strcmp(code, "JC11S") || !strcmp(code, "JP11S"));
+}
+static int own_input_board(void) {
+    char code[16] = "";
+    return build && alsa_read_trimmed_line(product_code_path, code, sizeof code) && own_input_board_for(code, build->name);
+}
 static int four_deck_layout(void) {
     int v = 0;
     FILE *f = fopen(four_deck_settings, "r");
@@ -8365,6 +8376,30 @@ A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
         sc_reverb_time_code_ex(code, (uint32_t)(base + build->edits[i].offset + 8), &reverb_off_tail_mode);
         reverb_time_jump[0] = 0xe51ff004; // ldr pc, [pc, #-4]
         reverb_time_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+        return;
+    }
+}
+
+// The end of ALSACombinedDevice::start() starts every device of the card that does not run yet (stock: none, both do by then). Now the
+// input's thread still sleeps there, and an input started five seconds before anybody reads it has overrun by then. So for the call from
+// there (its return address is in the frame) the input counts as started, and its own thread starts it, as it always has.
+AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
+A32_ONLY static void prepare_input_wait(uintptr_t base, size_t page) {
+    input_wait_jump[1] = 0;
+    for (unsigned i = 1; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->replacement != (const char *)input_wait_jump) continue;
+        const uint32_t *call = (const uint32_t *)(base + build->edits[i - 1].offset + 0x18); // bl <start every device>
+        const uintptr_t target = (uintptr_t)(call + 2) + (uintptr_t)((int32_t)(*call << 8) >> 6);
+        if (*call >> 24 != 0xeb || target != base + e->offset - 0x60) return;
+        const uint32_t code[] = {
+            0xe5940008, 0xe59b3000, 0xe59fc018, // ldr r0, [r4, #8] (the device); ldr r3, [fp] (who called); ldr ip, =after the call
+            0xe153000c, 0x059630ac, 0x01500003, // cmp r3, ip; ldreq r3, [r6, #172] (the input); cmpeq r0, r3
+            0x03a00001, 0x059ff008,             // moveq r0, #1; ldreq pc, =behind the call of start()
+            0xe5903000, 0xe59ff004,             // ldr r3, [r0]; ldr pc, =the rest of the call
+            (uint32_t)(uintptr_t)(call + 1), (uint32_t)(base + e->offset + 16), (uint32_t)(base + e->offset + 8)};
+        input_wait_jump[0] = 0xe51ff004; // ldr pc, [pc, #-4]
+        input_wait_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
         return;
     }
 }
@@ -8629,6 +8664,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
     HF_FOUR_DECK, AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow four-deck browse/regrid either; JP24 native 4-deck lanes are console slots and RMZ2 is stock 2-deck")
     HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
+    HF_INPUT_WAIT, AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input (real Engine as JP24)")
 };
 
 static const struct engine_build engine_builds[] = {
@@ -8775,6 +8811,15 @@ static const struct engine_edit edits_540[] = {
     {0x8a36fcu, "\xa3\xfe\xff\x0a", "\xa3\xfe\xff\xea", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x8b1f9cu, "\x9b\xff\xff\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0xdab9b0u, "\x9f\x00\x00\x1a", "\x00\xf0\x20\xe3", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
+    // ALSACombinedDevice::start(): the thread that reads the sound input sleeps five seconds, always, before it prepares and starts the
+    // card's input (sleep(5) at the head of processInputThread), and the main thread waits for it, with the rest of the start behind it. It
+    // goes on now; the input still starts five seconds after the output, on its own thread. PRIME 4, 4+, 2, GO and GO+ only. Three sites:
+    //   the way back into the wait -> nop; the look at the input thread's state, too early now, is passed over: all it did was write
+    //   "Input audio device failed to start!". What Engine does about an input that fails is not touched.
+    {0x1774b54u, "\xf9\xff\xff\x0a", "\x00\xf0\x20\xe3", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x1774b9cu, "\x03\x00\x00\x0a", "\x03\x00\x00\xea", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    //   and the start of every device that does not run yet, at the end, leaves the input to its thread (prepare_input_wait).
+    {0x176eef4u, "\x08\x00\x94\xe5\x00\x30\x90\xe5", (const char *)input_wait_jump, 8, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
 };
 
 // 5.4.0-sclive4 (BuildID 1e672e73...): Gen-2 armhf Engine.
@@ -8833,6 +8878,10 @@ static const struct engine_edit edits_540_sclive[] = {
     // Timeout rides out the few-second receive stalls of the SC LIVE 4 on WLAN:
     // movw r1, #5000 -> movw r1, #<chosen ms> (prepare_stagelinq_timeout).
     {0x191173cu, "\x88\x13\x01\xe3", (const char *)stagelinq_timeout_movw, 4, EDIT_ONE, HF_STAGELINQ_TIMEOUT},
+    // The start does not wait for the sound input's five seconds (see edits_540).
+    {0x17d9740u, "\xf9\xff\xff\x0a", "\x00\xf0\x20\xe3", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x17d9788u, "\x03\x00\x00\x0a", "\x03\x00\x00\xea", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
+    {0x179af40u, "\x08\x00\x94\xe5\x00\x30\x90\xe5", (const char *)input_wait_jump, 8, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
 };
 
 static const struct engine_build engine_builds[] = {
@@ -9688,6 +9737,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
+    ready[EDIT_INPUT_WAIT] = own_input_board() && input_wait_jump[1];
     ready[EDIT_JOG_NUDGE] = player_board(); // #391: standalone players JP07/JP08/JP13/JP14 only
     ready[EDIT_SRC_MODE] = player_board() && src_mode == SC_SRC_CUBIC; // #464: 5.3.0 Cubic SRC on players only when opted in
     ready[EDIT_SRC_DIRECT] = src_direct;
@@ -9968,6 +10018,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
+    AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
+    prepare_input_wait(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
     prepare_jog_nudge(base, page);
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")

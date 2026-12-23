@@ -61,6 +61,7 @@ var hookFeatures = []hookFeature{
 	{Name: "src-mode", Group: "audio", About: "#464: optional 5.3.0 4-point Catmull-Rom (Cubic) 48->96 kHz output resampler, or none (outputs at 48 kHz), on standalone players (SC5000/SC5000M/SC6000/SC6000M); default 5.4 Sinc leaves Engine 5.4.0 FFmpeg 32-tap Kaiser sinc untouched"},
 	{Name: "track-gain", Group: "audio", About: "Track Gain on Load: fixed per-track BS.1770-4 LUFS gain with 4x True Peak protection across all 16 models (channel trim on Gen-1/Gen-2/AZ04 mixers, wait-free digital per-deck gain on standalone players JP07..JP14), automatically bypassing dynamic Master Auto-Gain while active; patched in only when its setting is on as Engine starts, off leaves every channel stock"},
 	{Name: "dvs", Group: "audio", About: "#333: DVS timecode vinyl/CD deck control through an all-in-one audio input (Auto, Serato, Traktor, Pioneer) with zero-leakage input muting"},
+	{Name: "input-wait", Group: "audio", About: "PRIME 4 / 4+ / 2 / GO / GO+: the start does not stand still for the five seconds the sound input takes (recorder, DVS); the input still comes on after them"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off CPU 1/2"},
 	{Name: "sqlite-tuning", Group: "data", About: "busy_timeout, synchronous=NORMAL, temp_store=MEMORY, cache_size for every Engine database; the job that saves a tempo waits while the song itself is being saved"},
