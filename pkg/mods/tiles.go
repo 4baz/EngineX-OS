@@ -46,6 +46,7 @@ var (
 	tileNameRE   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}\.qml$`)
 	tileImportRE = regexp.MustCompile(`\bimport\s+["']`)
 	tilePragmaRE = regexp.MustCompile(`\bpragma\s+Singleton\b`)
+	tileWordRE   = regexp.MustCompile(`\w+`)
 	tileWindowRE = regexp.MustCompile(`\b(?:Application)?Window\s*\{`)
 )
 
@@ -81,7 +82,7 @@ func validateTiles(modDir string, m *Manifest) error {
 		}
 		// The interface keeps every type it has read until it restarts: a second file could stay the old
 		// one after an update while the tile is the new one.
-		code := blankQML(data)
+		words := tileWords(blankQML(data))
 		for src, other := range m.QMLFiles {
 			if src == t.File {
 				continue
@@ -95,12 +96,23 @@ func validateTiles(modDir string, m *Manifest) error {
 			if !ok || strings.Contains(base, "/") || base == "" || base[0] < 'A' || base[0] > 'Z' {
 				continue
 			}
-			if regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(base) + `\b`).Match(code) {
+			if words[base] {
 				return fmt.Errorf("controlCenterTiles: %q uses %s of the file %q: a tile is one file (use an inline component)", t.File, base, src)
 			}
 		}
 	}
 	return nil
+}
+
+// tileWords returns the names in blanked QML, without those after a dot: once per tile, whatever number of files the Mod has.
+func tileWords(code []byte) map[string]bool {
+	words := map[string]bool{}
+	for _, at := range tileWordRE.FindAllIndex(code, -1) {
+		if at[0] == 0 || code[at[0]-1] != '.' {
+			words[string(code[at[0]:at[1]])] = true
+		}
+	}
+	return words
 }
 
 func checkTileQML(data []byte) error {

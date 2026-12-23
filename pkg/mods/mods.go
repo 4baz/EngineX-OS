@@ -418,6 +418,50 @@ func NewManager(mediaRoot, uiDir string) *Manager {
 	}
 }
 
+// Reading a Mod means reading every QML file it names, for every Mod on every drive, with the manager's lock held and before
+// anybody switched one on. So its size is looked at first. The largest Mod in docs/mods/packages names 22 files, 0.7 MiB.
+const (
+	maxModFiles      = 512
+	maxModQMLBytes   = 8 << 20
+	maxModAssetBytes = 16 << 20
+	// Of all Mods on one removable drive; each file also counts for modFileCost, because opening one takes time too.
+	maxDriveModBytes = 32 << 20
+	modFileCost      = 16 << 10
+)
+
+func (m *Manifest) fileCount() int { return len(m.QMLFiles) + len(m.Assets) }
+
+// checkModSize refuses a Mod that names too much, by the sizes alone. A file that is named twice is read twice. What is wrong
+// with a single file is left to the checks after it.
+func checkModSize(modDir string, m *Manifest) error {
+	if m.fileCount() > maxModFiles {
+		return fmt.Errorf("names too many files: %d, at most %d", m.fileCount(), maxModFiles)
+	}
+	qml, assets := mappedBytes(modDir, m)
+	if qml > maxModQMLBytes {
+		return fmt.Errorf("QML files exceed %d MiB in all", maxModQMLBytes>>20)
+	}
+	if assets > maxModAssetBytes {
+		return fmt.Errorf("assets exceed %d MiB in all", maxModAssetBytes>>20)
+	}
+	return nil
+}
+
+func mappedBytes(modDir string, m *Manifest) (qml, assets int64) {
+	sum := func(files map[string]string) (n int64) {
+		for src := range files {
+			if !isSafeRelPath(src) {
+				continue
+			}
+			if st, err := os.Stat(filepath.Join(modDir, src)); err == nil && st.Mode().IsRegular() {
+				n += st.Size()
+			}
+		}
+		return n
+	}
+	return sum(m.QMLFiles), sum(m.Assets)
+}
+
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // ValidateMod performs strict security validation on the mod manifest and files.
@@ -441,6 +485,9 @@ func ValidateMod(modDir string, m *Manifest) error {
 		return errors.New("mod must define at least one QML file or script")
 	}
 
+	if err := checkModSize(modDir, m); err != nil {
+		return err
+	}
 	for src, dst := range m.QMLFiles {
 		if err := validateQMLMapping(modDir, evalModDir, src, dst); err != nil {
 			return err
@@ -721,6 +768,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	}
 
 	for _, source := range sources {
+		left := int64(maxDriveModBytes)
 		for _, candidate := range source.paths {
 			if st, err := os.Lstat(candidate); err != nil || !st.IsDir() {
 				continue // also a mods folder that is a link
@@ -797,7 +845,14 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					QMLCount:    len(manifest.QMLFiles),
 				}
 
-				if valErr := ValidateMod(modDir, &manifest); valErr != nil {
+				valErr := error(nil)
+				if source.drive != "internal" { // those were installed one by one
+					valErr = chargeDrive(&left, modDir, len(data), &manifest)
+				}
+				if valErr == nil {
+					valErr = ValidateMod(modDir, &manifest)
+				}
+				if valErr != nil {
 					mod.Valid = false
 					mod.Error = valErr.Error()
 					if errors.As(valErr, &mod.compatErr) {
@@ -825,6 +880,25 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 		result = make([]Mod, 0)
 	}
 	return result, nil
+}
+
+// chargeDrive takes what reading this Mod costs from what is left for its drive, or says why it is not read. A Mod that is too
+// large by itself costs nothing: ValidateMod refuses it by its sizes.
+func chargeDrive(left *int64, modDir string, manifestBytes int, m *Manifest) error {
+	if m.fileCount() > maxModFiles {
+		return nil
+	}
+	cost := int64(manifestBytes) + int64(m.fileCount())*modFileCost
+	if cost <= *left {
+		if qml, _ := mappedBytes(modDir, m); qml <= maxModQMLBytes {
+			cost += qml // assets are not read here
+		}
+	}
+	if cost > *left {
+		return fmt.Errorf("not read: the Mods on this drive exceed %d MiB in all", maxDriveModBytes>>20)
+	}
+	*left -= cost
+	return nil
 }
 
 // InstallArchive validates and installs a gzip-compressed tar archive.
