@@ -64,7 +64,9 @@
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=t#h-streaming"><img src="./docs/assets/screenshots/zh-TW/03-sources-5-streaming-platforms.png" width="100%" alt="七個串流服務，加上你的雲端硬碟和 NAS"></a>
+<a href="https://enginexdj.com/?lang=t#h-streaming"><img src="./docs/assets/videos/streaming.webp" width="100%" alt="七個串流服務，加上你的雲端硬碟和 NAS"></a>
+
+<sub>歌單、搜尋、載入，都在設備的螢幕上完成。示範用的是測試帳號和虛構的音樂。</sub>
 
 ### 七個串流服務，加上你的雲端硬碟和 NAS
 
@@ -81,7 +83,9 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=t#h-rekordbox"><img src="./docs/assets/screenshots/zh-TW/30-profile-library-analysis-engine.png" width="100%" alt="rekordbox 隨身碟與 Pro DJ Link"></a>
+<a href="https://enginexdj.com/?lang=t#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" width="100%" alt="rekordbox 隨身碟與 Pro DJ Link"></a>
+
+<sub>插入 rekordbox 隨身碟，開啟歌單，載入曲目：封面、Cue 和 Loop 都在。</sub>
 
 ### rekordbox 隨身碟與 Pro DJ Link
 
@@ -126,7 +130,9 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 </td>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=t#h-screen"><img src="./docs/assets/screenshots/zh-TW/08-control-center.png" width="100%" alt="依你的習慣佈置螢幕"></a>
+<a href="https://enginexdj.com/?lang=t#h-screen"><img src="./docs/assets/videos/settings.webp" width="100%" alt="依你的習慣佈置螢幕"></a>
+
+<sub>控制中心、介面縮放、中英文切換，最後是 RGB 波形，全程曲目不停。</sub>
 
 ### 依你的習慣佈置螢幕
 
@@ -374,6 +380,8 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 - **PRIME 4 G2 與 SYSTEM ONE**：開機後 Fader FX 和官方系統一樣是關閉的，不再出現按鍵沒亮、效果卻已經待命的情況；SYSTEM ONE 的打擊墊小螢幕在 Beat Jump 模式下顯示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。
 - **Beat Jump 打擊墊**：按亮著的模式鍵會從 Beat Jump 回到它自己的模式，不再跳到第二個模式。
 - **`互換循環 / 節拍跳躍` 與 `Pitch Bend 按鍵改為 Beat Jump`**：開啟或關閉後立即生效，不再要等最多十秒。
+- **`載入時關閉效果`** 不再出現在 PRIME 4、PRIME 4+ 和 PRIME 4 G2 上：這些機型的兩個效果器由所有聲道共用，這個開關在上面不起作用。
+- **大曲庫下的 `載入曲目增益`**：載入歌曲時不再把隨身碟上的整個曲庫搜尋一遍。
 - **可以關閉開機動畫**：網頁主控台 **碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。
 - **SC LIVE 2 與 Mixstream 系列的直播推流**：有人對著麥克風說話時，聽眾只聽得到人聲，聽不到音樂。現在兩者都聽得到。
 - **`始終唯讀` 下的 rekordbox 磁碟**：Hot Cue 備註可以儲存（儲存在播放機裡）；Mac（APFS）磁碟的曲目、Cue 與波形現在也能正常顯示。磁碟本身不會被寫入。

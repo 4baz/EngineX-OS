@@ -12,9 +12,12 @@ window.ENGINEX_INTRO = {
   "recordings": {
     "dvs": {"w": 1280, "h": 800, "sound": true},
     "stems": {"w": 1280, "h": 800, "sound": true},
+    "rekordbox": {"w": 1280, "h": 800, "sound": true},
+    "streaming": {"w": 1280, "h": 800, "sound": true},
+    "settings": {"w": 1280, "h": 800, "sound": true},
     "console": {"w": 780, "h": 1688, "sound": false}
   },
-  "moving_on_github": ["fourdecks", "dvs", "stems", "streaming", "rekordbox"],
+  "moving_on_github": ["dvs", "stems", "streaming", "rekordbox", "settings"],
   "tagline": {
     "s": "用你手上的设备，玩转时间码唱机、Stems 分轨、流媒体和 rekordbox U 盘。",
     "t": "用你手上的設備，玩轉時間碼唱盤、Stems 分軌、串流和 rekordbox 隨身碟。",
@@ -170,6 +173,11 @@ window.ENGINEX_INTRO = {
       "href": "#streaming",
       "video": "streaming",
       "shot": "03-sources-5-streaming-platforms.png",
+      "caption": {
+        "s": "歌单、搜索、载入，都在设备的屏幕上完成。演示用的是测试账号和虚构的音乐。",
+        "t": "歌單、搜尋、載入，都在設備的螢幕上完成。示範用的是測試帳號和虛構的音樂。",
+        "e": "A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music."
+      },
       "nav": { "s": "流媒体", "t": "串流", "e": "Streaming" },
       "t": { "s": "七个流媒体服务，加上你的网盘和 NAS", "t": "七個串流服務，加上你的雲端硬碟和 NAS", "e": "Seven streaming services, your cloud and your NAS" },
       "d": {
@@ -201,6 +209,11 @@ window.ENGINEX_INTRO = {
       "href": "#rekordbox",
       "video": "rekordbox",
       "shot": "30-profile-library-analysis-engine.png",
+      "caption": {
+        "s": "插入 rekordbox U 盘，打开歌单，载入曲目：封面、Cue 和 Loop 都在。",
+        "t": "插入 rekordbox 隨身碟，開啟歌單，載入曲目：封面、Cue 和 Loop 都在。",
+        "e": "A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there."
+      },
       "nav": { "s": "rekordbox", "t": "rekordbox", "e": "rekordbox" },
       "t": { "s": "rekordbox U 盘与 Pro DJ Link", "t": "rekordbox 隨身碟與 Pro DJ Link", "e": "rekordbox sticks and Pro DJ Link" },
       "d": {
@@ -283,6 +296,11 @@ window.ENGINEX_INTRO = {
       "href": "#controls",
       "video": "settings",
       "shot": "08-control-center.png",
+      "caption": {
+        "s": "控制中心、界面缩放、中英文切换，最后是 RGB 波形，全程曲目不停。",
+        "t": "控制中心、介面縮放、中英文切換，最後是 RGB 波形，全程曲目不停。",
+        "e": "Control Center, screen scale, English to Chinese and back, then the decks in RGB, while the track plays on."
+      },
       "nav": { "s": "屏幕", "t": "螢幕", "e": "Screen" },
       "t": { "s": "按你的习惯布置屏幕", "t": "依你的習慣佈置螢幕", "e": "A screen set up your way" },
       "d": {
