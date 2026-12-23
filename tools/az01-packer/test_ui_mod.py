@@ -31651,6 +31651,71 @@ class HiddenSpinnersRestTest(unittest.TestCase):
                 self.assertIn("running: true", (LAB / "5.4.0/qrc" / rel).read_text())
 
 
+class DvsRecordWaveformTest(unittest.TestCase):
+    """#506 (PRIME 4): Engine draws the beats of a deck as far apart as its fader says. A deck that follows a control record plays at the record's speed,
+    so two decks in step did not show their beats equally far apart (real JC11 Engine: 275 points a bar at 0 %, 255 at +8 %, whatever the record did).
+    Engine writes the deck's own tempo into the waveform's `zoom`; while a record holds the deck it is the record's speed, then Engine's own again."""
+
+    # The stock lines of SlipWaveform.qml: the deck waveform and its slip copy.
+    ROOT_FIXTURE = ("import Planck 1.0\nItem {\n    id: slipWaveform\n    property int deckIndex: 1\n    readonly property bool isRemoteDeck: false\n" +
+                    "".join("            Waveform {\n                id: " + name + "\n                zoomItem: slipWaveform.zoomItem\n            }\n"
+                            for name in ("originalWaveView", "slipModeWaveView")) + "}\n")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the record's waveform")
+    def test_the_picture_goes_by_the_record_while_it_holds_the_deck(self):
+        text = bp.record_zoom(self.ROOT_FIXTURE)
+        speed = re.search(r"readonly property real scRecordSpeed: (.*)", text).group(1)
+        function = re.search(r"    function scBeatWidth\(wave\) \{.*?\n    \}\n", text, re.S).group(0)
+        changed = re.search(r"onScRecordSpeedChanged: (\{.*\})", text).group(1)
+        moved = [re.search(r"id: " + w + r"\n\s*onZoomChanged: (.*?) //", text).group(1) for w in ("originalWaveView", "slipModeWaveView")]
+        r = subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+const fader = {1: 4, 2: 0}, record = {1: 0, 2: 0}, slipWaveform = globalThis;
+let deckIndex = 1, isRemoteDeck = false, writes = 0, held = 0;
+String.prototype.arg = function (v) { return this.replace('%1', v) };
+const Planck = {getProperty: p => ({translator: {unnormalized: fader[+p.match(/^.Engine.Deck(.).SpeedState$/)[1]]}})};
+let root = {scDvsSpeedOf: d => record[d]};
+const wave = handler => { let v = 1.04; return {get zoom() { return v }, set zoom(x) { x = Math.fround(x); if (x === v) return; v = x; writes++; handler() }} };
+const originalWaveView = wave(() => { """ + moved[0] + """ }), slipModeWaveView = wave(() => { """ + moved[1] + """ });
+""" + function + """
+Object.defineProperty(globalThis, 'scRecordSpeed', {get() { return """ + speed + """ }});
+Object.assign(globalThis, {scBeatWidth});
+function look() { const v = scRecordSpeed; if (v !== held) { held = v; """ + changed + """ } } // QML's change signal
+const both = v => { for (const w of [originalWaveView, slipModeWaveView]) assert.ok(Math.abs(w.zoom - v) < 1e-4, w.zoom + ' is not ' + v) };
+const engine = (d, percent) => { fader[d] = percent; if (d === deckIndex) for (const w of [originalWaveView, slipModeWaveView]) w.zoom = 1 + percent / 100 };
+look(); assert.equal(writes, 0, 'no record: nothing of ours');
+engine(1, -2); both(0.98);
+record[1] = 1.08; look(); both(1.08);
+engine(1, -4); both(1.08);              // the fader is moved while the record plays
+record[1] = 1.35; look(); both(1.35);   // a 33 record at 45
+engine(1, 6); both(1.35);
+record[1] = 0; look(); both(1.06);      // it lets go: what the fader says now
+engine(1, 3); both(1.03);
+record[1] = 0.95; look(); both(0.95);
+engine(2, 5); deckIndex = 2; look(); both(1.05);  // the other layer is shown: no record there
+deckIndex = 1; look(); both(0.95);
+isRemoteDeck = true; look(); both(1.03); // the other player's deck
+isRemoteDeck = false; root = {}; look(); both(1.03);
+"""], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_both_waveforms_of_a_deck_have_it_and_nothing_else_changes(self):
+        text = bp.record_zoom(self.ROOT_FIXTURE)
+        parts = text.split("Waveform {")[1:]
+        for part, wave in zip(parts, ("originalWaveView", "slipModeWaveView")):
+            lines = [l.strip() for l in part.split("\n            }")[0].splitlines()]
+            self.assertEqual(sum("scBeatWidth(" + wave + ")" in l for l in lines), 1)
+            self.assertIn("zoomItem: slipWaveform.zoomItem", lines)
+        self.assertEqual(re.sub(r"                onZoomChanged: .*\n", "", text).replace(bp.RECORD_ZOOM.lstrip("\n"), ""), self.ROOT_FIXTURE)
+        for old, new in (("zoomItem: slipWaveform.zoomItem\n            }\n}", "zoomItem: other\n            }\n}"), ("id: slipWaveform\n", "id: other\n"),
+                         ("id: slipModeWaveView\n", "id: slipModeWaveView\n                zoom: 2\n"), ("property bool isRemoteDeck", "property bool isOther")):
+            with self.assertRaises(ValueError, msg=new):
+                bp.record_zoom(self.ROOT_FIXTURE.replace(old, new, 1))
+
+    def test_the_packs_have_it(self):
+        self.assertIn("record_zoom(rest_hidden_waveforms(hint_layer(text)))", (REPO / "tools/ui-mod/build_packs.py").read_text())
+
+
 class PerfWave2RestHiddenTest(unittest.TestCase):
     """perf wave 2: with the Web Console switch "Rest the screen while the deck view is hidden" on (settings.conf
     pause_hidden_waveforms, the default of test builds), the hook drops QQuickItem::update() for a hidden deck waveform the pack

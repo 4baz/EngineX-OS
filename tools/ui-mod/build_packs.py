@@ -16249,6 +16249,41 @@ def rest_hidden_waveforms(text: str) -> str:
     return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
 
 
+# #506: Engine draws the beats of a deck closer together the faster the deck's own tempo is (its fader), so that two decks in step show their beats
+# equally far apart. A deck that follows a control record plays at the record's speed, and its beats were drawn as the fader said. Engine writes that tempo
+# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsSpeedOf, the calm number of
+# the header), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
+RECORD_ZOOM_LINE = "onZoomChanged: if (slipWaveform.scRecordSpeed > 0) slipWaveform.scBeatWidth(@WAVE@) // the fader was moved"
+RECORD_ZOOM = """
+    // #506: the speed of the control record that holds the deck, 0: none (record_zoom).
+    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0
+    function scBeatWidth(wave) {
+        const own = Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
+        const zoom = scRecordSpeed > 0 ? scRecordSpeed : own && own.translator ? 1 + own.translator.unnormalized / 100 : 1
+        if (zoom > 0 && Math.abs(wave.zoom - zoom) > 0.0001) wave.zoom = zoom
+    }
+    onScRecordSpeedChanged: { scBeatWidth(originalWaveView); scBeatWidth(slipModeWaveView) }
+"""
+
+
+def record_zoom(text: str) -> str:
+    """Let both deck Waveforms of SlipWaveform.qml follow the control record's speed (#506)."""
+    n = len(re.findall(r"(?m)^\s*zoomItem: slipWaveform\.zoomItem$", text))
+    if n != 2:
+        raise ValueError(f"SlipWaveform.qml: expected 2 zoomItem bindings, found {n}")
+    if re.search(r"(?m)^\s*(?:zoom|onZoomChanged):", text):
+        raise ValueError("SlipWaveform.qml: stock sets zoom itself")
+    for wave in ("originalWaveView", "slipModeWaveView"):
+        text, n = re.subn(r"(?m)^(\s*)id: " + wave + r"\n", lambda m: m.group(0) + m.group(1) + RECORD_ZOOM_LINE.replace("@WAVE@", wave) + "\n", text)
+        if n != 1:
+            raise ValueError(f"SlipWaveform.qml: expected one {wave}, found {n}")
+    for need in (r"(?m)^    id: slipWaveform$", r"(?m)^    property int deckIndex\b", r"(?m)^    readonly property bool isRemoteDeck\b"):
+        if not re.search(need, text):
+            raise ValueError(f"SlipWaveform.qml: {need} is missing")
+    end = text.rfind("}")
+    return text[:end] + RECORD_ZOOM.lstrip("\n") + text[end:]
+
+
 # Perf wave 2, item 2: the Control Center's EngineX rows are built per page, the first time the page is shown. Stock creates every
 # Control Center page with the drawer (ObjectModel pages in StackLayouts), and EngineX adds its rows to those pages: with the drawer
 # open on one tab the real-Engine sandbox counted ~3,500 (JP07) to ~4,500 (JC11) more live items than stock, nearly all of them rows
@@ -25680,7 +25715,7 @@ def main():
     rel = ROOT + "Views/Common/Waveform/SlipWaveform.qml"
     if (a.qrc / rel).is_file():
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
-        base[rel] = rest_hidden_waveforms(hint_layer(text))
+        base[rel] = record_zoom(rest_hidden_waveforms(hint_layer(text)))
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)
