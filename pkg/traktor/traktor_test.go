@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	tf "github.com/Cd1s/EngineX-OS/internal/testfixture"
@@ -22,7 +23,7 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 func TestReporterSample(t *testing.T) {
 	tree := tf.TraktorSample()
 	for _, counts := range []bool{false, true} {
-		file := append(tf.ID3Tag(3, tf.PrivFrame("TRAKTOR4", tree.Bytes(counts))), tf.MP3Stream44k(8, 576)...)
+		file := append(tf.ID3Tag(3, tf.PrivFrame("TRAKTOR4", tf.TraktorPayload(tree, counts))), tf.MP3Stream44k(8, 576)...)
 		m, err := parseFile(t, file)
 		if err != nil {
 			t.Fatalf("countsChildWord=%v: %v", counts, err)
@@ -57,6 +58,43 @@ func TestReporterSample(t *testing.T) {
 		}
 		if len(p.Skipped) != 1 || p.Skipped[0].Why != WhyGridMarker {
 			t.Fatalf("the AutoGrid marker must be reported as never a pad: %+v", p.Skipped)
+		}
+	}
+}
+
+// Eight real tags of the reporter (#505) were all "damaged" to the importer: Traktor stores a name of three letters with a
+// blank in front (" HDR", in the file 52 44 48 20) and keeps 300 to 500 zero bytes behind the tree.
+func TestRealFileLayout(t *testing.T) {
+	for _, counts := range []bool{false, true} {
+		tree := tf.TraktorSample().Bytes(counts)
+		if !bytes.Contains(tree, []byte("RDH ")) {
+			t.Fatal("the test data is not laid out like a real file")
+		}
+		for name, payload := range map[string][]byte{
+			"with room behind": tf.TraktorPayload(tf.TraktorSample(), counts),
+			"one zero behind":  slices.Concat(tree, []byte{0}),
+			"nothing behind":   tree,
+			"blank at the end": bytes.Replace(tree, []byte("RDH "), []byte(" RDH"), 1),
+		} {
+			m, err := Parse(payload)
+			if err != nil || m.Version != 7 || !m.HasBPM || len(m.Cues) != 3 || m.Cues[2].HotCue != 7 {
+				t.Errorf("countsChildWord=%v, %s: %+v, %v", counts, name, m, err)
+			}
+		}
+		for name, payload := range map[string][]byte{
+			"junk after the room":    slices.Concat(tree, make([]byte, 300), []byte{7}),
+			"zeros and nothing else": make([]byte, 600),
+			"a name of blanks":       bytes.Replace(tree, []byte("RDH "), []byte("    "), 1),
+			"a blank between":        bytes.Replace(tree, []byte("RDH "), []byte("R H "), 1),
+			// zeros behind the children of a frame: its length does not match them
+			"zeros inside": tf.TraktorFrame{ID: "TRMD", Data: append(tf.TraktorFrame{ID: "DATA", Data: []byte{1}}.Bytes(counts), 0, 0, 0, 0)}.Bytes(counts),
+		} {
+			if name == "zeros inside" {
+				payload[8] = 1 // one child
+			}
+			if m, err := Parse(payload); !errors.Is(err, ErrMalformed) {
+				t.Errorf("countsChildWord=%v, %s was read: %+v, %v", counts, name, m, err)
+			}
 		}
 	}
 }
@@ -308,7 +346,7 @@ func TestBadValuesAreSkippedNotImported(t *testing.T) {
 
 func FuzzParse(f *testing.F) {
 	f.Add(tf.TraktorSample().Bytes(false))
-	f.Add(tf.TraktorSample().Bytes(true))
+	f.Add(tf.TraktorPayload(tf.TraktorSample(), true))
 	f.Add(cuepTree(tf.TraktorCUEP([]tf.TraktorCue{{Type: 5, StartMS: 1, LengthMS: 2, HotCue: 3}})))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {

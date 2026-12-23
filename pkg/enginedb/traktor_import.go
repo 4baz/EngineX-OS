@@ -89,10 +89,11 @@ type TraktorTrack struct {
 	Path    string         `json:"path"`
 	Result  string         `json:"result"`
 	Why     string         `json:"why,omitempty"`
-	Pads    []string       `json:"pads,omitempty"`  // "A 30.732 s" for each pad written
-	Loops   []string       `json:"loops,omitempty"` // "C 64.000 s +8.000 s"
-	Kept    []string       `json:"kept,omitempty"`  // what Engine already had and keeps ("pad B", "grid: locked")
-	Grid    string         `json:"grid,omitempty"`  // "0.011 s @ 125.000 BPM"
+	Detail  string         `json:"detail,omitempty"` // what exactly could not be read, for a report
+	Pads    []string       `json:"pads,omitempty"`   // "A 30.732 s" for each pad written
+	Loops   []string       `json:"loops,omitempty"`  // "C 64.000 s +8.000 s"
+	Kept    []string       `json:"kept,omitempty"`   // what Engine already had and keeps ("pad B", "grid: locked")
+	Grid    string         `json:"grid,omitempty"`   // "0.011 s @ 125.000 BPM"
 	Key     string         `json:"key,omitempty"`
 	Main    string         `json:"main,omitempty"`
 	Skipped []traktor.Skip `json:"skippedMarkers,omitempty"`
@@ -111,7 +112,22 @@ type TraktorReport struct {
 	// NotInEngine counts NAS tracks Engine has no row for yet (never played): play once, import again.
 	NotInEngine int            `json:"notInEngine,omitempty"`
 	Tracks      []TraktorTrack `json:"tracks"`
-	More        int            `json:"more,omitempty"` // lines left out of Tracks
+	More        int            `json:"more,omitempty"`    // lines left out of Tracks
+	Reasons     map[string]int `json:"reasons,omitempty"` // how many tracks were left out for each reason
+}
+
+func (r *TraktorReport) add(t TraktorTrack, listed int) {
+	if t.Why != "" {
+		if r.Reasons == nil {
+			r.Reasons = map[string]int{}
+		}
+		r.Reasons[t.Why]++
+	}
+	if len(r.Tracks) < listed {
+		r.Tracks = append(r.Tracks, t)
+	} else {
+		r.More++
+	}
 }
 
 // TraktorRecord is one imported track in the record file.
@@ -307,13 +323,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 			queuedTag[q.TrackID] = q.Tag
 		}
 	}
-	add := func(t TraktorTrack) {
-		if len(rep.Tracks) < opts.MaxListed {
-			rep.Tracks = append(rep.Tracks, t)
-		} else {
-			rep.More++
-		}
-	}
+	add := func(t TraktorTrack) { rep.add(t, opts.MaxListed) }
 	libDir := filepath.Join(root, "Engine Library")
 	done := map[string]TraktorRecord{}
 	for _, c := range cands {
@@ -344,7 +354,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 		if why != "" {
 			line.Result, line.Why = TraktorSkipped, why
 			if job != nil {
-				line.Skipped, line.Offset = job.plan.Skipped, job.offsetText()
+				line.Skipped, line.Offset, line.Detail = job.plan.Skipped, job.offsetText(), job.detail
 			}
 			rep.Skipped++
 			add(line)
@@ -440,6 +450,8 @@ type traktorJob struct {
 	perf  Performance // the tag's own pads and loops on Engine's timeline (QuickCues, Loops)
 	main  *float64    // samples
 	key   *int
+	// detail says what could not be read, when something could not.
+	detail string
 	// gridOnly: an earlier import wrote the cues and left the grid for Engine's analysis.
 	gridOnly bool
 }
@@ -483,12 +495,13 @@ func readTraktorJobFrom(f io.ReaderAt, size int64, name string, c traktorCandida
 	case errors.Is(err, traktor.ErrNoTag):
 		return nil, WhyNoTraktorData
 	case err != nil:
-		return &traktorJob{cand: c}, WhyTagDamaged
+		return &traktorJob{cand: c, detail: strings.TrimPrefix(err.Error(), "traktor: ")}, WhyTagDamaged
 	}
 	sum := sha256.Sum256(payload)
 	j := &traktorJob{cand: c, tag: hex.EncodeToString(sum[:]), plan: traktor.MakePlan(meta, opts.SlotMode)}
 	facts, err := offsetengine.ProbeReader(f, size, name)
 	if err != nil {
+		j.detail = err.Error()
 		return j, WhyTimingUnknown
 	}
 	j.res = offsetengine.TraktorToEngine(facts)
@@ -524,10 +537,11 @@ func readTraktorJobFrom(f io.ReaderAt, size int64, name string, c traktorCandida
 		// The sample count only bounds a loop end that falls inside the encoder delay.
 		t.SampleCount = uint64(j.rate) * 3600
 		perf, err := EncodePerformanceOnDemand(t, &a)
-		if err != nil {
-			return j, WhyTagDamaged
+		if err == nil {
+			err = exactTraktorPositions(&perf, j.plan, j.rate, j.delta)
 		}
-		if err := exactTraktorPositions(&perf, j.plan, j.rate, j.delta); err != nil {
+		if err != nil {
+			j.detail = err.Error()
 			return j, WhyTagDamaged
 		}
 		j.perf = perf

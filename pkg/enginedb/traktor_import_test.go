@@ -413,8 +413,9 @@ func TestTraktorImportFilesWithoutDataAndFolders(t *testing.T) {
 	if err != nil || rep.Checked != 2 || rep.WithTag != 1 || rep.Tracks[0].Why != WhyTagDamaged {
 		t.Fatalf("folder: %+v %v", rep, err)
 	}
+	// What could not be read is said, not only that something could not.
 	js, _ := json.Marshal(rep)
-	if !bytes.Contains(js, []byte(`"tag-damaged"`)) {
+	if !bytes.Contains(js, []byte(`"why":"tag-damaged","detail":"Traktor data is damaged: truncated frame header"`)) || rep.Reasons[WhyTagDamaged] != 1 || len(rep.Reasons) != 1 {
 		t.Fatalf("json: %s", js)
 	}
 }

@@ -10,7 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -167,7 +170,30 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, code, err)
 		return
 	}
+	logTraktorImport("a drive", opts.DryRun, rep)
 	respond(w, traktorImportResponse{Drive: filepath.Base(driveDir), DryRun: opts.DryRun, TraktorReport: rep})
+}
+
+// logTraktorImport leaves one line in the deck's log, so a report shows what an import did and what it could not read. No
+// file names in it.
+func logTraktorImport(from string, preview bool, rep enginedb.TraktorReport) {
+	what := "import"
+	if preview {
+		what = "preview"
+	}
+	var why []string
+	for _, k := range slices.Sorted(maps.Keys(rep.Reasons)) {
+		text := fmt.Sprintf("%s %d", k, rep.Reasons[k])
+		for _, t := range rep.Tracks {
+			if t.Why == k && t.Detail != "" {
+				text += fmt.Sprintf(" (track %d: %s)", t.TrackID, t.Detail)
+				break
+			}
+		}
+		why = append(why, text)
+	}
+	log.Printf("stream-sync: traktor %s from %s: checked=%d withTraktorData=%d imported=%d queued=%d wouldImport=%d skipped=%d interrupted=%t reasons: %s",
+		what, from, rep.Checked, rep.WithTag, rep.Imported, rep.Queued, rep.Preview, rep.Skipped, rep.Interrupted, cmp.Or(strings.Join(why, ", "), "none"))
 }
 
 // handleTraktorImportNAS imports for the tracks EngineX serves from a NAS or WebDAV server, into
@@ -207,6 +233,7 @@ func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, 
 		fail(w, code, err)
 		return
 	}
+	logTraktorImport("the network", opts.DryRun, rep)
 	respond(w, traktorImportResponse{Drive: traktorNASSource, DryRun: opts.DryRun, TraktorReport: rep})
 }
 

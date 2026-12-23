@@ -132,13 +132,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 		ctx, cancel = context.WithTimeout(ctx, opts.Budget)
 		defer cancel()
 	}
-	add := func(t TraktorTrack) {
-		if len(rep.Tracks) < opts.MaxListed {
-			rep.Tracks = append(rep.Tracks, t)
-		} else {
-			rep.More++
-		}
-	}
+	add := func(t TraktorTrack) { rep.add(t, opts.MaxListed) }
 	uris := map[string]bool{}
 	for _, r := range remotes {
 		if strings.HasPrefix(r.URI, StreamingURIPrefix) {
@@ -213,7 +207,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 		if why != "" {
 			line.Result, line.Why = TraktorSkipped, why
 			if job != nil {
-				line.Skipped, line.Offset = job.plan.Skipped, job.offsetText()
+				line.Skipped, line.Offset, line.Detail = job.plan.Skipped, job.offsetText(), job.detail
 			}
 			rep.Skipped++
 			add(line)

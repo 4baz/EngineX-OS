@@ -27,7 +27,7 @@ func (f TraktorFrame) Bytes(countsChildWord bool) []byte {
 			content = append(content, k.Bytes(countsChildWord)...)
 		}
 	}
-	id := []byte((f.ID + "    ")[:4])
+	id := []byte(("    " + f.ID)[len(f.ID):]) // " HDR": the blank in front, as in real files (#505)
 	out := []byte{id[3], id[2], id[1], id[0]}
 	n := uint32(len(content))
 	if countsChildWord {
@@ -159,12 +159,17 @@ func MP3Stream44k(frames, delay int) []byte {
 	return b
 }
 
+// TraktorPayload is the tree as Traktor stores it: with some hundred zero bytes behind it.
+func TraktorPayload(tree TraktorFrame, countsChildWord bool) []byte {
+	return append(tree.Bytes(countsChildWord), make([]byte, 514)...)
+}
+
 // TraktorMP3 is a complete MP3 file: an ID3v2.3 tag with a title and the TRAKTOR4 frame (nil:
 // none), then MP3Stream44k.
 func TraktorMP3(tree *TraktorFrame, frames, delay int) []byte {
 	fs := []ID3Frame{{ID: "TIT2", Content: append([]byte{0}, "Sample"...)}}
 	if tree != nil {
-		fs = append(fs, PrivFrame("TRAKTOR4", tree.Bytes(false)))
+		fs = append(fs, PrivFrame("TRAKTOR4", TraktorPayload(*tree, false)))
 	}
 	return append(ID3Tag(3, fs...), MP3Stream44k(frames, delay)...)
 }

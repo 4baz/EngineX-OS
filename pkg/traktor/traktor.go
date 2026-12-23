@@ -7,7 +7,8 @@
 // front ("DMRT" for TRMD), a 32-bit little-endian length, a 32-bit little-endian child count and
 // the content: the children when the count is not zero, else the value. Published descriptions do
 // not say whether the length counts the child-count word, so the parser accepts the tree only when
-// one reading makes every frame fit its parent exactly, and it tries both.
+// one reading makes every frame fit its parent exactly, and it tries both. Traktor fills a name of
+// three letters with a blank in front (" HDR") and keeps some hundred zero bytes behind the tree.
 //
 // Implemented from the format descriptions linked in the issue; no code was taken from them.
 package traktor
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -405,6 +407,9 @@ func parseFrames(b []byte, want, depth int, countsChildWord bool, budget *int) (
 	}
 	var out []frame
 	for len(b) > 0 {
+		if depth == 0 && len(out) > 0 && !slices.ContainsFunc(b, func(c byte) bool { return c != 0 }) {
+			break // room Traktor keeps behind the tree (#505): zeros up to the end, nothing else
+		}
 		if want >= 0 && len(out) == want {
 			return nil, fmt.Errorf("%w: more data than child frames", ErrMalformed)
 		}
@@ -414,8 +419,8 @@ func parseFrames(b []byte, want, depth int, countsChildWord bool, budget *int) (
 		if len(b) < 12 {
 			return nil, fmt.Errorf("%w: truncated frame header", ErrMalformed)
 		}
-		id := []byte{b[3], b[2], b[1], b[0]}
-		if !validTreeID(id) {
+		id, ok := treeID(b[:4])
+		if !ok {
 			return nil, fmt.Errorf("%w: frame id", ErrMalformed)
 		}
 		length := uint64(binary.LittleEndian.Uint32(b[4:8]))
@@ -433,7 +438,7 @@ func parseFrames(b []byte, want, depth int, countsChildWord bool, budget *int) (
 			}
 			content, next = b[12:12+length], 12+length
 		}
-		f := frame{id: strings.TrimRight(string(id), " ")}
+		f := frame{id: id}
 		if children > 0 {
 			if uint64(children) > uint64(len(content))/12 {
 				return nil, fmt.Errorf("%w: child count", ErrMalformed)
@@ -458,13 +463,11 @@ func parseFrames(b []byte, want, depth int, countsChildWord bool, budget *int) (
 	return out, nil
 }
 
-func validTreeID(id []byte) bool {
-	for i, c := range id {
-		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ' ' && i > 0) {
-			return false
-		}
-	}
-	return true
+// treeID turns a stored name round. A shorter name than four letters is filled with blanks: real
+// files have them in front (" HDR"), behind is taken as well, between letters never.
+func treeID(b []byte) (string, bool) {
+	id := strings.Trim(string([]byte{b[3], b[2], b[1], b[0]}), " ")
+	return id, id != "" && validFrameID([]byte(id))
 }
 
 // readString reads a length-prefixed UTF-16LE string (the length counts characters).

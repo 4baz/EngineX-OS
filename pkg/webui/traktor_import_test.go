@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,6 +97,39 @@ func TestTraktorImportFromTheConsole(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(s.mediaRoot(), drive, "Music", "a.mp3"))
 	if err != nil || !bytes.Equal(b, mp3) {
 		t.Fatal("the MP3 changed")
+	}
+}
+
+// A reporter had 588 tracks skipped as "tag-damaged" and nothing in the log that said more (#505).
+func TestTraktorImportLogsWhatItCouldNotRead(t *testing.T) {
+	s, drive, _ := traktorServer(t)
+	root := filepath.Join(s.mediaRoot(), drive)
+	bad := append(tf.ID3Tag(3, tf.PrivFrame("TRAKTOR4", []byte{1, 2, 3})), tf.MP3Stream44k(8, 576)...)
+	if err := os.WriteFile(filepath.Join(root, "Music", "a private name.mp3"), bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(root, "Engine Library", "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO Track(id,path,filename) VALUES(2,'../Music/a private name.mp3','a private name.mp3')`); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := traktorCall(t, s.handleTraktorSettings, http.MethodPost, "/api/traktor", `{"enabled":true}`); code != 200 {
+		t.Fatalf("enable: %d %v", code, v)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?preview=1&drive="+drive, "")
+	if code != 200 {
+		t.Fatalf("preview: %d %v", code, v)
+	}
+	want := "traktor preview from a drive: checked=2 withTraktorData=2 imported=0 queued=0 wouldImport=1 skipped=1 interrupted=false " +
+		"reasons: tag-damaged 1 (track 2: Traktor data is damaged: truncated frame header)"
+	if out := buf.String(); !strings.Contains(out, want) || strings.Contains(out, "private") {
+		t.Fatalf("log: %s", out)
 	}
 }
 
