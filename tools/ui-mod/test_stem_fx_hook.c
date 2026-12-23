@@ -661,17 +661,20 @@ static void turn(unsigned d, struct song *s, int to, uint32_t blocks) {
 static uint32_t turn_blocks = 20; /* a quarter of a second */
 static void down(unsigned d, struct song *s) { cc_now = 64; play(d, s, P, READ); turn(d, s, 0, turn_blocks); pressed_at = s->n; }
 static void s_turn(unsigned d, struct song *s) { down(d, s); play(d, s, 14 * BEAT, READ); }
-static void s_tremble(unsigned d, struct song *s) { /* at its end for three beats, and it does not come to rest on the last step */
+static void s_tremble(unsigned d, struct song *s) { /* at its end for three beats, and once more when the echo is over; it does not come to rest on the last step */
     static const int at[] = {1, 0, 2, 0, 0, 1, 3, 0, 1, 1, 2, 1};
     down(d, s);
     knob(d, turned, cc_db(1)); /* before the deck was read again */
+    const uint32_t end = s->n + 14 * BEAT;
     for (unsigned b = 0; b < 3 * BEAT / READ; b++) { play(d, s, READ, READ); knob(d, turned, cc_db(at[b % 12])); }
-    play(d, s, 14 * BEAT - 3 * BEAT / READ * READ, READ);
+    play(d, s, 9 * BEAT + 3000, READ);
+    for (unsigned b = 0; b < BEAT / READ; b++) { play(d, s, READ, READ); knob(d, turned, cc_db(at[b % 12])); }
+    play(d, s, end - s->n, READ);
 }
 static void s_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); turn(d, s, 64, 10); play(d, s, 3 * BEAT, READ); turn(d, s, 0, 20); pressed_at = s->n; play(d, s, BEAT, READ); }
 static void s_little_up(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); knob(d, turned, cc_db(5)); play(d, s, BEAT, READ); }
 static void s_knob_off(unsigned d, struct song *s) { stem_fx_settings(0); s_turn(d, s); turn(d, s, 64, 20); stem_fx_settings(1); }
-static void s_other_out(unsigned d, struct song *s) { play(d, s, P - 30 * READ, READ); press(d, BASS, 0); play(d, s, 30 * READ, READ); cc_now = 64; turn(d, s, 0, 20); play(d, s, 3 * BEAT, READ); turn(d, s, 64, 20); play(d, s, BEAT, READ); }
+static void s_other_out(unsigned d, struct song *s) { cc_now = 64; play(d, s, P, READ); turn(d, s, 40, 10); turn(d, s, 64, 10); press(d, BASS, 0); play(d, s, 30 * READ, READ); turn(d, s, 0, 20); play(d, s, 3 * BEAT, READ); turn(d, s, 64, 20); play(d, s, BEAT, READ); }
 static void s_load_low(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, 2 * BEAT, READ); } /* Engine puts every level back, and the knob waits until it passes that */
 static void s_load_and_down(unsigned d, struct song *s) { down(d, s); play(d, s, 40 * READ, READ); load(d, 1); knob(d, turned, -40.0f); play(d, s, 2 * BEAT, READ); } /* should Engine ever set it at once */
 static void s_down_standing(unsigned d, struct song *s) { play(d, s, P, READ); sfx_ticks += 90; cc_now = 64; for (int cc = 63; cc >= 0; cc -= 7) knob(d, turned, cc_db(cc)); sfx_ticks += 900; play(d, s, 3 * BEAT, READ); }
@@ -701,7 +704,7 @@ static void test_knobs(void) {
     for (uint32_t i = 0; i < heard.n; i++) clean[i] = added(i);
     both(s_tremble);
     float far = 0;
-    for (uint32_t i = 0; i < Q + 13 * BEAT; i++) far = fmaxf(far, fabsf(added(i) - clean[i]));
+    for (uint32_t i = 0; i < heard.n; i++) far = fmaxf(far, fabsf(added(i) - clean[i]));
     CHECK(far < 1e-5f, "a knob that trembles at its end changes the echo by %.4f", far);
     both(s_up);
     CHECK(most(Q, Q + 40 * READ) > 0.05f && same(Q + 41 * READ + F, pressed_at), "the knob is up again, and the echo goes on");
