@@ -90,7 +90,7 @@ Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and 
 
 Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs.
 
-- Stream your set to an address in your network or to your Icecast server, with a tracklist that writes itself.
+- All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play.
 - What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards.
 - Works on: All 16 models
 - Guide: https://enginexdj.com/#webui
@@ -179,7 +179,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 
 - The unit's page on phone or computer, with an access code
 - Wi-Fi Music Drop onto a stick or the internal drive
-- Live stream in your network or to Icecast
+- Live stream from the all-in-ones: your network, Icecast or Shoutcast
 - Tracklist written while you record or stream
 - Load tracks from your network (off by default)
 - Settings copied to a second unit, logs, SSH

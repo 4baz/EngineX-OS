@@ -8,7 +8,9 @@
  * listed shows its "shot" (docs/assets/screenshots/<language>/) instead. */
 window.ENGINEX_INTRO = {
   "banner": "docs/assets/hero-banner.svg",
-  "recordings": {},
+  "recordings": {
+    "console": {"w": 780, "h": 1688, "sound": false}
+  },
   "moving_on_github": ["fourdecks", "dvs", "stems", "streaming", "rekordbox"],
   "tagline": {
     "s": "用你手上的设备，玩转时间码唱机、Stems 分轨、流媒体和 rekordbox U 盘。",
@@ -302,9 +304,9 @@ window.ENGINEX_INTRO = {
       },
       "points": [
         {
-          "s": "把演出直播到局域网地址或你的 Icecast 服务器，并自动生成歌单。",
-          "t": "把演出直播到區域網路位址或你的 Icecast 伺服器，並自動產生歌單。",
-          "e": "Stream your set to an address in your network or to your Icecast server, with a tracklist that writes itself."
+          "s": "一体机可以把演出直播到局域网，或推到你的 Icecast 或 Shoutcast 服务器，并自动生成歌单。",
+          "t": "一體機可以把演出直播到區域網路，或推到你的 Icecast 或 Shoutcast 伺服器，並自動產生歌單。",
+          "e": "All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play."
         },
         {
           "s": "不是人人都需要的功能做成 Mod，按需安装：DMX 灯光、远程访问、更多键盘等。",
@@ -455,7 +457,7 @@ window.ENGINEX_INTRO = {
         "items": [
           { "s": "手机或电脑打开的控制页面，用访问码保护", "t": "手機或電腦開啟的控制頁面，用存取碼保護", "e": "The unit's page on phone or computer, with an access code" },
           { "s": "Wi-Fi 传歌：拖进来就存到 U 盘", "t": "Wi-Fi 傳歌：拖進來就存到隨身碟", "e": "Wi-Fi Music Drop onto a stick or the internal drive" },
-          { "s": "直播推流：局域网直接收听或推到 Icecast", "t": "直播推流：區域網路直接收聽或推到 Icecast", "e": "Live stream in your network or to Icecast" },
+          { "s": "一体机直播：局域网收听，或推到 Icecast、Shoutcast", "t": "一體機直播：區域網路收聽，或推到 Icecast、Shoutcast", "e": "Live stream from the all-in-ones: your network, Icecast or Shoutcast" },
           { "s": "录音或直播时自动生成歌单", "t": "錄音或直播時自動產生歌單", "e": "Tracklist written while you record or stream" },
           { "s": "局域网远程加载曲目（需先开启）", "t": "區域網路遠端載入曲目（需先開啟）", "e": "Load tracks from your network (off by default)" },
           { "s": "复制设置到第二台设备，下载日志，SSH", "t": "複製設定到第二台設備，下載日誌，SSH", "e": "Settings copied to a second unit, logs, SSH" },

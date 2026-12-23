@@ -22,6 +22,8 @@
 
 ## What it can do
 
+The videos are recorded from EngineX 5.4.0.5's own screen on a test bench. Click a picture to see the clip on the website, with sound where it has some.
+
 ### Turntables with timecode records (DVS)
 
 <a href="https://enginexdj.com/?lang=e#h-dvs"><img src="./docs/assets/screenshots/en/41-profile-playback-dvs.png" width="100%" alt="Turntables with timecode records (DVS)"></a>
@@ -136,13 +138,13 @@ Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and 
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/screenshots/en/35-webui-stems-manager.png" width="100%" alt="Web Console, Wi-Fi drop and Mods"></a>
+<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/videos/console.jpg" height="380" alt="Web Console, Wi-Fi drop and Mods"></a>
 
 ### Web Console, Wi-Fi drop and Mods
 
 Open the unit's own page on your phone or computer: drop tracks over Wi-Fi, manage Stems, change settings, download logs.
 
-- Stream your set to an address in your network or to your Icecast server, with a tracklist that writes itself.
+- All-in-ones stream your set live, to listeners in your network or to your Icecast or Shoutcast server, and write the tracklist as you play.
 - What not everyone needs comes as a Mod that you install if you want it: DMX lighting, remote access, more keyboards.
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#webui)
@@ -279,7 +281,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 
 - The unit's page on phone or computer, with an access code
 - Wi-Fi Music Drop onto a stick or the internal drive
-- Live stream in your network or to Icecast
+- Live stream from the all-in-ones: your network, Icecast or Shoutcast
 - Tracklist written while you record or stream
 - Load tracks from your network (off by default)
 - Settings copied to a second unit, logs, SSH
@@ -352,6 +354,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 - **Linked players keep a streamed track loaded** when you set or delete a hot cue on it; until now the other player loaded it again and drew its waveform anew each time.
 - **Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job.
 - **PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`.
+- **Beat Jump pads**: the lit pad mode button brings you back from Beat Jump to its own mode, not on to its second one.
 - **The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film.
 - **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
 - **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.

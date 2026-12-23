@@ -22,6 +22,8 @@
 
 ## 它能做什么
 
+视频录自 EngineX 5.4.0.5 的真实屏幕画面，在测试台上录制。点击画面，在官网观看带声音的视频。
+
 ### 用时间码唱机打碟（DVS）
 
 <a href="https://enginexdj.com/?lang=s#h-dvs"><img src="./docs/assets/screenshots/zh-CN/41-profile-playback-dvs.png" width="100%" alt="用时间码唱机打碟（DVS）"></a>
@@ -136,13 +138,13 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=s#h-console"><img src="./docs/assets/screenshots/zh-CN/35-webui-stems-manager.png" width="100%" alt="网页控制台、Wi-Fi 传歌与 Mod"></a>
+<a href="https://enginexdj.com/?lang=s#h-console"><img src="./docs/assets/videos/console.jpg" height="380" alt="网页控制台、Wi-Fi 传歌与 Mod"></a>
 
 ### 网页控制台、Wi-Fi 传歌与 Mod
 
 用手机或电脑打开设备自己的页面：无线传歌、管理 Stems、修改设置、下载日志。
 
-- 把演出直播到局域网地址或你的 Icecast 服务器，并自动生成歌单。
+- 一体机可以把演出直播到局域网，或推到你的 Icecast 或 Shoutcast 服务器，并自动生成歌单。
 - 不是人人都需要的功能做成 Mod，按需安装：DMX 灯光、远程访问、更多键盘等。
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#webui)
@@ -279,7 +281,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 - 手机或电脑打开的控制页面，用访问码保护
 - Wi-Fi 传歌：拖进来就存到 U 盘
-- 直播推流：局域网直接收听或推到 Icecast
+- 一体机直播：局域网收听，或推到 Icecast、Shoutcast
 - 录音或直播时自动生成歌单
 - 局域网远程加载曲目（需先开启）
 - 复制设置到第二台设备，下载日志，SSH
@@ -352,6 +354,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 - **联机播放器不再重新载入流媒体曲目**：以前在流媒体曲目上设置或删除热标，另一台会把它重新载入一次，波形也重新画。
 - **PRIME 4 G2 与 SYSTEM ONE 的打击垫模式键**：给其中一个键换了功能后，其他键按第二下又能进入第二个模式（已存循环、滤波滚奏）了。
 - **PRIME 4 G2 与 SYSTEM ONE**：开机后 Fader FX 和官方系统一样是关闭的，不再出现按键没亮、效果却已经待命的情况；SYSTEM ONE 的打击垫小屏在 Beat Jump 模式下显示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。
+- **Beat Jump 打击垫**：按亮着的模式键会从 Beat Jump 回到它自己的模式，不再跳到第二个模式。
 - **可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。
 - **SC LIVE 2 与 Mixstream 系列的直播推流**：有人对着麦克风说话时，听众只能听到人声，听不到音乐。现在两者都能听到。
 - **`始终只读` 下的 rekordbox 磁盘**：Hot Cue 备注可以保存（保存在碟机里）；Mac（APFS）磁盘的曲目、Cue 与波形现在也能正常显示。磁盘本身不会被写入。

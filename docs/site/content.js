@@ -166,6 +166,9 @@
           L("**断一下 Wi-Fi，曲目照样载入完**：SoundCloud、Beatport、网易云和你自己的服务器会等网络恢复（最多 7 秒），再从断开的地方继续，不再直接报错。",
             "**斷一下 Wi-Fi，曲目照樣載入完**：SoundCloud、Beatport、網易雲和你自己的伺服器會等網路恢復（最多 7 秒），再從斷開的地方繼續，不再直接報錯。",
             "**A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing."),
+          L("**搜索失败会直接告诉你**：流媒体服务太慢或繁忙时，搜索会显示“搜索失败”并提示重试，不再是一个空列表，让人以为没有这首歌。",
+            "**搜尋失敗會直接告訴你**：串流服務太慢或忙碌時，搜尋會顯示「搜尋失敗」並提示重試，不再是一個空清單，讓人以為沒有這首歌。",
+            "**A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist."),
           L("**热标改动会写回每一首 rekordbox 曲目**：如果曲目里有循环或 Cue 比歌曲结尾稍微晚一点，之后在播放器上改的热标以前写不回 U 盘。现在可以了。",
             "**熱標改動會寫回每一首 rekordbox 曲目**：如果曲目裡有循環或 Cue 比歌曲結尾稍微晚一點，之後在播放機上改的熱標以前寫不回隨身碟。現在可以了。",
             "**Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick."),
@@ -178,6 +181,9 @@
           L("**PRIME 4 G2 与 SYSTEM ONE**：开机后 Fader FX 和官方系统一样是关闭的，不再出现按键没亮、效果却已经待命的情况；SYSTEM ONE 的打击垫小屏在 Beat Jump 模式下显示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
             "**PRIME 4 G2 與 SYSTEM ONE**：開機後 Fader FX 和官方系統一樣是關閉的，不再出現按鍵沒亮、效果卻已經待命的情況；SYSTEM ONE 的打擊墊小螢幕在 Beat Jump 模式下顯示 `x1/2` 和 `x2`，不再是 `?1/2` 和 `?2`。",
             "**PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`."),
+          L("**Beat Jump 打击垫**：按亮着的模式键会从 Beat Jump 回到它自己的模式，不再跳到第二个模式。",
+            "**Beat Jump 打擊墊**：按亮著的模式鍵會從 Beat Jump 回到它自己的模式，不再跳到第二個模式。",
+            "**Beat Jump pads**: the lit pad mode button brings you back from Beat Jump to its own mode, not on to its second one."),
           L("**可以关闭开机动画**：网页控制台 **碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入。默认开启，下次启动起生效；点一下屏幕仍可跳过动画。",
             "**可以關閉開機動畫**：網頁主控台 **碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入。預設開啟，下次啟動起生效；點一下螢幕仍可跳過動畫。",
             "**The start-up film can be switched off**: Web Console → **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start; a touch still skips the film."),
@@ -512,10 +518,10 @@
           ],
         },
         { k: "h", id: "instant", x: L("全碟轨即时 Stems", "全碟軌即時 Stems", "Instant Stems on every deck") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器` 且外部渲染电脑在线后，可在碟机 `设置 → 服务 → 即时 Stems`（或网页控制台 `实时 Stems 分轨（滑块即听）`）开启即时分轨。全系 16 款机型按碟轨数量自动分配缓存，所有 2 轨或 4 轨同时载入都能顺畅运行；纯本机离线仍使用 `本机分轨` 预渲染。",
-          "5.4.0.3 r5 新增：將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器` 且外部渲染電腦在線後，可在播放機 `設定 → 服務 → 即時 Stems`（或網頁主控台 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌。全系 16 款機型依碟軌數量自動分配快取，所有 2 軌或 4 軌同時載入都能順暢運行；純本機離線仍使用 `本機分軌` 預渲染。",
-          "Added in 5.4.0.3 r5: when `Stems Processing` is set to `Auto`, `LAN Computer`, or `Server` with an external renderer online, toggle `Settings → Services → Instant Stems` (or **Real-time Stems (Instant)** in the Web Console). Buffer slots scale across all 16 models so every deck on 2-deck and 4-deck units gets Instant Stems simultaneously; offline separation still uses `On Deck` pre-rendering."
+        { k: "p", x: L(
+          "把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器`，并让负责分轨的电脑在线，就能在 `设置 → 服务 → 即时 Stems`（网页控制台里叫 `实时 Stems 分轨（滑块即听）`）开启即时分轨：曲目载入后马上可以控制各分轨。全系 16 款机型、所有碟轨都能同时使用。没有电脑或服务器时，请像上面那样先用 `本机分轨` 分好。",
+          "將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器`，並讓負責分軌的電腦在線，就能在 `設定 → 服務 → 即時 Stems`（網頁主控台裡叫 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌：曲目載入後馬上可以控制各分軌。全系 16 款機型、所有碟軌都能同時使用。沒有電腦或伺服器時，請像上面那樣先用 `本機分軌` 分好。",
+          "Set `Stems Processing` to `Auto`, `LAN Computer` or `Server`, have the computer that separates online, and switch on `Settings → Services → Instant Stems` (**Real-time Stems (Instant)** in the Web Console): the parts can be used right after a track is loaded. It works on all 16 models and on every deck at the same time. Without a computer or server, separate tracks beforehand with `On Deck` as above."
         ) },
         { k: "h", id: "manager", x: L("在网页控制台批量管理", "在網頁主控台批次管理", "Manage Stems in the Web Console") },
         { k: "p", x: L(
@@ -555,10 +561,10 @@
         { k: "h", id: "spotify", x: L("Spotify 浏览与匹配播放", "Spotify 瀏覽與比對播放", "Spotify browsing & matched playback") },
         { k: "note", x: L("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务：在碟机登录 Spotify 后可浏览歌单、收藏与搜索，播放新曲目时会自动从你已登录的其他服务匹配音频。Apple Music 保留原厂入口并新增 `Apple Music (EngineX)`。", "Spotify 暫停原生音訊，保留登入瀏覽並比對其他已登入服務：在播放機登入 Spotify 後可瀏覽歌單、收藏與搜尋，播放新曲目時會自動從你已登入的其他服務比對音訊。Apple Music 保留原廠入口並新增 `Apple Music (EngineX)`。", "Spotify native audio is paused; sign in to browse playlists, likes, and search, and play new tracks matched from another signed-in service. Stock `Apple Music` stays available alongside `Apple Music (EngineX)`.") },
         { k: "note", x: L("在 Web 控制台 → 音乐 → **Spotify 音源**（与碟机 `设置 → 服务 → Spotify 音源` 同步）可选择优先匹配的平台。", "在 Web 主控台 → 音樂 → **Spotify 音源**（與播放機 `設定 → 服務 → Spotify 音源` 同步）可選擇優先比對的平台。", "Pick your preferred match provider under Web console → Music → **Spotify audio source** (synced with `Settings → Services → Spotify Audio Source`).") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：原厂 `SoundCloud`（通过 inMusic 账号登录，原生支持 SoundCloud Go+）将与 `SoundCloud (EngineX)` 并存显示，同时改进了令牌校验与碟机错误提示，并修复了 `Apple Music` 切到 `Beatport` 的闪退以及 `Beatport` 我的歌单与榜单混排问题。",
-          "5.4.0.3 r5 新增：原廠 `SoundCloud`（透過 inMusic 帳號登入，原生支援 SoundCloud Go+）將與 `SoundCloud (EngineX)` 並存顯示，同時改進了權杖校驗與播放機錯誤提示，並修復了 `Apple Music` 切到 `Beatport` 的閃退以及 `Beatport` 我的歌單與榜單混排問題。",
-          "Added in 5.4.0.3 r5: stock Engine `SoundCloud` (via inMusic SSO, supporting SoundCloud Go+ natively) returns alongside `SoundCloud (EngineX)` with clearer deck error banners, plus fixes for the Apple Music → Beatport crash and Beatport playlist/chart browsing."
+        { k: "p", x: L(
+          "原厂 `SoundCloud`（用 inMusic 账号登录，支持 SoundCloud Go+）与 `SoundCloud (EngineX)` 并排显示，可以按需要选用。搜索时如果服务太慢或繁忙，会显示“搜索失败”，请再试一次。",
+          "原廠 `SoundCloud`（用 inMusic 帳號登入，支援 SoundCloud Go+）與 `SoundCloud (EngineX)` 並排顯示，可以依需要選用。搜尋時如果服務太慢或忙碌，會顯示「搜尋失敗」，請再試一次。",
+          "Engine's own `SoundCloud` (signed in through inMusic, with SoundCloud Go+) stands next to `SoundCloud (EngineX)`; use whichever suits you. When a service is too slow or busy, a search shows `Search failed`: just try again."
         ) },
         { k: "shot", name: "24b-spotify-source-console.png", cap: L("网页控制台：Spotify 匹配音源设置", "網頁主控台：Spotify 比對音源設定", "Web Console: Spotify audio source setting") },
         { k: "h", id: "cloud", x: L("WebDAV、NAS 与跨机复制登录", "WebDAV、NAS 與跨機複製登入", "WebDAV, NAS & copy logins") },
@@ -615,10 +621,10 @@
           { name: "30-profile-library-analysis-engine.png", cap: L("配置 → 曲库：选择 Engine 或 BeatGridX", "設定檔 → 曲庫：選擇 Engine 或 BeatGridX", "Profile → Library: choose Engine or BeatGridX") },
           { name: "36-webui-analyze-library.png", cap: L("网页控制台：按文件夹或歌单批量分析", "網頁主控台：依資料夾或歌單批次分析", "Web Console: batch-analyze folders or playlists") },
         ] },
-        { k: "note", x: L(
-          "5.4.0.3 r5 改进：BeatGridX 首次载入速度更快、概览波形随解码实时铺满、分析中显示本地化「计算中」而非占位 120 BPM，并修复了从 RGB 切到 3-Band 后概览与列表小波形空白的问题（可写盘自动修复，只读盘即刻零写入显示）。",
-          "5.4.0.3 r5 改進：BeatGridX 首次載入速度更快、概覽波形隨解碼即時鋪滿、分析中顯示在地化「計算中」而非佔位 120 BPM，並修復了從 RGB 切到 3-Band 後概覽與清單小波形空白的問題（可寫碟自動修復，唯讀碟即刻零寫入顯示）。",
-          "Added in 5.4.0.3 r5: faster first-load BeatGridX with progressive overview waveforms and localized “Calculating” pending BPM, plus a fix so switching from RGB to 3-Band preserves and recovers 3-Band overviews (with zero-write fallback on read-only media)."
+        { k: "p", x: L(
+          "用 BeatGridX 第一次载入曲目时，总览波形会边分析边显示，BPM 在算出之前显示“计算中”。",
+          "用 BeatGridX 第一次載入曲目時，總覽波形會邊分析邊顯示，BPM 在算出之前顯示「計算中」。",
+          "When BeatGridX analyses a track at its first load, the overview waveform fills in as it goes, and the BPM reads “Calculating” until it is known."
         ) },
       ],
     },
@@ -714,10 +720,10 @@
           },
         ] },
         { k: "h", id: "ownfx", x: L("输出 EQ、麦克风效果与分轨效果打击垫", "輸出 EQ、麥克風效果與分軌效果打擊墊", "Output EQ, Mic FX & Stems FX Pads") },
-        { k: "note", x: L(
-          "5.4.0.4 r4 新增：EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
-          "5.4.0.4 r4 新增：EngineX 自己的效果，用於沒有對應原廠功能的機型。全部預設關閉，關閉時不改變任何聲音。",
-          "New in 5.4.0.4 r4: EngineX's own effects, for models where Engine does not offer them. All are off by default and change nothing while they are off."
+        { k: "p", x: L(
+          "EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
+          "EngineX 自己的效果，用於沒有對應原廠功能的機型。全部預設關閉，關閉時不改變任何聲音。",
+          "EngineX's own effects, for models where Engine does not offer them. All are off by default and change nothing while they are off."
         ) },
         { k: "ul", x: [
           L("**输出 EQ（一体机）**：`设置 → 混音台 → 输出 EQ` 为主输出加入低频、中频、高频三段（各 ±12 dB），PRIME 4 还可用于监听音箱（Booth）；耳机输出不受影响。",
@@ -736,10 +742,10 @@
           { name: "40-profile-playback-stems-fx.png", cap: L("配置 → 播放：分轨效果打击垫", "設定檔 → 播放：分軌效果打擊墊", "Profile → Playback: Stems FX Pads") },
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
-          "5.4.0.3 r5 新增：全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
-          "Added in 5.4.0.3 r5 for all 16 models: mixers apply channel trim (your trim knob still adjusts on top), and standalone players (SC5000 / SC5000M / SC6000 / SC6000M) apply per-deck digital gain."
+        { k: "p", x: L(
+          "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
+          "全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
+          "Works on all 16 models: all-in-ones set the channel trim (your trim knob still adjusts on top), and the players (SC5000 / SC5000M / SC6000 / SC6000M) apply it digitally on each deck."
         ) },
         { k: "steps", items: [
           {
@@ -754,12 +760,7 @@
             t: L("如需提前测完本地曲库，可在 `配置 → 播放 → 分析响度` 或网页控制台点击 **分析响度**（后台空闲时自动测量，碟机播放或载入时自动暂停，不改动 Engine 曲库）。", "如需提前測完本機曲庫，可在 `設定檔 → 播放 → 分析響度` 或網頁主控台點擊 **分析響度**（背景空閒時自動測量，播放機播放或載入時自動暫停，不改動 Engine 曲庫）。", "To pre-measure local drives, tap `Profile → Playback → Analyze loudness` or click **Analyze loudness** in the Web Console — it runs quietly in the background, pauses whenever a deck plays or loads, and never writes to your Engine library."),
           },
         ] },
-        { k: "h", id: "tuning", x: L("DVS 时间码、播放器输出与效果微调", "DVS 時間碼、播放機輸出與效果微調", "DVS, player audio & FX tuning") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：涵盖带唱机输入机型的 DVS 时间码控盘、独立播放器电平与重采样选项，以及 32 位一体机混响尾音与效果旋钮增强。",
-          "5.4.0.3 r5 新增：涵蓋帶唱盤輸入機型的 DVS 時間碼控盤、獨立播放機電平與重取樣選項，以及 32 位元一體機殘響尾音與效果旋鈕增強。",
-          "Added in 5.4.0.3 r5: DVS timecode deck control on models with a turntable input, output level and resampler choices on standalone players, plus Reverb Off Tail and Beat FX fixes on 32-bit consoles."
-        ) },
+        { k: "h", id: "tuning", x: L("播放器输出与效果微调", "播放機輸出與效果微調", "Player outputs & FX tuning") },
         { k: "ul", x: [
           L("**DVS 时间码控盘**：接线、机型与注意事项见 <a href=\"#dvs\">时间码唱机（DVS）</a>。", "**DVS 時間碼控盤**：接線、機型與注意事項見 <a href=\"#dvs\">時間碼唱盤（DVS）</a>。", "**DVS timecode control** has its own page: <a href=\"#dvs\">Timecode turntables (DVS)</a>."),
           L("**独立播放器平直 Line 电平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `配置 → 播放 → Layer A 输出模式` / `Layer B 输出模式` 新增 `Line 1.228 V`（+4 dBu）与 `Line 0.316 V`（-10 dBV）平直电平（无 RIAA 均衡），适配老式模拟混音台。", "**獨立播放機平直 Line 電平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `設定檔 → 播放 → Layer A 輸出模式` / `Layer B 輸出模式` 新增 `Line 1.228 V`（+4 dBu）與 `Line 0.316 V`（-10 dBV）平直電平（無 RIAA 均衡），適配老式類比混音器。", "**Flat Line output levels (players)**: `Profile → Playback → Layer A Output` / `Layer B Output` on SC5000/SC6000 models add flat `Line 1.228 V` (+4 dBu) and `Line 0.316 V` (-10 dBV) levels with no RIAA EQ for older analog mixers."),
@@ -810,11 +811,6 @@
           L("**SoundSwitch 快速访问（`设置 → 服务 → SoundSwitch 快速访问`，默认关闭）**：在支持 SoundSwitch 的机型上，灯光开启时顶部时钟旁会出现 SoundSwitch 按钮，点一下即可打开与控制中心磁贴相同的灯光界面。SC LIVE 2 / SC LIVE 4 自带实体灯光键，因此不显示此选项。", "**SoundSwitch 快速存取（`設定 → 服務 → SoundSwitch 快速存取`，預設關閉）**：在支援 SoundSwitch 的機型上，燈光開啟時頂部時鐘旁會出現 SoundSwitch 按鈕，點一下即可開啟與控制中心磁貼相同的燈光畫面。SC LIVE 2 / SC LIVE 4 自帶實體燈光鍵，因此不顯示此選項。", "**SoundSwitch quick access (`Settings → Services → SoundSwitch Quick Access`, off by default)**: on models with SoundSwitch, a SoundSwitch button appears next to the clock while Lighting is on and opens the same lighting view as the Control Center tile. SC LIVE 2 and SC LIVE 4 have a hardware lighting button, so the option is hidden there."),
         ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：内置四挡性能模式替代旧版俱乐部 Mod，并加入碟机 Hot Cue 备注、加载配置提示、5% 音量步进与转盘微调。",
-          "5.4.0.3 r5 新增：內建四段效能模式取代舊版俱樂部 Mod，並加入播放機 Hot Cue 備註、載入設定檔提示、5% 音量步進與轉盤微調。",
-          "Added in 5.4.0.3 r5: built-in 4-level Performance Mode (replacing Minimal Club Mode), on-deck Hot Cue comments, Load Profile Prompt, 5% volume steppers, and player jog tuning."
-        ) },
         { k: "ul", x: [
           L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。切换到 `俱乐部`、`精简` 或 `极速` 前会先确认并列出将暂停的功能，被暂停的功能会显示「已被性能模式暂停」。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。切換到 `俱樂部`、`精簡` 或 `極速` 前會先確認並列出將暫停的功能，被暫停的功能會顯示「已被效能模式暫停」。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart). Switching to `Club`, `Minimal` or `Ultra` asks first and lists what will pause, and paused features show “Paused by Performance Mode”."),
           L("**加载配置提示（`设置 → 设备 → 加载配置提示`）**：可选 `每次询问`（默认）、`始终确认`（仅导入应用设置，保留曲库与播放历史）或 `始终拒绝`。", "**載入設定檔提示（`設定 → 裝置 → 載入設定檔提示`）**：可選 `每次詢問`（預設）、`始終確認`（僅匯入應用設定，保留曲庫與播放紀錄）或 `始終拒絕`。", "**Load Profile Prompt (`Settings → Device → Load Profile Prompt`)**: choose `Ask Every Time` (default), `Always Yes` (imports application settings only, keeping playlists and history), or `Always No`."),
@@ -844,23 +840,21 @@
         { k: "h", id: "features", x: L("常用功能与 Mod 扩展", "常用功能與 Mod 擴充", "What you can do") },
         { k: "ul", x: [
           L("**Wi-Fi 拖拽传歌**：直接把手机或电脑里的音乐拖进浏览器，无需拔插 U 盘。", "**Wi-Fi 拖曳傳歌**：直接把手機或電腦裡的音樂拖進瀏覽器，無須拔插隨身碟。", "**Wi-Fi Music Drop**: drag audio files straight onto your deck's USB or internal drive over Wi-Fi."),
-          L("**直播推流与曲库工具**：一键向 Icecast 直播内录音频，或批量重定位丢失曲目、导出下载日志。", "**直播推流與曲庫工具**：一鍵向 Icecast 直播內錄音訊，或批次重新定位遺失曲目、下載日誌。", "**Live Stream & library tools**: broadcast your master output to Icecast, relocate missing tracks, or download logs."),
-          L("**开关开机动画**：**碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入；下次启动起生效。",
-            "**開關開機動畫**：**碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入；下次啟動起生效。",
-            "**Start-up film on or off**: **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready; it counts from the next start."),
+          L("**直播推流（一体机）**：在 `设置 → 服务 → 直播推流` 或网页控制台开启。同一网络里的人可以直接打开 `http://<碟机IP>:8080/live.wav` 收听；也可以推到自己的服务器：Icecast（WAV）或 Shoutcast（AAC）。音乐和麦克风都能听到。",
+            "**直播推流（一體機）**：在 `設定 → 服務 → 直播推流` 或網頁主控台開啟。同一網路裡的人可以直接開啟 `http://<播放機IP>:8080/live.wav` 收聽；也可以推到自己的伺服器：Icecast（WAV）或 Shoutcast（AAC）。音樂和麥克風都聽得到。",
+            "**Live Stream (all-in-ones)**: switch it on under `Settings → Services → Live Stream` or in the Web Console. Anyone in your network can listen at `http://<deck-ip>:8080/live.wav`, or you send it to your own server: Icecast (WAV) or Shoutcast (AAC). Music and microphone are both on air."),
+          L("**曲库工具与日志**：批量找回被移动或改名的曲目，或下载日志。", "**曲庫工具與日誌**：批次找回被移動或改名的曲目，或下載日誌。", "**Library tools and logs**: find tracks whose files were moved or renamed, or download the logs."),
+          L("**开关开机动画**：**碟机 → 曲库、网络与系统 → 开机动画**。关闭后碟机只显示静态开机画面，Engine 准备好就直接进入；默认开启，下次启动起生效。不想等时，点一下屏幕就能跳过动画。",
+            "**開關開機動畫**：**碟機 → 曲庫、網路與系統 → 開機動畫**。關閉後播放機只顯示靜態開機畫面，Engine 準備好就直接進入；預設開啟，下次啟動起生效。不想等時，點一下螢幕就能跳過動畫。",
+            "**Start-up film on or off**: **Deck → Library, network & system → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and a change counts from the next start; a touch skips the film."),
           L("**SSH 终端访问**：在 **远程与直播 → SSH 终端访问** 启用 SSH，添加公钥或设置 root 密码（碟机只保存其哈希，全部 16 款机型）；公钥比密码更安全。", "**SSH 終端存取**：在 **遠端與直播 → SSH 終端存取** 啟用 SSH，新增公鑰或設定 root 密碼（播放機只保存其雜湊，全部 16 款機型）；公鑰比密碼更安全。", "**SSH access**: turn SSH on under **Remote & live → SSH access** and add a public key or a root password (the deck keeps only a hash; all 16 models); a public key is safer."),
-          L("**安装扩展 Mod**：在 <a href=\"#mods\">Mod 社区</a> 下载 DMX 控灯、Tailscale 远程访问、俱乐部纯净模式等 `.tar.gz` 插件包，再到网页控制台上传安装。", "**安裝擴充 Mod**：在 <a href=\"#mods\">Mod 社群</a> 下載 DMX 控燈、Tailscale 遠端存取、俱樂部純淨模式等 `.tar.gz` 外掛包，再到網頁主控台上傳安裝。", "**Optional Mods**: download Mods (DMX Studio, Tailscale Remote, Minimal Club Mode, and more) from <a href=\"#mods\">Mod Hub</a> and upload the `.tar.gz` package in the Web Console."),
+          L("**安装扩展 Mod**：在 <a href=\"#mods\">Mod 社区</a> 下载 DMX 控灯、Tailscale 远程访问、键盘等 `.tar.gz` 插件包，再到网页控制台上传安装。", "**安裝擴充 Mod**：在 <a href=\"#mods\">Mod 社群</a> 下載 DMX 控燈、Tailscale 遠端存取、鍵盤等 `.tar.gz` 外掛包，再到網頁主控台上傳安裝。", "**Optional Mods**: download Mods (DMX Studio, Tailscale Remote, keyboards and more) from <a href=\"#mods\">Mod Hub</a> and upload the `.tar.gz` package in the Web Console."),
         ] },
         { k: "shots", items: [
           { name: "15-webui-wifi-drop.png", cap: L("网页控制台：Wi-Fi 传歌与碟机设置", "網頁主控台：Wi-Fi 傳歌與播放機設定", "Web Console: Wi-Fi drop & deck settings") },
           { name: "37-webui-community-mods.png", cap: L("网页控制台：浏览与管理 Mod 插件", "網頁主控台：瀏覽與管理 Mod 外掛", "Web Console: browse and manage Mods") },
         ] },
         { k: "h", id: "nextmods", x: L("自动歌单记录与全新官方 Mod", "自動歌單記錄與全新官方 Mod", "Set tracklist & new official Mods") },
-        { k: "note", x: L(
-          "5.4.0.3 r5 新增：加入演出自动歌单记录与多个官方扩展 Mod（旧版「纯粹俱乐部演出模式」Mod 将由内置性能模式替代）。",
-          "5.4.0.3 r5 新增：加入演出自動歌單記錄與多個官方擴充 Mod（舊版「純粹俱樂部演出模式」Mod 將由內建效能模式取代）。",
-          "Added in 5.4.0.3 r5: automatic live set tracklists and new official Mods (built-in Performance Mode replaces Minimal Club Mode)."
-        ) },
         { k: "ul", x: [
           L("**演出自动歌单（`设置 → 服务 → 录音时自动生成歌单`）**：一体机直播或使用原厂录音时自动记录主输出真正出声的曲目；独立碟机（无内置混音台）通过 `设置 → 服务 → 直播推流` 记录双机合并歌单，均可在 `:8080` **演出曲目表** 导出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**演出自動歌單（`設定 → 服務 → 錄音時自動產生歌單`）**：一體機直播或使用原廠錄音時自動記錄主輸出真正出聲的曲目；獨立播放機（無內建混音器）透過 `設定 → 服務 → 直播推流` 記錄雙機合併歌單，皆可在 `:8080` **演出曲目表** 匯出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**Automatic set tracklist (`Settings → Services → Auto Tracklist on Record`)**: on all-in-ones, records audible master tracks during Live Stream or stock recording; on linked standalone players (no internal mixer), `Settings → Services → Live Stream` records one shared set tracklist — export `.txt`, `.cue`, Mixcloud, JSON, or `/live/nowplaying.txt` (OBS) under **Set tracklist** in `:8080`."),
           L("**官方双系统切换 Mod（`dual-os-switch`）**：在控制中心、网页控制台或可选开机界面间切换到你自行安装于 `/data/enginex/rkb/` 的备用运行时，退出或异常时自动回到 Engine OS（本 Mod 不包含任何第三方固件或密钥）。", "**官方雙系統切換 Mod（`dual-os-switch`）**：在控制中心、網頁主控台或選用開機畫面間切換至你自行安裝於 `/data/enginex/rkb/` 的備用執行時期，退出或異常時自動回到 Engine OS（本 Mod 不包含任何第三方韌體或金鑰）。", "**Official Dual OS Switch Mod (`dual-os-switch`)**: switch from Control Center, the Web Console, or an optional boot choice to a user-installed alternate runtime under `/data/enginex/rkb/` with guaranteed return to Engine OS (ships no third-party firmware or keys)."),
