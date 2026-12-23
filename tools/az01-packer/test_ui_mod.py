@@ -29657,6 +29657,11 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
             self.assertIn(f'dvsDeck{deck}=', src)
             self.assertIn(f'DVS Deck {deck}	', tsv)
         self.assertIn('readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs")', src)
+        # Shown on the models of dvs_rt.h's list and no others: elsewhere the software hears the finished mix or a microphone.
+        shown = re.search(r'property bool scHasDvs: .*?(\[[^\]]*\])\.indexOf\(scBoard\)', src)[1]
+        hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
+        listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
+        self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
         self.assertIn('ExternalScratchWheelTouch', src)

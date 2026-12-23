@@ -23,8 +23,10 @@ for row in open(sys.argv[1], errors="replace"):
             seen[key] = max(seen.get(key, -120), int(db))
 if not seen:
     sys.exit("no tone levels in the log")
-for s in ("0", "1", "2", "3", "4"):
-    name = "every channel on its deck" if s == "0" else f"channel {s} on LINE"
+for s in ("0", "1", "2", "3", "4", "Mic1", "Mic2", "Aux", "SwitchOn", "SwitchOff"):
+    if not s.isdigit() and not any(k[0] == s for k in seen):
+        continue  # mixed in by the unit's hardware, or not there
+    name = "every channel on its deck" if s == "0" else f"channel {s} on LINE" if s.isdigit() else f"Bluetooth/AUX switch {s[6:].lower()}" if s.startswith("Switch") else f"{s} on"
     outs = sorted({k[1] for k in seen if k[0] == s})
     heard = {o: [f"capture {c} ({seen[(s, o, c)]} dB)" for c in range(1, 9) if seen.get((s, o, c), -120) > -60] for o in outs}
     print(f"{name} (Line state {line.get(s, '?')}):")

@@ -340,10 +340,10 @@ static void pairs(void) {
     uint32_t pair[4] = {0};
     const uint8_t none = DVS_RT_PAIR_INVALID;
     /* One stereo input: deck 1 on it, nothing moves anywhere. */
-    dvs_rt_pairs_for_board("JP24", 1u, home, order);
-    assert(home[0] == 0u && home[1] == none && home[2] == none && home[3] == none && order[0] == none);
-    assert(dvs_pairs_choose(home, order, 1u, 0u, 0u, 1, pair) == 1 && pair[0] == 1u);
-    assert(dvs_pairs_choose(home, order, 1u, 0xfu, 0u, 0, pair) == 0 && pair[0] == 1u);
+    dvs_rt_pairs_for_board("RMZ2", 3u, home, order);
+    assert(home[0] == 1u && home[1] == none && home[2] == none && home[3] == none && order[0] == none);
+    assert(dvs_pairs_choose(home, order, 1u, 0u, 0u, 1, pair) == 1 && pair[0] == 2u);
+    assert(dvs_pairs_choose(home, order, 1u, 0xfu, 0u, 0, pair) == 0 && pair[0] == 2u);
     for (int b = 0; b < 2; b++) {
         dvs_rt_pairs_for_board(b ? "JC11S" : "JC11", 4u, home, order);
         memset(pair, 0, sizeof pair);

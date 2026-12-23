@@ -1041,7 +1041,8 @@ static void dvs_diag_refusal_file(const char *reason) {
 
 static unsigned dvs_board_pair_capacity(const char *board_code) {
     if (!board_code) return 0u;
-    return (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) ? 4u : 1u;
+    if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) return 4u;
+    return dvs_rt_ascii_eq_ci(board_code, "JP24") || dvs_rt_ascii_eq_ci(board_code, "RMZ2") ? 3u : 1u;
 }
 
 static void dvs_publish_deck_refusals(void) {
@@ -1094,7 +1095,8 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
     if (capacity > 4u) capacity = 4u;
     uint8_t home[4], order[4];
     const int prime4 = board_code && dvs_rt_is_prime4(board_code);
-    if (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE)) {
+    const int g2 = board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u;
+    if (g2 || (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE))) {
         uint32_t asked = 0u;
         for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) asked |= UINT32_C(1) << d;
         dvs_rt_pairs_for_card(asked, home, order);

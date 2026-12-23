@@ -121,10 +121,38 @@ static void test_channel_peaks_and_mute(const char *dir) {
     dvs_refresh_deck_bindings("JC11", 4u);
     assert(dvs_deck_modes[3] == 2 && !dvs_deck_refusal[3][0] && dvs_rt_deck_pair(&dvs_ring, 3) == 2u);
 
-    /* Boards with one stereo input: Deck 1 on it, others refused as before. */
+    /* SYSTEM ONE, one line input: Deck 1 on it (AUX, behind the microphones' pair), others refused as before. */
     dvs_requested_modes[0] = 2;
-    dvs_refresh_deck_bindings("JC16", 1u);
-    assert(dvs_ring.active_mask == 1u && dvs_rt_deck_pair(&dvs_ring, 0) == 0u && dvs_deck_refusal[3][0]);
+    dvs_refresh_deck_bindings("RMZ2", 3u);
+    assert(dvs_ring.active_mask == 1u && dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_deck_refusal[3][0]);
+
+    /* A board that captures its own mix (PRIME 2, PRIME GO): no deck gets it, so nothing is muted, and the page says why. */
+    static const char *const mix[] = {"JC16", "JP11", "JP11S"};
+    for (unsigned b = 0; b < 3u; b++) {
+        dvs_refresh_deck_bindings(mix[b], 1u);
+        assert(dvs_ring.active_mask == 0u && dvs_deck_modes[0] == 0 && dvs_deck_refusal[0][0] && dvs_deck_refusal[3][0]);
+        int32_t mixed[2] = {0x12340000, 0x56780000};
+        assert(dvs_rt_capture_tap_and_mute(&dvs_ring, mixed, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100u) == 0);
+        assert(mixed[0] == 0x12340000 && mixed[1] == 0x56780000);
+    }
+
+    /* PRIME 4 G2 has two turntable inputs, CH3 and CH4: every pair of decks gets one each, and pair 1 (the microphones) nobody. */
+    for (uint32_t on = 1u; on < 16u; on++) {
+        for (unsigned d = 0; d < 4u; d++) dvs_requested_modes[d] = on >> d & 1u ? 2 : 0;
+        dvs_refresh_deck_bindings("JP24", 3u);
+        assert(dvs_ring.active_mask == on);
+        unsigned readers[2] = {0, 0}, decks = 0;
+        for (unsigned d = 0; d < 4u; d++) {
+            if (!(on >> d & 1u)) continue;
+            const unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+            assert(p != 0u && p != 3u && !dvs_deck_refusal[d][0]);
+            decks++;
+            if (p < 3u) readers[p - 1u]++;
+        }
+        assert(readers[0] <= 1u && readers[1] <= 1u && readers[0] + readers[1] == (decks < 2u ? decks : 2u));
+        if (on >> 2 & 1u) assert(dvs_rt_deck_pair(&dvs_ring, 2) == 1u); /* Deck 3 on CH3 */
+        if (on >> 3 & 1u) assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u); /* Deck 4 on CH4 */
+    }
 }
 
 /* A carrier of `hz` on `pair`, `speed` times as fast; everything else silent (or the unit's mix on pair 1). */

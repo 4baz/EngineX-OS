@@ -13,7 +13,7 @@ import (
 )
 
 func TestBoardCapabilitiesDVS(t *testing.T) {
-	for _, b := range []string{"PRIME4", "PRIME4PLUS", "SCLIVE4", "SCLIVE2", "PRIME2", "PRIMEGO", "MIXSTREAMPRO", "PRIME4G2", "SYSTEMONE"} {
+	for _, b := range []string{"PRIME4", "PRIME4PLUS", "SCLIVE4", "PRIME4G2", "SYSTEMONE"} {
 		if !boardCapabilities(b).DVS {
 			t.Errorf("board %s should advertise DVS capability", b)
 		}
@@ -22,6 +22,49 @@ func TestBoardCapabilitiesDVS(t *testing.T) {
 		if boardCapabilities(b).DVS {
 			t.Errorf("standalone player %s must not advertise DVS capability", b)
 		}
+	}
+	// Offered until 5.4.0.5. The first three capture their own finished mix, and DVS muted it in their recordings; the
+	// others have no input for a turntable.
+	for _, b := range []string{"PRIMEGO", "PRIMEGOPLUS", "PRIME2", "SCLIVE2", "MIXSTREAMPRO", "MIXSTREAMPROPLUS", "MIXSTREAMPROGO"} {
+		if boardCapabilities(b).DVS {
+			t.Errorf("board %s has no turntable input the software hears by itself", b)
+		}
+	}
+}
+
+// A DVS setting left from an earlier version on a unit without such an input: shown as off, no decoder, and refused anew.
+func TestDVSSettingOnAUnitWithoutATurntableInput(t *testing.T) {
+	oldCompat := deviceCompatiblePath
+	compatFile := filepath.Join(t.TempDir(), "compatible")
+	if err := os.WriteFile(compatFile, []byte("inmusic,jp11\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compatFile
+	defer func() { deviceCompatiblePath = oldCompat }()
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("dvs_deck1=auto\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{AccessToken: "t", UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	if v := s.loadUI(); v.DVSDeck1 != "off" || v.Capabilities.DVS || dvsAnyActive(v) {
+		t.Fatalf("PRIME GO still has DVS: %q %v", v.DVSDeck1, v.Capabilities.DVS)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?dvsDeck1=serato", nil)
+	req.RemoteAddr = "127.0.0.1:9999"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on PRIME GO, got %d %s", w.Code, w.Body.String())
+	}
+	// Any change the DJ makes takes the old line out of the file.
+	req = httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?dvsDeck2=off", nil)
+	req.RemoteAddr = "127.0.0.1:9999"
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	conf, err := os.ReadFile(filepath.Join(uiDir, "settings.conf"))
+	if w.Code != http.StatusOK || err != nil || strings.Contains(string(conf), "dvs_deck") {
+		t.Fatalf("after a change: %d %v\n%s", w.Code, err, conf)
 	}
 }
 
