@@ -17049,6 +17049,52 @@ int avcodec_receive_packet(void *ctx, void *pkt) {
     return real ? se_receive_packet(ctx, pkt, real) : -ENOSYS;
 }
 
+/* The start of a second-generation unit (#475). Its root file system is read only, so the official Engine always starts first; our ALSA file gets
+ * us into its main thread, boot-activate.sh switches EngineX on beside it, and then systemd starts Engine again with this hook. Engine used to go on
+ * loading meanwhile, and then took 2 to 4 s to obey systemd's SIGTERM while nothing else could start. Now it waits here, before it has opened a
+ * library or its settings, until boot-activate.sh has answered (start_answer there):
+ *   restart  it is about to ask systemd: this Engine ends at once, by itself. Not with 0, which the official engine script takes for "power off", but
+ *            with a code that script knows nothing about; should systemd have refused the restart, its Restart=on-failure starts our Engine too.
+ *   stay     safe mode, another Engine, an update that waits, a lock: the official Engine goes on.
+ * It goes on as well when the activation ends without an answer (an older one, or an error), and after START_WAIT_MS, whatever happens then. */
+enum { START_WAIT_MS = 10000, START_LEAVES = 75 };
+static int start_answer(const char *path) { // its first letter, 0: none yet
+    char c = 0;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (read(fd, &c, 1) != 1) c = 0;
+    close(fd);
+    return c;
+}
+static void start_log(const char *what, uint64_t since) {
+    fprintf(stderr, "engine-ui-hook: start: %s (%u ms after our ALSA file was read)\n", what, (unsigned)(mono_ms_now() - since));
+}
+static void start_nap(void) { nanosleep(&(struct timespec){0, 10000000L}, NULL); }
+static void start_wait(pid_t activation, const char *answer, uint64_t since) {
+    const char *env = getenv("ENGINEX_START_WAIT_MS");
+    const uint64_t limit = env && *env ? strtoul(env, NULL, 10) : START_WAIT_MS;
+    for (;;) {
+        const int over = waitpid(activation, NULL, WNOHANG) != 0; // looked at first: what it wrote is there by then
+        const int said = start_answer(answer);
+        if (said == 'r') {
+            start_log("EngineX is ready, the official Engine makes room", since); // now: systemd's SIGTERM is mostly faster than what follows
+            // Only once systemd has been asked: the activation has ended, or systemd has ended it together with the rest of engine.service.
+            const uint64_t from = mono_ms_now();
+            while (!over && waitpid(activation, NULL, WNOHANG) == 0 && mono_ms_now() - from < 2000) start_nap();
+            _exit(START_LEAVES);
+        }
+        if (said || over) {
+            start_log(said ? "EngineX stays off, the official Engine goes on" : "the activation gave no answer, the official Engine goes on", since);
+            return;
+        }
+        if (mono_ms_now() - since >= limit) {
+            start_log("the activation takes too long, the official Engine goes on beside it", since);
+            return;
+        }
+        start_nap();
+    }
+}
+
 // #61 / #67: One-shot ALSA boot loader for SC LIVE 4 (inmusic,jp21) and devices
 // with read-only root filesystems where LD_PRELOAD cannot be placed in rootfs.
 HF_INTERPOSE(HF_ALWAYS)
@@ -17070,6 +17116,10 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
     int fd = open(once_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0) close(fd);
 
+    const uint64_t since = mono_ms_now();
+    char answer[PATH_MAX];
+    snprintf(answer, sizeof answer, "%s/enginex-start-answer", run_dir);
+    unlink(answer);
     fprintf(stderr, "engine-ui-hook: ALSA one-shot boot hook triggered; activating EngineX OS\n");
     pid_t pid = fork();
     if (pid == 0) {
@@ -17106,6 +17156,13 @@ int enginex_alsa_boot_hook(void *root, void *config, void **dst, void *private_d
             execv("/bin/sh", argv);
         }
         _exit(1);
+    }
+    const char *dir = getenv("ENGINEX_CUSTOM");
+    const pid_t film = pid > 0 ? bv_film_start(dir && *dir ? dir : "/data/enginex") : 0;
+    if (pid > 0) start_wait(pid, answer, since);
+    if (film > 0) { // the official Engine goes on: its start picture comes back
+        kill(film, SIGUSR1);
+        for (int i = 0; i < 50 && waitpid(film, NULL, WNOHANG) == 0; i++) start_nap();
     }
     return 0;
 }

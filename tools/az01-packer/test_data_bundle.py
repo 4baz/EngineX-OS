@@ -1743,7 +1743,9 @@ exec REAL "$@"
             'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
         }
         eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
-        self.assertEqual(eng.returncode, 0, eng.stderr)
+        # #475: it waited for the activation and made room, with the one code that neither powers the unit off (0) nor means something else.
+        self.assertEqual(eng.returncode, 75, eng.stderr)
+        self.assertIn('the official Engine makes room', eng.stderr)
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -2655,6 +2657,67 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(calls.read_text().splitlines(), [f'--mount-path {media}/STICK'])
         self.assertEqual(gcalls.read_text().splitlines(),
                          [f'--heal-mount {media}/ENGINE_STICK --fix-mp3-grids --timeout 5s'])
+
+    def boot_run(self, name, *args, safe=None, engine=None):
+        """One run of boot-activate.sh under a stand-in systemd: what the waiting official Engine is told, and what systemctl was asked, each with the
+        answer that was there at that moment."""
+        src = self.extract(self.build(out='out-' + name))
+        root = self.tmp / name
+        dest, run_dir = root / 'enginex', root / 'run'
+        (dest / 'ui').mkdir(parents=True)
+        run_dir.mkdir()
+        answer = run_dir / 'enginex-start-answer'
+        if safe:
+            (root / safe).parent.mkdir(parents=True, exist_ok=True)
+            (root / safe).touch()
+        shims = root / 'shims'
+        shims.mkdir()
+        (shims / 'systemctl').write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$*" "$(cat "{answer}" 2>/dev/null)" >> "{root}/asked"\n')
+        (shims / 'systemctl').chmod(0o755)
+        guard = dest / 'bundle/bin/engine-ui-guard'
+        guard.parent.mkdir(parents=True)
+        guard.write_text('#!/bin/sh\n')
+        guard.chmod(0o755)
+        ba = root / 'boot-activate.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/')
+                      .replace('/usr/Engine/Scripts/engine', str(root / 'no-engine-script')))
+        env = dict(self.env, PATH=f"{shims}:{self.env['PATH']}", ENGINEX_CUSTOM=str(dest), ENGINEX_RUN_DIR=str(run_dir), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_GUARD_RUN_DIR=str(root / 'guard'), ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'), ENGINEX_TIMESTAMP_FILE=str(root / 'no-ts'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'), ENGINEX_PRODUCT_CODE_FILE=str(root / 'no-product-code'), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz'))
+        if engine:
+            env['ENGINEX_ENGINE_BIN'] = str(engine)
+        res = subprocess.run(['sh', str(ba), *args], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        asked = (root / 'asked').read_text().splitlines() if (root / 'asked').exists() else []
+        return answer.read_text().strip() if answer.exists() else None, asked, run_dir
+
+    def test_the_waiting_official_engine_is_told_what_to_do_475(self):
+        """At every start the official Engine waits in our ALSA hook (start_wait in engine_ui_hook.c). Without a word from here it stands still until this
+        script has ended, or 10 s; a wrong "restart" would end it with nothing that starts it again."""
+        said, asked, run_dir = self.boot_run('plain')
+        self.assertEqual(said, 'restart')
+        self.assertEqual([a for a in asked if 'engine.service' in a.split('|')[0].split()], ['restart --no-block engine.service|restart'], 'said before systemd is asked')
+        self.assertTrue(all(a.endswith('|') for a in asked[:asked.index('restart --no-block engine.service|restart')]), asked)
+        # Safe mode, in /data or (with a full /data) in /run: known at once, so nothing is waited for.
+        for name, marker in (('safe', 'enginex/ui/safe-mode'), ('volatile', 'guard/safe-mode')):
+            said, asked, _ = self.boot_run(name, safe=marker)
+            self.assertEqual(said, 'stay', name)
+            self.assertTrue(asked and all(a.endswith('|stay') for a in asked), asked)
+            self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()], name)
+        other = self.tmp / 'Engine-other'
+        other.write_bytes(fake_engine_build_id('00' * 20))
+        said, asked, _ = self.boot_run('other-engine', engine=other)
+        self.assertEqual(said, 'stay')
+        self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()])
+        # The helper runs beside our own Engine say nothing, in safe mode neither.
+        for args in (('--restore-tz',), ('--convert-mounted',)):
+            self.assertEqual(self.boot_run('helper' + args[0], *args, safe='enginex/ui/safe-mode')[:2], (None, []))
+        # Until engine-ui-guard has ended a crash loop, systemd must not give up: the official Engine's start, three crashes, three more without the
+        # Mods, and the start in safe mode. At systemd's own 5 starts within 10 s a unit stayed dark.
+        limit = int(re.search(r'failures=\$\{ENGINEX_BOOT_CRASH_LIMIT:-(\d+)\}', (HERE.parents[1] / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_text())[1])
+        unit = (run_dir / 'systemd/system/engine.service.d/99-enginex.conf').read_text().split('[Service]')[0]
+        self.assertGreaterEqual(int(re.search(r'(?m)^StartLimitBurst=(\d+)$', unit)[1]), 1 + 2 * limit + 1)
 
     def test_boot_volatile_safe_mode_blocks_mount_conversion(self):
         # /data full: only /run/enginex/guard/safe-mode exists. Use the real

@@ -327,8 +327,7 @@ Item {
                 // #140: wait for the boot splash controller to unlock before opening
                 // Control Center, without walking the item tree on every early tick.
                 if (!splashUnlocked() && step <= 40) return
-                // The startup film holds the stock hand-over until its finale is in (checklist row 755):
-                // report the splash once it has gone, as a DJ waits for it, not while the film still plays.
+                // Report the splash once it has gone, not while it still fades (its film or picture goes when Engine is ready).
                 if (splashActive() && step <= 40) return
                 if (!probe.section) {
                     PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameSettings)
