@@ -971,6 +971,57 @@ console.log(JSON.stringify([at(false, true), at(true, true), at(false, false)]))
         self.assertEqual(got[1], [["126", "50"], True, False, 0])      # shown: the tempo as before; "Calculating" is not in question
         self.assertEqual(got[2], [None, False, False, 0])
 
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_a_resting_deck_wakes_at_its_first_movement_and_a_playing_one_is_not_listened_to(self):
+        block = packs.REST_WAVEFORM_STILL
+        listener = re.search(r"(?s)Connections \{\n(.*?)\n    \}\n", block).group(1)
+        self.assertIn("target: slipWaveform.scRestMoves\n", listener)
+        enabled = re.search(r"enabled: (.*)", listener).group(1)
+        moved = re.search(r"function onValueChanged\(\) \{ (.*) \}", listener).group(1)
+        now = re.search(r"function scRestNow\(\) \{(.*)\}", block).group(1)
+        second = re.search(r"(?s)onTriggered: \{(.*?)\n        \}", block).group(1)
+        got = self._node(f"""
+let at = 1000, reads = 0;
+const scRestMoves = {{get value() {{ reads++; return at }}}};
+const slipWaveform = {{scRestStill: false, scRestSeen: -1, isRemoteDeck: false, scRestMoves: scRestMoves, scRestNow() {{{now}}}}};
+const second = () => {{ if (!slipWaveform.scRestStill) {{{second}}} }};
+const signal = p => {{ at = p; if ({enabled}) {{ {moved} }} }};      // what the Engine says at every step of the position
+const out = {{}};
+for (const [name, to] of [["play", 1001], ["jog back", 999.5], ["needle drop", 90000], ["hot cue", 12], ["start of the track", 0]]) {{
+    at = 1000; second(); second(); second();
+    const rested = slipWaveform.scRestStill;
+    signal(1000);                                                      // said again without a movement: rests on
+    const still = slipWaveform.scRestStill;
+    signal(to);
+    out[name] = [rested, still, slipWaveform.scRestStill];
+}}
+reads = 0;
+for (let i = 1; i <= 600; i++) signal(5000 + i);
+console.log(JSON.stringify([out, reads]));
+""")
+        self.assertEqual(got, [{name: [True, True, False] for name in ("play", "jog back", "needle drop", "hot cue", "start of the track")}, 0])
+
+    def test_no_line_of_the_rest_watch_is_changed_by_its_own_handler(self):
+        """A property bound to something its own change handler writes is worked out again while it is still being written: Qt logs a
+        binding loop and keeps the old value (found in the first cut of this change, at every wake-up of a deck)."""
+        block = re.sub(r"\bslipWaveform\.", "", re.sub(r"//.*", "", packs.REST_WAVEFORM_STILL))
+        functions = dict(re.findall(r"function (\w+)\(\) (\{.*\})", block))
+        bound = dict(re.findall(r"(?m)^    (?:readonly )?property \w+ (\w+): (.*)$", block))
+        handlers = {name[0].lower() + name[1:]: body for name, body in re.findall(r"(?m)^    on(\w+)Changed: (.*)$", block)}
+        self.assertTrue(set(handlers) <= set(bound) and handlers, handlers)
+
+        def reads(js, seen=()):
+            names = set(re.findall(r"[A-Za-z_]\w*", js))
+            for n in names - set(seen):
+                if n in functions or n in bound:
+                    names |= reads(functions.get(n) or bound[n], (*seen, *names))
+            return names
+
+        for name, body in handlers.items():
+            written = set(re.findall(r"(\w+) = ", body))
+            self.assertTrue(written, name)
+            self.assertFalse(written & reads(bound[name]), f"{name} is bound to what its own handler writes")
+
     def test_the_collection_check_looks_every_two_seconds_while_a_deck_plays(self):
         main = packs.SERVICES_MAIN
         self.assertIn("Timer { interval: root.scGcPlaying ? 2000 : root.scGcIdle ? 2000 : 500; repeat: true; running: true; onTriggered: root.scGcCheck() }", main)

@@ -31319,30 +31319,28 @@ console.log(JSON.stringify(out));
     @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
     def test_still_only_after_a_second_without_movement_and_woken_at_once(self):
         block = bp.REST_WAVEFORM_STILL
-        pos_handler = re.search(r"onScRestPosChanged: (.*)", block).group(1)
+        listener = re.search(r"Connections \{\n(.*?)\n    \}\n", block, re.S).group(1)
+        self.assertIn("target: slipWaveform.scRestMoves\n", listener)
+        enabled = re.search(r"enabled: (.*)", listener).group(1)
+        pos_handler = re.search(r"function onValueChanged\(\) \{ (.*) \}", listener).group(1)
         track_handler = re.search(r"onScRestWakeChanged: (.*)", block).group(1)
+        deck_handler = re.search(r"onScRestMovesChanged: (.*)", block).group(1)
         self.assertIn('Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))', block)
         self.assertIn("[waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]", block)
         tick = re.search(r"onTriggered: \{(.*?)\n        \}", block, re.S).group(1)
-        pos_binding = re.search(r"readonly property real scRestPos: (.*)", block).group(1)
+        moves = re.search(r"readonly property var scRestMoves: (.*)", block).group(1)
         now_body = re.search(r"function scRestNow\(\) (\{.*\})", block).group(1)
-        own = lambda js: re.sub(r"\b(scRestStill|scRestSeen|scRestPos|scRestPlayPos|scRestNow)\b", r"s.\1", re.sub(r"\bslipWaveform\.", "", js))
+        own = lambda js: re.sub(r"\b(scRestStill|scRestSeen|scRestPlayPos|scRestMoves|scRestNow)\b", r"s.\1", re.sub(r"\bslipWaveform\.", "", js))
         got = self._node(f"""
 let reads = 0, position = 0;
-const s = {{scRestStill: false, scRestSeen: -1, scRestPos: -1, isRemoteDeck: false,
-    scRestPlayPos: {{translator: {{get value() {{ reads++; return position }} }}}}}};
-s.scRestNow = function () {now_body.replace("scRestPlayPos", "s.scRestPlayPos")};
-const isRemoteDeck = null;
-// The QML engine works a binding out again when something it read has changed; the handler runs when the result has.
-let bound = false; // the binding read the play position the last time
-const evaluate = () => {{ const n = reads, v = {own(pos_binding)}; bound = reads > n; if (v !== s.scRestPos) {{ s.scRestPos = v; {own(pos_handler)} }} }};
-let still = false;
-const settle = () => {{ while (still !== s.scRestStill) {{ still = s.scRestStill; evaluate() }} }};
-evaluate();
+const deck = () => ({{translator: {{get value() {{ reads++; return position }}}}}});
+const s = {{scRestStill: false, scRestSeen: -1, isRemoteDeck: false, scRestPlayPos: deck()}};
+s.scRestMoves = {own(moves)};
+s.scRestNow = function () {own(now_body)};
 const running = () => !s.scRestStill;           // Timer.running binding
-const tick = () => {{ if (running()) {{ {own(tick).replace("isRemoteDeck", "s.isRemoteDeck")} }} settle() }};
-const move = (p) => {{ position = p; if (bound) evaluate(); settle() }};
-const load = () => {{ {own(track_handler)}; settle() }};
+const tick = () => {{ if (running()) {{ {own(tick).replace("isRemoteDeck", "s.isRemoteDeck")} }} }};
+const move = (p) => {{ position = p; if ({own(enabled)}) {{ {own(pos_handler)} }} }};   // the position's change signal
+const load = () => {{ {own(track_handler)} }};
 const out = [];
 tick(); out.push(s.scRestStill);                // first second: position just seen
 tick(); out.push(s.scRestStill);                // a second without movement: still
@@ -31357,9 +31355,12 @@ tick(); tick(); tick(); out.push(s.scRestStill);
 s.isRemoteDeck = false; load(); tick(); reads = 0;
 for (let p = 100; p < 160; p++) move(p);        // a second of play: sixty steps of the position, nothing worked out
 out.push(reads);
+tick(); tick(); out.push(s.scRestStill);
+s.scRestPlayPos = deck(); s.scRestMoves = {own(moves)}; {own(deck_handler)}; // the layer shows the other deck: woken
+out.push(s.scRestStill);
 console.log(JSON.stringify(out));
 """)
-        self.assertEqual(got, [False, True, False, False, False, True, False, True, False, 0])
+        self.assertEqual(got, [False, True, False, False, False, True, False, True, False, 0, True, False])
 
     def test_the_hook_rests_only_hidden_marked_waveforms_through_qquickitem_update(self):
         hook = self.HOOK.read_text()

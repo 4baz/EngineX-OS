@@ -16059,13 +16059,18 @@ REST_WAVEFORM_STILL = """
     property bool scRestStill: false
     property real scRestSeen: -1
     readonly property QObjProperty scRestPlayPos: Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))
-    function scRestNow() { return scRestPlayPos && scRestPlayPos.translator ? scRestPlayPos.translator.value : -1 }
-    // Bound to the play position only while the deck rests, to wake it: every waveform of a playing deck, shown or not, used to
-    // work this out again on every step of the position (up to eight times a picture).
-    readonly property real scRestPos: scRestStill ? scRestNow() : -1
+    readonly property var scRestMoves: scRestPlayPos ? scRestPlayPos.translator : null
+    function scRestNow() { return scRestMoves ? scRestMoves.value : -1 }
     readonly property var scRestWake: [waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]
-    onScRestPosChanged: if (scRestStill && scRestPos !== scRestSeen) scRestStill = false
+    // The first movement of a resting deck wakes it. Listened to only while it rests: bound to the position, every waveform of a
+    // playing deck, shown or not, worked this out again on every step (up to eight times a picture).
+    Connections {
+        target: slipWaveform.scRestMoves
+        enabled: slipWaveform.scRestStill
+        function onValueChanged() { if (slipWaveform.scRestNow() !== slipWaveform.scRestSeen) slipWaveform.scRestStill = false }
+    }
     onScRestWakeChanged: { scRestStill = false; scRestSeen = -1 }
+    onScRestMovesChanged: { scRestStill = false; scRestSeen = -1 }
     Timer {
         interval: 1000
         repeat: true
