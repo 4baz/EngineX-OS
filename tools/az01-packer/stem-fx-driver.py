@@ -1012,7 +1012,7 @@ def case_knobload():
         play()
         wait(2)
         at = frames()
-        js("(tr('/Client/Librarian/LoadToDeck1').state = true, tr('/Engine/Deck1/Play').state = true, 1)")
+        js("(load('/media/STICK/music/parts-1.wav', 1), tr('/Engine/Deck1/Play').state = true, 1)")
         w = until(lambda: js("deck(1)"), lambda v: v["stemmed"] and v["loaded"], 10, 0.05)
         play()
         wait(9)
@@ -1027,7 +1027,8 @@ def case_knobload():
         # A beat has the whole vocal, or nothing of it, or it is the one where that changes. An echo would be six and more beats in between.
         between = [v for v in beats if 0.03 < v < 0.93]
         check(not v["stemmed"] and w["stemmed"] and was == [False, True, True, True] and mode == 1 and len(beats) > 6 and len(between) < 3, how + ": no echo",
-              "parts before %s, now %s, the knob waits %s; the vocal in each beat of the new track: %s" % (was, on, waits, " ".join("%.3f" % v for v in beats[:16])))
+              "parts before %s, now %s, Stems on both tracks %s, mode %s, the knob waits %s; the vocal in each beat of the new track: %s" % (
+                  was, on, [v["stemmed"], w["stemmed"]], mode, waits, " ".join("%.3f" % v for v in beats[:16])))
         turn(4, 0, 64)
     key_lock(True)
     centre()
