@@ -8139,11 +8139,11 @@ static void mic_fx_tempo_poll(void) {
 
 // SC LIVE 4 with its second input on AUX: Mic 2 is no microphone then. The Web Console hides the Mic 2 rows while this file is there.
 static const char *mic_fx_aux_path = "/run/enginex/mic2-aux";
+static int mfx_aux_told = -1; // what the file says; -1 until the first look, so one left by an Engine before this one goes
 static void mic_fx_aux_publish(void) {
-    static int told = -1;
     if (!micfx_next) return;
     int selected = __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE);
-    if (selected < 0 || (selected != 0) == told) return; // negative: the selector is being switched, the next look sees where to
+    if (selected < 0 || (selected != 0) == mfx_aux_told) return; // negative: the selector is being switched, the next look sees where to
     if (selected) {
         int fd = open(mic_fx_aux_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0) return; // no /run/enginex yet: again at the next look
@@ -8151,7 +8151,7 @@ static void mic_fx_aux_publish(void) {
     } else {
         unlink(mic_fx_aux_path);
     }
-    told = selected != 0;
+    mfx_aux_told = selected != 0;
 }
 
 static void mic_fx_settings(int type, int amount, int type2, int amount2, float beats) {

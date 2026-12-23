@@ -316,6 +316,7 @@ static void test_aux_marker(void) {
     unlink(marker);
     FILE *f = fopen(marker, "w"); /* left by an Engine before this one */
     assert(f && !fclose(f));
+    mfx_aux_told = -1; /* as at Engine's start */
     aux_input_select = 0;
     lim_poll_once();
     CHECK(access(marker, F_OK), "no AUX: no marker, a stale one goes");
