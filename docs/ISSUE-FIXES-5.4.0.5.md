@@ -70,6 +70,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **#468 FX Off on Track Load is offered only where a channel has its own effect** | `pkg/webui`, `build_packs.py` | 1069 | `b5e72ee5e` | the row on SYSTEM ONE, none on a PRIME 4 |
 | **A load with Track Gain on does not read through the whole library** | `pkg/webui/track_gain.go` | 1070 | `a15746806` | loads from a stick with some ten thousand songs |
 | **#536 A tap in the streaming downloads never takes the playing song off a deck** | `build_packs.py` | 1071 | `1c8245978` | a playing deck with Lock Playing Deck on, D1 in the Offline Library |
+| **After the release: #457 theme 3.1.3 in the Mod Hub of the website, and the file that published units fetch stays there** | `docs/mods/registry.json`, `docs/mods/packages/`, `docs/mods/test_mods.py` | 1072 | `ff294a353` | Install in the Mod Hub on a unit with 5.4.0.4 or 5.4.0.5 |
 
 ## 1b. Deferred to the next update
 
@@ -190,7 +191,7 @@ No real unit had run 5.4.0.5 before its release. First report from a real unit: 
 | `#533` | closed: Beat Jump shows on the screen |
 | `#536` | closed: the playing song stays on its deck |
 | `#537` | open: works on the reporter's PRIME 4 since 13:10Z; the BPM number does not follow the record (known, a later version) |
-| `#457` | theme 3.1.2 reviewed: not on the Mod Hub yet, because it brings the old Offline Library page back; the exact lines were sent to its author |
+| `#457` | theme 3.1.2 reviewed: it brought the old Offline Library page back, so the exact lines were sent to its author; 3.1.3 with them came at 14:31 UTC, checked line by line, in the Mod Hub list of the website since 2026-12-23. Units offer it from the next version on (their list is built in), and the file their list names stays online (row 1072) |
 | `#534` | open: tiles for Mods, planned |
 | `#517` Automix | left open, waits for its author |
 | `#530` Practice Mode | left open, handled by the maintainer |

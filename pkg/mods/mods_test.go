@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,8 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
+	// Older files that units in the field still fetch; docs/mods/test_mods.py holds them in place.
+	paths = slices.DeleteFunc(paths, func(path string) bool { return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz" })
 	if err != nil || len(paths) != 18 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}

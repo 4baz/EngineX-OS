@@ -29,7 +29,7 @@ KNOWN = {
     "prime4-steady-leds 0.1.0": (
         "its LED file is the stock one of 5.3.0: no LED update after FX Off on Track Load (#481)",
         {"ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml": 36}),
-    "xdj-az-ui-theme 3.0.0": (
+    "xdj-az-ui-theme 3.1.3": (
         "a theme that draws its screens anew: no Track Gain badge, no Tap waveform to preview, hidden Beat FX are listed (#457)", None),
     "practice-mode 1.0.1": (
         "hides nothing a DJ sees: one line in each file does the same in other words (#530), and three are ours from before 5.4.0.5, "
