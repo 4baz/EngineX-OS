@@ -2321,15 +2321,21 @@ static int mi_send(const uchar *body, uint32_t len) {
     return ok;
 }
 
-static int mi_tell(int way) {
+/* Engine has set the hardware up, and that is over. Under mi_mu. now_ms may be older than what Engine said. */
+static int mi_set_up(uint64_t now_ms) { return mi_engine.known && (int64_t)(now_ms - mi_engine.ms) >= MI_SET_UP_MS; }
+
+/* Way 1 is said only while Engine has nothing to say: in the middle of its set-up, its last word (way 2) would be held back and the hardware left in the
+ * way in between, in which it mixes Engine's four outputs as four channels. */
+static int mi_tell(int way, uint64_t now_ms) {
     uchar b[sizeof mi_say + 2];
     memcpy(b, mi_say, sizeof mi_say);
     b[sizeof mi_say] = (uchar)way;
     b[sizeof mi_say + 1] = 0xF7;
     pthread_mutex_lock(&mi_mu);
-    mi_holds = way == MI_WAY_CARD;
+    const int ok = way != MI_WAY_CARD || mi_set_up(now_ms);
+    mi_holds = ok && way == MI_WAY_CARD;
     pthread_mutex_unlock(&mi_mu);
-    return mi_send(b, sizeof b);
+    return ok && mi_send(b, sizeof b);
 }
 
 /* The lights of the FX select buttons (notes 12-15 on channel 16) as Engine left them. The hardware dims them when it changes over, not knowing which effect
@@ -4180,11 +4186,11 @@ static void mi_tick(uint64_t now_ms) {
     const unsigned rate = MI_GET(mi_out) ? MI_GET(mi_out_rate) : 0u;
     const int streams = rate && in && alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take);
     pthread_mutex_lock(&mi_mu);
-    const int set_up = mi_engine.known && now_ms - mi_engine.ms >= MI_SET_UP_MS;
+    const int set_up = mi_set_up(now_ms);
     pthread_mutex_unlock(&mi_mu);
     const enum mi_state before = mi_change.state;
     const int tell = mi_step(&mi_change, &mi, __atomic_load_n(&mi_wanted, __ATOMIC_ACQUIRE), streams && set_up, rate ? rate : 44100u, now_ms);
-    if (tell != MI_TELL_NONE && !mi_tell(tell == MI_TELL_SECOND ? MI_WAY_CARD : MI_WAY_ENGINE))
+    if (tell != MI_TELL_NONE && !mi_tell(tell == MI_TELL_SECOND ? MI_WAY_CARD : MI_WAY_ENGINE, now_ms))
         fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware cannot be told\n");
     const int card = mi_change.state == MI_SECOND && !mi_change.stays;
     if (card != __atomic_load_n(&mi_card, __ATOMIC_RELAXED)) {

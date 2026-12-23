@@ -16,6 +16,7 @@
  *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
  *     stay silent for it.
  *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
+ *  8. When Engine sets the hardware up while the hook is about to ask, Engine's words reach it, all of them.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -143,8 +144,10 @@ static void fake_q_free(void *q) { (void)q; }
 static void fake_q_root(void *q, const uchar *a) { memcpy(((struct query *)q)->root, a, 2); }
 static void fake_q_type(void *q, int t) { ((struct query *)q)->type = t; }
 static void fake_q_index(void *q, int i) { ((struct query *)q)->index = i; }
+static void (*meanwhile)(void); /* what Engine does while the hook is about to say something */
 static int fake_q_ask(void *seq, void *q) {
     struct query *x = q;
+    if (meanwhile) { void (*f)(void) = meanwhile; meanwhile = NULL; f(); }
     assert(seq == (void *)&own_seq && x->type == 0);
     if (x->root[0] != 128 || x->root[1] != 7 || x->index) return -2; /* Engine's port 7 has one reader, the mixer hardware */
     x->addr[0] = 20; x->addr[1] = 0;
@@ -196,6 +199,7 @@ static double heard_mix;        /* Engine's captured mix against the usual one, 
 static int engine_hears_input;  /* a raw input came through to Engine */
 static int check_capture = 1;
 static int no_capture;          /* Engine does not capture for so many blocks (-1: ever) */
+static int no_ticks;            /* the worker does not come to look */
 static int peak[4];             /* what reached the decoder, by pair */
 static void block(void) {
     static int32_t in[N * MI_CH], made[N * MI_CH];
@@ -230,12 +234,13 @@ static void block(void) {
         for (unsigned p = 0; p < 4; p++) for (unsigned i = 0; i < nf * 2; i++) if (abs(s[p][i]) > peak[p]) peak[p] = abs(s[p][i]);
     for (int k = 0; k < 2; k++) { /* 5.8 ms a block; the worker looks every 3 ms or so */
         clock_ms += 3;
-        mi_tick(clock_ms);
+        if (!no_ticks) mi_tick(clock_ms);
     }
     if (mi_card && hw.way != 1) hw.believed++;
     if (hw.answers) { /* JC11_Mixer_Device.qml: any answer but "0" and it says 2 again */
         hw.answers = 0;
         assert(engine_says(2) == SEQ_EV_SIZE);
+        if (mi_engine.ms > clock_ms) mi_engine.ms = clock_ms; /* the clock of this test */
     }
 }
 static void run(int ms) { for (int i = 0; i < ms * FS / 1000 / N + 1; i++) block(); }
@@ -571,6 +576,44 @@ static void test_told_again(const char *dir) {
     stop();
 }
 
+/* Engine sets the hardware up at the very moment the hook asks for CH3: its own words count, and they are never cut in half. */
+static void test_engine_and_hook_at_once(const char *dir) {
+    start(dir, "JC11");
+    engine_sets_up();
+    run(4000);
+    dvs_on(4);
+    mi_tick(clock_ms);
+    no_ticks = 1; run(100); no_ticks = 0;
+    assert(mi_change.state == MI_QUIET && MI_GET(mi.now) && MI_GET(mi.silent) >= FS / 16u); /* silent: the next tick asks */
+    const int asks = told;
+    mi_engine.ms = clock_ms + 1; /* Engine has begun: "0" is on its way out, and it has not come as far as saying that it is new */
+    mi_tick(clock_ms);
+    assert(told == asks && !mi_holds);
+    assert(engine_says(0) == SEQ_EV_SIZE && engine_says(2) == SEQ_EV_SIZE && told == asks + 2 && asked(2)); /* and "2" reaches the hardware */
+    mi_engine.ms = clock_ms;
+    run(1500);
+    assert(hw.way == 2 && out.now > .999);
+    run(3000);
+    assert(mi_change.state == MI_SECOND && hw.way == 1);
+    no_harm("at once", FADE);
+
+    dvs_on(0); run(1000);
+    mi_engine.ms = clock_ms + 100; /* it has spoken after this tick has looked at the clock */
+    dvs_on(4);
+    mi_tick(clock_ms);
+    assert(mi_change.state == MI_FIRST);
+    mi_engine.ms = clock_ms;
+    run(200);
+    assert(mi_change.state == MI_FIRST && out.now > .999);
+
+    look();
+    meanwhile = engine_sets_up; /* all of Engine's words between the hook's decision and its message: way 1 is the hardware's last, and Engine's counts */
+    run(6500);
+    assert(!meanwhile && mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    no_harm("in between", FADE);
+    stop();
+}
+
 /* Who reads which turntable, for every choice of decks. */
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
@@ -619,6 +662,7 @@ int main(void) {
     test_silence_is_not_zero(dir);
     test_opened_again(dir);
     test_told_again(dir);
+    test_engine_and_hook_at_once(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
