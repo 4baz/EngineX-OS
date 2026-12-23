@@ -4,7 +4,7 @@
 - **Release tag in the manifest**: `v5.4.0.5` (new version; `newerVersion` sees `5.4.0.5` as newer than `5.4.0.4` and every `v5.4.0.4-rN`).
 - **Scope**: `v5.4.0.4-r5` → `v5.4.0.5`. For decks on an earlier 5.4.0.4 build it also carries every r2 to r5 change (see `docs/ISSUE-FIXES-5.4.0.4.md`).
 - **Build commit**: pending.
-- **Rollback point**: tag `v5.4.0.4-r5`.
+- **Rollback point**: tag `v5.4.0.4-r5` (`955aa9e09a8ce10644e9eb13054474c4fa839416`).
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.5-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files).
 - **Signature**: pending.
 
