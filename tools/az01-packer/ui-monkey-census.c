@@ -11,6 +11,8 @@
  * Lines go to UIMONKEY_MARKS. Nothing is kept back or filled, so memory is what it is on a deck.
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o census.so ui-monkey-census.c -ldl -lpthread */
 #define _GNU_SOURCE
+#include <sys/uio.h>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <malloc.h>
 #include <pthread.h>
@@ -169,6 +171,15 @@ static uint32_t receivers(const uintptr_t *d) {
         for (const uintptr_t *c = (const uintptr_t *)v[2 + 2 * i]; c && n < 1000000; c = (const uintptr_t *)c[2]) n += c[5] != 0;
     return n;
 }
+/* Whether a QObject stands at this address: its private data points back at it. An object that ended inside Qt itself is never
+ * taken off the list, and its memory may be something else by now; reading that as an object ended the whole run. */
+static int stands(uintptr_t object) {
+    uintptr_t head[2], back[2];
+    struct iovec to = {head, sizeof head}, from = {(void *)object, sizeof head};
+    if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != (ssize_t)sizeof head) return 0;
+    to = (struct iovec){back, sizeof back}, from = (struct iovec){(void *)head[1], sizeof back};
+    return process_vm_readv(getpid(), &to, 1, &from, 1, 0) == (ssize_t)sizeof back && back[1] == object;
+}
 static uint64_t status_kb(const char *key) {
     char line[256];
     unsigned long long v = 0;
@@ -188,7 +199,7 @@ static void census(const char *label) {
     REAL(endpoints, "_ZN8QQmlData13endpointCountEi");
     if (!class_name || !thread_of || !current_thread || !live) return;
     struct table kinds = {0}, senders = {0}, handled = {0};
-    uint32_t mine = 0, connections = 0, handlers = 0;
+    uint32_t mine = 0, connections = 0, handlers = 0, stale = 0, orphans = 0;
     const void *me = current_thread();
     /* The list is copied: an object may be made while a meta object is asked for. Nothing on this thread ends an object meanwhile. */
     pthread_mutex_lock(&mu);
@@ -197,10 +208,12 @@ static void census(const char *label) {
     for (uint32_t i = 0; all && i < SLOTS; i++) if (live[i] && thread_of((void *)live[i]) == me) all[n++] = live[i];
     pthread_mutex_unlock(&mu);
     for (uint32_t i = 0; i < n; i++) {
+        if (!stands(all[i])) { stale++; continue; }
         const uintptr_t *d = (const uintptr_t *)((const uintptr_t *)all[i])[1];
         char own[80], up[72] = "-", name[160];
         name_of(all[i], own, sizeof own);
-        if (d[D_PARENT]) name_of(d[D_PARENT], up, sizeof up);
+        if (d[D_PARENT] && stands(d[D_PARENT])) name_of(d[D_PARENT], up, sizeof up);
+        else if (d[D_PARENT]) orphans++, fprintf(out, "x\t%s\t%s\n", label, own); /* its parent's memory is something else */
         snprintf(name, sizeof name, "%s < %s", own, up);
         count(&kinds, name, 1);
         mine++;
@@ -216,9 +229,9 @@ static void census(const char *label) {
     }
     free(all);
     struct mallinfo2 m = mallinfo2();
-    fprintf(out, "c\t%s\tms=%llu\tvmsize=%llu\tvmlck=%llu\trss=%llu\tused=%llu\theld=%llu\tobjects=%u\tgui=%u\tconnections=%u\thandlers=%u\n", label,
+    fprintf(out, "c\t%s\tms=%llu\tvmsize=%llu\tvmlck=%llu\trss=%llu\tused=%llu\theld=%llu\tobjects=%u\tgui=%u\tconnections=%u\thandlers=%u\tstale=%u\torphans=%u\n", label,
             (unsigned long long)(us(CLOCK_MONOTONIC) / 1000u), (unsigned long long)status_kb("VmSize"), (unsigned long long)status_kb("VmLck"), (unsigned long long)status_kb("VmRSS"),
-            (unsigned long long)((m.uordblks + m.hblkhd) / 1024), (unsigned long long)((m.arena + m.hblkhd) / 1024), total, mine, connections, handlers);
+            (unsigned long long)((m.uordblks + m.hblkhd) / 1024), (unsigned long long)((m.arena + m.hblkhd) / 1024), total, mine, connections, handlers, stale, orphans);
     show(&kinds, 'k', label, 400);
     show(&senders, 's', label, 25);
     show(&handled, 'e', label, 25);
