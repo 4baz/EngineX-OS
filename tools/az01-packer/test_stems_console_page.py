@@ -57,7 +57,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
          "showStemsFiles"]
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
-OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
+OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
                   "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles"]
 
 PRELUDE = r"""
@@ -269,6 +269,101 @@ console.log(JSON.stringify(out));process.exit(0)""" % json.dumps(keys))
                     self.assertIn(o["want"], o["text"], o)
                     self.assertNotIn(o["code"], o["text"].replace(o["want"], ""), o)  # the code itself is not shown
         self.assertIn("<b>odd</b>", r["unknown"])                    # only an unknown code falls back, as plain text
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class PageLeftOver(unittest.TestCase):
+    """#538: a Stems file that no song uses has its own name, is deleted by the Console, and is never recalculated."""
+
+    COMMON = r"""
+const left={libraryUuid:'u',originTrackId:7,filename:'7 u.stems',drive:'D',engine:'stock',sizeBytes:10,renderable:false,leftover:true,token:'tok'};
+const song={libraryUuid:'u',trackId:2,title:'A',artist:'B',drive:'D',engine:'stock',sizeBytes:10,renderable:true,token:'s'};
+const posts=[];let asked=[],scans=0,reply={deleted:['tok'],rejected:[]};globalThis.confirm=m=>{asked.push(m);return true};
+api=async(p,o)=>{if(o&&o.method==='POST'){posts.push({p,body:JSON.parse(o.body)});return p==='stems/leftovers'?reply:{queued:[1],rejected:[]}}
+  if(p==='stems/files'){scans++;return{files:[],drives:[],engines:[]}}return{requests:[]}};
+"""
+
+    def test_the_row_says_what_it_is_and_can_be_deleted(self):
+        r = run_node(self.COMMON + """
+const out={};
+for(const l of LANGS){lang=l;lastStemsData={drives:['D'],engines:['stock'],files:[left]};renderStemsFiles();
+  const els=all($('stemsRows'));
+  out[l]={name:els.some(e=>e.tag==='b'&&e.textContent===t('stemsMgrLeftover')),want:t('stemsMgrLeftover'),
+    file:els.some(e=>e.tag==='small'&&e.textContent.includes('7 u.stems')),
+    enabled:els.filter(e=>e.tag==='input'||e.tag==='button').map(e=>!e.disabled)}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for lang in LANGS:
+            with self.subTest(lang=lang):
+                self.assertTrue(r[lang]["name"], r)
+                self.assertNotIn("stemsMgr", r[lang]["want"], r)
+                self.assertTrue(r[lang]["file"], r)
+                self.assertEqual(r[lang]["enabled"], [True, True, True], r)
+
+    def test_no_text_says_that_the_song_is_gone(self):
+        """A song added again has a new number, and the file of the old one is left over while the song is in the library (a real Engine
+        does that when a song that left the library is loaded from History)."""
+        r = run_node(self.COMMON + """
+const out={};
+for(const k of ['stemsMgrLeftover','stemsMgrSongGone','stemsMgrConfirmLeft'])for(const l of LANGS){lang=l;out[k+' '+l]=t(k,1)}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for key, text in r.items():
+            with self.subTest(key=key):
+                self.assertNotRegex(text, r"song[^.]* (is|are) no longer in|歌曲已不在|canci(ón|ones)[^.]* ya no est")
+
+    def test_delete_goes_to_the_console_not_to_the_deck(self):
+        r = run_node(self.COMMON + """
+await stemsRequest('delete',[left]);
+console.log(JSON.stringify({posts,asked,scans,notice:noticeText,ask:t('stemsMgrConfirmLeft',1),done:t('stemsMgrLeftDone',1,0)}));process.exit(0)""")
+        self.assertEqual(r["posts"], [{"p": "stems/leftovers", "body": {"items": [
+            {"libraryUuid": "u", "originTrackId": 7, "token": "tok"}]}}], r)
+        self.assertEqual(r["asked"], [r["ask"]], r)
+        self.assertEqual(r["notice"], r["done"], r)
+        self.assertEqual(r["scans"], 1, r)
+
+    def test_left_over_stems_from_the_desktop_are_warned_about_like_those_of_a_song(self):
+        """Engine uses such a file again once Engine DJ Desktop has put its song back on the drive, and the deck cannot make the same."""
+        r = run_node(self.COMMON + """
+await stemsRequest('delete',[{...left,engine:'desktop'}]);await stemsRequest('delete',[left]);
+await stemsRequest('recalculate',[{...left,engine:'desktop'},song]);
+console.log(JSON.stringify({asked,warn:t('stemsMgrDesktopWarn')}));process.exit(0)""")
+        self.assertEqual([r["warn"] in a for a in r["asked"]], [True, False, False], r)
+
+    def test_a_failing_left_over_call_still_lists_what_was_sent_to_the_deck(self):
+        r = run_node(self.COMMON + """
+let listed=0;api=async(p,o)=>{if(o&&o.method==='POST'){if(p==='stems/leftovers')throw new Error('link down');return{queued:[1],rejected:[]}}listed++;return{requests:[]}};
+let err='';try{await stemsRequest('delete',[left,song])}catch(e){err=e.message}
+console.log(JSON.stringify({err,listed,notice:noticeText,sent:t('stemsMgrQueued',1,0)}));process.exit(0)""")
+        self.assertEqual(r["err"], "link down", r)
+        self.assertGreaterEqual(r["listed"], 1, r)
+        self.assertEqual(r["notice"], r["sent"], r)
+
+    def test_recalculate_says_the_song_is_gone(self):
+        r = run_node(self.COMMON + """
+lastStemsData={drives:['D'],engines:['stock'],files:[left]};renderStemsFiles();
+all($('stemsRows')).find(e=>e.tag==='button'&&e.textContent===t('stemsMgrRecalc')).onclick();
+const byButton=noticeText;noticeText='';await stemsRequest('recalculate',[left]);
+const checked=noticeText;await stemsRequest('recalculate',[left,song]);
+console.log(JSON.stringify({byButton,checked,mixed:noticeText,gone:t('stemsMgrSongGone'),posts:posts.map(x=>[x.p,x.body.items.length]),asked:asked.length}));process.exit(0)""")
+        self.assertEqual(r["byButton"], r["gone"], r)
+        self.assertEqual(r["checked"], r["gone"], r)
+        self.assertIn(r["gone"], r["mixed"], r)
+        self.assertEqual(r["posts"], [["stems/requests", 1]], r)     # only the song there is; the left-over is not sent
+        self.assertEqual(r["asked"], 1, r)
+
+    def test_a_file_the_console_keeps_says_why_in_every_language(self):
+        r = run_node(self.COMMON + """
+const out={};
+for(const code of ['leftover_in_use','leftover_claimed','read_only','changed']){out[code]={};
+  for(const l of LANGS){lang=l;noticeText='';reply={deleted:[],rejected:[{token:'tok',reason:code}]};await stemsRequest('delete',[left]);
+    const k=T['stemsMgrBlock_'+code]?'stemsMgrBlock_'+code:'stemsMgrWhy_'+code;
+    out[code][l]={notice:noticeText,want:t(k),counts:t('stemsMgrLeftDone',0,1)}}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for code, langs in r.items():
+            for lang, o in langs.items():
+                with self.subTest(code=code, lang=lang):
+                    self.assertTrue(o["notice"].startswith(o["counts"]), o)
+                    self.assertIn(o["want"], o["notice"], o)
+                    self.assertNotIn(code, o["notice"].replace(o["want"], ""), o)  # the code itself is not shown
 
 
 @unittest.skipUnless(NODE, "node not installed")

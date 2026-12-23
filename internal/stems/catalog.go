@@ -114,6 +114,9 @@ type StemFileInfo struct {
 	// back with a request, and the server acts only while the track still yields the same token. Empty on rows that are not
 	// actionable and outside the Stems Manager.
 	Token string `json:"token,omitempty"`
+	// Leftover marks a Stems file that no song in a library uses (pkg/webui stems_manager_leftover.go, #538): the Stems
+	// Manager deletes it itself, by Token.
+	Leftover bool `json:"leftover,omitempty"`
 }
 
 // TrackMeta holds read-only track metadata resolved from m.db or fallback maps.
@@ -940,6 +943,15 @@ const (
 	// BlockedDriveUnverified: the drive the library is on cannot be identified (its mount instance could not be read), so a
 	// request could not tell this drive from another one mounted at the same place later.
 	BlockedDriveUnverified = "drive_unverified"
+	// Why a Stems file without a song is kept (#538): a name Engine did not give it; a library that may still mean it; a
+	// library that cannot be read; a drive still being prepared; its library lists no song at all; a program has it open.
+	BlockedLeftoverName       = "leftover_name"
+	BlockedLeftoverClaimed    = "leftover_claimed"
+	BlockedLeftoverUnreadable = "leftover_unreadable"
+	BlockedLeftoverPreparing  = "leftover_preparing"
+	BlockedLeftoverEmpty      = "leftover_empty"
+	BlockedLeftoverInUse      = "leftover_in_use"
+	BlockedLeftoverFailed     = "leftover_failed" // the removal itself failed
 )
 
 // LibraryDatabaseLinked reports whether <libRoot>/Database2 or its m.db is a

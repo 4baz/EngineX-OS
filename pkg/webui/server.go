@@ -575,6 +575,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
 	s.mux.HandleFunc("GET /api/stems/requests", s.stemsRequestsGet)
 	s.mux.HandleFunc("POST /api/stems/requests", s.stemsRequestsPost)
+	s.mux.HandleFunc("POST /api/stems/leftovers", s.stemsLeftoversPost)
 	s.mux.HandleFunc("GET /v1/enginex/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("POST /v1/enginex/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("DELETE /api/nas", s.handleNASConfig)
