@@ -93,7 +93,7 @@
   // Downloads the page starts by going to an address: the test copy says __went= instead of location.href=.
   Object.defineProperty(window, '__went', {set(v) { log.push(['GO', String(v), '']); }});
   // A clock of our own: waits cost nothing and always end in the same order. The page's own polling runs only in the jobs that watch it.
-  const bell = new MessageChannel(), waiting = [], born = Date.now();
+  const realTimeout = window.setTimeout.bind(window), bell = new MessageChannel(), waiting = [], born = Date.now();
   let now = 0, serial = 0;
   const put = (f, ms, args, every) => { waiting.push({id: ++serial, at: now + Math.max(0, +ms || 0), f, args, every}); return serial; };
   window.setTimeout = (f, ms, ...args) => put(f, ms, args, 0);
@@ -130,7 +130,10 @@
     pick: (s, i) => { const e = all(s)[0]; e.selectedIndex = i; e.dispatchEvent(new Event('change', {bubbles: true})); },
     slide: (s, v) => { const e = all(s)[0]; e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); },
     // Something else happens at the deck: another phone changes an answer, or the deck starts to refuse.
-    deck: (p, v) => { other[p] = Array.isArray(v) || !answers[p] ? () => v : () => Object.assign({}, answers[p](), v); }, refuse: (...what) => { refused.push(what); }, away: v => { away = v; }, shut: s => new Promise(r => { const d = all(s)[0]; d.addEventListener('close', r, {once: true}); d.close(); }), back: () => history.back(), js: x => { (0, eval)(x); },
+    deck: (p, v) => { other[p] = Array.isArray(v) || !answers[p] ? () => v : () => Object.assign({}, answers[p](), v); }, refuse: (...what) => { refused.push(what); }, away: v => { away = v; }, shut: s => new Promise(r => { const d = all(s)[0]; d.addEventListener('close', r, {once: true}); d.close(); }), 
+    // The Back key: another address, and the page's open question notices or not.
+    back: h => Promise.race([new Promise(r => { all('dialog[open]')[0].addEventListener('close', r, {once: true}); location.hash = h; }), new Promise(r => realTimeout(r, 1500))]),
+    js: x => { (0, eval)(x); },
     wake: () => document.dispatchEvent(new Event('visibilitychange')),
     // A finger: n taps on the same spot, each on whatever is there by then.
     tap: (s, n) => { const e = all(s).find(shown); e.scrollIntoView({block: 'center'}); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;

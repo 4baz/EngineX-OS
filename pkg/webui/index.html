@@ -1385,7 +1385,9 @@ function renderBeatFxHide(names,hid){const box=$('beatFxHideList'),sig=JSON.stri
   c.disabled=c.checked&&shown<=1; // at least one effect stays on the deck
   c.onchange=()=>action(async()=>{const now=[...box.querySelectorAll('input')].filter(x=>!x.checked).map(x=>x.dataset.n);showUI(await post('ui?beatFxHidden='+encodeURIComponent(now.join(','))))});
   l.append(c,document.createTextNode(' '+n));box.append(l)}}
-async function action(fn){try{notice('');sayHere('');try{await fn()}catch(e){if(lastUI&&(area==='s-deck'||page==='queue'))showUI(lastUI);sayHere(srvText(e.message));throw e}}catch(e){notice(srvText(e.message))}finally{look()}}
+// What the deck refused, or never heard of, does not stay on the page as if it were set.
+function undo(){delete $('beatFxHideList').dataset.sig;if(lastUI){setVal('spotifySource',lastUI.spotifySource||'auto');$('deckLang').value=lastUI.language}const f=lastTs.forward||{};$('tsSsh').checked=!!f.ssh;$('tsWeb').checked=!!f.webui;$('tkOn').checked=!!lastTk.enabled;$('tkSlots').value=lastTk.slots||'after-grid'}
+async function action(fn){try{notice('');sayHere('');try{await fn()}catch(e){undo();if(lastUI&&(area==='s-deck'||page==='queue'))showUI(lastUI);sayHere(srvText(e.message));throw e}}catch(e){notice(srvText(e.message))}finally{look()}}
 // Fill the cards one after another. One that fails says why and leaves the others to load.
 async function loadCards(cards){let why='';for(const card of cards){try{await card();missed.delete(card)}catch(e){missed.add(card);why=why||e.message}look()}if(why)notice(srvText(why))}
 let lastTracklists=[],lastTracklistUnavailable=[],lastEngineXSets=[];
@@ -1647,8 +1649,9 @@ function showStore(){const d=lastDrives.find(v=>v.name===$('dropDrive').value),b
 async function showDrives(){lastDrives=await api('drives');seenDrives=true;renderDrives()}
 $('dropDrive').onchange=showStore;
 $('rbWbBtn').onclick=()=>action(async()=>{const d=$('rbWbDrive').value;if(!d||!lastDrives.some(v=>v.name===d&&v.kind!=='internal'))throw Error(t('chooseDrive'));$('rbWbBtn').disabled=true;try{const r=await post('rekordbox/writeback?drive='+encodeURIComponent(d));$('rbWbState').textContent=r.skippedReason==='djay-onelibrary'?t('rbWbDjaySkipped'):r.tracksChanged?t('rbWbDone',r.tracksChanged,r.filesUpdated,r.backupDir||'.enginex-backup'):t('rbWbNone',r.tracksChecked)}finally{$('rbWbBtn').disabled=false}});
-async function showTraktor(){try{const v=await api('traktor');$('tkOn').checked=!!v.enabled;$('tkSlots').value=v.slots||'after-grid'}catch(e){}}
-const saveTraktor=()=>action(async()=>{await post('traktor',{enabled:$('tkOn').checked,slots:$('tkSlots').value})});
+let lastTk={};
+async function showTraktor(){try{const v=lastTk=await api('traktor');$('tkOn').checked=!!v.enabled;$('tkSlots').value=v.slots||'after-grid'}catch(e){}}
+const saveTraktor=()=>action(async()=>{const v={enabled:$('tkOn').checked,slots:$('tkSlots').value};await post('traktor',v);lastTk=v});
 $('tkOn').onchange=saveTraktor;$('tkSlots').onchange=saveTraktor;
 const runTraktor=preview=>action(async()=>{if(!$('tkOn').checked)throw Error(t('tkOff'));const d=$('tkDrive').value,nas=d==='@nas';if(!nas&&(!d||!lastDrives.some(v=>v.name===d)))throw Error(t('chooseDrive'));const over=!preview&&$('tkOverwrite').checked;if(over&&!await confirm(t('tkOverwriteAsk'),'tkRun'))return;let q=nas?'traktor/import?source=nas':'traktor/import?drive='+encodeURIComponent(d);const f=$('tkFolder').value.trim();if(f)q+='&folder='+encodeURIComponent(f);if(preview)q+='&preview=1';if(over)q+='&overwrite=1';for(const b of ['tkPreview','tkRun'])$(b).disabled=true;try{const r=await post(q);$('tkState').textContent=(preview?t('tkWould',r.preview,r.skipped,r.withTag,r.checked):nas?t('tkDoneNAS',r.queued,r.skipped,r.withTag,r.checked)+(r.notInEngine?' '+t('tkNotInEngine',r.notInEngine):''):t('tkDone',r.imported,r.queued,r.skipped,r.withTag,r.checked))+(r.interrupted?' '+t('tkMore'):'');const lines=(r.tracks||[]).map(x=>[x.path,x.result+(x.why?' ('+x.why+(x.detail?': '+x.detail:'')+')':''),(x.pads||[]).join(', '),(x.loops||[]).join(', '),x.grid||'',(x.kept||[]).length?'= '+x.kept.join(', '):''].filter(Boolean).join(' | '));$('tkReport').textContent=lines.join('\n');$('tkReport').hidden=!lines.length}finally{for(const b of ['tkPreview','tkRun'])$(b).disabled=false}});
 $('tkPreview').onclick=()=>runTraktor(true);$('tkRun').onclick=()=>runTraktor(false);showTraktor();
@@ -1735,7 +1738,7 @@ function renderMods(v){lastMods=v;const list=Array.isArray(v)?v:(v.mods||[]);$('
   const q=m.qmlCount??m.qml_count??(Array.isArray(m.qml)?m.qml.length:undefined),sub=document.createElement('small');sub.textContent=[q!==undefined?t('modQml')+': '+q:'',id].filter(Boolean).join(' · ');info.append(sub);if(m.quarantined&&!(v&&v.safeModeQuarantined)){const w=document.createElement('small');w.className='mod-paused warnt';w.textContent=t('modPaused')+(m.error?' ('+m.error+')':'');head.append(w)}row.append(info);
   const installed=m.installed!==false;
   if(!installed)row.append(modBtn(t('modInstall'),()=>modPost({id,action:'install'}),'primary'));
-  else{const sw=document.createElement('label');sw.className='sw';const c=document.createElement('input');c.type='checkbox';c.setAttribute('aria-label',nm.textContent);c.checked=!!m.enabled;c.onchange=()=>action(async()=>{try{await modPost({id,enabled:c.checked})}finally{await showMods()}});sw.append(c,document.createElement('span'));row.append(sw)}
+  else{const sw=document.createElement('label');sw.className='sw';const c=document.createElement('input');c.type='checkbox';c.setAttribute('aria-label',nm.textContent);c.checked=!!m.enabled;c.onchange=()=>action(async()=>{try{await modPost({id,enabled:c.checked})}catch(e){c.checked=!c.checked;throw e}finally{await showMods()}});sw.append(c,document.createElement('span'));row.append(sw)}
   if(installed&&(m.drive==='internal'||id==='tailscale-remote'))info.append(modBtn(t('modUninstall'),async()=>{if(await confirm(t('modConfirm'),'modUninstall'))await modPost({id,action:'uninstall'})}));
   box.append(row)}}
 async function showMods(){renderMods(await modReq('mods'));showRKBSwitch().catch(()=>{})}

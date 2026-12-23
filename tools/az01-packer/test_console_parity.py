@@ -598,7 +598,7 @@ class OnStage(unittest.TestCase):
     def test_a_question_that_goes_away_means_no(self):
         there, seen = [["now:go", "s-help"], ["now:wait", 60], ["now:click", '[data-toggle="verboseLog"]'], ["now:wait", 60]], "[$('askDlg').open, document.querySelector('[data-toggle=\"verboseLog\"]').checked]"
         mode = [["now:go", "s-deck"], ["now:wait", 60], ["now:js", "[...$('performanceMode').chipBox.children][1].click()"], ["now:wait", 60], ["now:shut", "#perfDlg"], ["now:wait", 60]]
-        shut, back, perf = self.look(([], [], there + [["now:shut", "#askDlg"], ["now:wait", 60]], seen), ([], [], there + [["now:js", "location.hash = 's-deck'"], ["now:wait", 400]], seen),
+        shut, back, perf = self.look(([], [], there + [["now:shut", "#askDlg"], ["now:wait", 60]], seen), ([], [], there + [["now:back", "s-deck"], ["now:wait", 60]], seen),
                                      ([], [], mode, "[$('perfDlg').open, $('performanceMode').value]"))
         self.assertEqual((shut, back), (([False, False], []), ([False, False], [])))
         self.assertEqual(perf, ([False, "standard"], []))
@@ -625,6 +625,20 @@ class OnStage(unittest.TestCase):
         (seen, _), = self.look((["signedout"], [], [["click", '[data-provider="netease"]'], ["now:js", "window.first = $('qr').src"], ["now:wait", 9000], ["click", "#again"]], "[first, $('qr').src]"))
         self.assertIn("/api/sessions/net/qr", seen[0])
         self.assertNotEqual(*seen)
+
+    def test_what_the_deck_refuses_does_not_stay_on_the_page(self):
+        no, gone = ["now:refuse", "^POST ", 500, "no space left on device"], ["now:away", True]
+        cases = {
+            "Spotify source": ([["go", "s-music.spotify"], no, ["choose", "#spotifySource", "deezer"]], "$('spotifySource').value + [...$('spotifySource').chipBox.children].filter(c => c.getAttribute('aria-pressed') === 'true').map(c => c.dataset.v)", "autoauto"),
+            "deck language": ([no, ["choose", "#deckLang", "es"]], "$('deckLang').value", "en"),
+            "console over Tailscale": ([["go", "s-remote.net"], no, ["click", "#tsWeb"]], "$('tsWeb').checked", True),
+            "Traktor": ([["go", "s-files.traktor"], no, ["click", "#tkOn"], ["choose", "#tkSlots", "buttons"]], "[$('tkOn').checked, $('tkSlots').value]", [True, "after-grid"]),
+            "a Mod": ([["go", "s-more"], gone, ["nth", "#modRows input[type=checkbox]", 0]], "$('modRows').querySelector('input').checked", True),
+            "Beat FX": ([["go", "s-deck.fx"], no, ["nth", "#beatFxHideList input", 0]], "$('beatFxHideList').querySelector('input').checked", True),
+        }
+        for (name, (_, _, want)), (seen, _) in zip(cases.items(), self.look(*(([], [], steps, look) for steps, look, _ in cases.values()))):
+            with self.subTest(change=name):
+                self.assertEqual(seen, want)
 
     def test_what_is_no_longer_so_is_read_again(self):
         # A phone that slept for an hour, and a deck that was away. What somebody has typed is still there.
