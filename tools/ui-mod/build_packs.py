@@ -23339,7 +23339,8 @@ def edits(dev: bool):
     }
 
     function scHotCueReadOnly() {
-        if (typeof root !== "undefined" && root && root.scReadOnlyMedia === "always") return true
+        // Not by the "Read-only media" setting: a rekordbox drive mounted read-only keeps its
+        // library on the deck. The request is refused (403) when it would write to a drive.
         try {
             const lib = Planck && Planck.librarianController
             const drv = scMetadataDrive()
