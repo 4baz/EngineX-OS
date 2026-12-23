@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""What the Web Console could do before its redesign, it still can (pkg/webui/index.html).
+
+testdata/console_parity.json was recorded by this file from the page of 5.4.0.5: every id, choice, field, link and text, and what every control
+asked the deck for (method, address, body) and asked the person. The tests hold today's page against that record. What is meant to differ is
+listed below, each with its reason. To record from a page:
+
+    python3 tools/az01-packer/test_console_parity.py --record <index.html> "<where it comes from>"
+
+The browser part needs chromium. No deck and no network: console_parity.js answers for the deck and has a clock of its own, so waits cost nothing.
+"""
+import contextlib
+import http.server
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PAGE = HERE.parents[1] / "pkg/webui/index.html"
+RECORD = HERE / "testdata/console_parity.json"
+CHROMIUM = next(filter(None, map(shutil.which, ("chromium", "chromium-headless-shell", "google-chrome", "chromium-browser"))), None)
+
+# --- what differs on purpose -----------------------------------------------------------------------------------------------------------------
+
+# Texts of the old page that no control shows any more.
+TEXTS_GONE = {
+    "deckSys": "heading of the old Deck & system section; its cards now have pages of their own, with their own names",
+    "groupColorFx": "old heading inside the settings card; the settings are sorted into eight pages (Sound, Effects, Stems, ...)",
+    "groupHardware": "as groupColorFx",
+    "groupPlayback": "as groupColorFx",
+    "groupTempoPads": "as groupColorFx",
+    "seconds": "the length of a track is shown as 3:41 instead of 221 s",
+    "navMore": "the old fifth section; it is called Mods now, after what is in it",
+    "navRemote": "the old fourth section; it is called Live now",
+}
+# Attributes of a field that changed.
+FIELDS_CHANGED = {
+    "stemsSearch": {"type": "search", "autocomplete": "off"},  # a phone shows a search key and a way to clear it
+    "user": {"inputmode": "numeric", "autocomplete": "off"},   # a Deezer user ID is a number
+}
+# Controls that are not shown themselves at any address, because something else stands for them.
+STANDS_FOR = {
+    "#guest": "the buttons Me and A guest on the service's page set it",
+    "#libraryAnalyzeCard>summary": "the card is a page of its own; the way there is the row in Library",
+    "#traktorCard>summary": "as libraryAnalyzeCard",
+    "#rbWritebackCard>summary": "as libraryAnalyzeCard",
+    "#relayCard>summary": "as libraryAnalyzeCard, the row is in Live",
+    **{"#%s>summary" % i: "the card is a page, or a part of one, and always open" for i in ("cloudConfigCard", "cfCard", "communityMods", "gen2Card", "hfCard")},
+}
+# Cards with a title to unfold that are pages, or parts of a page, now: there is no title to press. None of them asked the deck for anything.
+NOT_FOLDED = ["open #%s>summary" % i for i in ("cloudConfigCard", "cfCard", "communityMods", "gen2Card", "hfCard")]
+# What going to a place asks for. The old page did it when its Library section was opened, and while the relay card was open.
+PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"]}
+# Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
+ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
+# A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
+OTHER_STEPS = {
+    "a guest signs in": ([["click", '[data-provider="netease"]'], ["click", "#whoGuest"]],
+                         "a tap on the service opens its page and starts the owner's sign-in; A guest there starts the guest's"),
+    "Deezer for the first time": ([["click", '[data-provider="deezer"]'], ["put", "#user", "12345"], ["click", "#browse"]],
+                                  "the page of the service comes first: the user ID has to be there before the account is made, it cannot be changed later"),
+}
+# Requests that are sent less often than before: address -> reason. More is never allowed.
+LESS = {"/api/dvs/status": "asked only while its row is on the screen, not whenever the page is open"}
+
+# --- tasks of more than one step: name -> (state of the deck, steps) ------------------------------------------------------------------------
+
+SPOTIFY = ["click", '[data-provider="spotify"]']
+STEMS = ["click", "#stemsRefreshBtn"]
+BOX = "#stemsRows input[type=checkbox]"
+TASKS = {
+    "open a playlist, fetch two tracks": ([], [SPOTIFY, ["named", "#rows", "open", 1], ["named", "#rows", "getTrack", 0], ["named", "#rows", "getTrack", 5]]),
+    "playlists of the chosen account": ([], [["choose", "#sessions", "sou"], ["click", "#browse"]]),
+    "a guest signs in": ([], [["click", "#guest"], ["click", '[data-provider="netease"]']]),
+    "sign in on the console, then check": (["signedout"], [["click", '[data-provider="netease"]'], ["click", "#check"]]),
+    "sign in with nobody there yet": (["empty"], [["click", '[data-provider="netease"]'], ["click", "#check"]]),
+    "sign in again on the console": ([], [["choose", "#sessions", "net"], ["click", "#relogin"]]),
+    "sign in again on the deck": ([], [["choose", "#sessions", "sou"], ["click", "#relogin"]]),
+    "end a session": ([], [["choose", "#sessions", "spo"], ["click", "#logout"]]),
+    "a Deezer playlist by its number": ([], [["choose", "#sessions", "dee"], ["put", "#playlistID", "908622995"], ["click", "#open"]]),
+    "Deezer with a public user": ([], [["put", "#user", "12345"], ["click", '[data-provider="deezer"]']]),
+    "Deezer for the first time": (["empty"], [["put", "#user", "12345"], ["click", '[data-provider="deezer"]']]),
+    "Apple Music: name and password": ([], [["fill"], ["submit", "#amLoginForm"]]),
+    "Apple Music: the code": (["apple"], [["fill"], ["submit", "#am2FAForm"]]),
+    "prepare list: up": ([], [["named", "#prepareRows", "prepareUp", 1]]),
+    "prepare list: down": ([], [["named", "#prepareRows", "prepareDown", 0]]),
+    "prepare list: load on deck 3": ([], [["choose", "#prepareDeck", "3"], ["named", "#prepareRows", "prepareLoad", 0]]),
+    "prepare list: remove": ([], [["named", "#prepareRows", "prepareRemove", 1]]),
+    "Stems: delete two": ([], [STEMS, ["nth", BOX, 0], ["nth", BOX, 1], ["click", "#stemsDelSelBtn"]]),
+    "Stems: recalculate two": ([], [STEMS, ["nth", BOX, 0], ["nth", BOX, 2], ["click", "#stemsRecalcSelBtn"]]),
+    "Stems: a left-over file among others": ([], [STEMS, ["nth", BOX, 0], ["nth", BOX, 7], ["click", "#stemsDelSelBtn"]]),
+    "Stems: delete one row": ([], [STEMS, ["named", "#stemsRows", "stemsMgrDel", 0]]),
+    "Stems: recalculate one row": ([], [STEMS, ["named", "#stemsRows", "stemsMgrRecalc", 1]]),
+    "Stems: choose on one drive only": ([], [STEMS, ["choose", "#stemsDriveFilter", "CLUB-SD"], ["nth", BOX, 0], ["click", "#stemsDelSelBtn"]]),
+    "Mods: off": ([], [["nth", "#modRows input[type=checkbox]", 0]]),
+    "Mods: on": ([], [["nth", "#modRows input[type=checkbox]", 1]]),
+    "Mods: uninstall": ([], [["named", "#modRows", "modUninstall", 0]]),
+    "Mods: install": ([], [["named", "#modRows", "modInstall", 0]]),
+    "Mods: a community download": ([], [["named", "#communityRows", "communityDownload", 0]]),
+    "Mods: upload a package": ([], [["files", "#modFile", ["some-mod.tar.gz"]]]),
+    "features: off, needs Engine": ([], [["click", '[data-hf="stems"]'], ["click", "#hfSave"]]),
+    "features: off, needs a reboot": ([], [["click", '[data-hf="deemixd"]'], ["click", "#hfSave"]]),
+    "features: on again": (["dvsoff"], [["click", '[data-hf="dvs"]'], ["click", "#hfSave"]]),
+    "drop two files": ([], [["choose", "#dropDrive", "CLUB-SD"], ["put", "#dropPlaylist", "Friday & more"], ["files", "#dropFiles", ["a b.mp3", "c.flac"]]]),
+    "drop a file of a wrong kind": ([], [["files", "#dropFiles", ["x.txt"]]]),
+    "recorded sets: every format": ([], [["click", 'button[onclick="action(showTracklists)"]'], ["pick", "#tracklistSet", 0], ["click", "#tracklistTxt"], ["click", "#tracklistCsv"], ["pick", "#tracklistSet", 1],
+                                          ["click", "#tracklistTxt"], ["click", "#tracklistCsv"], ["click", "#tracklistCue"], ["click", "#tracklistMixcloud"], ["click", "#tracklistJson"]]),
+    "analyze a file": ([], [["put", "#analyzePath", "Music/a.flac"], ["click", "#analyzeBtn"]]),
+    "analyze a playlist by name": ([], [["put", "#analyzePath", "DJ-STICK"], ["put", "#analyzePlaylist", "Peak"], ["click", "#analyzePlaylistBtn"]]),
+    "analyze a playlist by number": ([], [["put", "#analyzePath", "DJ-STICK"], ["put", "#analyzePlaylistId", "7"], ["click", "#analyzePlaylistBtn"]]),
+    "Traktor: overwrite": ([], [["put", "#tkFolder", "Music/x"], ["click", "#tkOverwrite"], ["click", "#tkRun"]]),
+    "relocate: scan, then move": ([], [["click", "#relScan"], ["click", "#relApply"]]),
+    "loudness: stop": (["gainrun"], [["click", "#tgBackfillBtn"]]),
+    "stream: stop": (["onair"], [["click", "#bcToggle"]]),
+    "remote access: off": (["remote"], [["click", "#cfToggle"]]),
+    "Tailscale: install": (["tsnew"], [["click", "#tsInstall"]]),
+    "Tailscale: on": (["tsoff"], [["fill"], ["click", "#tsToggle"]]),
+    "Dual OS: back": (["rkbon"], [["click", "#rkbToggle"]]),
+    "track gain before Engine knows it": (["gainoff"], [["choose", "#trackGain", "-3"]]),
+    "the deck's language in Ultra": (["ultra"], [["choose", "#deckLang", "es"]]),
+    "Beat FX: hide one, show one": ([], [["nth", "#beatFxHideList input", 0], ["nth", "#beatFxHideList input", 1]]),
+    "stock Engine: try EngineX again": (["fallback"], [["click", "#bootRetry"]]),
+    "Mods: load them again after a bad start": (["quarantine"], [["click", "#modQuarReset"]]),
+}
+STATES = [[], ["apple", "remote", "tslogin", "quarantine", "fallback"], ["signedout", "tsnew", "gainrun"], ["empty", "tsoff"]]
+PLACES = """ s-music s-music.drop s-music.queue s-music.more s-music.netease s-music.spotify s-music.applemusic s-music.soundcloud s-music.deezer s-music.beatport s-music.googledrive s-music.onedrive
+ s-music.tidal s-files s-files.stems s-files.prepare s-files.sets s-files.history s-files.relocate s-files.analyze s-files.traktor s-files.rekordbox s-files.bpm s-deck s-deck.sound s-deck.fx s-deck.stems
+ s-deck.dvs s-deck.hands s-deck.screen s-deck.drives s-deck.share s-deck.copy s-remote s-remote.server s-remote.direct s-remote.reach s-remote.net s-remote.relay s-remote.ssh s-more s-more.community s-help
+ s-help.features s-help.gen2""".split(" ")
+PLACES = [p.strip() for p in PLACES]
+CLOCK = 31_000  # milliseconds the page is watched for what it asks by itself
+
+
+class Markup(HTMLParser):
+    """ids, choices, fields and links of the page as it is written, before its script runs."""
+    KEEP = ("type", "accept", "autocomplete", "inputmode", "pattern", "maxlength", "min", "max", "step", "multiple", "required", "value", "download", "target")
+
+    def __init__(self, page):
+        super().__init__()
+        self.ids, self.fields, self.choices, self.links, self.select = [], {}, {}, {}, None
+        self.feed(page[:page.index("<script>")])
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if "id" in a:
+            self.ids.append(a["id"])
+        if tag == "select":
+            self.select = a.get("id")
+            self.choices["select#" + self.select] = []
+        elif tag == "option" and self.select:
+            self.choices["select#" + self.select].append(a.get("value"))
+        elif tag == "input":
+            self.fields[a.get("id") or a.get("data-toggle") or a.get("data-num")] = {k: a[k] for k in self.KEEP if k in a}
+        elif tag == "a" and re.match(r"/|https?:", a.get("href", "")):
+            self.links[a["href"]] = {k: a[k] for k in self.KEEP if k in a}
+        elif tag in ("button", "div"):
+            for k in ("data-provider", "data-lang", "data-v"):
+                if k in a:
+                    self.choices.setdefault(k, []).append(a[k])
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self.select = None
+
+
+def script_of(page):
+    return page[page.index("<script>") + 8:page.rindex("</script>")]
+
+
+def table(page):
+    js = script_of(page)
+    start = js.index("const T={")
+    end = js.index("\n};\n", start)
+    return dict(re.findall(r"^(\w+):(\[.*\]),?$", js[start:end], re.M)), js[:start] + js[end:]
+
+
+def texts_used(page):
+    """Keys of the text table the page asks for, in its markup or its script; `hfd_...` and the like are asked for as families."""
+    keys, js = table(page)
+    markup = page[:page.index("<script>")]
+    asked = set(re.findall(r'data-i18n(?:-\w+)?="(\w+)"', markup)) | set(re.findall(r"['\"`](\w+)['\"`]", js)) | set(re.findall(r"\b(\w+):", js))
+    families = {f for f in re.findall(r"[`'\"](\w{3,})(?:\$\{|['\"]\s*\+)", js)}
+    return sorted(k for k in keys if k in asked or any(k.startswith(f) for f in families))
+
+
+def requests_written(page):
+    return sorted(set(re.findall(r"\b(?:api|post|fetch|modReq)\(\s*[`'\"]([^`'\"$?]+)", script_of(page))))
+
+
+def static(page):
+    m = Markup(page)
+    return {"ids": m.ids, "fields": m.fields, "choices": m.choices, "links": m.links, "texts": texts_used(page), "requests": requests_written(page)}
+
+
+RUN = """<!doctype html><meta charset="utf-8"><body><script>
+const JOBS=%s,out=[];
+const run=job=>new Promise(done=>{const f=document.createElement('iframe');f.style.cssText='width:390px;height:844px;border:0';const t=setTimeout(()=>end({n:job.n,error:'no answer'}),60000);
+const end=v=>{clearTimeout(t);removeEventListener('message',on);f.remove();done(v)},on=e=>{if(e.data==='markup')out.push({markup:job.n});else if(e.data&&e.data.n===job.n)end(e.data)};
+addEventListener('message',on);f.src='page.html?job='+job.n;document.body.append(f)});
+(async()=>{for(const j of JOBS)out.push(await run(j));await fetch('done%d',{method:'POST',body:JSON.stringify(out)})})()
+</script>"""
+
+
+def browse(page, jobs, parts=2):
+    """Runs the jobs in the page, in several browsers at once, and returns their answers in the order of the jobs."""
+    for i, j in enumerate(jobs):
+        j["n"] = i
+    page = page.replace("location.href=", "window.__went=")
+    page = page.replace("<title>", '<script id="parity">' + (HERE / "console_parity.js").read_text(encoding="utf-8").replace("%JOBS%", json.dumps(jobs).replace("</", "<\\/")) + "</script><title>", 1)
+    parts = min(parts, len(jobs))
+    files = {"/page.html": page, **{f"/run{k}.html": RUN % (json.dumps([{"n": j["n"]} for j in jobs[k::parts]]), k) for k in range(parts)}}
+    answers, marked, here, missing = {}, set(), [threading.Event() for _ in range(parts)], []
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        """Hands out the page and takes the answers. Everything else a page wants (icons, QR codes) is not there."""
+
+        def log_message(self, *_):
+            pass
+
+        def reply(self, code, body=b""):
+            with contextlib.suppress(ConnectionError):  # the browser is closed as soon as its answers are here
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def do_GET(self):
+            body = files.get(self.path.split("?")[0])
+            self.reply(404 if body is None else 200, (body or "").encode())
+
+        def do_POST(self):
+            for a in json.loads(self.rfile.read(int(self.headers["Content-Length"]))):
+                if "markup" in a:
+                    marked.add(a["markup"])
+                else:
+                    answers[a["n"]] = a
+            self.reply(200)
+            here[int(self.path[len("/done"):])].set()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory(prefix="cp-", ignore_cleanup_errors=True) as d:
+        running = [subprocess.Popen([CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--password-store=basic", "--use-mock-keychain", "--window-size=500,1000",
+                                     f"--user-data-dir={d}/u{k}", "--remote-debugging-port=0", f"http://127.0.0.1:{server.server_address[1]}/run{k}.html"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) for k in range(parts)]
+        try:
+            missing = [k for k, e in enumerate(here) if not e.wait(600)]
+        finally:
+            for p in running:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            server.shutdown()
+            server.server_close()
+    assert not missing, f"browser {missing} gave no answer"
+    for n in marked:
+        answers[n]["markup"] = True
+    return [answers[i] for i in range(len(jobs))]
+
+
+def tidy(asks, texts):
+    """The keys of the texts a question is made of, so that a better wording is no difference."""
+    out = []
+    for ask in asks:
+        rest, keys = re.sub(r"\s+", "", ask), []
+        for k, p in texts:
+            if m := p.search(rest):
+                keys.append((m.start(), k))
+                rest = rest[:m.start()] + "\0" * (m.end() - m.start()) + rest[m.end():]
+        assert not rest.strip("\0"), f"no text of the page is {rest!r}"
+        out.append([k for _, k in sorted(keys)])
+    return out
+
+
+def wordings(page):
+    """(key, pattern) of every English text, the longest first, blanks left out."""
+    first = {k: re.sub(r"\\(.)", r"\1", re.match(r"\['((?:[^'\\]|\\.)*)'", v).group(1).replace("\\n", " ")) for k, v in table(page)[0].items()}
+    return [(k, re.compile(re.sub(r"\\\{\d\\\}", ".*?", re.escape(re.sub(r"\s+", "", v))))) for k, v in sorted(first.items(), key=lambda x: -len(x[1])) if len(v) > 6]
+
+
+def control_tasks(controls):
+    """One task for every control of the page: every button, switch, choice and slider."""
+    tasks = {}
+    for c in controls:
+        if c["kind"] == "click":
+            tasks["press " + c["sel"]] = ([], [["fill"], ["click", c["sel"]]])
+        elif c["kind"] == "fold":
+            tasks["open " + c["sel"]] = ([], [["click", c["sel"]]])
+        elif c["kind"] in ("choose", "slide") and c["values"]:
+            tasks[c["kind"] + " " + c["sel"]] = ([], [[c["kind"], c["sel"], v] for v in c["values"]])
+    return tasks
+
+
+ALONE = re.compile(r"data-provider|#(?:sessions|relogin|logout|browse|open|check|performanceMode)\b|summary$")  # leave the page changed
+
+
+def share(tasks):
+    """Numbers the pages the tasks run in: up to a dozen simple ones to a page, everything else alone."""
+    page, room = 0, 0
+    for name, (state, steps) in tasks.items():
+        simple = name not in TASKS and not ALONE.search(name)
+        if not simple or not room:
+            page, room = page + 1, 12
+        room = room - 1 if simple else 0
+        yield name, state, steps, page
+
+
+def press(page, tasks):
+    """Runs tasks ({name, state, steps, answer, page}) and returns what each one sent and asked."""
+    pages = {}
+    for t in tasks:
+        pages.setdefault((t["page"], t["answer"]), []).append(t)
+    jobs = [{"what": "steps", "state": ts[0]["state"], "tasks": [{"steps": t["steps"], "answer": t["answer"]} for t in ts]} for ts in pages.values()]
+    out = {}
+    for ts, a in zip(pages.values(), browse(page, jobs)):
+        for i, t in enumerate(ts):
+            out[t["name"], t["answer"]] = {**a["done"][i], "markup": a.get("markup", False)} if "done" in a else {"error": a.get("error"), "log": [], "asks": []}
+    return out
+
+
+def record(path, source):
+    page = Path(path).read_text(encoding="utf-8")
+    seen = browse(page, [{"what": "controls", "state": s} for s in STATES])
+    tasks = {**control_tasks(seen[0]["controls"]), **TASKS}
+    todo = [{"name": n, "answer": "yes", "state": st, "steps": sp, "page": k} for n, st, sp, k in share(tasks)]
+    first = press(page, todo)
+    todo += [{**t, "answer": "no"} for t in todo if first[t["name"], "yes"]["asks"]]
+    first.update(press(page, [t for t in todo if t["answer"] == "no"]))
+    texts = wordings(page)
+    for k, a in first.items():
+        assert "error" not in a, (k, a)
+    clock = browse(page, [{"what": "clock", "clock": CLOCK, "state": s} for s in STATES])
+    out = {"source": source, "static": static(page),
+           "shown": [sorted(c["sel"] for c in a["controls"] if c["shown"]) for a in seen],
+           "load": [a["load"] for a in clock], "clock": [a["log"] for a in clock],
+           "tasks": [{**t, "log": first[t["name"], t["answer"]]["log"], "asks": tidy(first[t["name"], t["answer"]]["asks"], texts)} for t in todo]}
+    RECORD.parent.mkdir(exist_ok=True)
+    with open(RECORD, "w", encoding="utf-8") as f:
+        f.write("{\n" + ",\n".join(json.dumps(k) + ": " + ("[\n" + ",\n".join(json.dumps(t, ensure_ascii=False, separators=(",", ":")) for t in v) + "\n]" if isinstance(v, list)
+                                                          else json.dumps(v, ensure_ascii=False, separators=(",", ":"))) for k, v in out.items()) + "\n}\n")
+    print(f"recorded {len(out['tasks'])} tasks, {sum(len(t['log']) for t in out['tasks'])} requests, {len(out['static']['ids'])} ids, {len(out['static']['texts'])} texts")
+
+
+class Written(unittest.TestCase):
+    """The page as it is written, without a browser."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.was = json.loads(RECORD.read_text(encoding="utf-8"))["static"]
+        cls.now = static(PAGE.read_text(encoding="utf-8"))
+
+    def test_every_id_is_there_and_there_once(self):
+        now = self.now["ids"]
+        self.assertEqual([i for i in self.was["ids"] if i not in now], [])
+        self.assertEqual(sorted({i for i in now if now.count(i) > 1}), [])
+
+    def test_every_choice_is_there(self):
+        for name, values in self.was["choices"].items():
+            with self.subTest(choice=name):
+                have = self.now["choices"].get(name, [])
+                self.assertEqual([v for v in values if v not in have], [])
+
+    def test_every_field_and_link_keeps_its_rules(self):
+        self.assertEqual({k: self.now["fields"].get(k) for k, v in self.was["fields"].items() if self.now["fields"].get(k) != v}, FIELDS_CHANGED)
+        self.assertEqual({k: self.now["links"].get(k) for k, v in self.was["links"].items() if self.now["links"].get(k) != v}, {})
+
+    def test_every_text_is_still_said(self):
+        gone = [k for k in self.was["texts"] if k not in self.now["texts"]]
+        self.assertEqual(sorted(gone), sorted(TEXTS_GONE), "texts of the old page nobody says any more")
+
+    def test_no_address_of_the_deck_is_new_or_gone(self):
+        self.assertEqual(self.now["requests"], self.was["requests"])
+
+
+@unittest.skipUnless(CHROMIUM, "chromium is not installed")
+class Pressed(unittest.TestCase):
+    """Every control pressed in a real browser."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.was = json.loads(RECORD.read_text(encoding="utf-8"))
+        cls.page = PAGE.read_text(encoding="utf-8")
+
+    def test_every_control_sends_and_asks_what_it_did(self):
+        self.assertEqual([t["log"] for t in self.was["tasks"] if t["name"] in NOT_FOLDED], [[]] * len(NOT_FOLDED))
+        tasks = [{**t, "steps": OTHER_STEPS[t["name"]][0]} if t["name"] in OTHER_STEPS else t for t in self.was["tasks"] if t["name"] not in NOT_FOLDED]
+        texts, now = wordings(self.page), press(self.page, tasks)
+        for t in tasks:
+            a = now[t["name"], t["answer"]]
+            with self.subTest(task=t["name"], answer=t["answer"]):
+                self.assertNotIn("error", a)
+                self.assertFalse(a.get("markup"), "a name from a drive or a service was read as HTML")
+                before, after = [[r for r in log if r[1] not in LESS] for log in (t["log"], a["log"])]
+                if before != after:  # a timer that runs by itself may fall between two steps
+                    before, after = [[r for r in log if r[1] not in ON_ITS_OWN] for log in (before, after)]
+                if t["name"] in OTHER_STEPS:
+                    rest = iter(after)
+                    self.assertTrue(all(r in rest for r in before), f"want {before} in {after}")
+                else:
+                    self.assertEqual(after, before)
+                self.assertEqual(tidy(a["asks"], texts), t["asks"])
+
+    def test_the_page_asks_for_nothing_new_and_nothing_more_often(self):
+        for state, load, log, a in zip(STATES, self.was["load"], self.was["clock"], browse(self.page, [{"what": "clock", "clock": CLOCK, "state": s} for s in STATES])):
+            with self.subTest(state=state):
+                self.assertNotIn("error", a)
+                for when, before, now in (("at the start", load, a["load"]), ("while it is open", log, a["log"])):
+                    b, n = [[json.dumps(r) for r in x] for x in (before, now)]
+                    for r in sorted(set(b + n)):
+                        path = json.loads(r)[1]
+                        if n.count(r) != b.count(r) and not (path in LESS and n.count(r) < b.count(r)):
+                            self.fail(f"{when}: {r} is sent {n.count(r)} times, it was {b.count(r)}")
+
+    def test_every_control_can_be_reached_and_places_ask_for_nothing(self):
+        want = sorted({s for shown in self.was["shown"] for s in shown})
+        jobs = [{"what": "places", "state": s, "want": want, "places": PLACES} for s in STATES]
+        found, ways = {}, {}
+        for a in browse(self.page, jobs):
+            self.assertNotIn("error", a)
+            self.assertNotIn("markup", a)
+            found.update(a["found"])
+            for place, there in a["ways"].items():
+                ways.setdefault(place, set()).update(there)
+            asked = {p: [r[1] for r in sent if r[1] not in ON_ITS_OWN] for p, sent in a["sent"].items()}
+            self.assertEqual({p: r for p, r in asked.items() if r}, PLACES_ASK)
+        self.assertEqual(sorted(s for s in want if s not in found), sorted(STANDS_FOR))
+        # Each place is found by tapping, starting at the first screen.
+        reached, new = {""}, {""}
+        while new:
+            new = {w for place in new for w in ways.get(place, ())} - reached
+            reached |= new
+        self.assertEqual([p for p in PLACES if p not in reached], ["s-more.community"])  # stands open on the Mods page itself
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--record":
+        record(*sys.argv[2:4])
+    else:
+        unittest.main()
