@@ -25548,13 +25548,14 @@ assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
 const boards = {{
     RMZ2: [['CUES', 'ROLL', 'SAMPLER', 'STEMS'], ['', 'LOOPS', '', 'SLICER']],
     JP24: [['CUES', 'LOOPS', 'ROLL', 'STEMS'], ['CUES_ROLL', 'SAMPLER', 'FILTER_ROLL', 'XY_FX']],
+    JC11: [['CUES', 'LOOPS', 'ROLL', 'SLICER'], ['STEMS', 'AUTO', 'SAMPLER', 'FIXED']], // JP07 has the same
 }};
 for (const [board, [primary, secondary]] of Object.entries(boards)) {{
     Config.device.primaryPadModes = primary;
     Config.device.secondaryPadModes = secondary;
     for (let i = 0; i < 4; i++) {{
         g.scPadModeSlots = [0, 1, 2, 3].map(k => k === (i + 1) % 4 ? 'BEAT_JUMP' : 'Default');
-        for (const mode of [primary[i], secondary[i], 'SLICER_LOOP']) {{
+        for (const mode of [primary[i], secondary[i], 'OTHER']) {{
             // STEMS on the first four-pad button is its own path (tested above and in PadModeSelectStemsPageTest).
             if (!mode || mode === 'STEMS') continue;
             deckConfig.pPadsView.translator._str = mode;
@@ -25564,7 +25565,7 @@ for (const [board, [primary, secondary]] of Object.entries(boards)) {{
             btns[i].press();
             const own = ['/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'];
             // A mode this button does not have was not set by it: the other button first, as before (#413).
-            const want = mode === 'SLICER_LOOP' ? ['/Engine/Deck1/PadModeButton' + (i + 1) % 4 + 'Pressed trigger'].concat(own) : own;
+            const want = mode === 'OTHER' ? ['/Engine/Deck1/PadModeButton' + (i + 1) % 4 + 'Pressed trigger'].concat(own) : own;
             assert.deepEqual(writes, want, board + ' button ' + (i + 1) + ' in ' + mode);
         }}
     }}
