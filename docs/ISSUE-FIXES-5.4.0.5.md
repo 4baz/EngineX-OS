@@ -87,6 +87,12 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #470 Track Gain on Load works for streamed tracks, and for TIDAL's own** | `pkg/webui/track_gain_stream.go`, `stream_overview.go`, `tidal_gateway.go` | 1101 | `a8593b758`, `de65a0b04`, `e581c72c6` | the first and the second load of a Deezer and of a TIDAL track |
 | **r2: A steady track of an older rekordbox stick loads with one tempo** | `pkg/enginedb/performance.go`, `pkg/bridge/rules_reset.go` | 1102 | `d94935668`, `9082ff7fb`, `8a12c7f94` | an older export on a real stick |
 | **r2: A song that was just analysed stays analysed** | `track_turns.h`, `engine_ui_hook.c` (`sqlite-tuning`) | 1103 | `9ff8204f0`, `32ca1a301`, `9483936a3` | twenty new songs, then each once more |
+| **r2: #537 BPM and % of a deck that follows a control record are the record's** | `tools/dvs/dvs_tempo.h`, `dvs_decoder.c`, `dvsd.c`, `build_packs.py` (BpmInfo, Bpm, SpeedInfo) | 1104 | `b1726d4b8`, `8973ec998`, `b8edba8b0`, `433c840c7` | the pitch slider of a turntable to +4 % |
+| **r2: #506, #333 "Track start": the first seconds of a control vinyl are the start of the track, 0 to 30 for each deck** | `build_packs.py` (`scDvsDriveDeck`, the rows under DVS), `pkg/webui/ui_settings.go`, `index.html` | 1105, 1107, 1108, 1118 | `b1726d4b8`, `f70729a83`, `ba32eb244`, `882cf9433` | the needle in the outermost millimetre; 0, 10 and 30 seconds |
+| **r2: #506 a hand, a skipped groove, hum or a slow rock is no needle drop** | `tools/dvs/dvs_decoder.c`, `dvs_tempo.h` | 1106, 1109, 1110, 1111, 1114, 1117 | `99ed7600d`, `db462dbf3`, `a450ce2a7`, `20118ee7b` | start in the lead-in, scratch, knock the needle over a groove |
+| **r2: #333, #506 the waveforms no longer stop every few seconds while DVS is on** | `pkg/webui/ui_settings.go` (`dvsStatusGet`), `build_packs.py` (`scDvsPollStatus`) | 1115 | `99e7c10f5`, `01439ee26` | one record plays for two minutes, then two |
+| **r2: #506 DVS on PRIME 4 / PRIME 4+ goes off without a step of 6 dB** | `mixer_inputs.h`, `engine_ui_hook.c` | 1112 | `73f85250f` | MASTER up by 6 dB, then DVS off |
+| **r2: #506 the unit's own platter leaves a deck alone that a record drives, and its waveform is as wide as the record is fast** | `build_packs.py` (JogWheel, the waveform's `zoom`) | 1113, 1116 | `03e00ad70`, `d35d33243`, `bc9b14ac5` | brush the platter while the record plays; fader at +6 % |
 
 ## 1b. Deferred to the next update
 
