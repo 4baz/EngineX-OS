@@ -88,7 +88,7 @@ class Engine:
         part, out = {}, set()
         for w in (self.word(pc) for pc in range(start, end, 4)):
             if not self.wide:
-                if w & 0xfff00000 == 0xe5900000:
+                if w & 0xfff00000 == 0xe5900000 and w >> 16 & 15 != 15:  # not the constants behind the code
                     out.add(w & 0xfff)
             elif w & 0xffc00000 == 0x91000000:
                 part[w & 31] = w >> 10 & 0xfff
@@ -121,7 +121,8 @@ class TrackTurnsSites(unittest.TestCase):
                     self.assertTrue([v for v in names if any(a <= v < a + n for a, _, n in e.load)
                                      and e.d[e.off(v):e.off(v) + len(NAME)] == NAME], hex(start))
                     self.assertIn(function, names, hex(start))
-                self.assertIn(invoker, e.loads(task_fn, task_fn + 0x110))
+                # std::function: whether there is one, and right after it what to call
+                self.assertLessEqual({invoker - (8 if e.wide else 4), invoker}, e.loads(task_fn, task_fn + 0xe0))
 
 
 if __name__ == "__main__":
