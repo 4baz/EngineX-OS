@@ -278,7 +278,7 @@ static void tune_shm_scheduler(void) {
 static int run_shm(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr, "usage: enginex-bootvid shm <clip.mp4> <shm_path> "
-                        "[--sentinel <png>] [--max-sec N] [--threads N] [--no-pace] [--no-wait-start]\n");
+                        "[--sentinel <png>] [--max-sec N] [--threads N] [--from-ms N] [--no-pace] [--no-wait-start]\n");
         return 2;
     }
     const char *clip_path = argv[2];
@@ -287,6 +287,7 @@ static int run_shm(int argc, char **argv) {
     double max_sec = 20.0;
     int threads = 1;
     int start_delay_ms = 0;
+    int from_ms = 0;
     int no_pace = 0;
     int no_wait_start = 0;
 
@@ -299,6 +300,8 @@ static int run_shm(int argc, char **argv) {
             threads = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--start-delay-ms") == 0 && i + 1 < argc) {
             start_delay_ms = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--from-ms") == 0 && i + 1 < argc) { /* begin there, not with the clip's first picture */
+            from_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--no-pace") == 0) {
             no_pace = 1;
         } else if (strcmp(argv[i], "--no-wait-start") == 0) {
@@ -325,7 +328,12 @@ static int run_shm(int argc, char **argv) {
     if (decoder_open(&dec, clip_path, threads) < 0) return 1;
 
     int flushing = 0;
+    if (from_ms > 0) (void)av_seek_frame(dec.fmt, dec.vidx, av_rescale_q(from_ms, (AVRational){1, 1000}, dec.tb), AVSEEK_FLAG_BACKWARD);
     int r = decoder_next_frame(&dec, &flushing);
+    while (r == 1 && from_ms > 0 && frame_pts_ns(&dec, dec.frame, 0) + 1000000ull < (uint64_t)from_ms * 1000000ull) {
+        av_frame_unref(dec.frame);
+        r = decoder_next_frame(&dec, &flushing);
+    }
     if (r != 1) {
         fprintf(stderr, "enginex-bootvid: failed to decode Frame 0\n");
         decoder_close(&dec);

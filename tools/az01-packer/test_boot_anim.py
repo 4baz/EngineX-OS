@@ -365,14 +365,25 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         }
 """
 
-    def _splash_goes(self, qml):
-        """(ms from the moment Engine's own thread is free until touches reach the decks, until the picture is gone), hold or no hold."""
+    WAITS = " && !scBootAnim.stays"  # only where a first-generation deck plays its film
+
+    def _splash_goes(self, qml, first_film=False):
+        """(ms from the moment Engine's own thread is free until touches reach the decks, until the picture is gone), hold or no hold.
+        first_film: a first-generation deck whose film plays, and nobody touches it."""
         block = re.search(r"\n        SequentialAnimation \{\n(.*?)\n        \}\n", "\n" + qml, re.S)[1]
         running = re.search(r"^            running: ([^\n]*)$", block, re.M)[1]
-        self.assertEqual(running, "PlanckGUI.views.splashScreenController.viewModel.isUnlocked", "waits for something else than Engine")
+        self.assertEqual(running.removesuffix(self.WAITS), "PlanckGUI.views.splashScreenController.viewModel.isUnlocked", "waits for something else than Engine")
+        stays = 0
+        if first_film:
+            self.assertTrue(running.endswith(self.WAITS))
+            timer = re.findall(r"\n        Timer \{\n(.*?)\n        \}\n", "\n" + qml, re.S)
+            self.assertEqual(len(timer), 1)
+            self.assertIn("running: scBootAnim.stays && PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n", timer[0])
+            self.assertIn("onTriggered: scBootAnim.filmDone = true", timer[0])
+            stays = int(re.search(r"interval: (\d+)\n", timer[0])[1])
         out = []
         for confirm in ("true", "false"):
-            now = 0
+            now = stays
             touch = gone = None
             for kind, body in re.findall(r"^            (\w+) \{(.*?)\}$", block, re.M | re.S):
                 if kind == "PropertyAction":
@@ -390,7 +401,7 @@ class BootAnimationPlumbingTest(unittest.TestCase):
     def test_the_start_picture_goes_as_soon_as_the_dj_can_play(self):
         # Real Engines (JP07, JC11, JP21, JP24): from the moment Engine was ready the start picture took every touch for 2.5 s with stock and for 7 to
         # 20 s with ours, whose hand-over waited for the end of the scene. Rule for every model, whatever plays in the splash: touches reach the decks
-        # as soon as the first screen is drawn, and the picture fades in 0.3 s.
+        # as soon as the first screen is drawn, and the picture fades in 0.3 s. One exception, the next test.
         self.assertEqual(self._splash_goes(self.STOCK_GOES), (2500, 2500))
         bp = _load_mod("test_bp_splash_goes", BUILD_PACKS)
         edits = dict(bp.edits(False))[bp.ROOT + "Items/SplashScreen.qml"]
@@ -402,10 +413,48 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         touch, gone = self._splash_goes(mine)
         self.assertTrue(17 <= touch <= 60, (touch, mine))  # a frame at least: the decks have been on the screen, under the picture
         self.assertTrue(touch + 250 <= gone <= touch + 350, (gone, mine))
-        # The scene has no say in it: nothing in it holds, times or takes a touch.
+        # The scenes have no say in it: nothing in them holds, times or takes a touch.
         qml = _load_mod("test_splash_anim_goes", SPLASH_ANIM).build_splash_qml_snippet()
-        for word in ("MouseArea", "TapHandler", "handOver", "finaleShown", "splashscreenLoader.active ="):
+        for word in ("TapHandler", "handOver", "finaleShown", "splashscreenLoader.active ="):
             self.assertNotIn(word, qml)
+
+    def test_the_film_of_a_first_generation_deck_stays_no_longer_than_the_official_picture(self):
+        # There the film can only begin with Engine's first picture, 2 to 3 s before Engine is ready: gone at once, no DJ would see the car (maintainer on
+        # 5.4.0.4: "only the final enginex"). So it stays for as long as stock's own picture does, and ends with the first touch.
+        bp = _load_mod("test_bp_splash_stays", BUILD_PACKS)
+        mine = self.STOCK_GOES
+        for old, new in dict(bp.edits(False))[bp.ROOT + "Items/SplashScreen.qml"]:
+            mine = mine.replace(old, new) if old in mine else mine
+        official, (touch, gone) = self._splash_goes(self.STOCK_GOES)[1], self._splash_goes(mine, first_film=True)
+        self.assertTrue(2000 <= touch < gone <= official, (touch, gone, official))
+        sa = _load_mod("test_splash_anim_stays", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        self.assertEqual(re.findall(r"MouseArea \{ ([^\n]*) \}", qml),
+                         ['objectName: "EngineX_BootSkip"; anchors.fill: parent; z: 100; enabled: scBootAnim.stays; onPressed: scBootAnim.filmDone = true'])
+        stays = self._js(re.search(r"readonly property bool stays: ([^\n]*)", qml)[1])
+        self.assertIn("property bool filmDone: false\n", qml)
+
+        def holds(**kw):
+            return bool(eval(stays, {"__builtins__": {}}, {**dict(filmFirst=True, visible=True, bgFailed=False, filmDone=False), **kw}))
+
+        self.assertTrue(holds())
+        self.assertFalse(holds(filmDone=True), "touched, or its time is over")
+        self.assertFalse(holds(bgFailed=True), "no film (no clip, no player): the decks at once")
+        self.assertFalse(holds(filmFirst=False), "every other deck, and the film switched off")
+        self.assertFalse(holds(visible=False), "the stock acknowledgement screen")
+        # Without the video part of the pack nothing stays.
+        self.assertIn("readonly property bool stays: false\n", sa.build_splash_qml_snippet(include_video=False))
+        # The film begins where the car comes, in the player as in the splash's clock for title and version, at a picture that stands by itself.
+        hook = (REPO_ROOT / "tools/ui-mod/bootvid_hook.h").read_text(encoding="utf-8")
+        begins = int(re.search(r'#define BV_FIRST_FROM_MS "(\d+)"', hook)[1])
+        self.assertEqual(begins, round((sa.FIRST_FROM_S - 5) * 1000))
+        first = re.search(r"\n\t\t\tComponent \{\n\t\t\t\tid: scBootAnimFirst\n(.*?)\n\t\t\t\}\n", qml, re.S)[1]
+        for word in ("scPrologue", "logo.png", "stock.png", "Timer", "MouseArea"):
+            self.assertNotIn(word, first)
+        if shutil.which("ffprobe"):
+            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+                                  str(SPLASH_DIR / "clips/gen1-960x600.mp4")], capture_output=True, text=True, check=True).stdout
+            self.assertIn(begins, [round(float(t.strip(",")) * 1000) for t in out.split()])
 
     def test_the_ultra_pack_lets_go_of_the_start_picture_too(self):
         # Ultra has stock's screen and stock's splash, so stock's 2.5 s.
@@ -586,7 +635,7 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         qml = sa.build_splash_qml_snippet()
         hook = (REPO_ROOT / "tools/ui-mod/bootvid_hook.h").read_text(encoding="utf-8")
         sizes = {}
-        for name in ("play", "off", "runs"):
+        for name in ("play", "off", "runs", "first"):
             png = bytes(int(b, 16) for b in re.findall(r"0x[0-9a-f]{2}", re.search(r"bv_film_%s_png\[\] = \{(.*?)\};" % name, hook, re.S)[1]))
             self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
             sizes[name] = struct.unpack(">II", png[16:24])
@@ -603,10 +652,10 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             expr = self._js(re.search(r"readonly property bool %s: ([^\n]*)" % prop, qml)[1].replace("scBootFilmSwitch.", "sw_"))
             return bool(eval(expr, {"__builtins__": {}}, {"Image": Status, "sw_status": status, "sw_implicitWidth": size[0], "sw_implicitHeight": size[1]}))
 
-        self.assertEqual({n: (says("filmOff", "Ready", v), says("filmRuns", "Ready", v)) for n, v in sizes.items()},
-                         {"play": (False, False), "off": (True, False), "runs": (False, True)})
-        self.assertFalse(says("filmRuns", "Error", (0, 0)))
-        self.assertIn("sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : (PlanckGUI.views.isPortrait", qml)
+        self.assertEqual({n: tuple(says(p, "Ready", v) for p in ("filmOff", "filmRuns", "filmFirst")) for n, v in sizes.items()},
+                         {"play": (False, False, False), "off": (True, False, False), "runs": (False, True, False), "first": (False, False, True)})
+        self.assertFalse(says("filmRuns", "Error", (0, 0)) or says("filmFirst", "Error", (0, 0)))
+        self.assertIn("sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : scBootAnim.filmFirst ? scBootAnimFirst : (PlanckGUI.views.isPortrait", qml)
         running = re.search(r"\n\t\t\tComponent \{\n\t\t\t\tid: scBootAnimRunning\n(.*?)\n\t\t\t\}\n", qml, re.S)[1]
         for of_its_own in ("scPrologue", "scFinale", "scBootTitle", "scBootVersion", "delay"):
             self.assertNotIn(of_its_own, running)

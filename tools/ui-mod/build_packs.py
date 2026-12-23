@@ -98,12 +98,19 @@ def _splash_anim_qml():
 # is made (isUnlocked is true from then on, but on a deck whose logo has to be held) and takes 0.5 s and a 2 s fade, all of it with the whole
 # screen dead under AIRMouseEventBlocker. An animation is stepped after a frame has gone to the screen, and by Engine's own thread: the first
 # step comes when that thread is free again and the decks have been drawn under the picture. 50 ms more, for the frame after it, then touches
-# go to the decks and the picture fades. Nothing of the film is waited for.
+# go to the decks and the picture fades. Nothing of the film is waited for (but see SPLASH_STAYS).
 SPLASH_GOES = [
     ("            PauseAnimation {\n                duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n            }\n",
      "            PauseAnimation { duration: 50 }\n\n            PropertyAction { target: splashscreen; property: \"enabled\"; value: false }\n"),
     ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n", "duration: 300\n"),
 ]
+
+# A first-generation deck with its film (splash_anim.py scBootAnimFirst): the film began a few seconds ago only, so it may stay as long as stock's own
+# picture does, 2.5 s from the moment Engine is ready to the end of the fade, and never longer. A touch ends it at once.
+SPLASH_STAYS = ("        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n",
+                "        Timer {\n            interval: 2100\n            running: scBootAnim.stays && PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n"
+                "            onTriggered: scBootAnim.filmDone = true\n        }\n\n"
+                "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && !scBootAnim.stays\n")
 
 BOOT_READY = r'''
                     id: scBootSplash
@@ -18604,7 +18611,7 @@ def edits(dev: bool):
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("\t\tImage {\n\t\t\tid: overlay\n",
              _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
-            *SPLASH_GOES,
+            *SPLASH_GOES, SPLASH_STAYS,
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never

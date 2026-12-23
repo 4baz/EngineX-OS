@@ -31,7 +31,8 @@ DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
 # Web Console switch "Start-up film" (#475): libengine-ui-hook.so writes this picture at every Engine start, before the UI
 # pack's QML is loaded (bootvid_hook.h BV_FILM_SWITCH_PATH): 1x1 plays the film, 2x1 leaves the still start picture, 1x2: the film
-# has been running on the screen since the unit's start (tools/bootvid/start_film.h) and goes on here.
+# has been running on the screen since the unit's start (tools/bootvid/start_film.h) and goes on here, 2x2: a first-generation deck, whose film
+# can only begin here (scBootAnimFirst).
 FILM_SWITCH_URL = "file:///tmp/enginex-boot-film.png"
 # Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once (1 film as soon as
 # the video texture is ready, 2 no film only when it definitely failed to load, nothing while it is still loading)
@@ -1414,6 +1415,46 @@ def _emit_running_component(comp_id: str, shader_url: str, sentinel_url: str = D
     ]
 
 
+FIRST_FROM_S = 7.0  # bootvid_hook.h BV_FIRST_FROM_MS + the 5 s before the clip
+
+
+def _emit_first_component(comp_id: str, spec: dict[str, Any], base_dir: str, shader_url: str, version_url: str | None) -> list[str]:
+    """A first-generation deck: its film begins with Engine's first picture and has a few seconds, so it begins at the main scene, without the logo the
+    boot loader has shown for twenty seconds. An Engine that takes longer than the film (the first start after an update) gets its title and version."""
+    fin = spec["finale"]
+    title, badge = fin["title"], fin["version"]
+    fades = _emit_delayed_fade_in("scBootFirstTitle", title["start_s"] - FIRST_FROM_S, title["start_s"] + title["duration_s"] - FIRST_FROM_S, 1.0,
+                                  title["easing"], indent="\t\t\t\t\t", running_expr="splashscreenLoader.active")
+    nodes = [f"\t\t\t\t\t\tImage {{ id: scBootFirstTitle; source: {_qstr(_resolve_url(base_dir, title['image']))}; x: {_fmt(title['x'])}; y: {_fmt(title['y'])};"
+             f" width: {_fmt(title['w'])}; height: {_fmt(title['h'])}; opacity: 0.001; cache: false; asynchronous: false }}"]
+    if version_url:
+        fades += _emit_delayed_fade_in("scBootFirstVersion", badge["start_s"] - FIRST_FROM_S, badge["start_s"] + badge["duration_s"] - FIRST_FROM_S, 1.0,
+                                       "OutQuad", indent="\t\t\t\t\t", running_expr="splashscreenLoader.active")
+        nodes.append(f"\t\t\t\t\t\tImage {{ id: scBootFirstVersion; source: {_qstr(version_url)}; anchors.right: parent.right; anchors.bottom: parent.bottom; opacity: 0.001;"
+                     " cache: false; asynchronous: false }")
+    return [
+        "\t\t\tComponent {",
+        f"\t\t\t\tid: {comp_id}",
+        "\t\t\t\tItem {",
+        "\t\t\t\t\tanchors.fill: parent",
+        "\t\t\t\t\treadonly property bool bgReady: scBootFirstTex.status === Image.Ready",
+        "\t\t\t\t\treadonly property bool bgFailed: scBootFirstTex.status === Image.Error",
+        "\t\t\t\t\tRectangle { anchors.fill: parent; color: \"#0a0a0a\" }",
+        f"\t\t\t\t\tImage {{ id: scBootFirstTex; objectName: \"EngineX_BootVideoTex\"; source: {_qstr(DEFAULT_VIDEO_SENTINEL_URL)}; x: 0; y: 0; width: 2; height: 2; z: -10; opacity: 0.001; cache: false; asynchronous: false; smooth: true }}",
+        "\t\t\t\t\tItem {",
+        "\t\t\t\t\t\twidth: 1280; height: 800; anchors.centerIn: parent",
+        "\t\t\t\t\t\tscale: Math.max(parent.width / 1280, parent.height / 800)",
+        f"\t\t\t\t\t\tShaderEffect {{ id: scBootFirstVid; objectName: \"EngineX_BootVideo\"; anchors.fill: parent; property variant source: scBootFirstTex; fragmentShader: {_qstr(shader_url)} }}",
+        *nodes,
+        "\t\t\t\t\t}",
+        # Keeps the render thread drawing, and the hook with it uploading, while Engine's own thread is busy.
+        "\t\t\t\t\tOpacityAnimator { target: scBootFirstVid; from: 1; to: 0.999; duration: 1000; loops: Animation.Infinite; running: splashscreenLoader.active }",
+        *fades,
+        "\t\t\t\t}",
+        "\t\t\t}",
+    ]
+
+
 def build_splash_qml_snippet(
     landscape_spec_path: Path | None = None,
     portrait_spec_path: Path | None = None,
@@ -1437,19 +1478,26 @@ def build_splash_qml_snippet(
         "\t\t\tclip: true",
         # Off (#475): invisible, so the stock start picture shows and the scene is never loaded.
         "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
-        *(["\t\t\treadonly property bool filmRuns: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > scBootFilmSwitch.implicitWidth"] if include_video else []),
+        *(["\t\t\treadonly property bool filmRuns: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > scBootFilmSwitch.implicitWidth",
+           "\t\t\treadonly property bool filmFirst: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > 1 && scBootFilmSwitch.implicitWidth > 1"] if include_video else []),
         "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
+        # Only there the picture may stay a moment after Engine is ready, no longer than stock's own (build_packs.py SPLASH_STAYS), or until the DJ
+        # touches it. That touch goes nowhere: nobody saw what was under the finger.
+        "\t\t\tproperty bool filmDone: false",
+        "\t\t\treadonly property bool stays: " + ("filmFirst && visible && !bgFailed && !filmDone" if include_video else "false"),
+        "\t\t\tMouseArea { objectName: \"EngineX_BootSkip\"; anchors.fill: parent; z: 100; enabled: scBootAnim.stays; onPressed: scBootAnim.filmDone = true }",
         "\t\t\tLoader {",
         "\t\t\t\tid: scBootAnimLoader",
         "\t\t\t\tanchors.fill: parent",
         "\t\t\t\tactive: scBootAnim.visible && splashscreenLoader.active",
-        "\t\t\t\tsourceComponent: " + ("scBootAnim.filmRuns ? scBootAnimRunning : " if include_video else "") + "(PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
+        "\t\t\t\tsourceComponent: " + ("scBootAnim.filmRuns ? scBootAnimRunning : scBootAnim.filmFirst ? scBootAnimFirst : " if include_video else "") + "(PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
         "\t\t\t}",
         *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
         *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
         *(_emit_running_component("scBootAnimRunning", sh_url) if include_video else []),
+        *(_emit_first_component("scBootAnimFirst", l_spec, base_url + "1280x800/", sh_url, ver_url) if include_video else []),
         # After the Loader: Qt completes the later object first, so the switch is read before the Loader would load a scene.
         "\t\t\tImage { id: scBootFilmSwitch; source: " + _qstr(FILM_SWITCH_URL) + "; asynchronous: false; cache: false; visible: false }",
         "\t\t}",

@@ -133,7 +133,7 @@ static void test_fallback_when_missing_or_disabled(void) {
     unsetenv("ENGINEX_BOOTVID");
 
     g_bv.init_done = 0;
-    int started = bootvid_start("/nonexistent/ui", 1);
+    int started = bootvid_start("/nonexistent/ui", 1, 0);
     assert(started == 0);
     assert(access(sp, F_OK) != 0); /* stale sentinel removed so QML falls back cleanly */
     assert(__atomic_load_n(&g_bv_active, __ATOMIC_ACQUIRE) == 0);
@@ -284,8 +284,8 @@ static int switch_says_off(const char *path) {
     close(fd);
     assert(!memcmp(b, "\x89PNG\r\n\x1a\n", 8) && !memcmp(b + 12, "IHDR", 4));
     const unsigned w = b[19], h = b[23];
-    assert((h == 1 && (w == 1 || w == 2)) || (h == 2 && w == 1));
-    return h == 2 ? 2 : w == 2; /* 0: plays, 1: off, 2: runs already */
+    assert((h == 1 || h == 2) && (w == 1 || w == 2));
+    return (h == 2) * 2 + (w == 2); /* 0: plays, 1: off, 2: runs already, 3: a first-generation deck's */
 }
 
 /* #475: the Web Console switch "Start-up film". Off (boot_film=0 in settings.conf) starts no video player and tells the
@@ -307,6 +307,7 @@ static void test_film_switch(void) {
     setenv("ENGINEX_BOOTVID_BIN", bin, 1);
     setenv("ENGINEX_BOOTVID_CLIP", clip, 1);
     unsetenv("ENGINEX_BOOTVID");
+    setenv("ENGINEX_BOOTVID_FIRST", "0", 1);
 
     assert(bv_film_on(root) == 1); /* no settings.conf */
     write_file(conf, "lang=en\nboot_film_old=0\n", 0644);
@@ -338,6 +339,43 @@ static void test_film_switch(void) {
     memset(&g_bv, 0, sizeof(g_bv));
     assert(bootvid_boot(root, 0) == 0);
     assert(!switch_says_off(sw));
+
+    /* A first-generation deck: the film from its main scene, at once with Engine's first picture. In the Ultra mode, or with the film off, as everywhere. */
+    char args[256], cmd[700];
+    snprintf(args, sizeof(args), "%s/args", root);
+    snprintf(cmd, sizeof(cmd), "#!/bin/sh\necho \"$*\" > %s\n", args);
+    write_file(bin, cmd, 0755);
+    for (int first = 0; first < 2; first++) {
+        setenv("ENGINEX_BOOTVID_FIRST", first ? "1" : "0", 1);
+        memset(&g_bv, 0, sizeof(g_bv));
+        assert(bootvid_boot(root, 1) == 1 && g_bv.child_pid > 0 && switch_says_off(sw) == (first ? 3 : 0));
+        waitpid(g_bv.child_pid, NULL, 0);
+        __atomic_store_n(&g_bv_active, 0, __ATOMIC_RELEASE);
+        char said[1024] = "";
+        int fd = open(args, O_RDONLY);
+        assert(fd >= 0 && read(fd, said, sizeof(said) - 1) > 0 && close(fd) == 0);
+        assert(!strstr(said, "--start-delay-ms 0 --from-ms 2000") == !first && !strstr(said, "--start-delay-ms 5000") == first);
+    }
+    memset(&g_bv, 0, sizeof(g_bv));
+    assert(bootvid_boot(root, 0) == 0 && switch_says_off(sw) == 0);
+    write_file(conf, "boot_film=0\n", 0644);
+    memset(&g_bv, 0, sizeof(g_bv));
+    assert(bootvid_boot(root, 1) == 0 && switch_says_off(sw) == 1);
+    write_file(conf, "lang=en\n", 0644);
+    unsetenv("ENGINEX_BOOTVID_FIRST");
+    unlink(args);
+    { /* which one it is: 32 bit, and no second-generation bundle beside the UI pack */
+        char ui[300], bundle[300];
+        snprintf(ui, sizeof(ui), "%s/ui", root); snprintf(bundle, sizeof(bundle), "%s/bundle", root);
+        assert(mkdir(ui, 0755) == 0);
+#if defined(__arm__)
+        assert(bv_first_generation(ui) == 1);
+        assert(mkdir(bundle, 0755) == 0 && bv_first_generation(ui) == 0 && rmdir(bundle) == 0);
+#else
+        assert(bv_first_generation(ui) == 0);
+#endif
+        rmdir(ui);
+    }
 
     memset(&g_bv, 0, sizeof(g_bv));
     unsetenv("ENGINEX_BOOTFILM_SWITCH");

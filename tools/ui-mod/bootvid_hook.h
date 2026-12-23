@@ -366,16 +366,25 @@ static const unsigned char bv_film_runs_png[] = {
     0x54, 0x78, 0xda, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0xc8, 0xea, 0xeb, 0xf9, 0x00, 0x00, 0x00,
     0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
 
+/* 2x2: a first-generation deck, the film from its main scene, for a moment (splash_anim.py scBootAnimFirst). */
+static const unsigned char bv_film_first_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52, 0xf8, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x01, 0x00, 0x00, 0x06, 0x00, 0x01, 0x6d, 0x28, 0x10, 0x2f, 0x00, 0x00, 0x00, 0x00,
+    0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
 static const char *bv_film_switch_path(void) {
     const char *env = getenv("ENGINEX_BOOTFILM_SWITCH");
     return (env && env[0]) ? env : BV_FILM_SWITCH_PATH;
 }
 
-enum { BV_FILM_OFF, BV_FILM_PLAY, BV_FILM_RUNS };
+enum { BV_FILM_OFF, BV_FILM_PLAY, BV_FILM_RUNS, BV_FILM_FIRST };
 static void bv_write_film_switch(int what) {
+    static const struct { const unsigned char *png; size_t len; } say[] = {{bv_film_off_png, sizeof(bv_film_off_png)}, {bv_film_play_png, sizeof(bv_film_play_png)},
+        {bv_film_runs_png, sizeof(bv_film_runs_png)}, {bv_film_first_png, sizeof(bv_film_first_png)}};
     const char *path = bv_film_switch_path();
-    const unsigned char *png = what == BV_FILM_RUNS ? bv_film_runs_png : what ? bv_film_play_png : bv_film_off_png;
-    const size_t len = what == BV_FILM_RUNS ? sizeof(bv_film_runs_png) : what ? sizeof(bv_film_play_png) : sizeof(bv_film_off_png);
+    const unsigned char *png = say[what].png;
+    const size_t len = say[what].len;
     unlink(path);
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) return;
@@ -383,8 +392,24 @@ static void bv_write_film_switch(int what) {
     close(fd);
 }
 
+/* First generation: our Engine is the only one that starts, there is no second-generation bundle beside the UI pack. */
+static int bv_first_generation(const char *ui_root) {
+    const char *force = getenv("ENGINEX_BOOTVID_FIRST"); /* tests */
+    if (force && force[0]) return force[0] == '1';
+#if defined(__arm__)
+    char path[256];
+    return snprintf(path, sizeof(path), "%s/../bundle", ui_root) < (int)sizeof(path) && access(path, F_OK) != 0;
+#else
+    (void)ui_root;
+    return 0;
+#endif
+}
+/* There the boot loader has shown the logo for twenty seconds, and from Engine's first picture to "ready" are two or three more. So the film begins
+ * where the car comes: the road at 7.0 s, 2 s into the clip, a quarter of a second before the bonnet. */
+#define BV_FIRST_FROM_MS "2000"
+
 /* Spawn enginex-bootvid asynchronously (<1 ms). Safe to call multiple times; runs once. */
-static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled) {
+static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled, int first) {
     pthread_mutex_lock(&g_bv_mu);
     if (g_bv.init_done != 0) {
         int ok = (g_bv.init_done > 0);
@@ -423,12 +448,12 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     if (!max_sec_arg || !max_sec_arg[0]) max_sec_arg = "30";
 
     const char *delay_arg = getenv("ENGINEX_BOOTVID_START_DELAY_MS");
-    if (!delay_arg || !delay_arg[0]) delay_arg = "5000";
+    if (!delay_arg || !delay_arg[0]) delay_arg = first ? "0" : "5000"; /* else Engine's splash draws the first 5 s itself */
 
     const char *no_wait_env = getenv("ENGINEX_BOOTVID_NO_WAIT");
     int no_wait = (no_wait_env && no_wait_env[0] == '1');
 
-    char *argv_spawn[16];
+    char *argv_spawn[20];
     int argc_spawn = 0;
     argv_spawn[argc_spawn++] = bin;
     argv_spawn[argc_spawn++] = (char *)"shm";
@@ -442,6 +467,10 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     argv_spawn[argc_spawn++] = (char *)max_sec_arg;
     argv_spawn[argc_spawn++] = (char *)"--start-delay-ms";
     argv_spawn[argc_spawn++] = (char *)delay_arg;
+    if (first) {
+        argv_spawn[argc_spawn++] = (char *)"--from-ms";
+        argv_spawn[argc_spawn++] = (char *)BV_FIRST_FROM_MS;
+    }
     if (no_wait) argv_spawn[argc_spawn++] = (char *)"--no-wait-start";
     argv_spawn[argc_spawn] = NULL;
 
@@ -513,9 +542,10 @@ static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled
         bv_write_film_switch(BV_FILM_RUNS);
         return 1;
     }
-    bv_write_film_switch(on);
+    const int first = on && enabled && bv_first_generation(ui_root);
+    bv_write_film_switch(!on ? BV_FILM_OFF : first ? BV_FILM_FIRST : BV_FILM_PLAY);
     if (!on) fprintf(stderr, "engine-ui-hook: start-up film off (settings)\n");
-    return bootvid_start(ui_root, on && enabled);
+    return bootvid_start(ui_root, on && enabled, first);
 }
 
 /* The display's device as the official Engine has it open, and the buffer that is on the screen (64-bit models: the start picture's, see
