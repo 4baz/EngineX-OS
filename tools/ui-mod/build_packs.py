@@ -14714,7 +14714,6 @@ ZOOM_PROP = """
 	readonly property QObjProperty scZoomProp: Planck.getProperty("/Engine/Master/WaveformZoom")
 """
 
-
 GUARD = '(typeof root !== "undefined" && root && root.scDeckArtUrl)'
 
 # Keep the stock stacking context: native modal views must cover every shadow item.
@@ -19010,14 +19009,26 @@ def edits(dev: bool):
         # comment (rolesToShow), in Rating's place. With the switch on it shows for every sort: the sort field for
         # those four (stock), else Genre, on a row that has one (a row without keeps its Rating). BPM and Key always
         # show in stock, so they stay as they are; Prepare, file lists and downloading or rendering rows stay stock.
-        v + "BrowseView/Components/Components/SortRole.qml": [(
+        v + "BrowseView/Components/Components/SortRole.qml": [("import QtQuick 2.0\n", "import QtQuick 2.15\n"), (  # TextMetrics came with 2.4
             '            default:\n                ""\n                break\n',
             '            default:\n                root.scDualColumn && !trackList.isFileSystemList ? row.modelData.genre || "" : ""\n'
             '                break\n',
         ), (
             "rolesToShow.indexOf(role) !== -1",
             '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
+        ), (
+            # A list sorted by Comment: stock gives the column 180 px, about 20 letters, and runs a longer text through it at the list
+            # titles' pace, too fast to read. The column takes the width its text needs, up to 40 % of the row (the artist gives way),
+            # and what is still longer runs at the pace stock uses in its status bar (ScrollableWrapper.qml: 7.8, not 3.6) after 2 s.
+            # Next to the track list's waveform there is no room to give, so there it keeps stock's width.
+            "    ScrollableText {\n        id: sortRoleTextItem\n",
+            "    readonly property real scWidth: trackList.showOverView ? 180\n"
+            "        : Math.max(180, Math.min(Math.ceil(scTextSize.advanceWidth) + 4, Math.floor(row.width * 0.4)))\n"
+            "    TextMetrics { id: scTextSize; font: sortRoleTextItem.font; text: displayData }\n\n"
+            "    ScrollableText {\n        id: sortRoleTextItem\n        pauseDuration: 2000\n        speedMultiplier: 7.8\n",
         )],
+        **{v + "BrowseView/Components/LayoutStates/%sLayoutDelegateState.qml" % layout: [("        width: 180\n", "        width: sortRoleItem.scWidth\n")]
+           for layout in ("Default", "Comfortable")}, # the two layouts that show the column
     })
     # Profile -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
     # Settings -> Services -> Stems Processing (stemsTarget: where and with which backend new Stems are made), not a second one;
