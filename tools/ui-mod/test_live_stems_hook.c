@@ -366,6 +366,7 @@ static void an_update_before(void *item) { _ZN10QQuickItem6updateEv(item); __ato
 static void test_ahead(void) {
     static uintptr_t reader[8], item[8];
     const double rates[] = {48000.0, 96000.0, 0.0};
+    dsp_originals[DSP_MASTER] = (void *)fake_keep; /* the DSP guards are on: hook_master_output counts the output blocks */
     for (unsigned t = 0; t < sizeof rates / sizeof *rates; t++) for (int lock = 1; lock >= 0; lock--) {
         const int second = rates[t] > 0 ? (int)rates[t] : 44100;
         reset_hook_state();
@@ -437,6 +438,14 @@ static void test_ahead(void) {
         deck_at(at + 300256, lock);
         _ZN10QQuickItem6updateEv(item);
         assert(kept.n == 6); /* it was only a pause of the sound card */
+        dsp_originals[DSP_MASTER] = NULL; /* the DSP guards are off: no output block is counted, ever, and a pad is served all the same */
+        const unsigned still = sfx_ticks;
+        stems_test_ms += 120;
+        deck_at(at + 600000, lock);
+        sfx_ticks = still;
+        _ZN10QQuickItem6updateEv(item);
+        assert(kept.n == 7 && kept.place == ls_hook_decks[1].place + second);
+        dsp_originals[DSP_MASTER] = (void *)fake_keep;
         kept.n = 5;
         stems_keep = NULL; /* another Engine */
         deck_at(at + 500000, lock);
