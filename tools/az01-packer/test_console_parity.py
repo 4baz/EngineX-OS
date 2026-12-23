@@ -603,6 +603,22 @@ class OnStage(unittest.TestCase):
         self.assertEqual((shut, back), (([False, False], []), ([False, False], [])))
         self.assertEqual(perf, ([False, "standard"], []))
 
+    def test_an_answer_that_comes_while_a_question_is_open_does_not_turn_it_round(self):
+        # The answer to an earlier change paints the page; the switch the question is about flips back under it.
+        ask = [["now:go", "s-help"], ["now:wait", 60], ["now:click", '[data-toggle="verboseLog"]'], ["now:wait", 60], ["now:js", "showUI(lastUI)"], ["now:wait", 60]]
+        seen = "[document.querySelector('[data-toggle=\"verboseLog\"]').checked, $('askDlg').open]"
+        (no, sent), (yes, _), (tongue, quiet) = self.look(([], [], ask + [["now:click", "#askNo"], ["now:wait", 400]], seen), ([], [], ask + [["now:click", "#askYes"], ["now:wait", 400]], "lastUI.verboseLog"),
+                                                          (["ultra"], [], [["now:choose", "#deckLang", "es"], ["now:wait", 60], ["now:click", "#askNo"], ["now:wait", 400]], "$('deckLang').value"))
+        self.assertEqual((no, [r for r in sent if r[0] == "POST"]), ([False, False], []), "No switched it on")
+        self.assertIs(yes, True, "Yes sent the opposite")
+        self.assertEqual((tongue, [r for r in quiet if r[0] == "POST"]), ("en", []))
+
+    def test_an_older_answer_does_not_paint_over_a_newer_one(self):
+        # Two switches in a row on bad Wi-Fi: the answer to the first one arrives last. Its deck did not know of the second yet.
+        paint = "(() => { const was = {...lastUI, epoch: 'one', rev: 7, driveProtect: false}; showUI(was); showUI({...was, driveProtect: true, %s}); return document.querySelector('[data-toggle=driveProtect]').checked; })()"
+        (late, _), (newer, _), (restarted, _) = self.look(*(([], [], [["wait", 100]], paint % x) for x in ("rev: 6", "rev: 8", "epoch: 'two', rev: 1")))
+        self.assertEqual((late, newer, restarted), (False, True, True))
+
     def test_late_answers_of_a_sign_in_stay_where_they_belong(self):
         qr = [["now:deck", "sessions/net/poll", {"code": 803}], ["click", '[data-provider="netease"]'], ["now:click", "#check"], ["now:go", "s-music"], ["now:click", '[data-provider="onedrive"]'], ["wait", 4600]]
         number = [["now:go", "s-music.deezer"], ["put", "#playlistID", "77"], ["now:click", "#open"], ["now:wait", 300], ["now:go", "s-music.spotify"], ["wait", 5000]]
@@ -634,6 +650,7 @@ class OnStage(unittest.TestCase):
             "console over Tailscale": ([["go", "s-remote.net"], no, ["click", "#tsWeb"]], "$('tsWeb').checked", True),
             "Traktor": ([["go", "s-files.traktor"], no, ["click", "#tkOn"], ["choose", "#tkSlots", "buttons"]], "[$('tkOn').checked, $('tkSlots').value]", [True, "after-grid"]),
             "a Mod": ([["go", "s-more"], gone, ["nth", "#modRows input[type=checkbox]", 0]], "$('modRows').querySelector('input').checked", True),
+            "where Stems are made, and the person is elsewhere by now": ([["go", "s-deck"], ["now:refuse", "^POST ", 500, "no space left on device"], ["now:choose", "#stemsTarget", "local"], ["go", "s-more"]], "$('stemsTarget').value", "lan"),
             "Beat FX": ([["go", "s-deck.fx"], no, ["nth", "#beatFxHideList input", 0]], "$('beatFxHideList').querySelector('input').checked", True),
         }
         for (name, (_, _, want)), (seen, _) in zip(cases.items(), self.look(*(([], [], steps, look) for steps, look, _ in cases.values()))):
