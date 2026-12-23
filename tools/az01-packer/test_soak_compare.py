@@ -51,6 +51,11 @@ class SoakCompareTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("- nothing", out)
 
+    def test_a_curve_that_levels_off_later_is_not_more_growth(self):
+        # Both end at the same place; the later build's last steps fall into the second half, so its slope there is steeper.
+        rc, out = self.compare((40, lambda r: 1000 + min(r, 20) * 30), (40, lambda r: 1000 + min(r, 40) * 14))
+        self.assertEqual(rc, 0, out)
+
     def test_a_shorter_run_is_compared_over_its_own_length(self):
         rc, out = self.compare((40, lambda r: 1000 + 10 * min(r, 20)), (20, lambda r: 1000 + 10 * r))
         self.assertEqual(rc, 0, out)

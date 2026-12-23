@@ -6,7 +6,9 @@ judged; times by the clock are shown for runs under enginex-run exclusive.
 
     soak_compare.py <runs folder> <label> [<label> ...]
 
-It exits 1 when a run is missing or did not reach its end, and 2 when something grows in a later label that does not in the first.
+It exits 1 when a run is missing or did not reach its end, and 2 when something grows in a later label that does not in the first:
+both its slope over the second half and all it grew since the warm-up are more than the first label's (a curve that levels off
+gives a slope that depends on where its last steps fall).
 Each run's whole report (classes of live objects, connections, things of the browser) is written beside it as <run>.report.txt.
 """
 import io
@@ -241,9 +243,9 @@ def main(args):
                 print("| %s | %s |" % (n, " | ".join(row)))
         base = got.get(labels[0])
         for x in here[1:] if base else []:
-            for n, (_, _, slope) in got[x][0].items():
-                before = base[0].get(n, (0, 0, 0))[2]
-                if n in LIMITS and slope > max(before, 0) + LIMITS[n]:
+            for n, (first, last, slope) in got[x][0].items():
+                first0, last0, before = base[0].get(n, (0, 0, 0))
+                if n in LIMITS and slope > max(before, 0) + LIMITS[n] and last - first > max(last0 - first0, 0) + LIMITS[n]:
                     grown.append("%s %s %s: %s grows %+.1f per 100, %s %+.1f" % (x, board, test, n, slope, labels[0], before))
             for n, (a, b) in got[x][1].items():
                 c, d = base[1].get(n, (0, 0))
