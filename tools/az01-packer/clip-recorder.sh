@@ -25,7 +25,15 @@
 #   CLIP_PREPARE=1       only build and unpack (needs no place in the host's queue)
 #   CLIP_HOLD=1          after the scenes: keep the sandbox until <work-dir>/<board>/stop exists; `clip_recorder.py --js '<expression>'` from inside
 #                        its network namespace talks to it, and scene names written to <work-dir>/<board>/again are filmed with clip_scenes.py as it is then
+#   CLIP_SERVICE=<dir>   the unit is online and signed in to a stand-in SoundCloud with the songs of this folder (clip_service.py)
+#   CLIP_SONGS=<dir>     songs/*.json of the demo songs (clip_music.py), for the scenes that need to know where a song's parts begin
 #   CLIP_SECONDS=1500    caps one run
+#
+# All the films of a version, from nothing (the material is made once; numpy, scipy, Pillow and ffmpeg):
+#   clip_music.py M; clip_covers.py M/covers; clip_music.py --pack M LIB; clip_rekordbox_drive.py M LIB RB; mkdir -p GIGS/music; cp LIB/tracks/* GIGS/music/
+#   CLIP_SONGS=LIB/songs CLIP_DRIVES='GIGS=GIGS' clip-recorder.sh W JC11 library dvs fourdecks settings   (stems: with CLIP_PARTS)
+#   CLIP_DRIVES='REKORDBOX=RB' CLIP_PLUGGED= clip-recorder.sh W JC11 rekordbox          CLIP_DRIVES='GIGS=GIGS' CLIP_SERVICE=LIB clip-recorder.sh W JC11 streaming
+#   clip-console.sh <enginex-suite> LIB OUT                (the Web Console on a phone: pictures OUT/f/*.png, 60 a second with --fps 60)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=${CLIP_REPO:-$(cd "$HERE/../.." && pwd)}
@@ -182,6 +190,17 @@ done
 printf 'lang=en\nsources=deezer\nscope=\n%b' "${CLIP_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 . "$REPO/tools/az01-packer/deck-root.sh"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
+trust=() service=()
+if [ -n "${CLIP_SERVICE:-}" ]; then
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=clip -addext 'subjectAltName=DNS:i1.sndcdn.com' -keyout "$O/key.pem" -out "$O/cert.pem" 2>/dev/null
+    cp "$O/cert.pem" "$R/tmp/cert.pem"
+    trust=(SSL_CERT_FILE=/tmp/cert.pem) service=(--soundcloud-url http://127.0.0.1:9130/sc)
+    printf '{"UserID":5405001,"Username":"Harbour Nights"}' > "$R/data/enginex/state/soundcloud-owner.json"
+    { cat "$L/etc/hosts" 2>/dev/null || true; echo '127.0.0.1 i1.sndcdn.com ipv4.connman.inmusicbrands.com ipv6.connman.inmusicbrands.com'; } > "$O/hosts"
+    mount --bind "$O/hosts" "$R/etc/hosts" 2>/dev/null || cp --remove-destination "$O/hosts" "$R/etc/hosts"
+    python3 -I "$HERE/clip_service.py" 9130 "$CLIP_SERVICE" "$O/service.log" "$O/cert.pem" "$O/key.pem" 2> "$O/service.err" &
+    python3 -I "$HERE/fake-connman.py" "$R/run/dbus/system_bus_socket" "$O/connman.log" 2> "$O/connman.err" &
+fi
 for d in $names; do # as the drive hook does before Engine sees a rekordbox drive
     [ -d "$O/drives/$d/PIONEER" ] && [ ! -d "$O/drives/$d/Engine Library" ] || continue
     mkdir -p "$R/media/$d"; mount --bind "$O/drives/$d" "$R/media/$d"
@@ -196,9 +215,9 @@ python3 -I "$HERE/clip_recorder.py" --root "$R" --rate 1
 mkfifo "$R/tmp/clip/video"
 slow=(CLIP_CLOCK=/tmp/clip/clock CLIP_LOG=/tmp/clip/log CLIP_VIDEO=/tmp/clip/video CLIP_AUDIO=/tmp/clip/audio CLIP_CHANNELS="$outs")
 # stream-sync is a static program and keeps the real time; enginex-dvsd, which it starts, takes the film's.
-chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home LD_LIBRARY_PATH="$gl:/usr/lib" LD_PRELOAD=/mnt/ex/clip-clock.so "${slow[@]}" ENGINEX_DVSD_BIN=/mnt/ex/enginex-dvsd \
+chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home LD_LIBRARY_PATH="$gl:/usr/lib" LD_PRELOAD=/mnt/ex/clip-clock.so "${slow[@]}" "${trust[@]}" ENGINEX_DVSD_BIN=/mnt/ex/enginex-dvsd \
     /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" --state-dir /data/enginex/state --downloads /data/enginex/Stream \
-    --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &
+    --cpu 3 --disable-guard --embed-prolink=false --relay-url "" "${service[@]}" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
 
 preload=/mnt/ex/libengine-ui-hook.so:/mnt/ex/clip-clock.so:/mnt/ex/card.so:/mnt/ex/ctlseq.so

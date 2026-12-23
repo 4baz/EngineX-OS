@@ -33,7 +33,7 @@ def scene_library(f):
     """No film: every song of the drive GIGS gets into its library, with its analysis and hot cues where its parts begin."""
     f.analyse()
     songs = {}
-    for p in glob.glob(os.environ.get("CLIP_SONGS", "/root/build/5405v-shared/songs") + "/*.json"):
+    for p in glob.glob(os.environ["CLIP_SONGS"] + "/*.json"):
         with open(p) as j:
             d = json.load(j)
             songs[d["title"]] = [at for _, at in d["sections"]]
@@ -241,3 +241,11 @@ def scene_startup(f):
     f.clock.sleep(5.0)
     f.say("the decks are there")
     f.cut("startup", *take)
+
+
+# The films of drives, streaming and settings have a file of their own.
+import importlib  # noqa: E402
+
+import clip_scenes_ui  # noqa: E402
+
+SCENES.update(importlib.reload(clip_scenes_ui).SCENES)
