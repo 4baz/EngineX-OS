@@ -47,7 +47,9 @@
 <tr>
 <td width="50%" valign="top">
 
-<a href="https://enginexdj.com/?lang=t#h-stems"><img src="./docs/assets/screenshots/zh-TW/40-profile-playback-stems-fx.png" width="100%" alt="Stems 四軌分離"></a>
+<a href="https://enginexdj.com/?lang=t#h-stems"><img src="./docs/assets/videos/stems.webp" width="100%" alt="Stems 四軌分離"></a>
+
+<sub>PRIME 4，已開啟 `分軌效果打擊墊`：人聲消失再回來，然後鼓組消失、留下回聲。請開啟聲音。分軌事先由電腦完成。</sub>
 
 ### Stems 四軌分離
 
