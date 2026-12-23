@@ -271,6 +271,9 @@
           L("**浏览界面停在原处**：第二代机型登录了流媒体并联网开机时，浏览界面可能在半分钟内自己跳到流媒体的歌单，丢掉你刚打开的文件夹。现在会留在原处。",
             "**瀏覽介面停在原處**：第二代機型登入了串流並連網開機時，瀏覽介面可能在半分鐘內自己跳到串流的歌單，丟掉你剛開啟的資料夾。現在會留在原處。",
             "**The browser stays where you are**: on second-generation models, signed in to a streaming service and started online, the browser could jump to the service's playlists within the first half minute and drop the folder you had just opened. It stays now."),
+          L("**PRIME 4 与 PRIME 4+ 的通道电平表会恢复正常**：把通道从 LINE 切回 USB 后，电平表最后亮着的灯以前会一直亮着；现在两秒内就会显示实际电平。",
+            "**PRIME 4 與 PRIME 4+ 的通道電平表會恢復正常**：把通道從 LINE 切回 USB 後，電平表最後亮著的燈以前會一直亮著；現在兩秒內就會顯示實際電平。",
+            "**The level meter of a channel goes dark after LINE** (PRIME 4 and PRIME 4+): when you switched a channel from LINE back to USB, its last lights stayed on. Within two seconds it shows the real level again."),
         ] },
         { k: "h", id: "r4", x: L("5.4.0.4 r4 修复与新增", "5.4.0.4 r4 修復與新增", "Fixed and new in 5.4.0.4 r4") },
         { k: "ul", x: [

@@ -106,6 +106,7 @@ Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`;
 - **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still. On PRIME 4 / PRIME 4+ the turntable goes on CH4.
 - **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
 - **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
+- **PRIME 4 / PRIME 4+**: a channel's level meter no longer keeps its last lights when you switch the channel from LINE back to USB.
 
 ### 5.4.0.4 r4
 
