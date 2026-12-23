@@ -307,8 +307,9 @@ func (g *tidalGateway) clearUncertainIfGrant(refreshToken string) {
 	defer g.authMu.Unlock()
 	digest := refreshGrantDigest(refreshToken)
 	if a := g.asked[digest]; a.again {
-		// It was in doubt before, from an earlier try, and still is; this one costs no pause.
-		a.next = time.Time{}
+		// It was in doubt before, from an earlier try, and still is; this one costs no pause,
+		// now or later: TIDAL was not asked.
+		a.next, a.tries = time.Time{}, a.tries-1
 		g.asked[digest] = a
 		return
 	}

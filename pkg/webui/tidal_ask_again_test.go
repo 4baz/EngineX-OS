@@ -123,3 +123,40 @@ func TestTidalDoubtOutlivesATryWithoutNetwork(t *testing.T) {
 	}
 	requireS10OldLogin(t, dir)
 }
+
+// Engine asks often while there is no network. Those tries never reach TIDAL, so they must
+// not lengthen the pause after the first busy answer that does come.
+func TestTidalTriesWithoutNetworkDoNotLengthenThePause(t *testing.T) {
+	old := tidalAskAgain
+	tidalAskAgain = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, time.Hour}
+	t.Cleanup(func() { tidalAskAgain = old })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tidal-auth.json"), []byte(ruleOld), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeRuleMarker(t, dir, "fixture-refresh")
+	issuer, up := newSpentTidal(t, func(_, _ string, n int) (int, string) {
+		if n == 1 {
+			return http.StatusServiceUnavailable, ""
+		}
+		return http.StatusOK, `{"access_token":"next-access"}`
+	}, "next-access")
+	gone := httptest.NewServer(http.NotFoundHandler())
+	address := gone.URL
+	gone.Close()
+	s, app := ruleGateway(t, dir, up)
+	s.cfg.TidalAuthURL = address
+	for range 4 {
+		if got := s10Request(t, app, "api", "fixture-access", ""); got != http.StatusServiceUnavailable {
+			t.Fatalf("without a network: HTTP %d", got)
+		}
+	}
+	s.cfg.TidalAuthURL = up.URL
+	if got := s10Request(t, app, "api", "fixture-access", ""); got != http.StatusServiceUnavailable || issuer.sent("fixture-refresh") != 1 {
+		t.Fatalf("TIDAL busy: HTTP %d, asked %d times", got, issuer.sent("fixture-refresh"))
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := s10Request(t, app, "api", "fixture-access", ""); got != http.StatusOK || issuer.sent("fixture-refresh") != 2 {
+		t.Errorf("after the pause: HTTP %d, asked %d times, want 200 and 2", got, issuer.sent("fixture-refresh"))
+	}
+}
