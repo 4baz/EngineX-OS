@@ -233,6 +233,7 @@ func (g *tidalGateway) settleGrantLocked(refreshToken string) {
 	if digest == "" {
 		return
 	}
+	delete(g.asked, digest)
 	if g.uncertainGrant == digest {
 		g.uncertainGrant = ""
 	}
@@ -304,6 +305,14 @@ func (g *tidalGateway) spendGrantsLocked(digests []string) {
 func (g *tidalGateway) clearUncertainIfGrant(refreshToken string) {
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
+	digest := refreshGrantDigest(refreshToken)
+	if a := g.asked[digest]; a.again {
+		// It was in doubt before, from an earlier try, and still is; this one costs no pause,
+		// now or later: TIDAL was not asked.
+		a.next, a.tries = time.Time{}, a.tries-1
+		g.asked[digest] = a
+		return
+	}
 	g.settleGrantLocked(refreshToken)
 }
 
@@ -343,6 +352,7 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
 	if err != nil {
 		return err
 	}
+	g.noteAskLocked(digest, grantListHas(set, digest))
 	if grantListHas(set, digest) {
 		g.uncertainGrant = digest
 		return nil
@@ -361,16 +371,54 @@ func (g *tidalGateway) markRefreshUncertain(refreshToken string) error {
 	return nil
 }
 
-// isRefreshUncertain reports whether refreshToken must not be sent: a list names it, or a
-// list cannot be read (fail closed).
-func (g *tidalGateway) isRefreshUncertain(refreshToken string) bool {
-	if refreshGrantDigest(refreshToken) == "" {
-		return false
+// grantAsked is a renewal whose answer was lost, or was no answer (TIDAL was busy).
+type grantAsked struct {
+	next  time.Time // not before
+	tries int
+	again bool // the last time was not the first
+}
+
+// tidalAskAgain are the pauses before a grant without an answer is sent again.
+var tidalAskAgain = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
+
+// mayAskWith reports whether refreshToken may be sent to TIDAL now. One TIDAL has refused
+// or replaced never is. One whose last answer was lost is, after a pause, and once at each
+// start: mostly TIDAL was only busy or the request never got there, and the grant is still
+// good. If TIDAL did replace it, a second try cannot make that worse (askedAgain). A list
+// that cannot be read forbids it.
+func (g *tidalGateway) mayAskWith(refreshToken string) bool {
+	digest := refreshGrantDigest(refreshToken)
+	if digest == "" {
+		return true
 	}
 	g.authMu.Lock()
 	defer g.authMu.Unlock()
-	never, err := g.neverSendLocked(refreshToken)
-	return never || err != nil
+	spent := false
+	if err := scanGrantList(g.spentPath(), func(d string) { spent = spent || d == digest }); err != nil || spent {
+		return false
+	}
+	if _, err := readGrantList(g.uncertainPath()); err != nil {
+		return false
+	}
+	return !time.Now().Before(g.asked[digest].next)
+}
+
+// noteAskLocked notes that a grant is about to be sent; again: its last answer was lost.
+// Caller holds authMu.
+func (g *tidalGateway) noteAskLocked(digest string, again bool) {
+	a := grantAsked{again: again}
+	if again {
+		a.tries = g.asked[digest].tries + 1
+	}
+	a.next = time.Now().Add(tidalAskAgain[min(a.tries, len(tidalAskAgain)-1)])
+	g.asked = map[string]grantAsked{digest: a} // only the login's grant is ever asked with again
+}
+
+// askedAgain reports whether refreshToken was in doubt when it was sent this time.
+func (g *tidalGateway) askedAgain(refreshToken string) bool {
+	g.authMu.Lock()
+	defer g.authMu.Unlock()
+	return g.asked[refreshGrantDigest(refreshToken)].again
 }
 
 // Caller holds authMu. Reuse the cached snapshot while tidal-auth.json is
@@ -1025,7 +1073,7 @@ func (g *tidalGateway) prepareRealAuth(w http.ResponseWriter, r *http.Request, c
 				g.takeover = tidalTakeover{grant: engine, over: a.RefreshToken}
 				a = tidalAuth{RefreshToken: engine}
 			}
-			if g.isRefreshUncertain(a.RefreshToken) {
+			if !g.mayAskWith(a.RefreshToken) {
 				tidalTemporarilyUnavailable(w, "never-send")
 				return false
 			}
@@ -1129,6 +1177,12 @@ func (g *tidalGateway) tokenResponse(resp *http.Response, grantType, refresh, cl
 	}
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 		oauthErr = parseOAuthErrorCode(b)
+		if oauthErr == "invalid_grant" && g.askedAgain(refresh) {
+			// TIDAL had replaced this grant and the answer that said so was lost. That is
+			// no sign-out: the login stays, and nothing is unloaded from a deck.
+			g.spendGrant(refresh)
+			return "replaced_grant", false, nil
+		}
 		if oauthErr == "invalid_grant" && !isSyntheticTidalToken(refresh) {
 			_, err := g.clearRealAuthIfRefresh(refresh)
 			g.spendGrant(refresh)
@@ -1191,7 +1245,7 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 		}
 		return tidalAuth{}, errTidalNoGrant
 	}
-	if g.isRefreshUncertain(a.RefreshToken) {
+	if !g.mayAskWith(a.RefreshToken) {
 		return tidalAuth{}, errTidalNeverSend
 	}
 	origRefresh := a.RefreshToken

@@ -2977,6 +2977,23 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
         memcpy(fake_wov + 0xac, &uploaded, sizeof uploaded);
         stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
         assert(mock_wov_mc_calls == 2 && mock_wov_mc_last_id == 12 && fake_wov[0x14] == 1);
+        // An analysis of a song whose overview is already there sends the same signal a thousand times: nothing to draw anew.
+        // The next overview that replaces one is drawn, on every item, once.
+        _Alignas(8) unsigned char other_wov[0xc0];
+        memcpy(other_wov, fake_wov, sizeof other_wov);
+        stream_ov_wov_metacall(other_wov, 0, 12, NULL);
+        fake_wov[0x14] = other_wov[0x14] = 0;
+        for (int i = 0; i < 1000; i++) stream_ov_wov_metacall(i % 2 ? fake_wov : other_wov, 0, 12, NULL);
+        assert(mock_wov_mc_calls == 1003 && fake_wov[0x14] == 0 && other_wov[0x14] == 0);
+        _Alignas(8) unsigned char replaced_ltd[0x100] = {0};
+        stream_ov_reset_vec(replaced_ltd);
+        stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+        stream_ov_wov_metacall(other_wov, 0, 12, NULL);
+        assert(fake_wov[0x14] == 1 && other_wov[0x14] == 1);
+        fake_wov[0x14] = 0;
+        stream_ov_wov_metacall(fake_wov, 0, 12, NULL);
+        assert(fake_wov[0x14] == 0);
+        mock_wov_mc_calls = 2;
         // RGB mode passes slot 11 through untouched.
         analysis_file(settings, "waveform=rgb\n", 13);
         stream_ov_wov_metacall(fake_wov, 0, 11, NULL);

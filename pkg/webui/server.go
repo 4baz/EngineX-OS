@@ -2190,6 +2190,13 @@ func (s *Server) playlists(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, err)
 		return
 	}
+	lang := sync.OnceValue(s.tidal.uiLang)
+	if own := r.URL.Query().Get("lang"); slices.Contains(uiLanguages, own) { // the page's
+		lang = func() string { return own }
+	}
+	for i := range p {
+		p[i].Title = listName(lang, v.Provider, p[i])
+	}
 	respond(w, p)
 }
 func (s *Server) tracks(w http.ResponseWriter, r *http.Request) {

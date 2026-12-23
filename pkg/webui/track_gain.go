@@ -500,11 +500,12 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 		return trackGainFound{}, "no file"
 	}
 	want := map[string]bool{}
-	base := map[string]bool{}
+	paths, base := map[string]bool{}, map[string]bool{}
 	for _, f := range files {
 		want[trackGainPathKey(f)] = true
-		b := filepath.Base(f)
-		base[b], base[norm.NFC.String(b)], base[norm.NFD.String(b)] = true, true, true
+		for _, v := range []string{f, norm.NFC.String(f), norm.NFD.String(f)} {
+			paths[v], base[filepath.Base(v)] = true, true
+		}
 	}
 	var tidNum int64
 	if m := strings.TrimLeft(tid, " "); m != "" {
@@ -526,13 +527,18 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 		db.SetMaxOpenConns(1)
 		var hits []int64
 		hitFile := map[int64]string{}
-		for b := range base {
-			esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(b)
-			rows, err := db.QueryContext(ctx, `SELECT id, coalesce(path,'') FROM Track WHERE path LIKE ? ESCAPE '\' LIMIT 200`, "%"+esc)
-			for err == nil && rows.Next() {
+		// Both columns have an index in Engine's libraries. A search inside the paths went through every path of a big library
+		// at each load, and a reader keeps Engine's writes to that drive waiting.
+		look := func(column, value string) {
+			rows, err := db.QueryContext(ctx, "SELECT id, coalesce(path,'') FROM Track WHERE "+column+" = ? LIMIT 200", value)
+			if err != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
 				var id int64
 				var p string
-				if rows.Scan(&id, &p) != nil || p == "" {
+				if rows.Scan(&id, &p) != nil || p == "" || hitFile[id] != "" {
 					continue
 				}
 				full := p
@@ -544,9 +550,15 @@ func (s *Server) trackGainByPath(ctx context.Context, net, uri, tid string) (fou
 					hitFile[id] = filepath.Clean(full)
 				}
 			}
-			if rows != nil {
-				rows.Close()
+		}
+		for p := range paths {
+			look("path", p)
+			if rel, err := filepath.Rel(libDir, p); err == nil {
+				look("path", filepath.ToSlash(rel))
 			}
+		}
+		for b := range base {
+			look("filename", b)
 		}
 		if len(hits) == 0 {
 			db.Close()

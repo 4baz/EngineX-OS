@@ -12447,6 +12447,108 @@ static int oa_replay_stream_ov(void *o, const struct oa_string *s, const uchar *
     return 1;
 }
 
+// How fast an analysis has to be. Engine runs its analyzers at nice -5, whatever they work on. #55 put them all at nice 10, so that a
+// whole drive analysed in the background never takes anything from a playing deck; but that made the song a DJ has just loaded wait too: on a
+// busy player it took twice as long as on the official software for the same work. So the song a deck holds gets Engine's own
+// priority, for as long as the deck holds it, and what no deck waits for stays in the background.
+#ifndef OA_URGENT_NICE
+#define OA_URGENT_NICE (-5) /* Engine's own value */
+#endif
+#define OA_BACKGROUND_NICE 10
+#ifndef OA_PRIORITY_MS
+#define OA_PRIORITY_MS 250 /* the deck's state comes from the screen's file: often a little after the analysis began */
+#endif
+
+// 1: a deck loads or holds this file. 0: none does. -1: nobody says (the service that writes the state is not there).
+static int oa_song_on_deck(const char *path) {
+    const char *slash = path ? strrchr(path, '/') : NULL, *base = slash ? slash + 1 : path;
+    char line[1024];
+    int at_head = 1, found = 0;
+    if (!base || !*base || !OA_DECK_STATE[0]) return -1;
+    FILE *f = fopen(OA_DECK_STATE, "re");
+    if (!f) return -1;
+    while (!found && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (at_head) { // "ts=<ms>", then "<deck> loading|loaded <ms> <file>" for each deck
+            if (strncmp(line, "ts=", 3)) break;
+            at_head = 0;
+            continue;
+        }
+        char state[8];
+        int deck, name = 0;
+        if (sscanf(line, "%d %7s %*d %n", &deck, state, &name) == 2 && name && deck >= 1 && deck <= 4 &&
+            (!strcmp(state, "loading") || !strcmp(state, "loaded")))
+            found = oa_deck_filename_match(line + name, base);
+    }
+    fclose(f);
+    return at_head ? -1 : found;
+}
+
+// The whole process: it works on one song at a time, and its main thread hands the results to Engine.
+static void oa_set_nice(int nice) {
+    DIR *tasks = opendir("/proc/self/task");
+    struct dirent *entry;
+    while (tasks && (entry = readdir(tasks))) {
+        long tid = strtol(entry->d_name, NULL, 10);
+        if (tid <= 0) continue;
+        setpriority(PRIO_PROCESS, (id_t)tid, nice);
+        syscall(SYS_ioprio_set, 1, (pid_t)tid, nice < 0 ? 0 : (2 << 13) | 7); // 0: by the nice value, as Engine leaves it
+    }
+    if (tasks) closedir(tasks);
+}
+
+// The analyzer works on one song at a time; "" while it has none, and the watch sleeps then.
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t begun;
+    char path[PATH_MAX];
+    int nice, watched;
+} oa_priority = {.mu = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER};
+
+static void oa_priority_look(void) { // with the lock
+    int nice = oa_song_on_deck(oa_priority.path) ? OA_URGENT_NICE : OA_BACKGROUND_NICE; // not known: as Engine does it
+    if (nice != oa_priority.nice) oa_set_nice(oa_priority.nice = nice);
+}
+
+static void *oa_priority_watch(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&oa_priority.mu);
+    for (;;) {
+        struct timespec until;
+        if (!oa_priority.path[0]) {
+            pthread_cond_wait(&oa_priority.begun, &oa_priority.mu);
+            continue;
+        }
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += OA_PRIORITY_MS * 1000000L;
+        until.tv_sec += until.tv_nsec / 1000000000L;
+        until.tv_nsec %= 1000000000L;
+        pthread_cond_timedwait(&oa_priority.begun, &oa_priority.mu, &until);
+        if (oa_priority.path[0]) oa_priority_look();
+    }
+    return NULL;
+}
+
+static void oa_priority_begin(const struct oa_string *path) {
+    if (!hf_on(HF_THREAD_TUNING) || !path || path->size <= 0) return;
+    pthread_mutex_lock(&oa_priority.mu);
+    if (!utf16_to_utf8(path->ptr, path->size, oa_priority.path, sizeof oa_priority.path)) oa_priority.path[0] = 0;
+    if (oa_priority.path[0]) {
+        oa_priority.nice = 0; // neither of the two: the song before this one may have left either
+        oa_priority_look();
+        if (!oa_priority.watched) start_thread(oa_priority_watch);
+        oa_priority.watched = 1;
+        pthread_cond_signal(&oa_priority.begun);
+    }
+    pthread_mutex_unlock(&oa_priority.mu);
+}
+
+static void oa_priority_end(void) {
+    pthread_mutex_lock(&oa_priority.mu);
+    oa_priority.path[0] = 0;
+    pthread_mutex_unlock(&oa_priority.mu);
+}
+
 static void oa_process(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
 #if !defined(__aarch64__) || defined(ENGINE_UI_HOOK_TEST)
     /* The A64 layout is covered by the native test, but the shipped A64 hook
@@ -12522,6 +12624,12 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
             }
         }
     }
+}
+
+static void oa_process_song(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
+    oa_priority_begin(path);
+    oa_process(o, path, prefs, overview_size);
+    oa_priority_end();
 }
 
 struct oa_image_info {
@@ -12601,14 +12709,14 @@ static void oa_install(void) {
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
 #if defined(__aarch64__)
     uint32_t orig[8], jump[4] = {0x58000050, 0xd61f0200}; // ldr x16, #8; br x16
-    uint64_t back = entry + sizeof ob->prefix, to = (uintptr_t)oa_process;
+    uint64_t back = entry + sizeof ob->prefix, to = (uintptr_t)oa_process_song;
     memcpy(orig, ob->prefix, sizeof ob->prefix);
     orig[4] = 0x58000050, orig[5] = 0xd61f0200;
     memcpy(&orig[6], &back, 8);
     memcpy(&jump[2], &to, 8);
 #else
     const uint32_t orig[] = {ob->prefix[0], ob->prefix[1], 0xe51ff004, (uint32_t)(entry + 8)};
-    const uint32_t jump[] = {0xe51ff004, (uint32_t)(uintptr_t)oa_process}; // ldr pc, [pc, #-4]
+    const uint32_t jump[] = {0xe51ff004, (uint32_t)(uintptr_t)oa_process_song}; // ldr pc, [pc, #-4]
 #endif
     void *stub = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stub == MAP_FAILED) return;
@@ -13004,7 +13112,7 @@ static int install_overview_paint_fix(uintptr_t base, size_t page) {
 }
 
 // Engine itself raises its analyzers to nice -5 / SCHED_OTHER once they connect
-// (seen on 5.3.0): keep them in the fair background class (#55).
+// (seen on 5.3.0): keep them in the fair background class (#55). For the song a deck waits for, the analyzer takes Engine's value itself (oa_priority_begin).
 static int offline_analyzer(pid_t pid) {
     char path[48], comm[32] = "";
     if (pid <= 0) return 0;
@@ -14364,11 +14472,15 @@ static void stream_ov_forward(int64_t tid, const void *src, const void *qba) {
     pthread_mutex_unlock(&shadow_regrid_mu);
 }
 
+// How often a complete overview was thrown away to be written again. An overview on the screen looks at it: only then has it to be drawn anew.
+static unsigned stream_ov_replaced;
+
 static void stream_ov_reset_vec(void *obj) {
     unsigned char *ov = (unsigned char *)obj + 0x80;
     uintptr_t *vec = (uintptr_t *)(ov + 0x10);
     if (vec[0] && vec[1] > vec[0]) vec[1] = vec[0];
     memset(ov + 0x1c, 0, 3);
+    __atomic_add_fetch(&stream_ov_replaced, 1, __ATOMIC_RELEASE); // last: an item that looks before this still has its turn to come
 }
 
 static int stream_ov_has_bins(const void *obj) {
@@ -14434,7 +14546,25 @@ static void stream_ov_on_overview(void *obj, const void *qba) {
 // replay (setTrackData and ~QObject still disconnect on track change/unload/destroy) and force
 // a full texture re-upload when rmsDataUpdate (slot 12) fires after 1024 bins were already
 // uploaded (covering both Stage 2 end-of-analysis swap and Stage 2b live replay).
+// Once per replaced overview: while Engine analyses a song again whose overview is already there, it sends rmsDataUpdate
+// about a thousand times without a new bin (each of them was a full upload of the texture and a line in the log).
 // Zero per-frame cost: runs only on Qt metaobject signal/slot dispatch on EMain.
+static int stream_ov_wov_is_new(const void *item) {
+    static struct { const void *item; unsigned replaced; } drawn[32]; // more than the overviews a screen shows; EMain only
+    static unsigned at;
+    unsigned replaced = __atomic_load_n(&stream_ov_replaced, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < sizeof drawn / sizeof *drawn; i++) {
+        if (drawn[i].item != item) continue;
+        if (drawn[i].replaced == replaced) return 0;
+        drawn[i].replaced = replaced;
+        return 1;
+    }
+    drawn[at].item = item;
+    drawn[at].replaced = replaced;
+    at = (at + 1) % (sizeof drawn / sizeof *drawn);
+    return 1;
+}
+
 static void stream_ov_wov_metacall(void *obj, int call, int id, void **args) {
     if (obj && call == 0 && (stream_ov_replay_enabled || stream_ov_swap_enabled) && !sc_rgb_waveform()) {
         if (id == 11 && stream_ov_replay_enabled) return;
@@ -14442,7 +14572,7 @@ static void stream_ov_wov_metacall(void *obj, int call, int id, void **args) {
             unsigned char *item = obj;
             uint32_t uploaded = 0;
             memcpy(&uploaded, item + 0xac, sizeof uploaded);
-            if (uploaded >= SC_STREAM_OV_BINS) {
+            if (uploaded >= SC_STREAM_OV_BINS && stream_ov_wov_is_new(obj)) {
                 item[0x14] = 1;
                 fprintf(stderr, "engine-ui-hook: stream overview refreshed live deck item\n");
             }

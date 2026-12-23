@@ -306,7 +306,9 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 		return tok.Access, nil
 	}
 
-	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
+	renewCtx, cancel := renewalContext(ctx)
+	defer cancel()
+	t, err := b.requestToken(renewCtx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
 	if err != nil {
 		// If a concurrent SetToken() installed a newer login while refresh was in flight,
 		// use it instead of failing with a stale refresh error or 400/401 login-expired.

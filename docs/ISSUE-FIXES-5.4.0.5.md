@@ -83,7 +83,7 @@ Pending; per row in Appendix A.
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1041 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 93 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
+No real unit has run 5.4.0.5. Two turntables on CH3 and CH4 (row 1017) are confirmed on a real PRIME 4 with `v5.4.0.4-r5` (`#506`, 2026-12-23 10:17 UTC). Rows 1 to 1018 and the new rows 1019 to 1041 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 93 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
 
 ## 5. Issues commented or closed
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -323,67 +324,113 @@ func mediaRange(s string) (from, to, total int64, ok bool) {
 	return from, to, total, e1 == nil && e2 == nil && e3 == nil && from <= to && to < total && total <= maxMediaBytes
 }
 
+// lineCut is a transfer that broke on the way, as opposed to one the host refused.
+type lineCut string
+
+func (e lineCut) Error() string { return string(e) }
+
 func (c *Client) fetchPart(ctx context.Context, p part, total int64, etag string) ([]byte, error) {
-	var last error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reqCtx, reqCancel := context.WithCancel(ctx)
-		req, err := http.NewRequestWithContext(reqCtx, "GET", p.url, nil)
-		if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-			reqCancel()
-			return nil, errors.New("audio: invalid address")
-		}
-		want := http.StatusOK
-		if p.from >= 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.to))
-			if etag != "" {
-				req.Header.Set("If-Range", etag)
-			}
-			want = http.StatusPartialContent
-		}
-		resp, err := c.media().Do(req)
-		if err != nil {
-			reqCancel()
-			last = errors.New("audio: transfer failed")
-			continue
-		}
-		if resp.StatusCode != want {
-			resp.Body.Close()
-			reqCancel()
-			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-			continue
-		}
-		limit := int64(maxPartBytes)
-		if p.from >= 0 {
-			// A stale CDN response can be exactly the right length but repeat
-			// an earlier section. Never splice it into the cached recording.
-			from, to, size, ok := mediaRange(resp.Header.Get("Content-Range"))
-			got := resp.Header.Get("ETag")
-			if !ok || from != p.from || to != p.to || size != total || (etag != "" && got != "" && got != etag) {
-				resp.Body.Close()
-				reqCancel()
-				last = errors.New("audio: unexpected byte range")
-				continue
-			}
-			limit = p.to - p.from + 1
-		}
-		sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
-		data, err := io.ReadAll(io.LimitReader(sr, limit+1))
-		sr.Stop()
-		resp.Body.Close()
-		reqCancel()
-		switch {
-		case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength):
-			last = errors.New("audio: transfer interrupted")
-		case p.from >= 0 && int64(len(data)) != p.to-p.from+1:
-			last = errors.New("audio: transfer interrupted")
-		default:
+		data, again, err := c.tryPart(ctx, p, total, etag)
+		if err == nil {
+			providers.LineBack(ctx)
 			return data, nil
 		}
+		// A part the host refuses, garbles or stalls gets three tries. One the line cut gets
+		// as many as fit into the seconds a deck needs to be back on the network.
+		var cut lineCut
+		if !again || attempt >= 2 && !errors.As(err, &cut) || !providers.LinePause(ctx, attempt) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
 	}
-	return nil, last
+}
+
+// tryPart asks for a part once; again says that another try makes sense.
+func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) (data []byte, again bool, err error) {
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", p.url, nil)
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return nil, false, errors.New("audio: invalid address")
+	}
+	want := http.StatusOK
+	if p.from >= 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.to))
+		if etag != "" {
+			req.Header.Set("If-Range", etag)
+		}
+		want = http.StatusPartialContent
+	}
+	resp, err := c.media().Do(req)
+	if err != nil {
+		return nil, true, transferErr(err, "audio: transfer failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		return nil, true, fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+	}
+	limit := int64(maxPartBytes)
+	if p.from >= 0 {
+		// A stale CDN response can be exactly the right length but repeat
+		// an earlier section. Never splice it into the cached recording.
+		from, to, size, ok := mediaRange(resp.Header.Get("Content-Range"))
+		got := resp.Header.Get("ETag")
+		if !ok || from != p.from || to != p.to || size != total || (etag != "" && got != "" && got != etag) {
+			return nil, true, errors.New("audio: unexpected byte range")
+		}
+		limit = p.to - p.from + 1
+	}
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	data, err = io.ReadAll(io.LimitReader(sr, limit+1))
+	sr.Stop()
+	switch {
+	case err != nil && reqCtx.Err() == nil:
+		return nil, true, transferErr(err, "audio: transfer interrupted")
+	case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength),
+		p.from >= 0 && int64(len(data)) != p.to-p.from+1:
+		return nil, true, errors.New("audio: transfer interrupted")
+	}
+	return data, true, nil
+}
+
+// transferErr says what broke without quoting the address. A timeout has cost its time
+// already, so only a line that is really gone is a lineCut.
+func transferErr(err error, text string) error {
+	var late interface{ Timeout() bool }
+	if errors.As(err, &late) && late.Timeout() {
+		return errors.New(text)
+	}
+	return lineCut(text)
+}
+
+// overCuts runs fetch, which writes to f from its start, again when the line cut it.
+func overCuts(ctx context.Context, f *os.File, fetch func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fetch()
+		if err == nil {
+			providers.LineBack(ctx)
+			return nil
+		}
+		var cut lineCut
+		if !errors.As(err, &cut) || !providers.LinePause(ctx, attempt) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 }
 
 // splitBytes is the size of one ranged request; partsAtOnce of them fit in memory.
@@ -405,7 +452,7 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("audio: transfer failed")
+		return transferErr(err, "audio: transfer failed")
 	}
 	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
 	cleanup := func() {
@@ -416,12 +463,10 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	switch resp.StatusCode {
 	case http.StatusOK:
 		n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+		stalled := reqCtx.Err() != nil
 		cleanup()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errors.New("audio: transfer interrupted")
+			return bodyErr(ctx, err, stalled)
 		}
 		if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
 			return errors.New("audio: incomplete or oversized transfer")
@@ -439,12 +484,10 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		return errors.New("audio: unexpected byte range")
 	}
 	n, err := io.Copy(f, io.LimitReader(sr, to+2))
+	stalled := reqCtx.Err() != nil
 	cleanup()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("audio: transfer interrupted")
+		return bodyErr(ctx, err, stalled)
 	}
 	if n != to+1 {
 		return errors.New("audio: transfer interrupted")
@@ -459,7 +502,26 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	if len(etag) < 2 || etag[0] != '"' || etag[len(etag)-1] != '"' {
 		etag = ""
 	}
-	return c.fetchPartsFor(ctx, f, parts, total, etag)
+	if err := c.fetchPartsFor(ctx, f, parts, total, etag); err != nil {
+		var cut lineCut
+		if errors.As(err, &cut) {
+			return errors.New(string(cut)) // it had its tries: not the whole file once more
+		}
+		return err
+	}
+	return nil
+}
+
+// bodyErr is a body that did not arrive: cut by the line, unless ctx is over, the host stalled
+// or the file could not be written (a full disk is not a reason to fetch the song again).
+func bodyErr(ctx context.Context, err error, stalled bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if stalled || errors.As(err, new(*fs.PathError)) {
+		return errors.New("audio: transfer interrupted")
+	}
+	return transferErr(err, "audio: transfer interrupted")
 }
 
 // SaveSplit stores the file at address as name.flac or name.mp3, fetched as
@@ -478,7 +540,7 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err = c.fetchSplit(ctx, f, address); err != nil {
+	if err = overCuts(ctx, f, func() error { return c.fetchSplit(ctx, f, address) }); err != nil {
 		return nil, err
 	}
 	if err = f.Close(); err != nil {
@@ -527,24 +589,7 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 	if badName(name) {
 		return nil, errBadName
 	}
-	reqCtx, reqCancel := context.WithCancel(ctx)
-	defer reqCancel()
-	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
-	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-		return nil, errors.New("audio: invalid address")
-	}
-	resp, err := c.media().Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio: transfer failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-	}
-	if err = os.MkdirAll(c.DownloadDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.DownloadDir, 0o755); err != nil {
 		return nil, err
 	}
 	f, err := os.CreateTemp(c.DownloadDir, ".part-*")
@@ -552,20 +597,12 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 		return nil, err
 	}
 	defer os.Remove(f.Name())
-	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
-	n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
-	sr.Stop()
+	err = overCuts(ctx, f, func() error { return c.fetchWhole(ctx, f, address) })
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio: transfer interrupted")
-	}
-	if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
-		return nil, errors.New("audio: incomplete or oversized transfer")
+		return nil, err
 	}
 	dl, err := c.accept(f.Name())
 	if err != nil {
@@ -797,4 +834,34 @@ next:
 			total -= f.size
 		}
 	}
+}
+
+func (c *Client) fetchWhole(ctx context.Context, f io.Writer, address string) error {
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return errors.New("audio: invalid address")
+	}
+	resp, err := c.media().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return transferErr(err, "audio: transfer failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+	}
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+	sr.Stop()
+	if err != nil {
+		return bodyErr(ctx, err, reqCtx.Err() != nil)
+	}
+	if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
+		return errors.New("audio: incomplete or oversized transfer")
+	}
+	return nil
 }

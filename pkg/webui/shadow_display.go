@@ -641,6 +641,12 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			}
 		}
 	}
+	if err != nil && p.NoFile && p.StreamURI != "" { // a streamed track played from this player's stick: the row is here, not there
+		if own, ownErr := s.sourceDisplayAssetForDeck(ctx, deckState{Title: p.Title, Artist: p.Artist, DurationMS: p.DurationMS, streamURI: p.StreamURI}, p.Key, "", false); ownErr == nil {
+			copyAsset := *own
+			a, err = &copyAsset, nil
+		}
+	}
 	if err == nil {
 		err = validateDisplayAsset(a, p.Key)
 	}
@@ -984,19 +990,19 @@ func renderShadowWaveStyle(w enginedb.DisplayWave, width, height int, style shad
 
 func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
 	d, _ := s.ownDeck(r)
-	if d.Path == "" {
+	if d.Path == "" && !d.NoFile {
 		http.Error(w, "not loaded", http.StatusConflict)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 	defer cancel()
-	a, err := s.sourceDisplayAssetForDeck(ctx, d, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
+	a, err := s.sourceDisplayAssetForDeck(ctx, d, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0" && !d.NoFile) // no file: no detail waveform to work out
 	if err != nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
 	}
 	// Recheck after the read: a track switch must not label old data as new.
-	if s.ownDeckFile(r) != d.Path {
+	if now, _ := s.ownDeck(r); now.Path != d.Path || now.NoFile != d.NoFile {
 		http.Error(w, "track changed", http.StatusConflict)
 		return
 	}

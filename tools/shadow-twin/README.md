@@ -147,3 +147,15 @@ The lists and their BPM and keys, sorting, a search, the Stems rows, cues, loops
 SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py
 SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py --tracks 60 --shots
 ```
+
+---
+
+## 6. A DJ set on both players (`dj_set.py`)
+
+Plays both players as a DJ does, from a seed: loads from the own and the other player's stick, MASTER handed over, pitch, jog, cues, loops, jumps, slip, reverse, scratches, layers; now and then a stick is changed, the cable is out for ten seconds or a player starts again. Every deviation between a deck and its lane on the other player, a slow load, a second analysis or a lost beat is one `LEAD` line; the last lines count them.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> python3 tools/shadow-twin/twin.py build --local
+SHADOW_TWIN_WORK=<same> enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --minutes 20 --seed 1 --stream   # --stock: the official software
+SHADOW_TWIN_WORK=<same> SHADOW_TWIN_NO_DRAW=0 enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --stream --only stream-lane   # with pictures
+```

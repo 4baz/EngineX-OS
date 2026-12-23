@@ -936,7 +936,7 @@ func (p *SelfHostedProvider) webdavPlaylists(ctx context.Context) ([]Playlist, e
 			hrefPath = "/"
 		}
 		// Skip self
-		if hrefPath == baseCleanPath {
+		if hrefPath == baseCleanPath || smbSkipped(path.Base(parsedHref.Path), isDavCollection(resp)) {
 			continue
 		}
 
@@ -1160,7 +1160,7 @@ func (p *SelfHostedProvider) webdavListTracks(ctx context.Context, playlistID st
 		if hrefPath == targetCleanPath {
 			continue
 		}
-		if isDavCollection(resp) {
+		if isDavCollection(resp) || smbSkipped(path.Base(parsedHref.Path), false) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(parsedHref.Path))

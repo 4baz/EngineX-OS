@@ -49,8 +49,15 @@ const hintPlaylist = "00000000-0000-5000-8000-000000005000"
 const listNoticeProvider = "enginex-list-status"
 
 func (g *tidalGateway) incompleteMessage(provider string, err error) (string, string) {
+	return g.failedMessage(provider, err, false)
+}
+
+func (g *tidalGateway) failedMessage(provider string, err error, search bool) (string, string) {
 	title, hint := "List incomplete", "Wait a few seconds, then go back and reopen to retry."
 	action, login := "go back and reopen to retry", "sign in again"
+	if search {
+		title, hint, action = "Search failed", "The service did not answer. Wait a few seconds, then search again.", "search again"
+	}
 	g.s.uiMu.Lock()
 	lang := g.s.loadUI().Language
 	g.s.uiMu.Unlock()
@@ -58,9 +65,21 @@ func (g *tidalGateway) incompleteMessage(provider string, err error) (string, st
 	case "zh-Hans":
 		title, hint = "列表未完成", "请稍等几秒，然后返回并重新打开列表。"
 		action, login = "返回后重新打开重试", "请重新登录"
+		if search {
+			title, hint, action = "搜索失败", "服务没有响应。请稍等几秒，然后重新搜索。", "请重新搜索"
+		}
 	case "zh-Hant":
 		title, hint = "清單未完成", "請稍等幾秒，然後返回並重新開啟清單。"
 		action, login = "返回後重新開啟重試", "請重新登入"
+		if search {
+			title, hint, action = "搜尋失敗", "服務沒有回應。請稍等幾秒，然後重新搜尋。", "請重新搜尋"
+		}
+	case "es":
+		title, hint = "Lista incompleta", "Espera unos segundos, vuelve atrás y abre la lista de nuevo."
+		action, login = "vuelve atrás y ábrela de nuevo", "inicia sesión de nuevo"
+		if search {
+			title, hint, action = "La búsqueda falló", "El servicio no respondió. Espera unos segundos y busca de nuevo.", "busca de nuevo"
+		}
 	}
 	var status providers.StatusError
 	if errors.As(err, &status) && (status == 401 || status == 403) {
@@ -89,12 +108,26 @@ func (g *tidalGateway) incompleteTrack(provider, key string, err error) any {
 	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: key, Title: title, Artist: hint}})[0]
 }
 
+// failedSearch is the row a search shows when the service did not answer: an empty
+// result would say that the song does not exist.
+func (g *tidalGateway) failedSearch(provider string, err error) any {
+	title, hint := g.failedMessage(provider, err, true)
+	return g.trackItems("", false, []providers.Track{{Provider: listNoticeProvider, ID: "search", Title: title, Artist: hint}})[0]
+}
+
 // The deck shows NetEase, Spotify and Deezer as separate sources. They share
 // Engine's single TIDAL client, so the source the user last opened (the UI
 // "scope") decides what this gateway answers. Loaded tracks keep working after
 // a switch because track IDs are global.
 // The deck shows these hints; they name its LAN address, which phones can reach (#218).
-func hintTitle(scope string) string { return "请登录：" + lanHost() + ":8080" }
+func hintTitle(lang string) string {
+	return inLanguage(lang, "Sign in at ", "请登录：", "請登入：", "Inicia sesión en ") + lanHost() + ":8080"
+}
+
+func hintText(lang string) string {
+	return fmt.Sprintf(inLanguage(lang, "Open http://%s:8080 on your phone and sign in: the playlists appear here", "手机打开 http://%s:8080 登录后，歌单会出现在这里",
+		"用手機開啟 http://%s:8080 登入後，歌單會出現在這裡", "Abre http://%s:8080 en el teléfono e inicia sesión: las listas aparecerán aquí"), lanHost())
+}
 
 // sourceFailedTitle stands in for a logged-in source whose playlists failed,
 // so the menu says why instead of being empty. #70: Spotify answers 403 for an
@@ -170,6 +203,7 @@ type tidalGateway struct {
 	authCache        tidalAuth
 	authInfo         os.FileInfo
 	uncertainGrant   string
+	asked            map[string]grantAsked                // by grant digest, under authMu: when it was last sent in this run
 	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
 	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
 	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
@@ -956,7 +990,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 	refreshTok := r.Form.Get("refresh_token")
 	var refreshResponseReceived atomic.Bool
 	if isRefreshGrant {
-		if g.isRefreshUncertain(refreshTok) {
+		if !g.mayAskWith(refreshTok) {
 			tidalTemporarilyUnavailable(w, "never-send")
 			return
 		}
@@ -2085,6 +2119,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	if n := len(g.s.stemmed(scope)); n > 0 {
 		add(playlistJSON(stemsListID(scope), "Stems", "", n))
 	}
+	lang := sync.OnceValue(g.uiLang)
 	for i, v := range sessions {
 		if err := failed[v]; err != nil && len(lists[i]) == 0 {
 			add(playlistJSON(hintPlaylist, sourceFailedTitle(v.Provider, err), err.Error(), 0))
@@ -2093,7 +2128,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, p := range lists[i] {
 			ref := playlistRef{v.ID, v.Provider, p, v.Guest}
-			add(g.refJSON(g.addPlaylist(ref), ref))
+			add(g.namedJSON(g.addPlaylist(ref), ref, lang))
 		}
 	}
 	// Deezer's public charts need no login; the others explain how to log in.
@@ -2120,7 +2155,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		markPartial(provider, err)
 	}
 	if scope != "deezer" && len(sessions) == 0 {
-		add(playlistJSON(hintPlaylist, hintTitle(scope), "手机打开 http://"+lanHost()+":8080 登录后，歌单会出现在这里", 0))
+		add(playlistJSON(hintPlaylist, hintTitle(lang()), hintText(lang()), 0))
 	}
 	if scope == "beatport" && len(sessions) > 0 && len(items) == 0 && partialErr == nil {
 		title, desc := g.beatportEmptyNotice(r.Context(), sessions)
@@ -2141,7 +2176,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("uuid")
 	if id == hintPlaylist {
-		respond(w, playlistJSON(hintPlaylist, hintTitle(g.s.scope()), "", 0))
+		respond(w, playlistJSON(hintPlaylist, hintTitle(g.uiLang()), "", 0))
 		return
 	}
 	if scope := g.s.scope(); isStemsListID(id, scope) {
@@ -2155,7 +2190,7 @@ func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, err)
 		return
 	}
-	respond(w, g.refJSON(id, ref))
+	respond(w, g.namedJSON(id, ref, g.uiLang))
 }
 
 func playlistOpenSession(ref *playlistRef) string {
@@ -3246,12 +3281,20 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		return v.session
 	}
 	var searches sync.WaitGroup
+	failed := make([]error, len(sources)) // of the track searches
+	order := make([]int, len(sources))
+	for i := range order {
+		order[i] = i
+	}
 	searches.Add(2)
 	go func() {
 		defer searches.Done()
-		tracks = each(ctx, sources, func(ctx context.Context, v source) ([]providers.Track, error) {
+		tracks = each(ctx, order, func(ctx context.Context, i int) ([]providers.Track, error) {
+			v := sources[i]
 			if p, ok := v.p.(trackSearcher); ok {
-				return g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				found, err := g.searchTracks(ctx, v.provider, cacheSession(v), p, query)
+				failed[i] = err
+				return found, err
 			}
 			return nil, nil
 		})
@@ -3283,6 +3326,9 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 				listItems = append(listItems, g.refJSON(id, ref))
 			}
 		}
+	}
+	if i := slices.IndexFunc(failed, func(err error) bool { return err != nil }); i >= 0 && len(trackItems)+len(listItems) == 0 && ctx.Err() == nil {
+		trackItems = append(trackItems, g.failedSearch(sources[i].provider, failed[i]))
 	}
 	if _, _, ok := serverScopeOf(scope); ok { // that server, in the NAS search's time budget
 		var own []trackRef // one server: its rows are given once, before serverSearch returns

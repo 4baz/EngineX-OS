@@ -3713,10 +3713,43 @@ func moreLoopsThanSlots(sources [][]rekordbox.Cue) bool {
 	return memory > 8
 }
 
+// wholeCueNames gives the deck's pads and loops rekordbox's whole comment where the row holds its cut: Engine's row
+// keeps 255 bytes of a cue's name (about 85 Hangul or Chinese letters), and writing that back cut the DJ's comment in
+// rekordbox at the next edit of any cue of the track. A name the DJ changed on the deck is not the cut and stays.
+func wholeCueNames(deck enginedb.DeckCues, sources [][]rekordbox.Cue) enginedb.DeckCues {
+	whole := map[string]string{}
+	for _, cues := range sources {
+		for _, c := range cues {
+			if cut := enginedb.CueLabelText(c.Name); cut != c.Name {
+				whole[cut] = c.Name
+			}
+		}
+	}
+	if len(whole) == 0 {
+		return deck
+	}
+	for i, c := range deck.HotCues {
+		if c != nil && whole[c.Name] != "" {
+			named := *c
+			named.Name = whole[c.Name]
+			deck.HotCues[i] = &named
+		}
+	}
+	for i, l := range deck.Loops {
+		if l != nil && whole[l.Name] != "" {
+			named := *l
+			named.Name = whole[l.Name]
+			deck.Loops[i] = &named
+		}
+	}
+	return deck
+}
+
 func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
 	if deck.QuickCuesUnknown && deck.LoopsUnknown {
 		return append([]rekordbox.Cue(nil), orig...)
 	}
+	deck = wholeCueNames(deck, append([][]rekordbox.Cue{orig}, cueSources...))
 	origHot := map[uint32]rekordbox.Cue{}
 	var memPoints, memLoops []rekordbox.Cue
 	for _, c := range orig {

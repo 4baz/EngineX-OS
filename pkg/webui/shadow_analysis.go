@@ -164,9 +164,14 @@ func encodePerfPair(bpm float64, p enginedb.Performance) (native, expf []byte, g
 		binary.Write(&eb, binary.LittleEndian, uint32(len(part)))
 		eb.Write(part)
 	}
-	nat := nb.Bytes()
-	sum := sha256.Sum256(nat)
-	return nat, eb.Bytes(), fmt.Sprintf("%x", sum)[:16], nil
+	// The generation tells a linked player that its copy needs the analysis again, and then it loads that copy anew.
+	// Hot cues and saved loops are not part of it: they come with the deck's posts (scShadowCues).
+	sum := sha256.New()
+	for _, blob := range [][]byte{p.TrackData, p.Overview, p.Beats} {
+		fmt.Fprintf(sum, "%d\n", len(blob))
+		sum.Write(blob)
+	}
+	return nb.Bytes(), eb.Bytes(), fmt.Sprintf("%x", sum.Sum(nil))[:16], nil
 }
 
 // beatDataBPM derives the track's first-interval BPM from an uncompressed Engine

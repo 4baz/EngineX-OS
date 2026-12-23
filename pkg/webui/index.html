@@ -1245,7 +1245,7 @@ async function checkLogin(){
 }
 $('check').onclick=()=>action(checkLogin);
 function row(title,detail,label,fn){const d=document.createElement('div');d.className='row';const s=document.createElement('span');s.textContent=title;const small=document.createElement('small');small.textContent=detail;s.append(small);const b=document.createElement('button');b.className='btn';b.textContent=label;b.onclick=()=>action(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}});d.append(s,b);return d}
-async function playlists(){if(!current)throw Error(t('chooseAccount'));await refreshSessions();const all=await api('sessions/'+current+'/playlists');redrawList=()=>{$('heading').textContent=t('playlists');$('rows').replaceChildren();for(const p of all)$('rows').append(row(p.title,t('nTracks',p.count),t('open'),()=>tracks(p.id,p.title)))};redrawList();$('login').style.display='none'}
+async function playlists(){if(!current)throw Error(t('chooseAccount'));await refreshSessions();const account=current,get=l=>api('sessions/'+account+'/playlists?lang='+l);let shown=lang,all=await get(shown);const draw=()=>{if(shown!==lang){const l=shown=lang;get(l).then(v=>{if(l===lang&&redrawList===draw){all=v;draw()}}).catch(()=>{})}$('heading').textContent=t('playlists');$('rows').replaceChildren();for(const p of all)$('rows').append(row(p.title,t('nTracks',p.count),t('open'),()=>tracks(p.id,p.title)))};redrawList=draw;draw();$('login').style.display='none'}
 async function tracks(id,title){const account=current;const all=await api('sessions/'+account+'/tracks?playlist='+encodeURIComponent(id));redrawList=()=>{$('heading').textContent=title||t('trackDefault');$('rows').replaceChildren();for(const tr of all)$('rows').append(row(tr.title,tr.artist+' · '+t('seconds',Math.round(tr.durationMs/1000)),t('getTrack'),async()=>{await post('jobs',{sessionId:account,trackId:tr.id});notice(t('queued'));await jobs()}))};redrawList()}
 $('browse').onclick=()=>action(playlists);$('open').onclick=()=>action(()=>tracks($('playlistID').value.trim()));
 $('logout').onclick=()=>action(async()=>{if(!current)throw Error(t('chooseAccount'));await api('sessions/'+current,{method:'DELETE'});current='';clearInterval(qrTimer);await refreshSessions();$('rows').replaceChildren();redrawList=null;$('login').style.display='none'});
@@ -1298,7 +1298,7 @@ const toggleKeys=['upfaderEcho','masterLimiter','autoGain','outputEq','outputEqB
 function renderKeyboardLayouts(v){const box=document.querySelector('[data-seg="keyboardLayout"]');if(!box)return;box.replaceChildren();const names={en_US:'English',ru_RU:'Русский',he_IL:'עברית'};const ids=Array.isArray(v.keyboardLayouts)&&v.keyboardLayouts.length?v.keyboardLayouts:['en_US'];for(const id of ids){const b=document.createElement('button');b.dataset.v=id;b.textContent=names[id]||id;b.onclick=()=>action(async()=>showUI(await post('ui?keyboardLayout='+encodeURIComponent(id))));box.append(b)}box.closest('.setting').hidden=ids.length<2}
 function renderDvsStatus(v){const el=$('dvsStatusText'),c='dvsCh3'+(v&&v.ch3);if(!el||!v)return;const p=Array.isArray(v.captureChannels)?' · '+v.captureChannels.map((n,i)=>'C'+(i+1)+':'+(Number(n)||0)).join(' '):(Array.isArray(v.capturePairs)?' · '+v.capturePairs.map((n,i)=>'P'+(i+1)+':'+(Number(n)||0)).join(' '):'');const a=(Array.isArray(v.decks)?v.decks:[]).filter(x=>x&&x.active),d=a.length?' · '+a.map(x=>'D'+x.deck+':'+(Number(x.pair)?'C'+(2*x.pair-1)+'/'+2*x.pair:'-')+'='+(Number(x.pairPeak)||0)+(x.locked?' '+x.profile+' '+(Number(x.pitch)||0).toFixed(2):x.signal?' '+t('dvsUnknown'):'')).join(' · '):'';const q=(Number(v.ringDropped)||Number(v.mmapDupFrames))?' · drop '+(Number(v.ringDropped)||0)+' dup '+(Number(v.mmapDupFrames)||0):'';el.textContent=(v.captureRefused?t('dvsRefused',v.captureRefused):(v.captureBound?t('dvsBound',v.rate||0):t('dvsUnbound')))+(T[c]?' · '+t(c):'')+p+d+q}
 async function showDvsStatus(){const row=$('dvsStatusRow');if(!row||!lastUI)return;if(row.hidden)return;try{renderDvsStatus(await api('dvs/status'))}catch(e){renderDvsStatus({captureBound:false})}}
-setInterval(()=>{if(lastUI)showDvsStatus().catch(()=>{})},1000)
+setInterval(()=>{if(lastUI&&!document.hidden)showDvsStatus().catch(()=>{})},1000)
 let lastHttps=null;
 function showUI(v){lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
@@ -1326,10 +1326,10 @@ function showUI(v){lastUI=v;
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
- tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
+ tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;
  tg('eqModeBadges').closest('.setting').hidden=caps.stemsEq===false||off.includes('stems-eq'); // #463: as the deck's row
  tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
- tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
+ tg('upfaderEcho').closest('.setting').hidden=!!caps.faderFxKeys||(caps.mixer!==undefined?!caps.mixer:!!v.player); // #52: players have no channel faders; some mixers have Fader FX buttons
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
  $('phonoA').closest('.setting').hidden=phonoHide;$('phonoB').closest('.setting').hidden=phonoHide;
@@ -1341,8 +1341,8 @@ function showUI(v){lastUI=v;
  $('jogNudgeCurve').closest('.setting').hidden=jogNudgeHide;$('jogNudgeMax').closest('.setting').hidden=jogNudgeHide;
  setVal('jogNudgeCurve',v.jogNudgeCurve||'stock');setVal('jogNudgeMax',v.jogNudgeMax||'100');
  const dvsShow=(caps.dvs!==undefined?!!caps.dvs:!v.player)&&!off.includes('dsp-guards')&&!off.includes('dvs');
- const dvsFour=dvsShow&&(caps.fourDeck!==false);
- for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).closest('.setting').hidden=!(i<=2?dvsShow:dvsFour);setVal(k,v[k]||'off')}
+ const dvsDecks=!dvsShow?0:caps.dvsDecks!==undefined?Number(caps.dvsDecks)||0:caps.fourDeck!==false?4:2;
+ for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).closest('.setting').hidden=i>dvsDecks;setVal(k,v[k]||'off')}
  $('dvsStatusRow').hidden=!dvsShow;showDvsStatus().catch(()=>{});
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;
  const hasDualJog=hasJog&&(caps.mixer!==undefined?!!caps.mixer:!v.player);
@@ -1406,7 +1406,7 @@ function showUI(v){lastUI=v;
 function why(e,m){const txt=e.closest('.setting').querySelector('.txt');let w=txt.querySelector('.why');if(!m){if(w)w.remove();return}if(!w){w=document.createElement('span');w.className='sub why';txt.append(w)}w.textContent=/rekordbox usb export/i.test(m)?t('needRbUsb'):m}
 $('rbxShare').onchange=()=>action(async()=>showUI(await post('ui?rekordboxShare='+encodeURIComponent($('rbxShare').value.trim()))));
 $('bootRetry').onclick=()=>action(async()=>{if(!confirm(t('restartAsk')))return;await post('boot-reset');$('bootRetryActions').hidden=true;notice(t('bootRetryStarted'))});
-async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')+' '+t('safeModeApply')}catch{}}
+async function showBootStatus(){if(document.hidden)return;try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')+' '+t('safeModeApply')}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
  // Hide Roll Triplets is read by EngineX when Engine starts. Safe mode runs stock Engine without EngineX, so a restart
@@ -1607,5 +1607,5 @@ const filesNavLink=document.querySelector('a[href$=s-files]');if(filesNavLink)fi
 window.addEventListener('hashchange',()=>{if(location.hash==='#s-files')ensureStemsLoaded()});
 if(typeof IntersectionObserver==='function'&&$('stemsManagerCard')){const stemsObs=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){stemsObs.disconnect();ensureStemsLoaded()}},{rootMargin:'200px'});stemsObs.observe($('stemsManagerCard'))}
 applyLang();renderSessions();renderDrives();renderTracklists();if(!stemsLoaded)$('stemsMgrState').textContent=' '+t('stemsMgrIdle');
-loadCards([async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v)},showDrives,showRelay,showTunnel,showSpotify,showCloudConfig,showAppleMusic,showBt,showBpm,showNAS,showBroadcast,showTailscale,showSSH,showHF,showGen2,showMods,showRKBSwitch,refreshSessions,showHistory,showPrepare,showXruns,jobs]);setInterval(()=>{jobs().catch(()=>{})},2000);
+loadCards([async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v)},showDrives,showRelay,showTunnel,showSpotify,showCloudConfig,showAppleMusic,showBt,showBpm,showNAS,showBroadcast,showTailscale,showSSH,showHF,showGen2,showMods,showRKBSwitch,refreshSessions,showHistory,showPrepare,showXruns,jobs]);setInterval(()=>{if(!document.hidden)jobs().catch(()=>{})},2000);
 </script></html>

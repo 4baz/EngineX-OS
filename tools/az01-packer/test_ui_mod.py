@@ -3136,6 +3136,14 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn("ControlCenter/Tabs/ControlCenter/Entries/TransitionFxEnable.qml", SRC)
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.UPFADER_ECHO_TILE)
         self.assertIn("root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons", bp.PLAYBACK_ENTRIES)
+        self.assertRegex(SRC, r'text: "Fader Echo"\n(?:\\t)+visible: root\.scHasMixer && !root\.scHasHardwareFaderFxButtons\n')
+        # FX Off on Track Load has a channel's own effect to switch only where Engine has no shared send units (PRIME 4, PRIME 4+, PRIME 4 G2).
+        self.assertRegex(bp.PLAYBACK_ENTRIES, r'text: "FX Off on Track Load"\n\t+visible: root\.scHasMixer && !root\.scSharedFxUnits\n')
+        shared = re.search(r"readonly property bool scSharedFxUnits: (.+)", bp.SERVICES_MAIN)[1]
+        if shutil.which("node"):
+            out = subprocess.run(["node", "-e", "const f = Config => (%s); console.log([0, 1, 2, undefined].map(n => f({audio: {fx: {sendEffectSlots: n}}})).join(), f(undefined))" % shared],
+                                 capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), "false,true,true,false false", out.stderr)
         self.assertIn("scTransitionFxView", SRC)
         self.assertIn("function scSetTransitionFx(", SRC)
         self.assertIn("triggerSourceOptions", SRC)
@@ -10728,17 +10736,22 @@ assert.equal(result(), true);
     def test_a_shadow_phase_meter_draws_the_sources_phase(self):
         """The copy follows the source, so its own phase offset jumps: lines jumped on green and the needle ran wild off it (2026-11-20)."""
         bp.ROOT = 'Skins/Embedded/'
-        replacement = next(new for old, new in bp.edits(False)['Skins/Embedded/Views/MainView/PhaseMeter.qml'] if 'value:' in new)
+        # What the meter draws comes from two Bindings, one of which `when` lets through: its own phase, or the source's.
+        text = "".join(new for old, new in reversed(bp.edits(False)['Skins/Embedded/Views/MainView/PhaseMeter.qml']))
+        shadow = re.search(r"readonly property bool scShadowPhase: (.*)", text).group(1)
+        own = re.search(r"(?s)when: visible && !scShadowPhase\n\s+property: \"phase\"\n\s+value: ([^\n]*)", text).group(1)
+        source = re.search(r"(?s)when: visible && scShadowPhase\n\s+property: \"scPhaseTarget\"\n\s+value: ([^\n]*)", text).group(1)
         ShadowDisplayTest.js(self, r"""
 globalThis.deckIndex = 2;
 globalThis.controller = {phaseOffset: 0.31};
+globalThis.phaseMeter = {scPhaseTarget: 99};
 let source = {aligned: true, phase: 0};
 globalThis.scShadowHeadOf = () => source;
-const value = () => (EXPRESSION);
+const value = () => (SHADOW) ? (SOURCE) : (OWN);
 assert.equal(value(), 0, 'aligned at the source: its lines at 0');
 source = {aligned: false, phase: -0.18}; assert.equal(value(), -0.18, 'off the lead: the source needle, not the copy');
 source = {}; assert.equal(value(), 0.31, 'an older sender or a local deck: Engine own');
-""".replace('EXPRESSION', replacement.split('value:', 1)[1].strip()))
+""".replace('SHADOW', shadow).replace('SOURCE', source).replace('OWN', own))
 
     def test_the_shadow_header_carries_the_sources_phase_meter(self):
         ShadowDisplayTest.js(self, r"""
@@ -16627,6 +16640,30 @@ scNoteService(1, 'spotify'); scShadowHead = {2: {service: 'netease'}};
 assert.equal(scSlotIcon('TIDAL', 1), 'file:///data/enginex/ui/icons/spotify.png');
 """)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_a_row_of_engine_5_4_0_says_its_service_tempo_and_key_in_its_label(self):
+        """5.4.0 calls every row of the slot "TIDAL" in providerName and keeps the gateway's text in the row's label (the row's roles, read in
+        the real Engine with a SoundCloud playlist): all rows wore TIDAL's mark, without tempo and key."""
+        rel = "Skins/Embedded/Views/BrowseView/Components/Components/"
+        main, shown = bp.SERVICES_MAIN, {}
+        for part, start in (("BrowseViewBpm.qml", "text: "), ("Key.qml", "text: "), ("ProviderIcon.qml", "readonly property string scMark: ")):
+            line, = [x.strip() for x in self.patched(rel + part).splitlines() if x.strip().startswith(start) and "row.modelData" in x]
+            shown[part] = line[len(start):]
+        labels = re.search(r"readonly property var scRowLabels: \((\{.*?\})\)", main).group(1)
+        names = [n for n in ("scRowLabel", "scPreview", "scListCell", "scIcon", "scOwnService", "scSlotIcon", "scRowIcon") if "function %s(" % n in main]
+        self.run_node(self.PRELUDE + "const scRowLabels = " + labels + ";\n" + self.functions(*names) + """
+Object.assign(root, {scPreview, scListCell, scRowIcon})
+if (typeof scRowLabel !== 'undefined') root.scRowLabel = scRowLabel
+const cells = m => { const row = {modelData: m}; return [%s, %s, %s] }
+const slot = 'qrc:/Skins/UIKit/Icons/SourceTIDAL.png', cloud = 'qrc:/Skins/UIKit/Icons/SourceSoundCloudColored.png'
+scScope = 'soundcloud'
+assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'SoundCloud [130 BPM 6A]', key: ''}), ['130', '6A', cloud])
+assert.deepEqual(cells({providerName: 'SoundCloud [130 BPM 6A]', providerIconUri: slot, key: ''}), ['130', '6A', cloud], 'as Engine 5.3.0 gave it')
+assert.deepEqual(cells({providerName: 'TIDAL', providerIconUri: slot, label: 'Some Records', bpm: '126', key: '4A'}), ['126', '4A', ''], "a real TIDAL row keeps TIDAL's mark")
+assert.deepEqual(cells({providerName: '', providerIconUri: '', label: 'Some Records [Deluxe]', bpm: '', key: ''}), ['', '', ''], "a drive's row: a record company is no service")
+assert.deepEqual(cells({providerName: '', providerIconUri: '', label: 'Beatport [128 BPM 8A]', bpm: '', key: ''}), ['', '', ''], "not even one that writes its name so")
+""" % (shown["BrowseViewBpm.qml"], shown["Key.qml"], shown["ProviderIcon.qml"]))
+
     def test_the_shadow_feed_carries_the_service_and_the_headers_draw_it(self):
         src = bp.SERVICES_MAIN
         self.assertIn('o.service = s.net && root.scOwnService ? root.scOwnService(d) : ""', src)
@@ -16988,7 +17025,7 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
             with self.subTest(base=base):
                 text, patched = self.patched_for(base, root, rel)
                 self.assertTrue(patched, "ProviderIcon.qml is patched")
-                self.assertIn('root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "")', text)
+                self.assertIn('root.scRowIcon(row.modelData.providerIconUri ?? "", root.scRowLabel(row.modelData))', text)
                 self.assertIn('useOriginal: scMark !== ""', text)  # a service's own colours; stock's tinted mark otherwise
                 self.assertIn('source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")', text)  # stock's mark stays for everything else
                 self.assertIn("width: 24", text)  # stock's size and the aspect-ratio height are untouched
@@ -21689,7 +21726,11 @@ function sequence() {
                     if name != "NH08" and state == 1:
                         # Turned on on every non-Mixstream board, Shift + LOOP enters the mode instead of PadModeButton1ShiftPressed; the rest is stock.
                         self.assertNotIn("/Engine/Deck1/PadModeButton1ShiftPressed trigger", got)
-                        self.assertEqual([g for g in got if g], [s for s in stock if s and "PadModeButton1ShiftPressed" not in s])
+                        want = [s for s in stock if s and "PadModeButton1ShiftPressed" not in s]
+                        # The last press leaves the mode with the button that is lit underneath: back to its first mode, so the other button first.
+                        self.assertEqual(want[-1], "/Engine/Deck1/PadModeButton3Pressed trigger")
+                        want[-1] = "/Engine/Deck1/PadModeButton0Pressed trigger, " + want[-1]
+                        self.assertEqual([g for g in got if g], want)
                     else:
                         # Off (the default on every board) or Mixstream (on-screen bank only): all stock.
                         self.assertEqual(got, stock)
@@ -21719,6 +21760,9 @@ for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JP11', 'JP20', 'JP2
         assert.equal(module.scBeatJumpOn, false, name + ' button ' + i);
         assert.equal(globalConfig.scBeatJumpDecks, 1 << 3, name + ' Deck3 kept');
         assert.ok(writes.includes('/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'), name + ' ' + writes);
+        // The button that is lit underneath goes back to its mode, not on to its second one (HOT CUE gave CUES ROLL on PRIME 4 G2): the
+        // other button first, as after a reassigned button (#413). The rest stays one press.
+        assert.deepEqual(writes, (i === 0 ? ['/Engine/Deck1/PadModeButton1Pressed trigger'] : []).concat('/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'), name);
     }
     // Shift + the other pad mode buttons stay stock.
     for (const i of [0, 2, 3]) { writes = []; pressMode(i, true); assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton' + i + 'ShiftPressed trigger']) }
@@ -21821,6 +21865,14 @@ console.log('ok');
         ap = self.gen["ActionPads.qml"]
         self.assertIn('model.index === 0 ? "JUMP -" : model.index === 1 ? "JUMP +" : ""', ap)
         self.assertIn("invertDisplay: !module.scBeatJumpOn &&", ap)
+        # Engine's converter sends "?" for every character that is not ASCII: the custom Beat Jump mode showed "?1/2" and "?2".
+        label = ap[ap.index("readonly property string label:"):ap.index("readonly property QObjProperty pFlash")]
+        texts = re.findall(r'"([^"\n]*)"', label)
+        self.assertIn("x1/2", texts)
+        self.assertIn("x2", texts)
+        for text in texts:
+            self.assertRegex(text, r"^[ -~]*$")
+            self.assertNotIn("\\u", text)
         # PRIME 4 G2 (JP24): QuadPads XY & Quadrant modes and QuadPadRGBLed support Beat Jump pad mode.
         for name in ("private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml"):
             self.assertIn("scBeatJumpOn", self.gen[name], name)
@@ -21875,7 +21927,8 @@ console.log('ok');
         entries = bp.BEAT_JUMP_ENTRIES
         self.assertIn('text: "Beat Jump Pad Bank"\n', entries)
         self.assertNotIn("visible: root.scIsMixstream || root.scIsPlayerBoard", entries)
-        self.assertIn('visible: !root.scIsMixstream\n', entries)
+        self.assertIn('visible: !root.scIsMixstream && root.scBoard !== "RMZ2"\n', entries)
+        self.assertIn('visible: root.scBoard === "RMZ2"\n', entries)  # SYSTEM ONE's own button has its own note
         self.assertIn('visible: root.scIsMixstream\n', entries.split("Pitch Bend")[1])  # the Mixstream rows stay Mixstream-only
         sync = self.function(main, "scSyncBeatJumpPads")
         parse = self.function(main, "scParseSettingsConf")
@@ -25526,6 +25579,69 @@ btns[2].press();
 writes.length = 0;
 btns[0].press();
 assert.deepEqual(writes, ['/Engine/Deck1/PadModeButton0Pressed trigger']);
+
+// A button left on Default keeps every mode it has on this unit: while Engine is in one of them, a press goes to Engine alone,
+// so the second press reaches the second mode (SYSTEM ONE: ROLL, then LOOPS; PRIME 4 G2: ROLL, then FILTER ROLL).
+const boards = {{
+    RMZ2: [['CUES', 'ROLL', 'SAMPLER', 'STEMS'], ['', 'LOOPS', '', 'SLICER']],
+    JP24: [['CUES', 'LOOPS', 'ROLL', 'STEMS'], ['CUES_ROLL', 'SAMPLER', 'FILTER_ROLL', 'XY_FX']],
+    JC11: [['CUES', 'LOOPS', 'ROLL', 'SLICER'], ['STEMS', 'AUTO', 'SAMPLER', 'FIXED']], // JP07 has the same
+}};
+for (const [board, [primary, secondary]] of Object.entries(boards)) {{
+    Config.device.primaryPadModes = primary;
+    Config.device.secondaryPadModes = secondary;
+    for (let i = 0; i < 4; i++) {{
+        g.scPadModeSlots = [0, 1, 2, 3].map(k => k === (i + 1) % 4 ? 'BEAT_JUMP' : 'Default');
+        for (const mode of [primary[i], secondary[i], 'OTHER']) {{
+            // STEMS on the first four-pad button is its own path (tested above and in PadModeSelectStemsPageTest).
+            if (!mode || mode === 'STEMS') continue;
+            deckConfig.pPadsView.translator._str = mode;
+            prop('/Engine/Deck1/PadModeButton' + i + 'Lit').translator._s = true;
+            clock += 5000;
+            writes.length = 0;
+            btns[i].press();
+            const own = ['/Engine/Deck1/PadModeButton' + i + 'Pressed trigger'];
+            // A mode this button does not have was not set by it: the other button first, as before (#413).
+            const want = mode === 'OTHER' ? ['/Engine/Deck1/PadModeButton' + (i + 1) % 4 + 'Pressed trigger'].concat(own) : own;
+            assert.deepEqual(writes, want, board + ' button ' + (i + 1) + ' in ' + mode);
+        }}
+    }}
+}}
+console.log('OK');
+"""
+        self.assertIn("OK", self._node(script))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_loop_knob_and_pitch_bend_settings_reach_the_controller_at_once(self):
+        # Swap Loop / Beat Jump and Pitch Bend → Beat Jump came only with the controller engine's 10 s poll: for that long the knob did the old thing.
+        main = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        gcfg = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        self.assertIn("onScKnobsChanged: scSyncKnobs()", main)
+        self.assertIn("onScKnobsSignalChanged: scSyncKnobsFromState()", gcfg)
+        self.assertRegex(gcfg, r"interval: 500;[^}]*scGlobalConfig\.scSyncKnobsFromState\(\)")
+        for name, key in (("scSwapLoopOrder", "swapLoopOrder"), ("scPitchBendBeatJump", "pitchBendBeatJump")):
+            # The poll may still carry the state from before the tap: it counts only until the GUI has spoken.
+            self.assertEqual(re.findall(r"[^\n]*scGlobalConfig\.%s = !!j\.%s" % (name, key), gcfg),
+                             ["                        if (!scGlobalConfig.scKnobsLive) scGlobalConfig.%s = !!j.%s" % (name, key)])
+        script = f"""
+const assert = require('node:assert/strict');
+const shared = {{ translator: {{ value: 0 }} }};
+const Planck = {{ getProperty: path => (assert.equal(path, '/GUI/Scripted/EngineXKnobs'), shared) }};
+const gui = {{ Planck, scUiLoaded: false, scSwapLoopOrder: false, scPitchBendBeatJump: false, scKnobsProp: null, scKnobsSynced: false }};
+Object.defineProperty(gui, 'scKnobs', {{ get: () => new Function('g', 'with (g) return ' + {json.dumps(PlayerBeatJumpPadModeTest.binding(main, "scKnobs"))})(gui) }});
+const publish = new Function('g', 'with (g) return (' + {json.dumps(PlayerBeatJumpPadModeTest.function(main, "scSyncKnobs"))} + ')')(gui);
+const scGlobalConfig = {{ pKnobs: null, scKnobsLive: false, scSwapLoopOrder: true, scPitchBendBeatJump: true }};
+const read = new Function('scGlobalConfig', 'Planck', 'return (' + {json.dumps(PlayerBeatJumpPadModeTest.function(gcfg, "scSyncKnobsFromState"))} + ')')(scGlobalConfig, Planck);
+// Before the settings are loaded nothing is published, and the controller keeps what its poll gave it.
+publish(); read();
+assert.equal(gui.scKnobsSynced, false);
+assert.deepEqual([shared.translator.value, scGlobalConfig.scKnobsLive, scGlobalConfig.scSwapLoopOrder, scGlobalConfig.scPitchBendBeatJump], [0, false, true, true]);
+gui.scUiLoaded = true;
+for (const swap of [false, true]) for (const pitch of [false, true]) {{
+    gui.scSwapLoopOrder = swap; gui.scPitchBendBeatJump = pitch;
+    publish(); read();
+    assert.deepEqual([gui.scKnobsSynced, scGlobalConfig.scKnobsLive, scGlobalConfig.scSwapLoopOrder, scGlobalConfig.scPitchBendBeatJump], [true, true, swap, pitch]);
+}}
 console.log('OK');
 """
         self.assertIn("OK", self._node(script))
@@ -27586,10 +27702,10 @@ assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 2), '8A');
 
     def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
         bpm = self.patched(self.BPM_CELL)
-        self.assertIn("text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)", bpm)
+        self.assertIn("text: root.scListCell(row.modelData.bpm, root.scRowLabel(row.modelData), 1)", bpm)
         self.assertNotIn('row.modelData.bpm || ""', bpm)
         key = self.patched(self.KEY_CELL)
-        self.assertIn("text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)", key)
+        self.assertIn("text: root.scListCell(row.modelData.key, root.scRowLabel(row.modelData), 2)", key)
         self.assertNotIn('row.modelData.key || ""', key)
         # The stock cells are what the pack expects (a changed one raises in patched()).
         self.assertIn('text: row.modelData.bpm || ""', (self.QRC / self.BPM_CELL).read_text())
@@ -29136,6 +29252,66 @@ for (const root of [undefined, null, {}, {scAnalyzeButtons: false}, {scAnalyzeBu
 
 
 class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
+    def test_stems_eq_survives_engines_late_reset(self):
+        """Engine puts the channel back to EQ during a load, now and then after "song loaded": it has to be on Stems again; a DJ's own choice later stays."""
+        m = bp.SERVICES_MAIN
+        names = ["scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
+        found = [n for n in names if "\tfunction %s(" % n in m]
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n" for n in found)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {};
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const tick = () => { if (running && !scStemsEqLookAgain()) running = false };
+const mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"];
+const load = (n, stems) => {
+    const st = props["/Engine/Deck" + n + "/Track/Stemmed"], ld = props["/Engine/Deck" + n + "/Track/SongLoaded"];
+    ld.state = false; ld.stateChanged.send();
+    st.state = stems; st.stateChanged.send();
+    ld.state = true; ld.stateChanged.send();
+};
+scWatchStemsEq();
+load(1, true);
+assert.equal(mode(1).index, 1);
+mode(1).index = 0; // Engine, late
+tick();
+assert.equal(mode(1).index, 1, "the channel stayed an EQ");
+load(2, true); // another deck a moment later: both are looked at
+mode(1).index = 0; mode(2).index = 0;
+tick();
+assert.deepEqual([mode(1).index, mode(2).index], [1, 1]);
+for (let i = 0; i < 9; i++) tick();
+assert.equal(running, false); // nothing runs on
+mode(1).index = 0; // the DJ
+for (let i = 0; i < 9; i++) tick();
+assert.equal(mode(1).index, 0);
+load(3, false); // no Stems: nothing to do
+tick();
+assert.equal(mode(3).index, 0);
+scStemsEqMode = false; // off: hands off
+for (let i = 0; i < 9; i++) tick();
+load(4, true);
+tick();
+assert.equal(mode(4).index, 0);
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+        self.assertIn("onTriggered: if (!root.scStemsEqLookAgain()) stop()", m)
+
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)
@@ -29662,6 +29838,11 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
         listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
         self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
+        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one.
+        one = re.search(r'property int scDvsDecks: !scHasDvs \? 0 : (\[[^\]]*\])\.indexOf\(scBoard\) >= 0 \? 1 : 4', src)[1]
+        self.assertEqual(json.loads(one), ["JP21", "RMZ2"])
+        for deck in range(1, 5):
+            self.assertRegex(src, r'text: "DVS Deck %d"\n\s*visible: root\.scDvsDecks >= %d\n' % (deck, deck))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
         self.assertIn('ExternalScratchWheelTouch', src)
@@ -31206,18 +31387,28 @@ console.log(JSON.stringify(out));
     @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
     def test_still_only_after_a_second_without_movement_and_woken_at_once(self):
         block = bp.REST_WAVEFORM_STILL
-        pos_handler = re.search(r"onScRestPosChanged: (.*)", block).group(1)
+        listener = re.search(r"Connections \{\n(.*?)\n    \}\n", block, re.S).group(1)
+        self.assertIn("target: slipWaveform.scRestMoves\n", listener)
+        enabled = re.search(r"enabled: (.*)", listener).group(1)
+        pos_handler = re.search(r"function onValueChanged\(\) \{ (.*) \}", listener).group(1)
         track_handler = re.search(r"onScRestWakeChanged: (.*)", block).group(1)
+        deck_handler = re.search(r"onScRestMovesChanged: (.*)", block).group(1)
         self.assertIn('Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))', block)
         self.assertIn("[waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]", block)
         tick = re.search(r"onTriggered: \{(.*?)\n        \}", block, re.S).group(1)
+        moves = re.search(r"readonly property var scRestMoves: (.*)", block).group(1)
+        now_body = re.search(r"function scRestNow\(\) (\{.*\})", block).group(1)
+        own = lambda js: re.sub(r"\b(scRestStill|scRestSeen|scRestPlayPos|scRestMoves|scRestNow)\b", r"s.\1", re.sub(r"\bslipWaveform\.", "", js))
         got = self._node(f"""
-const s = {{scRestStill: false, scRestSeen: -1, scRestPos: 0, isRemoteDeck: false}};
-const slipWaveform = s;
+let reads = 0, position = 0;
+const deck = () => ({{translator: {{get value() {{ reads++; return position }}}}}});
+const s = {{scRestStill: false, scRestSeen: -1, isRemoteDeck: false, scRestPlayPos: deck()}};
+s.scRestMoves = {own(moves)};
+s.scRestNow = function () {own(now_body)};
 const running = () => !s.scRestStill;           // Timer.running binding
-const tick = () => {{ if (running()) {{ {tick} }} }};
-const move = (p) => {{ s.scRestPos = p; with (s) {{ {pos_handler.replace("scRestStill = false", "s.scRestStill = false")} }} }};
-const load = () => {{ {track_handler.replace("scRestStill", "s.scRestStill").replace("scRestSeen", "s.scRestSeen")} }};
+const tick = () => {{ if (running()) {{ {own(tick).replace("isRemoteDeck", "s.isRemoteDeck")} }} }};
+const move = (p) => {{ position = p; if ({own(enabled)}) {{ {own(pos_handler)} }} }};   // the position's change signal
+const load = () => {{ {own(track_handler)} }};
 const out = [];
 tick(); out.push(s.scRestStill);                // first second: position just seen
 tick(); out.push(s.scRestStill);                // a second without movement: still
@@ -31229,9 +31420,15 @@ load(); out.push(s.scRestStill);                // a new track: woken at once
 tick(); tick(); out.push(s.scRestStill);
 s.isRemoteDeck = true; load();                  // a remote deck never rests
 tick(); tick(); tick(); out.push(s.scRestStill);
+s.isRemoteDeck = false; load(); tick(); reads = 0;
+for (let p = 100; p < 160; p++) move(p);        // a second of play: sixty steps of the position, nothing worked out
+out.push(reads);
+tick(); tick(); out.push(s.scRestStill);
+s.scRestPlayPos = deck(); s.scRestMoves = {own(moves)}; {own(deck_handler)}; // the layer shows the other deck: woken
+out.push(s.scRestStill);
 console.log(JSON.stringify(out));
 """)
-        self.assertEqual(got, [False, True, False, False, False, True, False, True, False])
+        self.assertEqual(got, [False, True, False, False, False, True, False, True, False, 0, True, False])
 
     def test_the_hook_rests_only_hidden_marked_waveforms_through_qquickitem_update(self):
         hook = self.HOOK.read_text()
@@ -31517,6 +31714,112 @@ class EngineConnectChannelCountTest(unittest.TestCase):
     def test_the_mixers_own_count_is_kept(self):
         for count in (2, 4):
             self.assertEqual(self.buttons(count), count)
+
+
+class Issue533BeatJumpOnScreenTest(unittest.TestCase):
+    """#533: Beat Jump is a mode of the pads in the controller engine only; the on-screen pads kept Engine's last mode.
+    The controller engine now says per deck what pads 1-4 do, and Pads.qml draws that until another mode is chosen."""
+
+    QRC = LAB / "5.4.0/qrc"
+    CS = "ControlSurfaceModules/ControlSurfaceModules/"
+    PADS = "Skins/Embedded/Items/Pads/"
+
+    @classmethod
+    def setUpClass(cls):
+        if not (cls.QRC / cls.CS / "ActionPads.qml").is_file():
+            raise unittest.SkipTest("requires the stock 5.4.0 QML (build host)")
+        cls._tmp = tempfile.mkdtemp(prefix="issue533-pack-")
+        cls.addClassCleanup(shutil.rmtree, cls._tmp, True)
+        out = Path(cls._tmp) / "packs"
+        packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
+                       stdout=subprocess.DEVNULL)
+        read = lambda rel: (out / "en" / rel).read_text(encoding="utf-8")
+        cls.gcfg = read(cls.CS + "GlobalAssignmentConfig.qml")
+        cls.pads = read(cls.PADS + "Pads.qml")
+        cls.dialogue = read(cls.PADS + "PadModeSelectDialogue.qml")
+        cls.main = read("Skins/Embedded/EmbeddedMain.qml")
+
+    def node(self, script):
+        self.assertIsNotNone(shutil.which("node"), "node required")
+        result = subprocess.run(["node", "-e", "const assert = require('node:assert/strict');\n" + script],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_controller_engine_tells_the_screen_and_lets_go_when_the_screen_chooses_a_mode(self):
+        for n in ("EngineXBeatJumpDeck",):
+            self.assertIn('Planck.createProperty("%s" + n, 0.0, 0)' % n, self.main)
+        show = PlayerBeatJumpPadModeTest.function(self.gcfg, "scBeatJumpShow")
+        seen = re.search(r"readonly property string scBeatJumpSeen: (.*)\n", self.gcfg).group(1)
+        handler = extract_qml_js_block(self.gcfg, "onScBeatJumpSeenChanged:")
+        self.assertIn("onScBeatJumpDecksChanged: scBeatJumpShow()", self.gcfg)
+        self.assertIn("Component.onCompleted: scBeatJumpShow()", self.gcfg)
+        self.assertIn("onScCustomBeatJumpDecksChanged: scBeatJumpShow()", self.gcfg)
+        self.node("""
+const values = {};
+let lastSeen = '0000';
+const g = { scBeatJumpPads: false, scBeatJumpShown: [0, 0, 0, 0], _custom: 0, _hard: 0 };
+const prop = path => ({ translator: { get value() { return values[path] || 0 }, set value(v) { values[path] = v; notify() } } });
+g.pBeatJumpShow = [1, 2, 3, 4].map(n => prop('/GUI/Scripted/EngineXBeatJumpDeck' + n));
+const Planck = { getProperty: prop };
+const scope = body => new Function('g', 'scGlobalConfig', 'Planck', 'with (g) { ' + body + ' }');
+const seenNow = () => scope('return ' + %s)(g, g, Planck);
+const onSeen = scope(%s);
+Object.defineProperty(g, 'scBeatJumpSeen', { get: seenNow });
+function notify() { const s = seenNow(); if (s !== lastSeen) { lastSeen = s; onSeen(g, g, Planck) } }
+g.scBeatJumpShow = scope('return (' + %s.replace(/^function \\w+/, 'function') + ')')(g, g, Planck);
+for (const [name, key] of [['scCustomBeatJumpDecks', '_custom'], ['scBeatJumpDecks', '_hard']])
+    Object.defineProperty(g, name, { get: () => g[key], set: v => { if (v !== g[key]) { g[key] = v; g.scBeatJumpShow() } } });
+const on = n => values['/GUI/Scripted/EngineXBeatJumpDeck' + n] || 0;
+
+g.scCustomBeatJumpDecks = 1 << 1;          // Pad Mode button set to Beat Jump, deck 1
+assert.deepEqual([on(1), on(2), on(3), on(4)], [1, 0, 0, 0]);
+assert.equal(g.scCustomBeatJumpDecks, 2, 'saying it must not end it');
+g.scCustomBeatJumpDecks |= 1 << 4;
+assert.equal(on(4), 1);
+g.pBeatJumpShow[0].translator.value = 0;   // the screen chose a mode on deck 1
+assert.equal(g.scCustomBeatJumpDecks, 1 << 4, 'deck 1 left, deck 4 stays');
+assert.equal(on(1), 0);
+g.scCustomBeatJumpDecks = 0;               // another pad mode button, or the setting changed
+assert.equal(on(4), 0);
+
+g.scBeatJumpPads = true;                   // Shift + LOOP, setting Beat Jump Pad Bank
+g.scBeatJumpDecks = 1 << 2;
+assert.equal(on(2), 0.5, 'two jump pads');
+g.pBeatJumpShow[1].translator.value = 0;
+assert.equal(g.scBeatJumpDecks, 0);
+""" % (json.dumps(seen), json.dumps(handler), json.dumps(show)))
+
+    def test_pads_view_shows_what_the_pads_do_and_a_tap_does_it(self):
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + deckIndex)', self.pads)
+        tiles = re.search(r"readonly property int scBeatJumpTiles: (.*)\n", self.pads).group(1)
+        at = self.pads.index('objectName: "Deck_BeatJump_Tiles"')
+        block = self.pads[at:self.pads.index('objectName: "Deck_Pads_Layout"')]
+        self.assertIn("active: pads.scBeatJumpTiles > 0", block)
+        self.assertIn("model: pads.padViewDeckModeSelect.padViews.length", block)
+        self.assertIn("onClicked: pads.scJump(jump.action)", block)
+        stock = self.pads[self.pads.index('objectName: "Deck_Pads_Layout"'):]
+        self.assertIn("visible: pads.scBeatJumpTiles === 0", stock[:200], "Engine's own tiles come back with the mode gone")
+        self.assertIn("visible: pads.scBeatJumpBank && pads.scBeatJumpTiles < 4", stock, "the four jumps are not shown twice")
+        jump = block[block.index("readonly property var jump: ") + len("readonly property var jump: "):block.index('objectName: "Deck_BeatJump_Tile"')]
+        self.node("""
+const tiles = v => new Function('scBeatJumpMode', 'return ' + %s)(v);
+assert.deepEqual([0, 0.5, 1].map(tiles), [0, 2, 4]);
+const jump = new Function('index', 'pads', 'return ' + %s);
+const row = n => Array.from({ length: 8 }, (_, i) => { const j = jump(i, { scBeatJumpTiles: n }); return j ? j.label + ' ' + j.action : '' });
+assert.deepEqual(row(4), ['Jump − JumpBack', 'Jump + JumpForward', '½ BeatJumpHalve', '×2 BeatJumpDouble', '', '', '', '']);
+assert.deepEqual(row(2), ['Jump − JumpBack', 'Jump + JumpForward', '', '', '', '', '', '']);
+""" % (json.dumps(tiles), json.dumps(jump.strip())))
+
+    def test_a_mode_chosen_on_the_screen_ends_beat_jump_also_when_engine_already_has_it(self):
+        clicked = extract_qml_js_block(self.dialogue, "onClicked:")
+        self.node("""
+const values = { '/GUI/Scripted/EngineXBeatJumpDeck2': 1 };
+const order = [];
+const Planck = { getProperty: path => ({ translator: { get value() { return values[path] || 0 }, set value(v) { values[path] = v; order.push('beat jump ' + v) } } }) };
+const view = { _m: 'CUES', get padViewMode() { return this._m }, set padViewMode(v) { order.push('mode ' + v); this._m = v }, hide() {} };
+new Function('Planck', 'padModeSelect', 'model', %s)(Planck, { deckIndex: 2, padViewDeckModeSelect: view }, { identifier: 'CUES' });
+assert.deepEqual(order, ['beat jump 0', 'mode CUES']);
+""" % json.dumps(clicked))
 
 
 if __name__ == "__main__":
