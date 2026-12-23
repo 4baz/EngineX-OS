@@ -22,7 +22,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **#333, #506 A deck playing from its record goes on when DVS is switched for another deck** | `mixer_inputs.h`, `engine_ui_hook.c` | 1022 | `724ec0ebf` (real-Engine case `02fae62c2`) | two turntables: Deck 4 keeps its place |
 | **#333 The light of the chosen effect survives DVS going off** | `engine_ui_hook.c` | 1023 | `b7182028b` | the button light on the unit |
 | **#333, #506 The Web Console and the journal say why CH3 is not used** | `engine_ui_hook.c`, `pkg/webui`, `tools/dvs` | 1024 | `17816d219`, `b332436d0` | nothing beyond the text on a unit |
-| **#513, #511 An EQ knob on Stems leaves the pad's echo** | `engine_ui_hook.c` (32-bit mixers) | 1025 | `f6f99b665`; at a load `616114591` | the echo by ear with real knobs |
+| **#513, #511 An EQ knob on Stems leaves the pad's echo** | `engine_ui_hook.c` (32-bit mixers) | 1025 | `f6f99b665`; at a load `616114591`; counted in what was heard `0dd84b503`; a slow turn stays a fade `5e8b4b91f` | the echo by ear with real knobs |
+| **#513 An EQ knob takes its part out in time on slow storage too** | `engine_ui_hook.c` (32-bit mixers) | 1039 | `5e8b4b91f`, `20e9e2834` | slow real storage |
+| **#513 No deck is used while Engine quits** (never seen on a deck) | `engine_ui_hook.c` | 1040 | `5e8b4b91f` | none (cannot be provoked) |
 | **#513 A Stems pad takes its part out in time on PRIME 4 G2 and SYSTEM ONE** | `engine_ui_hook.c` (64-bit) | 1026 | `a70d15292` | slow real storage; SYSTEM ONE not run |
 | **#466 A Mac (APFS) rekordbox drive has its tracks with Always read-only** | `edisksd_hook.c` | 1027 | `99768ab33` | a real Mac drive on a deck |
 | **#485 Hot Cue comments are saved on a write-protected rekordbox drive** | `pkg/webui/hotcues.go`, `build_packs.py` | 1028 | `11e50c653` | editing in Track Info on a deck |
@@ -31,7 +33,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **Tests: the server-close test counts only its own server's goroutines** | `pkg/webui` tests only | 1031 | `37076db99` | none (tests only) |
 | **Tests: the SMB copy test waits for the copy instead of a fixed 10 s** | `pkg/webui` tests only | 1032 | `c29a92238` | none (tests only) |
 | **Stock fault: a Playlist Bank button with a drive on it leaves the Prepare list** (Engine forum 72007) | `build_packs.py` | 1033 | `404397a7c` | the bank buttons on a deck |
-| **Stock fault: a list sorted by Comment shows the comment** (Engine forum 72065) | `build_packs.py` | 1034 | `eb1aa8db2` | readability on a deck screen |
+| **Stock fault: a list sorted by Comment shows the comment** (Engine forum 72065) | `build_packs.py` | 1034 | `eb1aa8db2`; first line only `d05f0441e` | readability on a deck screen |
+| **#508 Switching off during a Wi-Fi Music Drop upload leaves no half file** | `pkg/webui/drop.go` | 1041 | `ed04f97dd` | none beyond the row's own step |
 | **#464 48 kHz straight out on SC5000, SC5000M, SC6000 and SC6000M** (`Output Resampler` → `48 kHz Direct`, off by default) | `src_mode.h`, `engine_ui_hook.c`, `master_limiter.h`, `pkg/webui`, `build_packs.py` | 1035 | `c59b27438`; not copied to other players `349810e0a` | S/PDIF, converters and Computer Mode at 48 kHz |
 | **#333, #506 DVS model by model: two turntables on PRIME 4 G2, AUX on SYSTEM ONE, no setting where no turntable is heard** | `dvs_rt.h`, `engine_ui_hook.c`, `pkg/webui`, `build_packs.py` | 1036 | `9513f4ccc`; hint `ed5792461` | turntables on a real PRIME 4 G2 and SYSTEM ONE, and SYSTEM ONE's motor platters meanwhile |
 | **#390 Live stream on SC LIVE 2 and the Mixstreams keeps the music while somebody speaks** | `engine_ui_hook.c` | 1037 | `64ded1506` | the stream of a real unit |
@@ -80,7 +83,7 @@ Pending; per row in Appendix A.
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1038 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 93 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only.
+No real unit has run 5.4.0.5. Rows 1 to 1018 and the new rows 1019 to 1041 that need a real deck stay open; what only a unit can show for the new ones is in entries 86 to 93 of the checklist's list of open deck checks. Rows 1030 to 1032 and 1038 are tests only, and row 1040 cannot be provoked on a deck.
 
 ## 5. Issues commented or closed
 
