@@ -842,6 +842,7 @@ bcPass:['Stream password (empty keeps it)','推流密码（留空不改）','推
 bcSave:['Save stream settings','保存推流设置','儲存推流設定','Guardar ajustes de emisión'],
 bcStart:['Start streaming','开启推流','開始推流','Iniciar emisión'],
 bcStop:['Stop streaming','停止推流','停止推流','Detener emisión'],
+bcStopAsk:['Stop the stream? Everyone who is listening is cut off.','停止推流？正在收听的人会立刻断开。','停止推流？正在收聽的人會立刻中斷。','¿Detener la emisión? Quien esté escuchando se queda sin sonido.'],
 relayTitle:['Cloud login relay','云端登录服务','雲端登入服務','Relay de inicio de sesión en la nube'],
 spTitle:['Custom Spotify Client ID (optional)','自定义 Spotify Client ID（可选）','自訂 Spotify Client ID（可選）','Client ID de Spotify propio (opcional)'],
 spHow:['Spotify Connect and QR login need no Client ID.','Spotify Connect 和二维码登录无需 Client ID。','Spotify Connect 與 QR 登入無需 Client ID。','Spotify Connect y el acceso por QR no necesitan Client ID.'],
@@ -1363,7 +1364,7 @@ async function saveBroadcast(){const v=await post('broadcast',{...bcForm(),proto
 function bcForm(){const b={serverUrl:$('bcUrl').value.trim(),mountpoint:$('bcMount').value.trim(),username:$('bcUser').value.trim()};const p=$('bcPass').value;if(p)b.password=p;return b}
 // A tap does what the button says. If another phone has started or stopped the stream since, the button changes and nothing is sent. A field
 // nobody touched here goes along as the deck has it now: an empty or old address would replace the saved one, and its password with it.
-async function toggleBroadcast(){if(airBusy)return;airBusy=true;try{const shown=!!(lastAir&&lastAir.enabled),v=await api('broadcast');if(!!v.enabled!==shown){airLeft=20;await showBroadcast(v,true);return}const f=bcForm(),was=airForm||{};for(const k of ['serverUrl','mountpoint','username'])if(f[k]===(was[k]||''))f[k]=v[k]||'';await post('broadcast',{...f,enabled:!v.enabled});$('bcPass').value='';airLeft=20;await showBroadcast()}finally{airBusy=false}}
+async function toggleBroadcast(){if(airBusy)return;airBusy=true;try{const shown=!!(lastAir&&lastAir.enabled),v=await api('broadcast');if(!!v.enabled!==shown){airLeft=20;await showBroadcast(v,true);return}if(v.enabled&&v.streaming&&!await confirm(t('bcStopAsk'),'bcStop'))return;const f=bcForm(),was=airForm||{};for(const k of ['serverUrl','mountpoint','username'])if(f[k]===(was[k]||''))f[k]=v[k]||'';await post('broadcast',{...f,enabled:!v.enabled});$('bcPass').value='';airLeft=20;await showBroadcast()}finally{airBusy=false}}
 let noticeTimer=null;function notice(m){$('notice').textContent=m||'';clearTimeout(noticeTimer);if(m)noticeTimer=setTimeout(()=>notice(''),6000)}
 // The deck restarts (the console itself can ask for it) and phones drop off Wi-Fi: say so in the console's
 // language instead of the browser's "Failed to fetch" / "Load failed", and keep the header from looking live.

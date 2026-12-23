@@ -69,6 +69,8 @@ OTHER_STEPS = {
     "Deezer for the first time": ([["click", '[data-provider="deezer"]'], ["put", "#user", "12345"], ["click", "#browse"]],
                                   "the page of the service comes first: the user ID has to be there before the account is made, it cannot be changed later"),
 }
+# Questions the old page did not ask: task -> (the texts they are made of, reason).
+ASKS_NOW = {"stream: stop": ([["bcStopAsk"]], "a tap by mistake cut off everybody who was listening")}
 # Requests that are sent less often than before: address -> reason. More is never allowed.
 LESS = {"/api/dvs/status": "asked only while its row is on the screen, not whenever the page is open"}
 
@@ -408,7 +410,7 @@ class Pressed(unittest.TestCase):
                     self.assertTrue(all(r in rest for r in before), f"want {before} in {after}")
                 else:
                     self.assertEqual(after, before)
-                self.assertEqual(tidy(a["asks"], texts), t["asks"])
+                self.assertEqual(tidy(a["asks"], texts), ASKS_NOW.get(t["name"], [t["asks"]])[0])
 
     def test_the_page_asks_for_nothing_new_and_nothing_more_often(self):
         for state, load, log, a in zip(STATES, self.was["load"], self.was["clock"], browse(self.page, [{"what": "clock", "clock": CLOCK, "state": s} for s in STATES])):
@@ -552,9 +554,9 @@ class OnStage(unittest.TestCase):
     def setUpClass(cls):
         cls.page = PAGE.read_text(encoding="utf-8")
 
-    def look(self, *asked):
+    def look(self, *asked, answer="yes"):
         """[(state, answers that come late, steps, what to look at), ...] -> [(what was seen, what was sent), ...]"""
-        answers = browse(self.page, [{"what": "steps", "state": state, "late": late, "tasks": [{"steps": steps, "answer": "yes", "look": look}]} for state, late, steps, look in asked])
+        answers = browse(self.page, [{"what": "steps", "state": state, "late": late, "tasks": [{"steps": steps, "answer": answer, "look": look}]} for state, late, steps, look in asked])
         for a in answers:
             self.assertNotIn("error", a)
         return [(a["done"][0]["seen"], a["done"][0]["log"]) for a in answers]
@@ -574,6 +576,14 @@ class OnStage(unittest.TestCase):
         self.assertEqual((off, self.sent(b, "/api/broadcast")), (["Start streaming", "Off air"], []), "Stop started a stream another phone had stopped")
         for log in (c, d):
             self.assertEqual(self.sent(log, "/api/broadcast"), [{**self.MINE, "enabled": True}], "two taps are one")
+
+    def test_a_stream_on_air_is_stopped_only_after_a_question(self):
+        press = [["go", "s-remote"], ["click", "#bcToggle"]]
+        (on, no), (_, waiting) = self.look((["onair"], [], press, "$('bcDo').textContent"), (["connecting"], [], press, "0"), answer="no")
+        self.assertEqual((on, self.sent(no, "/api/broadcast")), ("Stop streaming", []), "No stopped it")
+        self.assertEqual([s["enabled"] for s in self.sent(waiting, "/api/broadcast")], [False], "nobody listens yet: no question")
+        _, yes = self.look((["onair"], [], press, "0"))[0]
+        self.assertEqual([s["enabled"] for s in self.sent(yes, "/api/broadcast")], [False])
 
     def test_the_stream_button_never_empties_the_saved_server(self):
         # The settings of the stream have not arrived yet; or another phone has saved a new server; or this phone has typed one.
