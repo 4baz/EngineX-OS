@@ -98,6 +98,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: The Web Console's search on the first screen** | `pkg/webui/index.html` | 1130 | `3136f907b` | an iPhone: the keyboard opens with the tap |
 | **r2: #493 Mic 2 has a Mic FX setting of its own (SC LIVE 4)** | `tools/ui-mod/engine_ui_hook.c`, `build_packs.py`, `i18n.tsv`, `pkg/webui/{sound_settings,ui_settings,settings_copy}.go`, `index.html` | 1131 | `0bb287810`, `23655f5eb`, `3c111d9df`, `eed745bbd`, `47596cea1`, `39c7c7389` | two real microphones on an SC LIVE 4: one with reverb, one dry |
 | **r2: The decks are ready sooner: no standing still for the sound input, every waveform built once, what nobody sees yet comes after the start** | `engine_ui_hook.c` (`input-wait`), `build_packs.py` (`START_LATER`, `later_loader`) | 1132, 1133, 1134, 1135 | `459c78e97`, `41d89036e`, `7a1beef3b`, `8f39230a1`, `d93a34778`, `467e7d925` | PRIME 4: power-on to the first touch, Record pressed at once, a turntable with DVS |
+| **r2: #542 The track name has the whole line while a deck plays, and the previous / next arrows can be switched off** | `build_packs.py` (`skip_keys_rest`), `pkg/webui` | 1136 | `1a2fb897c` | PRIME GO, a Mixstream | |
+| **r2: #540 Headphone Gain on every unit whose headphones Engine mixes itself** | `engine_ui_hook.c` (`headphone_pair_of`, `hp_gain_block`), `build_packs.py`, `pkg/webui` | 1137 | `b77b82255`, `d6cbf8912`, `74f3e49b2`, `26cc3939f`, `2231fee68` | SC LIVE 4, PRIME GO, a Mixstream, PRIME 4 G2 | |
 
 ## 1b. Deferred to the next update
 
