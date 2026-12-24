@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sandbox only (stem-fx-sandbox.sh with SFX_DRIVER), never shipped: Track Sound (#464) in the real Engine, Clean against Stock, with Key Lock off.
+"""Sandbox only (stem-fx-sandbox.sh with SFX_DRIVER), never shipped: Track Sound (#464) in the real Engine, Clean against Stock.
 
   python3 tools/az01-packer/track-sound-driver.py --songs <folder>
   SFX_NO_DRAW=1 SFX_SONGS=<folder> SFX_DRIVER=$PWD/tools/az01-packer/track-sound-driver.py SFX_CASES='sound loud moves' \\
@@ -10,6 +10,11 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click
        loads   a hundred loads on every deck (TRACK_LOADS), song after song, with previews: how many places the hook has in use (its log)
        four    four decks with their Stems, Key Lock off, effects on, one deck scratched, TRACK_SECONDS each way: for a hook built with a trace
+  and with Key Lock on:
+       keylock two tones at 0, +2, -6 and +7.9 %, backwards as well: the strongest thing beside each. Clean has nothing within 80 dB, Stock has it 14 dB below
+       kmoves  the moves of above, and the choice changed in the middle of the sound
+       beat    two decks in SYNC on the same beat, one with Key Lock and one without, at tempos of 0.02 to 16 % and with two songs of 127.93 and 126.31
+               BPM: how far apart their beats are heard, TRACK_BEAT seconds each way (default 40; 300 shows that nothing adds up); then the leader moves
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
 import sys
@@ -18,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
+CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat")
 
 
 def songs(folder):
@@ -50,6 +56,43 @@ def songs(folder):
     write("loud", sr, np.clip(2.5 * x, -1, 1))
     t = np.arange(n) / sr
     write("low", sr, 0.4 * np.sin(2 * np.pi * 420 * t))
+    minutes = float(os.environ.get("TRACK_MINUTES", "6"))
+    for name, bpm, sr in (("beat128", 128, 44100), ("beat12793", 127.93, 44100), ("beat12631", 126.31, 44100), ("beat126-48", 126, 48000)):
+        n = int(minutes * 60 * sr)
+        x, t, m, bar = np.zeros(n + sr), np.arange(int(0.2 * sr)) / sr, chirp(sr), np.arange(int(0.4 * sr)) / sr
+        kick = np.sin(2 * np.pi * (52 * t + 60 / 28 * (1 - np.exp(-28 * t)))) * np.exp(-14 * t)
+        for k in range(int((minutes * 60 - 1) * bpm / 60)):
+            i = int(round(k * 60 / bpm * sr))
+            x[i:i + len(kick)] += 0.5 * kick
+            x[i:i + len(m)] += 0.4 * m
+            x[i:i + len(bar)] += 0.08 * np.sin(2 * np.pi * rng.choice([110, 131, 147, 165, 196]) * bar) * np.exp(-5 * bar)
+        write(name, sr, x[:n])
+
+
+def chirp(sr):
+    """The mark by which a beat is found again (sync-land-driver.py has the same)."""
+    t = np.arange(int(0.006 * sr)) / sr
+    return np.sin(2 * np.pi * (3000 * t + 500000 * t ** 2)) * np.hanning(len(t))
+
+
+def marks(x, sr):
+    """When the marked beats are heard, in ms."""
+    m = chirp(sr)
+    size = 1 << int(np.ceil(np.log2(len(x) + len(m))))
+    f = np.fft.fft(x, size) * np.conj(np.fft.fft(m, size))
+    f[size // 2 + 1:] = 0
+    f[1:size // 2] *= 2
+    e, out, i = np.abs(np.fft.ifft(f))[:len(x) - len(m)], [], 0
+    while e.max() > 1e-3 and i < len(e):
+        if e[i] > e.max() / 2:
+            k = i + int(np.argmax(e[i:i + int(0.02 * sr)]))
+            if 0 < k < len(e) - 1:
+                b, c, d = e[k - 1:k + 2]
+                out.append((k + 0.5 * (b - d) / (b - 2 * c + d)) / sr * 1000)
+            i = k + int(0.2 * sr)
+        else:
+            i += 1
+    return np.array(out)
 
 
 if "--songs" in sys.argv:
@@ -57,9 +100,9 @@ if "--songs" in sys.argv:
     sys.exit(0)
 
 head = open(os.path.join(HERE, "stem-fx-driver.py")).read()  # the probe, the sound card's recording, the panel, loading with Stems
-mine, sys.argv[1:] = sys.argv[1:], [x for x in sys.argv[1:] if x not in ("sound", "loud", "moves", "loads", "four")]  # that driver has other cases
+mine, sys.argv[1:] = sys.argv[1:], [x for x in sys.argv[1:] if x not in CASES]  # that driver has other cases
 exec(compile(head[:head.index("if not until(lambda: seen[0], bool, 150, 1):")], "stem-fx-driver.py", "exec"), globals())
-a.cases = [x for x in mine if x in ("sound", "loud", "moves", "loads", "four")]
+a.cases = [x for x in mine if x in CASES]
 DECKS = (1, 2, 3, 4) if a.board in ("JC11", "JC11S", "JP21", "JP24") else (1, 2)
 
 
@@ -160,9 +203,10 @@ def case_loud():
     play(False)
 
 
-def case_moves():
+def case_moves(key_lock=False):
     load_song("low.wav")
-    tempo(1, 0)
+    put("/Engine/Deck1/Track/KeyLock", "state", key_lock)
+    tempo(1, 2 if key_lock else 0)
     got = {}
 
     def wheel():
@@ -180,9 +224,13 @@ def case_moves():
         "jump": lambda: [(go_to(10 + 0.7301 * i), time.sleep(0.25)) for i in range(4)],
         "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False, True, False)],
     }
+    if key_lock:
+        moves["Track Sound"] = lambda: [(ui("trackSound=" + n), time.sleep(0.9)) for n in ("stock" if js("root.scTrackSound") == "clean" else "clean", js("root.scTrackSound"))]
     for name in ("stock", "clean"):
         sound(name)
         for move, do in moves.items():
+            put("/Engine/Deck1/Track/KeyLock", "state", key_lock)
+            tempo(1, 2 if key_lock else 0)
             go_to(5)
             play()
             time.sleep(0.6)
@@ -282,7 +330,127 @@ def case_four():
                 say("INFO", "%s, %s" % (name, how), l.split("engine-ui-hook: ")[-1])
 
 
-ORDER = {"sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+def case_keylock():
+    """A tone at a changed tempo with Key Lock on. Engine asks its time stretcher for a rounded pitch and takes the rest out with a short curve: a second
+    tone 84 Hz beside the real one (keylock_exact.h)."""
+    for song in ("tones-44100", "tones-48000"):
+        load_song(song + ".wav")
+        put("/Engine/Deck1/Track/KeyLock", "state", True)
+        for pct, back in ((0, False), (2, False), (-6, False), (7.9, False), (2, True)):
+            line, worst_clean = [], -200.0
+            for name in ("stock", "clean"):
+                sound(name)
+                for k, hz in enumerate(TONES[:2]):
+                    tempo(1, pct)
+                    go_to(12 * k + (7 if back else 2))
+                    play()
+                    time.sleep(0.5)
+                    if back:
+                        put("/Engine/Deck1/Track/Bleep", "state", True)
+                        time.sleep(0.5)
+                    x = take(1.5)
+                    if back:
+                        put("/Engine/Deck1/Track/Bleep", "state", False)
+                    s, bin_ = spectrum(x), RATE / len(x)
+                    at = int(round(hz / bin_))
+                    tone = at - 60 + int(np.argmax(s[at - 60:at + 61]))
+                    rest = s.copy()
+                    rest[:int(3000 / bin_)] = 0
+                    rest[tone - 25:tone + 26] = 0
+                    rest[int(20000 / bin_):] = 0
+                    worst = int(np.argmax(rest))
+                    beside = 20 * np.log10(rest[worst] / s[tone] + 1e-12)
+                    if name == "clean":
+                        worst_clean = max(worst_clean, beside)
+                    line.append("%s %d Hz: %.1f Hz, %.2f dB, beside it %.1f dB at %d Hz" % (name, hz, tone * bin_, 20 * np.log10(s[tone] / 0.4), beside, worst * bin_))
+            text = "%s, Key Lock on, %+.1f %%%s" % (song, pct, ", backwards" if back else "")
+            check(worst_clean < -70 or song != "tones-44100", text + ": one tone, not two", "; ".join(line))
+        play(False)
+    tempo(1, 0)
+
+
+BEAT_PAIR = 2 if a.board in ("JP20", "JP21", "JC11", "JC11S") else 1  # the output pair that carries deck 2: the headphones, or a player's second layer
+
+
+def case_beat():
+    """Deck 1 leads without Key Lock: what is heard there is Engine's own place. Deck 2 follows it in SYNC, with Key Lock."""
+    if a.board not in ("JP07", "JP08", "JP13", "JP14"):
+        for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
+                                   ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
+                                   ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)):
+            try:
+                put("/Engine/Mixer/" + path, field, value)
+            except RuntimeError as e:
+                say("INFO", "mixer", repr(e)[:120])
+    seconds, window = float(os.environ.get("TRACK_BEAT", "40")), 5.0
+
+    def tap_(path):
+        put(path, "state", True)
+        time.sleep(0.1)
+        put(path, "state", False)
+
+    def apart(n, begin=None):
+        """The beats of deck 2 after those of deck 1 in ms, in n pieces of 5 s, as they are played."""
+        out, at = [], frames() if begin is None else begin
+        for i in range(n):
+            count = int(window * RATE)
+            until(frames, lambda f: f >= at + count, window * 20 + 20, 0.1)
+            with open(PCM, "rb") as f:
+                f.seek(at * 4 * a.channels)
+                x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
+            one, two = marks(x[:, 0], RATE), marks(x[:, 2 * BEAT_PAIR], RATE)
+            if len(one) > 2 and len(two) > 2:
+                d = np.array([two[np.argmin(np.abs(two - t))] - t for t in one[1:-1]])
+                out.append((float(np.median(d)), float(np.abs(d - np.median(d)).max())))
+            at += count
+        return out
+
+    pairs = os.environ.get("TRACK_BEATS", "beat128:beat128:2 beat128:beat128:-6 beat128:beat128:0.02 beat128:beat128:7.9 beat12793:beat12631:0 beat126-48:beat126-48:2").split()
+    for pair in pairs:
+        lead, follow, pct = pair.split(":")
+        load_song(lead + ".wav", 1), load_song(follow + ".wav", 2)
+        for name in os.environ.get("TRACK_WAYS", "stock clean").split():
+            sound(name)
+            for d, lock in ((1, False), (2, True)):
+                put("/Engine/Deck%d/Play" % d, "state", False)
+                put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
+                go_to(4, d)
+            tempo(1, float(pct))
+            time.sleep(0.5)
+            put("/Engine/Deck1/Play", "state", True)
+            tap_("/Engine/Deck1/RequestMaster")
+            put("/Engine/Deck2/Play", "state", True)
+            time.sleep(0.5)
+            tap_("/Engine/Deck2/Sync")
+            time.sleep(4)
+            got = apart(max(2, int(seconds / window)))
+            text = "%s, leader %s %+.2f %%, follower %s with Key Lock" % (name, lead, float(pct), follow)
+            if not got:
+                check(False, text, "no beats heard")
+                continue
+            mid, n = np.array([g[0] for g in got]), max(1, len(got) // 5)
+            detail = "first fifth %+.3f ms, last fifth %+.3f, all between %+.3f and %+.3f, a single beat up to %.3f off; Engine says %s" % (
+                np.median(mid[:n]), np.median(mid[-n:]), mid.min(), mid.max(), max(g[1] for g in got), js("[1,2].map(d=>tr('/Engine/Deck'+d+'/CurrentBPM').string||tr('/Engine/Deck'+d+'/CurrentBPM').unnormalized).join()"))
+            if name == "clean":
+                check(abs(np.median(mid[:n]) - np.median(mid[-n:])) < 0.1 and mid.max() - mid.min() < 0.15, text + ": the beat stays", detail)
+            else:
+                say("INFO", text, detail)
+            if pair == pairs[0]:  # the leader's tempo is moved by hand
+                begin = frames()
+                for i in range(60):
+                    tempo(1, float(pct) + 3 * np.sin(i / 5.0))
+                    time.sleep(0.1)
+                tempo(1, float(pct))
+                time.sleep(1)
+                moved = apart(1, begin)
+                rest = apart(2)
+                say("INFO", name + ", the leader's tempo moves by +-3 %", "while it moves %s, after it %s (ms, and the furthest single beat)" % ([tuple(round(v, 3) for v in g) for g in moved], [tuple(round(v, 3) for v in g) for g in rest]))
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+    tempo(1, 0)
+
+
+ORDER = {"keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
