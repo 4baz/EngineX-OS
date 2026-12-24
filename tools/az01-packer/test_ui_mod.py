@@ -29768,6 +29768,52 @@ assert.deepEqual(eq(3), [0, 0, 0], "with Stems EQ Mode off nothing is touched");
         res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr[-1500:])
 
+    def test_a_song_loaded_behind_a_turntable_leaves_its_eq_alone(self):
+        """PRIME 4: channel 1 is on LINE, a turntable plays, the DJ has taken its bass out by hand. A song with Stems is loaded on deck 1 for later: the knobs stay the
+        turntable's EQ and none of them moves. Back from LINE, the knobs are the song's parts and its EQ is in the middle (#550)."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        m = bp.SERVICES_MAIN
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n"
+                       for n in ("scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"))
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {};
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    if (n < 4) props["/Engine/Mixer/Channel" + n + "/Line"] = { state: false, stateChanged: signal() }; // channel 4: a model without LINE
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+    for (const band of ["EqHigh", "EqMid", "EqLow"]) props["/Engine/Mixer/Channel" + n + "/Equalizer/" + band] = { value: 0.5 };
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const set = (p, on) => { props[p].state = on; props[p].stateChanged.send() };
+const low = n => props["/Engine/Mixer/Channel" + n + "/Equalizer/EqLow"], mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"].index;
+const load = n => { set("/Engine/Deck" + n + "/Track/Stemmed", true); set("/Engine/Deck" + n + "/Track/SongLoaded", true); for (let i = 0; i < 9; i++) if (running && !scStemsEqLookAgain()) running = false };
+scWatchStemsEq();
+set("/Engine/Mixer/Channel1/Line", true);
+low(1).value = 0.04;
+load(1);
+assert.deepEqual([low(1).value, mode(1)], [0.04, 0], "the record's bass came back");
+set("/Engine/Mixer/Channel1/Line", false);
+assert.deepEqual([low(1).value, mode(1)], [0.5, 1], "back from LINE");
+low(2).value = 0.04;
+set("/Engine/Mixer/Channel2/Line", true); set("/Engine/Mixer/Channel2/Line", false);
+assert.deepEqual([low(2).value, mode(2)], [0.04, 0], "an empty deck");
+low(4).value = 0.04;
+load(4);
+assert.deepEqual([low(4).value, mode(4)], [0.5, 1], "a model without LINE");
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)

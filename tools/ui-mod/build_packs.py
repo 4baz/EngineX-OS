@@ -6556,6 +6556,8 @@ SERVICES_MAIN = """
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
+		const line = root.scTr("/Engine/Mixer/Channel" + ch + "/Line")
+		if (line && line.state) return // a turntable plays there: its knobs stay its EQ, whatever is loaded on the deck
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
 		const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))
 		if (!live && (!st || !st.state)) return
@@ -6572,6 +6574,8 @@ SERVICES_MAIN = """
 			if (st && st.stateChanged) st.stateChanged.connect(() => root.scSyncStemsEqChannel(c))
 			const ld = root.scTr("/Engine/Deck" + c + "/Track/SongLoaded")
 			if (ld && ld.stateChanged) ld.stateChanged.connect(() => { if (ld.state) root.scStemsEqLoaded(c) })
+			const line = root.scTr("/Engine/Mixer/Channel" + c + "/Line")
+			if (line && line.stateChanged) line.stateChanged.connect(() => { if (!line.state && ld && ld.state) root.scStemsEqLoaded(c) })
 			root.scSyncStemsEqChannel(c)
 		}
 	}
@@ -19519,9 +19523,10 @@ def edits(dev: bool):
              "			topMargin: scNoStems ? -rowHeight : 0\n"
              "			onScNoStemsChanged: scShowRow()\n"
              "			property int scLastRow: -1\n"
+             "			property bool scPaging: false\n"
              "			function scRowMoved() {\n"
              "				if (scNoStems && currentRowIndex === 0) {\n"
-             "					currentRowIndex = scLastRow < 0 && rowCount > 1 ? 1 : -1\n"
+             "					currentRowIndex = rowCount > 1 && (scPaging || scLastRow !== 1) ? 1 : -1\n"
              "					return\n"
              "				}\n"
              "				scLastRow = currentRowIndex\n"
@@ -19531,7 +19536,16 @@ def edits(dev: bool):
              "			function scShowRow() {\n"
              "				positionViewAtIndex(currentRowIndex)\n"
              "				if (scNoStems && !movingVertically && contentY < rowHeight) contentY = rowHeight\n"
+             "			}\n"
+             # Shift + knob: a page up ends at the first playlist, as it does at the first row with the switch on.
+             "			function scScrollPage(up) {\n"
+             "				scPaging = true\n"
+             "				scrollPage(up, true)\n"
+             "				scPaging = false\n"
+             "				scShowRow()\n"
              "			}\n"),
+            ("						contentView.scrollPage(contentView.pScrollPage.translator.value < 0, true)\n",
+             "						contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)\n"),
             ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
              "			onCurrentRowIndexChanged: scRowMoved()\n"),
             ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",
