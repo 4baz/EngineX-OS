@@ -2045,6 +2045,9 @@ def case_eqstay():
     to("other", False)
     check(eq() == cut, "the next one without Stems goes by them", eq())
     to(songs[0], True)
+    play(), seek(0.03)
+    time.sleep(1)
+    say("INFO", "the deck", js("deck(1)"))
     at = frames()
     wait(8)
     now = {p: float(level(pcm(at, frames() - at)[:, 0], hz, 0.02).max()) for p, hz in HZ.items()}
