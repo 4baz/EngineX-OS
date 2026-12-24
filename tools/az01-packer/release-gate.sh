@@ -162,10 +162,24 @@ old_verifies_signatures() {
     xz -dc "$R$N_SHARE/$N_UNIT-suite.xz" 2>/dev/null | grep -ac 'SHA256SUMS.txt.sig' > /dev/null
 }
 
+# Which mock repository the deck asks: the named one, or without a name its own again. The deck saves its settings by itself while we write the
+# same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
+# or brings it back. So look again until it stays as we want it.
+ask_repo() { # <settings.conf> [suffix of the mock repository]
+    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    for n in 1 2 3 4 5 6; do
+        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        [ -z "$want" ] || echo "$want" >> "$1"
+        sleep 0.5
+        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+    done
+    return 1
+}
+
 # A deck refuses an update that does not verify: say why, install nothing (#239).
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$(data_dir)/ui/settings.conf
-    echo "github_repo=Cd1s/EngineX-OS-$sfx" >> "$ui"
+    ask_repo "$ui" "$sfx" || :
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080$N_API/update > "$W/boot2-$sfx-offer.json" || :
     check "boot2: the $sfx release is offered, so the refusal is the signature's" json "$W/boot2-$sfx-offer.json" \
@@ -176,7 +190,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
     check "boot2: the $sfx release is refused: $msg" json "$W/boot2-$sfx-result.json" "j.get('error') == '$msg' and not j.get('updating')"
     check "boot2: the $sfx release: az01-update never ran, no image kept" \
         bash -c "! grep -q 'az01-update' '$R/tmp/gate-shim.log' && test ! -e '$W/data/az01-update.img' && test ! -e '$W/data/az01-update.img.part'"
-    sed -i "\#^github_repo=Cd1s/EngineX-OS-$sfx\$#d" "$ui"
+    ask_repo "$ui" || :
 }
 
 # The deck's data directory after prepare ran: /data/enginex since 5.3.0.3 (#103), the real
@@ -537,9 +551,9 @@ SH
         # This image must not be offered the release it was built for (a same-version
         # re-release has the tag v<version>-rN, which is newer than <version> alone).
         # Another repository name is another cache entry; the mock answers it with that release.
-        echo 'github_repo=Cd1s/EngineX-OS-installed' >> "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" installed || :
         curl -sf http://127.0.0.1:8080$N_API/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=Cd1s\/EngineX-OS-installed$/d' "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" || :
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi
