@@ -105,6 +105,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stems_encode.h"
 #include "live_stems.h"
 #include "stem_fx.h"
+#include "sync_phase.h"
 #include "stem_solo.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
@@ -4600,6 +4601,10 @@ struct engine_build {
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
     // SyncModifier::onJump entry for integer-beat wrap delta snapping.
     uint32_t loop_mult_div_site, sync_on_jump_site;
+    // The synced decks' beat clock (sync_phase.h): the slot in its table for a block's step and that function (the next slot is told a phase
+    // reset, and its function), and TrackDeck's two handlers that ask for a reset: with a place in the event (a jump, SYNC, MASTER), and with
+    // the deck's own (the end of a scratch, a jump off the beat). 0: not verified, not installed.
+    uint32_t sync_step_slot, sync_step_fn, sync_reset_fn, sync_ask_fn, sync_ask_own_fn;
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -9066,6 +9071,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
+     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9284,6 +9290,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
+     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
@@ -9356,6 +9363,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
+     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
@@ -9701,6 +9709,78 @@ static void install_autoloop_sync_fix(uintptr_t base, size_t page) {
 #endif
     }
     if (patched) fprintf(stderr, "engine-ui-hook: auto-loop sync precision fix installed\n");
+}
+
+/* sync_phase.h in Engine: the clock's step and reset are called through the clock's table, so their two slots are ours; the two handlers that
+ * ask for a reset are plain functions and get a jump. All or none. */
+static struct sync_phase sync_phase;
+static void (*sync_step_original)(void *clock, void *record), (*sync_reset_original)(void *clock, const double *beats);
+static void (*sync_ask_original)(void *deck, const void *event), (*sync_ask_own_original)(void *deck, const void *event);
+
+static void hook_sync_step(void *clock, void *record) {
+    sp_block_starts(&sp_at, &sync_phase, clock);
+    sync_step_original(clock, record);
+}
+
+static void hook_sync_reset(void *clock, const double *place) {
+    const double beats = sp_told(&sp_at, &sync_phase, clock, place);
+    sync_reset_original(clock, &beats);
+}
+
+static void hook_sync_ask(void *deck, const void *event) {
+    sp_ask(&sp_at, &sync_phase, deck);
+    sync_ask_original(deck, event);
+}
+
+static void hook_sync_ask_own(void *deck, const void *event) {
+    sp_ask(&sp_at, &sync_phase, deck);
+    sync_ask_own_original(deck, event);
+}
+
+static void install_sync_phase(uintptr_t base, size_t page) {
+    if (!build || !build->sync_step_slot || !hf_on(HF_SYNC_PHASE)) return;
+    uintptr_t *slot = (uintptr_t *)(base + build->sync_step_slot);
+    const uintptr_t ask = base + build->sync_ask_fn, own = base + build->sync_ask_own_fn;
+    if (slot[0] != base + build->sync_step_fn || slot[1] != base + build->sync_reset_fn) return;
+    const uint32_t *p = (const uint32_t *)ask, *q = (const uint32_t *)own;
+#if defined(__aarch64__)
+    static const uint32_t stock_reset[4] = {0xd503245fu, 0xfd400020u, 0x52800022u, 0x3901a002u}; // bti c; ldr d0, [x1]; mov w2, #1; strb w2, [x0, #104]
+    if (memcmp((const void *)slot[1], stock_reset, sizeof stock_reset) ||
+        p[0] != 0xd503233fu || p[1] != 0xd10083ffu || p[2] != 0xaa0003e2u || (p[3] & 0x9f00001fu) != 0x90000000u ||           // paciasp; sub sp, sp, #32; mov x2, x0; adrp x0
+        q[0] != 0xd503233fu || q[1] != 0xd10103ffu || (q[2] & 0x9f00001fu) != 0x90000002u || (q[3] & 0xffc003ffu) != 0xf9400042u) return; // paciasp; sub sp, sp, #64; adrp x2; ldr x2, [x2, #imm]
+    const uint32_t adrp[2] = {p[3], q[2]};
+    uint64_t at[2] = {ask + 12, own + 8}, back[2] = {ask + 16, own + 16}, to[2] = {(uintptr_t)hook_sync_ask, (uintptr_t)hook_sync_ask_own};
+    for (int i = 0; i < 2; i++) { // what the adrp gives
+        int64_t pages = (int64_t)((((adrp[i] >> 5) & 0x7ffffu) << 2) | ((adrp[i] >> 29) & 3u));
+        if (pages & (1LL << 20)) pages -= 1LL << 21;
+        at[i] = (at[i] & ~(uint64_t)0xfff) + (uint64_t)(pages * 4096);
+    }
+    at[1] += (uint64_t)((q[3] >> 10) & 0xfffu) * 8u;
+    uint32_t code[12] = {p[0], p[1], p[2], 0x580000a0u /* ldr x0, [pc, #20] */, 0x580000d0u /* ldr x16, [pc, #24] */, 0xd61f0200u /* br x16 */, 0xd503201fu, 0xd503201fu};
+    uint32_t code_own[12] = {q[0], q[1], 0x580000c2u /* ldr x2, [pc, #24] */, 0xf9400042u /* ldr x2, [x2] */, 0x580000d0u, 0xd61f0200u, 0xd503201fu, 0xd503201fu};
+    uint32_t jump[4] = {0x58000050u /* ldr x16, [pc, #8] */, 0xd61f0200u}, jump_own[4] = {0x58000050u, 0xd61f0200u};
+    memcpy(&code[8], &at[0], 8);
+    memcpy(&code[10], &back[0], 8);
+    memcpy(&code_own[8], &at[1], 8);
+    memcpy(&code_own[10], &back[1], 8);
+    memcpy(&jump[2], &to[0], 8);
+    memcpy(&jump_own[2], &to[1], 8);
+#else
+    static const uint32_t stock_reset[2] = {0xe1c120d0u, 0xe52db004u}; // ldrd r2, [r1]; push {fp}
+    if (memcmp((const void *)slot[1], stock_reset, sizeof stock_reset) || p[0] != 0xe52d400cu || p[1] != 0xe98d4800u || // str r4, [sp, #-12]!; stmib sp, {fp, lr}
+        (q[0] & 0xfffff000u) != 0xe59f2000u || (q[1] & 0xfffff000u) != 0xe59f3000u || q[2] != 0xe16d41f4u) return;      // ldr r2, [pc, #n]; ldr r3, [pc, #n]; strd r4, [sp, #-20]!
+    const uint32_t code[4] = {p[0], p[1], 0xe51ff004u /* ldr pc, [pc, #-4] */, (uint32_t)(ask + 8)};
+    const uint32_t code_own[6] = {0xe59f2008u, 0xe59f3008u, 0xe51ff004u, (uint32_t)(own + 8), q[2 + (q[0] & 0xfffu) / 4], q[3 + (q[1] & 0xfffu) / 4]};
+    const uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)hook_sync_ask}, jump_own[2] = {0xe51ff004u, (uint32_t)(uintptr_t)hook_sync_ask_own};
+#endif
+    sync_step_original = (void (*)(void *, void *))slot[0];
+    sync_reset_original = (void (*)(void *, const double *))slot[1];
+    sync_ask_original = (void (*)(void *, const void *))rx_code(code, sizeof code, page);
+    sync_ask_own_original = (void (*)(void *, const void *))rx_code(code_own, sizeof code_own, page);
+    if (!try_patch_bytes(HF_SYNC_PHASE, ask, jump, sizeof jump, page) || !try_patch_bytes(HF_SYNC_PHASE, own, jump_own, sizeof jump_own, page)) return;
+    patch_pointer(HF_SYNC_PHASE, &slot[1], (uintptr_t)hook_sync_reset, page);
+    patch_pointer(HF_SYNC_PHASE, &slot[0], (uintptr_t)hook_sync_step, page);
+    fprintf(stderr, "engine-ui-hook: synced decks land on the beat after a jump of the master\n");
 }
 
 /* Streaming Stems import-only guard (non-RT, runs on EMain):
@@ -10104,6 +10184,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     install_stems_import_only_hook(base, page);
     install_recorder_buffer_guard(base, page);
     install_autoloop_sync_fix(base, page);
+    install_sync_phase(base, page);
     install_waveform_guards(base, page);
     install_battery_brightness_fix(base, page);
     // A group is applied only if every site of it is stock or already patched.

@@ -189,6 +189,7 @@ static unsigned rt_dvs_at;
 static unsigned char rt_control[4][0x4200] __attribute__((aligned(16))), rt_owner[4][0x100] __attribute__((aligned(16))),
     rt_deck[4][0x100] __attribute__((aligned(16)));
 static void rt_scratch_stock(void *self, uint32_t frames) { (void)self; (void)frames; }
+static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
         *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
@@ -199,6 +200,33 @@ static void rt_scratch_decks(int frames) {
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
     }
+}
+
+/* The synced decks' beat clock (sync_phase.h): two decks ask for a reset, the clock is told both, one of them waits for the next step. */
+static _Alignas(16) char rt_sync_deck[2][256], rt_sync_stack[2][1024], rt_sync_source[2][256], rt_sync_clock[160], rt_sync_record[64];
+static void rt_sync_step(void *clock, void *record) { (void)record; ((char *)clock)[sp_at.clock_waits] = 0; }
+static void rt_sync_told(void *clock, const double *beats) { memcpy((char *)clock + sp_at.clock_place, beats, sizeof *beats); ((char *)clock)[sp_at.clock_waits] = 1; }
+static void rt_sync_phase(int frames) {
+    static double beat = 100;
+    const double tempo = 128, rate = 48000, length = frames;
+    const char *record = rt_sync_record;
+    memcpy(rt_sync_clock + sp_at.clock_record, &record, sizeof record);
+    memcpy(rt_sync_record + sp_at.record_tempo, &tempo, 8);
+    memcpy(rt_sync_clock + sp_at.clock_rate, &rate, 8);
+    memcpy(rt_sync_clock + sp_at.clock_frames, &length, 8);
+    sync_step_original = rt_sync_step; sync_reset_original = rt_sync_told; sync_ask_original = sync_ask_own_original = rt_control_event;
+    hook_sync_step(rt_sync_clock, NULL);
+    for (int d = 0; d < 2; d++) {
+        const char *stack = rt_sync_stack[d], *source = rt_sync_source[d];
+        memcpy(rt_sync_deck[d] + sp_at.deck_stack, &stack, sizeof stack);
+        memcpy(rt_sync_deck[d] + sp_at.deck_source, &source, sizeof source);
+        const double named = beat + d * 31;
+        memcpy(rt_sync_source[d] + sp_at.source_place, &named, 8);
+        memcpy(rt_sync_stack[d] + sp_at.stack_beats, &named, 8);
+        if (d) hook_sync_ask_own(rt_sync_deck[d], NULL); else hook_sync_ask(rt_sync_deck[d], NULL);
+        hook_sync_reset(rt_sync_clock, (const double *)(const void *)(rt_sync_source[d] + sp_at.source_place));
+    }
+    beat += tempo * length / (rate * 60);
 }
 
 /* PRIME 4 / PRIME 4+ (mixer_inputs.h): a captured block through the hook's snd_pcm_readi and Engine's through its snd_pcm_writei, in every state of the
@@ -458,6 +486,7 @@ static void audio_block(int channels, int frames) {
     }
     rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
+    rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
