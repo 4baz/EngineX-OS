@@ -555,32 +555,52 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r2 的新内容", "t": "{v} r2 的新內容", "e": "New in {v} r2" },
+    "title": { "s": "{v} r3 的新内容", "t": "{v} r3 的新內容", "e": "New in {v} r3" },
     "items": [
       {
-        "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
-        "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
-        "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
+        "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
+        "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
+        "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
       },
       {
-        "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
-        "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
-        "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
+        "s": "**变速时声音依然干净**：只要歌曲不按原速播放，官方 Engine 就会加入歌曲里没有的杂音，并削弱高音。现在所有机型都已修复，Key Lock 开或关都一样。",
+        "t": "**變速時聲音依然乾淨**：只要歌曲不按原速播放，官方 Engine 就會加入歌曲裡沒有的雜音，並削弱高音。現在所有機型都已修正，Key Lock 開或關都一樣。",
+        "e": "**Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off."
       },
       {
-        "s": "**开机更快，我们的画面早早出现**：在一台真实的 SC LIVE 4 上，画面从第 36 秒提前到第 14 秒，准备好的时间从 41 秒缩短到 34 秒。",
-        "t": "**開機更快，我們的畫面早早出現**：在一台真實的 SC LIVE 4 上，畫面從第 36 秒提前到第 14 秒，準備好的時間從 41 秒縮短到 34 秒。",
-        "e": "**A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41."
+        "s": "**联机碟机：新歌立即显示真实波形**：没有分析过的歌曲，另一台碟机几秒内就显示与源碟机相同的大波形。",
+        "t": "**連線播放機：新歌立即顯示真實波形**：沒有分析過的歌曲，另一台播放機幾秒內就顯示與來源播放機相同的大波形。",
+        "e": "**Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds."
       },
       {
-        "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
-        "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
-        "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
+        "s": "**本机制作的 Stems 不再被电脑同步删除**：可以把它们保存在磁盘上我们自己的文件夹里。",
+        "t": "**本機製作的 Stems 不再被電腦同步刪除**：可以把它們儲存在磁碟上我們自己的資料夾裡。",
+        "e": "**Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive."
       }
     ],
     "before": {
-      "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
+      "title": { "s": "{v} 与 r2 的新内容", "t": "{v} 與 r2 的新內容", "e": "New in {v} and r2" },
       "items": [
+        {
+          "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
+          "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
+          "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
+        },
+        {
+          "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
+          "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
+          "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
+        },
+        {
+          "s": "**开机更快，我们的画面早早出现**：在一台真实的 SC LIVE 4 上，画面从第 36 秒提前到第 14 秒，准备好的时间从 41 秒缩短到 34 秒。",
+          "t": "**開機更快，我們的畫面早早出現**：在一台真實的 SC LIVE 4 上，畫面從第 36 秒提前到第 14 秒，準備好的時間從 41 秒縮短到 34 秒。",
+          "e": "**A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41."
+        },
+        {
+          "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
+          "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
+          "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
+        },
         {
           "s": "**DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。",
           "t": "**DVS 用上了更多機型**：PRIME 4 G2 可接兩台唱盤，SYSTEM ONE 可接一台；PRIME 4 與 PRIME 4+ 上，為一條碟軌開關 DVS 時，另一條繼續播放。",
@@ -600,21 +620,6 @@ window.ENGINEX_INTRO = {
           "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
           "t": "**SoundCloud、Beatport 與 Spotify 不會再自己登出**，網路慢的時候也一樣。",
           "e": "**SoundCloud, Beatport and Spotify stay signed in**, on a slow line too."
-        },
-        {
-          "s": "**直播能同时听到音乐和麦克风**（SC LIVE 2 与 Mixstream 系列）。",
-          "t": "**直播能同時聽到音樂和麥克風**（SC LIVE 2 與 Mixstream 系列）。",
-          "e": "**Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams."
-        },
-        {
-          "s": "**只读的 rekordbox U 盘**可以保存 Hot Cue 备注，Mac（APFS）磁盘也会显示曲目、Cue 与波形。",
-          "t": "**唯讀的 rekordbox 隨身碟**可以儲存 Hot Cue 備註，Mac（APFS）磁碟也會顯示曲目、Cue 與波形。",
-          "e": "**Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms."
-        },
-        {
-          "s": "**开机动画可以关闭**，关闭后会更快进入演出画面。",
-          "t": "**開機動畫可以關閉**，關閉後會更快進入演出畫面。",
-          "e": "**The start-up film can be switched off**, and the decks are there sooner."
         }
       ]
     },
