@@ -409,6 +409,7 @@ def case_keylock():
             check(worst_clean < -70, text + ": one tone, not two", "; ".join(line))
         play(False)
     tempo(1, 0)
+    check(log_lines("decks with key lock are read through"), "the hook has the end of the time stretcher")
 
 
 BEAT_PAIR = 2 if a.board in ("JP20", "JP21", "JC11", "JC11S") else 1  # the output pair that carries deck 2: the headphones, or a player's second layer

@@ -10116,14 +10116,21 @@ static void hook_keylock_gone(void *self) {
 }
 
 static void install_keylock(uintptr_t base, size_t page) {
-    if (!hf_on(HF_SONG_SOUND) || !build || !build->keylock_vtable || !song_frame_original) return;
+    static const char refused[] = "engine-ui-hook: decks with key lock keep the official sound: not the Engine this was made for\n";
+    if (!hf_on(HF_SONG_SOUND) || !build) return;
     uintptr_t *slots = (uintptr_t *)(base + build->keylock_vtable), *cores[KEYLOCK_KINDS];
     static const char *const names[] = {"19CElastiqueEffV3Core", "17CElastiqueProCore", "25CElastiqueEffV3mobileCore"};
     static int (*const ours[])(float, void *, float *const *, int, float *const *) = {hook_keylock_curve_efficient, hook_keylock_curve_pro, hook_keylock_curve_mobile};
-    if (strcmp(((const char *const *)slots[-1])[1], "21CElastiqueProV3Direct")) return; // the typeinfo; its second word is the name
+    if (!build->keylock_vtable || !song_frame_original || strcmp(((const char *const *)slots[-1])[1], "21CElastiqueProV3Direct")) { // the typeinfo; its second word is the name
+        fputs(refused, stderr);
+        return;
+    }
     for (unsigned i = 0; i < KEYLOCK_KINDS; i++) {
         cores[i] = (uintptr_t *)(base + build->keylock_core_vtable[i]);
-        if (strcmp(((const char *const *)cores[i][-1])[1], names[i]) || cores[i][KEYLOCK_CURVE] != base + build->keylock_curve_fn[i]) return;
+        if (strcmp(((const char *const *)cores[i][-1])[1], names[i]) || cores[i][KEYLOCK_CURVE] != base + build->keylock_curve_fn[i]) {
+            fputs(refused, stderr);
+            return;
+        }
         keylock_cores[i] = (uintptr_t)cores[i];
         keylock_curve[i] = (int (*)(float, void *, float *const *, int, float *const *))cores[i][KEYLOCK_CURVE];
     }
@@ -10543,7 +10550,6 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     install_recorder_buffer_guard(base, page);
     install_autoloop_sync_fix(base, page);
     install_sync_phase(base, page);
-    install_keylock(base, page);
     install_waveform_guards(base, page);
     install_battery_brightness_fix(base, page);
     // A group is applied only if every site of it is stock or already patched.
@@ -10896,6 +10902,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     install_stem_solo(base, page);
     install_song_sound(base, page);
+    install_keylock(base, page); // after it: it leans on the settings, the guard and the memory of hook_song_frame
     int library_analyze = install_library_analyze(base, page, "/run/enginex/library-analyze.sock");
     start_feature_workers(dsp_ready);
     if (library_analyze) start_thread(la_listener);
