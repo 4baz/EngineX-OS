@@ -435,12 +435,11 @@ static float rt_song[1 << 14][SR_CHANNELS];
 static _Alignas(16) unsigned char rt_song_reader[8][64], rt_song_source[256], rt_song_spots[2][64];
 static unsigned rt_song_missed, rt_song_own;
 static double rt_song_place(const void *spot, double at) { return spot == rt_song_spots[1] ? 5e6 - at : at; }
-static int rt_song_read(void *self, float *const *ch, uint32_t channels, int64_t start, uint32_t n) {
+static uint32_t rt_song_ask(double at, void *self, uint32_t channels, float *out) { /* one frame, as Engine gives it at a whole place */
     static unsigned tries;
-    if (++tries % 7 == 0) return 0;
-    const int back = SONG_FIELD(self, SONG_SPOT, const void *) == rt_song_spots[1];
-    const int64_t first = back ? 5000000 - start : start;
-    for (uint32_t c = 0; c < channels; c++) for (uint32_t i = 0; i < n; i++) ch[c][i] = rt_song[(back ? first - i : first + i) & ((1 << 14) - 1)][c];
+    if (++tries % 1900 == 0) return 0;
+    const double place = rt_song_place(SONG_FIELD(self, SONG_SPOT, const void *), at);
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)place & ((1 << 14) - 1)][c];
     return 1;
 }
 static uint32_t rt_song_frame(double at, void *self, uint32_t channels, float *out) {
@@ -451,7 +450,7 @@ static uint32_t rt_song_frame(double at, void *self, uint32_t channels, float *o
 }
 static void rt_song_init(void) {
     for (unsigned i = 0; i < 1 << 14; i++) for (unsigned c = 0; c < SR_CHANNELS; c++) rt_song[i][c] = 0.3f * sinf((float)(i % 8192) * 0.1f + (float)c);
-    song_read = rt_song_read;
+    song_ask = rt_song_ask;
     song_frame_original = rt_song_frame;
     for (unsigned k = 0; k < 8; k++) {
         const void *spot = rt_song_spots[k / 2 == 3], *source = rt_song_source;
@@ -462,9 +461,7 @@ static void rt_song_init(void) {
     }
     for (unsigned b = 0; b < 2; b++) {
         const uintptr_t place = (uintptr_t)rt_song_place;
-        const uint32_t back = b;
         memcpy(rt_song_spots[b] + SPOT_FN, &place, sizeof place);
-        memcpy(rt_song_spots[b] + SPOT_BACK, &back, sizeof back);
     }
     static uintptr_t slots[16];
     slots[4] = (uintptr_t)hook_song_frame; /* as after the patch */

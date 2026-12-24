@@ -51,7 +51,7 @@ enum {
     SR_AGAIN = 32,                  /* frames until a place that was not there is asked for again, */
     SR_SOON = 3,                    /* and while what is kept still lasts */
     SR_JUMP = 32,                   /* more than this from one frame to the next is a jump, not a speed */
-    SR_FASTEST = 16,                /* above this speed Engine's curve does: there is nothing left to hear, and the song would be fetched for nothing */
+    SR_FASTEST = 8,                 /* above this speed Engine's curve does: there is nothing left to hear, and the song would be fetched for nothing */
 };
 
 struct sr_tables {

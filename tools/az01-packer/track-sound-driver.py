@@ -229,7 +229,11 @@ def log_lines(text):
 
 def preview():
     """A second of the song under the cursor of the list, in the headphones. 1: it played."""
+    if not js("!!Config.audio.hasPreview"):  # the players have no headphones of their own
+        return 0
     browse()
+    js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = 1, 1)")
+    time.sleep(0.5)
     js("(Planck.librarianController.previewController.togglePreview(), 1)")
     ok = until(lambda: js("Planck.librarianController.previewController.isPlaying"), bool, 5)
     time.sleep(1)

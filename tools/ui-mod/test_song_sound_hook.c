@@ -20,7 +20,8 @@ static void *test_calloc(size_t bytes) {
 #include <sys/wait.h>
 #include <math.h>
 
-#define CHECK(ok, ...) do { checks++; if (!(ok)) { fails++; printf("FAIL %s:%d ", __func__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
+#define COUNT(n) __atomic_fetch_add(&(n), 1, __ATOMIC_RELAXED) /* two decks play at once in test_parts */
+#define CHECK(ok, ...) do { COUNT(checks); if (!(ok)) { fails++; printf("FAIL %s:%d ", __func__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 static unsigned checks, fails;
 
 enum { SONG = 400000 };
@@ -33,8 +34,9 @@ static struct source sources[2];
 static struct access readers[2]; /* a deck's song and its Stems */
 static float songs[2][SONG][SR_CHANNELS];
 static double song_f; /* cycles per frame */
-static unsigned blocks, singles;
+static unsigned asks, singles;
 
+enum { SPOT_BACK = 5 * sizeof(void *) }; /* what slot 2 reads the way from; the hook asks the place function */
 static double place_of(const struct spot *s, double at) { return SONG_FIELD(s, SPOT_BACK, int) ? s->key - at : s->key + at; }
 static double place_plain(const void *s, double at) { return place_of(s, at); }
 static const uintptr_t place_table[3] = {0, 0, (uintptr_t)place_plain};
@@ -47,7 +49,6 @@ static int stock_read(void *self, float *const *ch, uint32_t channels, int64_t s
     const int first = (int32_t)spot_at(self, (double)start) - (int32_t)SONG_FIELD(s, SOURCE_START, double), last = first + dir * (int)n - dir;
     int all = frames && !s->busy && ((first >= 0 && first <= frames) || (last >= 0 && last <= frames));
     const int none = !all;
-    blocks++;
     CHECK(first >= 0 && first < frames && last >= 0 && last < frames, "asked for [%d, %d] of %d", first, last, (int)frames);
     for (uint32_t i = 0; i < n; i++) {
         const int at = first + dir * (int)i;
@@ -61,7 +62,7 @@ static uint32_t stock_frame(double at, void *self, uint32_t channels, float *out
     const struct source *s = SONG_FIELD(self, SONG_SOURCE, const struct source *);
     const int64_t frames = SONG_FIELD(self, SONG_FRAMES, int64_t);
     const double place = spot_at(self, at) - SONG_FIELD(s, SOURCE_START, double);
-    singles++;
+    COUNT(singles);
     for (uint32_t c = 0; c < channels; c++) out[c] = 0.0f;
     if (!frames || place < 0.0 || s->busy) return 0;
     const int p = (int)place;
@@ -79,9 +80,10 @@ static uint32_t stock_frame(double at, void *self, uint32_t channels, float *out
     return (uint32_t)all;
 }
 static uint32_t stock_ask(double at, void *self, uint32_t channels, float *out) { /* the hook looks whether a frame is there: that is not heard */
-    const unsigned was = singles;
     const uint32_t there = stock_frame(at, self, channels, out);
-    singles = was;
+    __atomic_fetch_sub(&singles, 1, __ATOMIC_RELAXED);
+    COUNT(asks);
+    CHECK(place_of(SONG_FIELD(self, SONG_SPOT, const struct spot *), at) - SONG_FIELD(SONG_FIELD(self, SONG_SOURCE, const char *), SOURCE_START, double) > -1e-6, "asks before the song");
     return there;
 }
 static void *stock_attach(void *reader, void *source) {
@@ -286,9 +288,9 @@ static void test_loads(void) {
     }
     CHECK(clean > 1500 - SR_AGAIN - SR_FADE - 5, "clean again after the piece came: %u", clean);
     sources[0].busy = 1;
-    blocks = 0;
+    asks = 0;
     for (int i = 0; i < 640; i++, at += 1) frame(0, at, 2, out);
-    CHECK(blocks <= 640 / SR_AGAIN + 12, "asked %u times while it was busy", blocks);
+    CHECK(asks <= 640 / SR_AGAIN + 12, "asked %u times while it was busy", asks);
     /* Another thread takes the source's lock for a tenth of the time: Engine's own way has a hole each time, this has none. */
     unsigned holes = 0, own_holes = 0;
     for (int i = 0; i < 40000; i++, at += 1.01) {
@@ -439,8 +441,8 @@ static void test_guard(void) {
 
 /* ---- the real programs ---- */
 #if !defined(__aarch64__)
-/* Engine's own two functions on a song of two pieces, the second of which is not loaded: a block that begins in the first one is answered with yes, and
- * its end is silence; the single frame says no. The hook must not take that silence for the song. */
+/* Why the hook reads single frames: Engine's own two functions on a song of two pieces, the second of which is not loaded. A block that begins in the
+ * first one is answered with yes, and its end is silence; the single frame says no. The hook must not take that silence for the song. */
 static void load_ahead(void *self, int n) { (void)self, (void)n; } /* QSemaphore::release */
 __attribute__((pcs("aapcs"))) static double to_double(int64_t v) { return (double)v; }
 static void *of_another_library(void *from, const char *name) {
@@ -489,9 +491,7 @@ static void test_missing_piece(const char *file) {
     CHECK(block(reader, to, 2, 3000, 384) == 1 && l[383] == 0.25f, "%s: a block that is there", b->name);
     CHECK(block(reader, to, 2, 4000, 384) == 1 && l[95] == 0.25f && l[96] == 0.0f && r[383] == 0.0f, "%s: a block whose end is not loaded: not as it was read", b->name);
     CHECK(!one(4383, reader, 2, out) && one(4000, reader, 2, out), "%s: a frame that is not loaded", b->name);
-    const ls_stem_read_fn read_was = song_read;
     const song_frame_fn frame_was = song_frame_original, ask_was = song_ask;
-    song_read = block;
     song_ask = song_frame_original = one;
     struct song_from from = {reader, 4000};
     CHECK(song_fetch(&from, 3700, 384, 2, to) == 1 && l[383] == 0.25f, "%s: the hook takes what is there", b->name);
@@ -518,7 +518,24 @@ static void test_missing_piece(const char *file) {
         if (hook) CHECK(WIFEXITED(how) && !WEXITSTATUS(how), "%s: the hook, behind the end of a song that is shorter than it says: %s %d", b->name, WIFSIGNALED(how) ? "signal" : "exit", WIFSIGNALED(how) ? WTERMSIG(how) : WEXITSTATUS(how));
         else printf("%s: Engine's block there: %s %d\n", b->name, WIFSIGNALED(how) ? "signal" : "exit", WIFSIGNALED(how) ? WTERMSIG(how) : WEXITSTATUS(how));
     }
-    song_read = read_was;
+    /* A piece in the middle has less in it than it should (a damaged file), and the next one is whole: both ends of a block are there. */
+    PUT(&pieces[0], 28, int, 4000);
+    PUT(&pieces[1], 28, int, 4096);
+    struct song_from middle = {reader, 3900};
+    CHECK(!song_fetch(&middle, 3900, 384, 2, to) && !song_fetch(&middle, 4010, 384, 2, to) && song_fetch(&middle, 3600, 384, 2, to) == 1, "%s: a short piece in the middle", b->name);
+    PUT(&pieces[0], 28, int, 4096);
+    /* What Engine takes for one frame of the song, and for one of its curve. */
+    double ns[2] = {1e9, 1e9};
+    for (int run = 0; run < 20; run++)
+        for (int k = 0; k < 2; k++) {
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (int i = 0; i < 5000; i++) one(1000 + i % 2000 + 0.5 * k, reader, 2, out);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            ns[k] = fmin(ns[k], ((double)(t1.tv_sec - t0.tv_sec) * 1e9 + (double)(t1.tv_nsec - t0.tv_nsec)) / 5000);
+        }
+    printf("%s: one frame of the song %.0f ns, one of Engine's curve %.0f ns\n", b->name, ns[0], ns[1]);
+    CHECK(ns[0] < ns[1], "%s: a frame costs as much as the curve", b->name);
     song_frame_original = frame_was;
     song_ask = ask_was;
     printf("a piece that is not loaded, %s: done\n", b->name);
@@ -553,13 +570,13 @@ static void test_program(const char *file) {
     unsigned found = 0;
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
         const struct engine_build *b = &engine_builds[i];
-        if (!b->song_frame_fn || b->sfx_reader_vtable + 16 * sizeof(uintptr_t) > room || b->song_frame_fn + 0x100 > room) continue;
+        if (!b->song_frame_fn || !b->sfx_reader_vtable || b->sfx_reader_vtable + 16 * sizeof(uintptr_t) > room || b->song_frame_fn + 0x100 > room) continue;
         uintptr_t *slots = (uintptr_t *)(m + b->sfx_reader_vtable);
         const uintptr_t zero = slots[4] == b->song_frame_fn ? 0 : (uintptr_t)-1; /* the addends are in place in these programs */
-        if (zero || slots[2] != b->sfx_reader_fn || slots[11] != b->sfx_attach_fn) continue;
+        if (zero || slots[11] != b->sfx_attach_fn) continue;
         found++;
         words("one frame", b->name, (const uint32_t *)(m + b->song_frame_fn), one, sizeof one / sizeof *one);
-        words("a block", b->name, (const uint32_t *)(m + b->sfx_reader_fn), block, sizeof block / sizeof *block);
+        words("a block", b->name, (const uint32_t *)(m + slots[2]), block, sizeof block / sizeof *block);
         for (unsigned k = 0; k < 16; k++) slots[k] += (uintptr_t)m;
         const struct engine_build *was = build;
         build = b;
@@ -567,13 +584,13 @@ static void test_program(const char *file) {
         install_song_sound((uintptr_t)m, 4096);
         CHECK(!song_frame_original, "%s: installed without the guard", b->name);
         dsp_originals[DSP_MASTER] = (void *)slow_master;
-        for (unsigned bad = 0; bad < 4; bad++) { /* another function in one of the three places: hands off */
-            static const unsigned at[4] = {2, 4, 11, 0};
+        for (unsigned bad = 0; bad < 3; bad++) { /* another function in one of the two places: hands off */
+            static const unsigned at[3] = {4, 11, 0};
             song_frame_original = NULL;
-            if (bad < 3) slots[at[bad]] ^= 0x1000;
+            if (bad < 2) slots[at[bad]] ^= 0x1000;
             install_song_sound((uintptr_t)m, 4096);
-            CHECK(bad < 3 ? !song_frame_original : song_frame_original == (song_frame_fn)(m + b->song_frame_fn), "%s: installed %d", b->name, bad);
-            if (bad < 3) slots[at[bad]] ^= 0x1000;
+            CHECK(bad < 2 ? !song_frame_original : song_frame_original == (song_frame_fn)(m + b->song_frame_fn), "%s: installed %d", b->name, bad);
+            if (bad < 2) slots[at[bad]] ^= 0x1000;
         }
         build = was;
         dsp_originals[DSP_MASTER] = NULL;
@@ -593,7 +610,6 @@ int main(int argc, char **argv) {
     build = &known;
     song_slots = vtable;
     song_page = 4096;
-    song_read = stock_read;
     song_frame_original = stock_frame;
     song_ask = stock_ask;
     test_switching();
