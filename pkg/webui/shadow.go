@@ -4770,7 +4770,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		pair.rgb = make(chan []byte, 1)
 		go func() { pair.rgb <- fetchShadowRGB(ctx, perfURL) }()
 		large := make(chan []byte, 1)
-		go func() { large <- s.fetchShadowWave(ctx, p.Net) }()
+		go func() { large <- s.fetchCopyWave(ctx, p, port) }()
 		if err := <-audio; err != nil {
 			return "", err
 		}

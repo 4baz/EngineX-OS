@@ -56,6 +56,8 @@ type shadowDisplayAsset struct {
 	DetailProgress float64 `json:"detailProgress,omitempty"`
 	// Part, while DetailPending: the detail waveform's finished beginning, for a receiver that asked for it (&part=1).
 	Part *enginedb.DisplayWave `json:"part,omitempty"`
+	// Engine, for a receiver that asked for it (&engine=1), in the place of Waveform: the source Engine's own large waveform.
+	Engine *engineWave `json:"engineWave,omitempty"`
 
 	provisional bool // source only: provisionalDisplay
 }
@@ -594,6 +596,13 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	if port == 0 {
 		port = 8080
 	}
+	// The second time the source is asked for a waveform its Engine is at, it answers when that is there.
+	hold := slot.asset != nil && slot.asset.DetailPending && slot.asset.DetailSource == "engine"
+	var played *engineWave
+	coming := false
+	if !p.head && p.ip != "" && p.Net != "" && (p.local != "" || p.netHostIP != "") {
+		played, coming = s.playerWave(p, port, hold)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var a *shadowDisplayAsset
@@ -603,7 +612,12 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 		var own *shadowDisplayAsset
 		d := p.deckState
 		d.Path = p.local
-		if own, err = s.sourceDisplayAssetForDeck(ctx, d, p.Key, p.GridGen, !p.head); err == nil {
+		if played != nil || coming {
+			own, err = s.sourceDisplayAssetDecode(ctx, d, p.Key, p.GridGen, true, false)
+		} else {
+			own, err = s.sourceDisplayAssetForDeck(ctx, d, p.Key, p.GridGen, !p.head)
+		}
+		if err == nil {
 			copyAsset := *own // the source cache's asset stays immutable
 			a = &copyAsset
 		}
@@ -616,8 +630,11 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 		if p.GridGen != "" {
 			u += "&gridGen=" + url.QueryEscape(p.GridGen)
 		}
-		u += "&part=1"
-		if p.head {
+		u += "&part=1&engine=1"
+		if hold {
+			u += "&wait=1"
+		}
+		if p.head || played != nil || coming {
 			u += "&detail=0"
 		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -647,8 +664,39 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			a, err = &copyAsset, nil
 		}
 	}
+	if played != nil && p.local != "" {
+		played.Start = engineWaveStart(p.local) // the player has no file to look at
+	}
+	if played != nil || coming {
+		if err != nil { // not in a library yet: as far as the deck itself knows it
+			if own := provisionalDisplay(p.deckState); own != nil {
+				own.Key, own.Version = p.Key, 1
+				a, err = own, nil
+			}
+		}
+		if err == nil {
+			a.Waveform, a.Part, a.Engine, a.DetailProgress = nil, nil, played, 0
+			a.DetailPending, a.DetailSource = played == nil, "engine"
+		}
+	}
 	if err == nil {
 		err = validateDisplayAsset(a, p.Key)
+	}
+	if err == nil && a.Engine == nil && p.head {
+		// The song's analysis is done and Engine here makes ready to load the copy: until then the lane goes on with the picture it has.
+		sh.display.mu.Lock()
+		if w := sh.display.engineWaveOf(p.Key); w != nil && w.valid(a.SampleRate, a.DurationMS) {
+			a.Engine, a.DetailSource = w, "engine"
+		}
+		sh.display.mu.Unlock()
+	}
+	if err == nil && a.Engine != nil {
+		if a.Engine.id == "" {
+			named := *a.Engine // the source cache's own may be read elsewhere
+			named.setID()
+			a.Engine = &named
+		}
+		a.Waveform, a.Part, a.DetailPending, a.Detail = a.Engine.display(), nil, false, true
 	}
 	if err == nil && !(a.DetailProgress > 0 && a.DetailProgress <= 1) {
 		a.DetailProgress = 0
@@ -669,10 +717,10 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	if reusePending {
 		overview, wave = slices.Clone(slot.overview), slices.Clone(slot.wave)
 	}
-	if err == nil && !reusePending {
+	if err == nil && !reusePending && a.Engine == nil { // Engine's own are drawn when they are asked for: the lane waits for the answer
 		overview, err = renderShadowWave(a.Overview, 1024, 64)
 	}
-	if err == nil && !reusePending {
+	if err == nil && !reusePending && a.Engine == nil {
 		w := a.Overview
 		if a.Waveform != nil && !a.DetailPending {
 			w = *a.Waveform
@@ -695,6 +743,9 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			if a.DetailPending {
 				e.tilesReady = tilesReady
 				e.retry = time.Now().Add(shadowDetailRetry)
+				if a.DetailSource == "engine" { // the source holds the answer until it has news
+					e.retry = time.Now().Add(shadowEngineRetry)
+				}
 			}
 		} else {
 			// The source's row is on its way in the first second of a load (a rekordbox track's is filled while it
@@ -737,6 +788,7 @@ const (
 	shadowWaveBins    = 65536                  // the most bins a lane's detail waveform keeps: 32 pictures of 2048
 	shadowCoverTries  = 4                      // a source without display data for a track is not asked for it as long as the track plays
 	shadowDetailRetry = 700 * time.Millisecond // how often a receiver looks for the next picture of a pending detail waveform
+	shadowEngineRetry = 100 * time.Millisecond // and for Engine's own waveform, which the source keeps it waiting for
 )
 
 // displayPart is a pending detail waveform as far as the source has it: as long as the track, empty from where the source
@@ -782,6 +834,9 @@ func validateDisplayAsset(a *shadowDisplayAsset, key string) error {
 			}
 		}
 	}
+	if a.Engine != nil && !a.Engine.valid(a.SampleRate, a.DurationMS) {
+		return fmt.Errorf("display: invalid Engine waveform")
+	}
 	for i, b := range a.Beats {
 		if !finite(b.MS) || b.MS < 0 || b.MS > a.DurationMS || b.Number < -1000000 || b.Number > 1000000 || i > 0 && (b.MS <= a.Beats[i-1].MS || b.Number <= a.Beats[i-1].Number) {
 			return fmt.Errorf("display: invalid beat")
@@ -800,7 +855,7 @@ func validateDisplayAsset(a *shadowDisplayAsset, key string) error {
 	if len(a.Artwork) != 0 && !validDisplayArtwork(a.Artwork) {
 		return fmt.Errorf("display: invalid artwork")
 	}
-	a.Detail = a.Waveform != nil
+	a.Detail = a.Waveform != nil || a.Engine != nil
 	return nil
 }
 
@@ -845,13 +900,15 @@ func renderShadowWave(w enginedb.DisplayWave, width, height int) ([]byte, error)
 
 type shadowWaveStyle struct {
 	Colors                                         [3]color.NRGBA
-	RGB, Half                                      bool // Half: from the bottom edge (stock overview, Praline)
+	Fade                                           [3]color.NRGBA // Engine's own waveform, 3-Band and Denon: the colour of a band at strength 0; Colors is that at 1
+	RGB, Half                                      bool           // Half: from the bottom edge (stock overview, Praline)
 	Dim                                            float64
 	Saturation, BrightAmp, BrightGain, BrightFloor float64
 }
 
 func defaultShadowWaveStyle() shadowWaveStyle {
-	return shadowWaveStyle{Dim: 1, Colors: [3]color.NRGBA{{0x4a, 0x78, 0xff, 255}, {0xf0, 0xb4, 0, 255}, {255, 255, 255, 255}}}
+	colors := [3]color.NRGBA{{0x4a, 0x78, 0xff, 255}, {0xf0, 0xb4, 0, 255}, {255, 255, 255, 255}}
+	return shadowWaveStyle{Dim: 1, Colors: colors, Fade: colors}
 }
 
 // Values are the local WaveFormItem's properties after EngineX/theme overrides.
@@ -866,15 +923,26 @@ func parseShadowWaveStyle(q url.Values) (shadowWaveStyle, error) {
 		}
 		style.Dim = dim
 	}
-	for i, name := range []string{"low", "mid", "high"} {
+	read := func(name string) (color.NRGBA, error) {
 		b, err := hex.DecodeString(q.Get(name))
 		if err != nil || (len(b) != 3 && len(b) != 4) {
-			return style, fmt.Errorf("invalid %s color", name)
+			return color.NRGBA{}, fmt.Errorf("invalid %s color", name)
 		}
 		if len(b) == 4 {
-			style.Colors[i] = color.NRGBA{b[1], b[2], b[3], b[0]} // QColor's #AARRGGBB
-		} else {
-			style.Colors[i] = color.NRGBA{b[0], b[1], b[2], 255}
+			return color.NRGBA{b[1], b[2], b[3], b[0]}, nil // QColor's #AARRGGBB
+		}
+		return color.NRGBA{b[0], b[1], b[2], 255}, nil
+	}
+	for i, name := range []string{"low", "mid", "high"} {
+		var err error
+		if style.Colors[i], err = read(name); err != nil {
+			return style, err
+		}
+		style.Fade[i] = style.Colors[i]
+		if fade := name + "Fade"; q.Has(fade) {
+			if style.Fade[i], err = read(fade); err != nil {
+				return style, err
+			}
 		}
 	}
 	for _, field := range []struct {
@@ -996,7 +1064,15 @@ func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 	defer cancel()
-	a, err := s.sourceDisplayAssetForDeck(ctx, d, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0" && !d.NoFile) // no file: no detail waveform to work out
+	q := r.URL.Query()
+	detail := q.Get("detail") != "0" && !d.NoFile // no file: no detail waveform to work out
+	var a *shadowDisplayAsset
+	var err error
+	if detail && q.Get("engine") == "1" {
+		a, err = s.sourceDisplayEngine(r.Context(), d, q.Get("key"), q.Get("gridGen"), q.Get("wait") == "1")
+	} else {
+		a, err = s.sourceDisplayAssetForDeck(ctx, d, q.Get("key"), q.Get("gridGen"), detail)
+	}
 	if err != nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
@@ -1504,7 +1580,10 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 	}
 	var tiles []string
 	width := 2048
-	waveDuration := a.DurationMS
+	waveDuration, waveStart := a.DurationMS, 0.0
+	if a.Engine != nil {
+		waveStart = a.Engine.Start / a.SampleRate * 1000
+	}
 	if a.Waveform != nil {
 		width = len(a.Waveform.Bands) / 3
 		waveDuration = float64(width) * a.Waveform.SamplesPerBin / a.SampleRate * 1000
@@ -1513,7 +1592,11 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 				tiles = append(tiles, "") // not finished on the source yet: the lane stays empty there
 				continue
 			}
-			tiles = append(tiles, "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png"+q+"&tile="+strconv.Itoa(i))
+			of := q
+			if a.Engine != nil {
+				of = "?wave=" + a.Engine.id
+			}
+			tiles = append(tiles, "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png"+of+"&tile="+strconv.Itoa(i))
 		}
 	}
 	title, artist := a.Title, a.Artist
@@ -1527,18 +1610,26 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"key": d.Key, "title": title, "artist": artist, "bpm": a.BPM, "keyName": a.KeyName,
 		"sampleRate": a.SampleRate, "durationMs": a.DurationMS, "beats": a.Beats, "cues": cues, "loops": a.Loops, "detail": a.Detail, "detailPending": a.DetailPending, "detailSource": a.DetailSource,
 		"waveformUrl":   "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png" + q,
-		"waveformTiles": tiles, "tilesReady": e.tilesReady, "waveformWidth": width, "waveformDurationMs": waveDuration, "tileWidth": 2048,
+		"waveformTiles": tiles, "tilesReady": e.tilesReady, "waveformWidth": width, "waveformDurationMs": waveDuration, "waveformStartMs": waveStart, "tileWidth": 2048,
 		"overviewUrl": "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png" + q + "&overview=1", "artworkUrl": art})
 }
 
 func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
-	e, _ := s.currentShadowDisplay(r)
+	var e *shadowDisplayEntry
+	if id := r.URL.Query().Get("wave"); id != "" {
+		e = s.shadow.display.entryWithWave(id)
+	} else {
+		e, _ = s.currentShadowDisplay(r)
+	}
 	if e == nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
 	}
-	if r.URL.Query().Has("low") {
-		style, err := parseShadowWaveStyle(r.URL.Query())
+	if r.URL.Query().Has("low") || e.asset.Engine != nil {
+		style, err := defaultShadowWaveStyle(), error(nil)
+		if r.URL.Query().Has("low") {
+			style, err = parseShadowWaveStyle(r.URL.Query())
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -1548,6 +1639,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 		if e.asset.Waveform != nil {
 			wave = *e.asset.Waveform
 		}
+		tileLo, tileHi := 0, len(wave.Bands)/3
 		if r.URL.Query().Get("overview") == "1" {
 			index, width, height, wave = -2, 1024, 64, e.asset.Overview
 		}
@@ -1560,6 +1652,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 			bands := e.asset.Waveform.Bands
 			lo, hi := index*2048*3, min(len(bands), (index+1)*2048*3)
 			wave, width, height = enginedb.DisplayWave{Bands: bands[lo:hi]}, (hi-lo)/3, 128
+			tileLo, tileHi = lo/3, hi/3
 		}
 		e.tileMu.Lock()
 		if e.styled == nil {
@@ -1576,7 +1669,11 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 		}
 		b := images[index]
 		if b == nil {
-			b, err = renderShadowWaveStyle(wave, width, height, style)
+			if own := e.asset.Engine; own != nil && index != -2 {
+				b, err = own.render(tileLo, tileHi, width, style)
+			} else {
+				b, err = renderShadowWaveStyle(wave, width, height, style)
+			}
 			if err == nil {
 				images[index] = b
 			}
