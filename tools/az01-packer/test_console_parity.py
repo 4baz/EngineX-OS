@@ -734,6 +734,24 @@ class Fits(unittest.TestCase):
         self.maxDiff = None  # a machine with other letters: the whole list, not its first forty letters
         self.assertEqual("\n".join(f"{what}  [{', '.join(at)}]" for what, at in found.items()), "")
 
+    def test_the_rows_that_only_some_models_have(self):
+        # Headphone Gain (#540), the arrows beside the track name (#542) and Mic 2's own FX (#493): the unit of the other tests has none of them.
+        ui = {"board": "PRIMEGO", "headphoneGain": -10, "trackArrows": True, "micFx": "echo", "micFx2": "reverb", "micFx2Amount": 100, "capabilities": {
+            "outputEq": True, "mixer": True, "trackGain": True, "stemsEq": True, "jogWheel": True, "micFx": True, "micFx2": True, "headphoneGain": True, "trackSkipKeys": False}}
+        jobs = [{"what": "fits", "w": w, "lang": lang, "light": "night", "state": [], "deck": [["ui", ui]], "places": ["s-deck.sound", "s-deck.screen", "s-deck.stems"]}
+                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es")]
+        seen = [{"what": "steps", "w": 390, "state": [], "deck": [["ui", ui]], "tasks": [{"answer": "yes", "steps": [["go", place]], "look": look}]} for place, look in (
+            ("s-deck.sound", "[!!$('s-deck').querySelector('[data-num=headphoneGain]').offsetHeight, document.querySelector('[data-val=headphoneGain]').textContent, document.querySelector('[data-sound=phones]').classList.contains('kid')]"),
+            ("s-deck.screen", "[!!document.querySelector('[data-toggle=trackArrows]').closest('.setting').offsetHeight]"))]
+        self.maxDiff = None
+        *fits, sound, screen = browse(PAGE.read_text(encoding="utf-8"), jobs + seen)
+        for job, a in zip(jobs, fits):
+            with self.subTest(width=job["w"], lang=job["lang"]):
+                self.assertNotIn("error", a)
+                self.assertEqual("\n".join(a["found"]), "")
+        self.assertEqual(sound["done"][0]["seen"], [True, "-10 dB", False])  # there, its value, and not marked as part of the Output EQ above it
+        self.assertEqual(screen["done"][0]["seen"], [True])
+
     def test_names_from_outside_neither_become_markup_nor_push_the_page_apart(self):
         # Drives, accounts' playlists, songs, Mods and sets are named by other people; a thousand songs and five hundred Stems files are a normal evening.
         names = ["VERYLONGNAMEWITHOUTANYSPACEINIT0123456789VERYLONGNAMEWITHOUTANYSPACEINIT", "<b>Mo's</b> \"كارت\" <img src=x onerror=parent.postMessage('markup','*')>", "안녕하세요세계여러분모두반갑습니다", "🎧🔥" * 12, "Ordinary"]
