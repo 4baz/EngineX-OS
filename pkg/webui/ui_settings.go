@@ -271,6 +271,7 @@ var (
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
 	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
+	uiStemsEqPasts        = []string{"louder", "only"} // #541
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
 	uiSrcModes            = []string{"sinc", "cubic", "direct"}
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
@@ -659,6 +660,7 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
+	StemsEqPast          string   `json:"stemsEqPast"`  // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
 	EqModeBadges         bool     `json:"eqModeBadges"` // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
@@ -859,7 +861,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder",
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1155,6 +1157,10 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "stems_eq_past":
+			if slices.Contains(uiStemsEqPasts, val) {
+				v.StemsEqPast = val
+			}
 		case "eq_mode_badges":
 			v.EqModeBadges = val == "1" || strings.EqualFold(val, "true")
 		case "fx_off_on_load":
@@ -1604,6 +1610,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
+	}
+	if v.StemsEqPast != "louder" && slices.Contains(uiStemsEqPasts, v.StemsEqPast) {
+		text += "stems_eq_past=" + v.StemsEqPast + "\n"
 	}
 	if v.EqModeBadges {
 		text += "eq_mode_badges=1\n"
@@ -2647,6 +2656,14 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.StemsEqMode = b
+	}
+	if q.Has("stemsEqPast") {
+		if !slices.Contains(uiStemsEqPasts, q.Get("stemsEqPast")) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StemsEqPast = q.Get("stemsEqPast")
 	}
 	if q.Has("fxOffOnLoad") {
 		b, ok := parseBoolParam(q.Get("fxOffOnLoad"))

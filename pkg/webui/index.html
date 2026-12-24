@@ -318,6 +318,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
+  <div class="setting" id="stemsEqPastRow"><div class="txt"><b data-i18n="tStemsEqPast"></b><span class="sub" data-i18n="sStemsEqPast"></span></div><select id="stemsEqPast" data-i18n-aria="tStemsEqPast"><option value="louder" data-i18n="stemsEqPastLouder"></option><option value="only" data-i18n="stemsEqPastOnly"></option></select></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="dvs" data-t="nDvs"><h2 class="pt" data-i18n="nDvs"></h2><div class="set">
   <div class="setting"><div class="txt"><b id="dvsT1" data-i18n="tDvsDeck1"></b><span class="sub" data-i18n="sDvs"></span></div><select id="dvsDeck1" data-i18n-aria="tDvsDeck1"><option value="off" data-i18n="dvsOff"></option><option value="auto" data-i18n="dvsAuto"></option><option value="serato">Serato</option><option value="traktor">Traktor</option><option value="pioneer">Pioneer</option></select></div>
@@ -483,6 +484,10 @@ stemsQuality:['Stems quality','分轨音质','分軌音質','Calidad de Stems'],
 stemsQualityHint:['High is cleaner but takes about four times as long and needs more memory on the computer. Only for a LAN Computer or Server that has it; others use Standard.','高音质更干净，但耗时约四倍，电脑也需要更多内存。仅用于已安装它的局域网电脑或服务器，其他情况使用标准。','高音質更乾淨，但耗時約四倍，電腦也需要更多記憶體。僅用於已安裝它的區域網路電腦或伺服器，其他情況使用標準。','Alta es más limpia, pero tarda unas cuatro veces más y necesita más memoria en el ordenador. Solo para un ordenador LAN o servidor que la tenga; los demás usan Estándar.'],
 stemsQualityStandard:['Standard','标准','標準','Estándar'],
 stemsQualityHigh:['High','高','高','Alta'],
+tStemsEqPast:['Stems EQ past 12 o\'clock','分轨 EQ 旋钮转过 12 点','分軌 EQ 旋鈕轉過 12 點','Stems EQ pasadas las 12'],
+sStemsEqPast:['For Stems EQ Mode. Louder: an EQ knob turned right makes its part louder. Only this part: its part stays as loud as it is, and the others fade out the further you turn. Two knobs turned right keep both parts.','用于分轨 EQ 模式。更响：EQ 旋钮向右转，对应的分轨变响。只留这一轨：对应的分轨音量不变，转得越多，其他分轨越弱。两个旋钮都向右转，两轨都保留。','用於分軌 EQ 模式。更響：EQ 旋鈕向右轉，對應的分軌變響。只留這一軌：對應的分軌音量不變，轉得越多，其他分軌越弱。兩個旋鈕都向右轉，兩軌都保留。','Para el Modo Stems EQ. Más fuerte: al girar un EQ a la derecha, su parte suena más fuerte. Solo esta parte: su parte se queda igual y las demás se apagan cuanto más giras. Con dos EQ a la derecha se quedan las dos partes.'],
+stemsEqPastLouder:['Louder','更响','更響','Más fuerte'],
+stemsEqPastOnly:['Only this part','只留这一轨','只留這一軌','Solo esta parte'],
 tInstantStems:['Real-time Stems (Instant)','实时 Stems 分轨（滑块即听）','即時 Stems 分軌（滑桿即聽）','Stems en tiempo real (Instantáneo)'],
 sInstantStemsNeedExt:['Needs a computer on your network or a server that is switched on and makes Stems live. The deck never does this work itself.','需要一台已开机、能实时分离 Stems 的局域网电脑或服务器。碟机本身不做这项运算。','需要一台已開機、能即時分離 Stems 的區域網路電腦或伺服器。碟機本身不做這項運算。','Necesita un ordenador de tu red o un servidor encendido que haga Stems en tiempo real. El deck nunca hace este trabajo.'],
 sInstantStemsReady:['Ready: {0} ({1}). Switch it on to get Stems live, while the track is already playing.','已就绪：{0}（{1}）。开启后，播放中的曲目也能实时分离 Stems。','已就緒：{0}（{1}）。開啟後，播放中的曲目也能即時分離 Stems。','Listo: {0} ({1}). Actívalo para tener Stems en tiempo real, con la pista ya sonando.'],
@@ -1349,6 +1354,7 @@ function tgBackfillShow(st){const active=st.state==='scanning'||st.state==='runn
 async function tgBackfillRefresh(){const active=tgBackfillShow(await api('trackgain/backfill'));clearTimeout(tgPoll);if(active)tgPoll=setTimeout(()=>tgBackfillRefresh().catch(()=>{}),1500)}
 $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').dataset.active==='1';tgBackfillShow(await api('trackgain/backfill',{method:active?'DELETE':'POST'}));await tgBackfillRefresh()});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
+$('stemsEqPast').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsEqPast:$('stemsEqPast').value}),{method:'POST'}))});
 $('stemsQuality').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsQuality:$('stemsQuality').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
@@ -1540,6 +1546,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  setVal('spotifySource',v.spotifySource||'auto');
  setVal('stemsTarget',v.stemsTarget||'official');
  setVal('stemsQuality',v.stemsQuality==='high'?'high':'standard');
+ setVal('stemsEqPast',v.stemsEqPast==='only'?'only':'louder');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  setVal('performanceMode',v.performanceMode||'standard');
  {const lv={club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode];for(const e of document.querySelectorAll('[data-paused]')){e.hidden=!lv;e.textContent=lv?t('perfPaused',t(lv)):''}}
@@ -1551,6 +1558,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
+ $('stemsEqPastRow').hidden=caps.stemsEq===false||off.includes('stems-eq')||off.includes('stems'); // #541: channels whose EQ knobs can be on the Stems
  if(!quiet)refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;
  tg('eqModeBadges').closest('.setting').hidden=caps.stemsEq===false||off.includes('stems-eq'); // #463: as the deck's row
