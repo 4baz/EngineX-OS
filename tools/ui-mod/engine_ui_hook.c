@@ -17745,7 +17745,7 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
 }
 
 /* #545: Engine reads a library's Stems folder (a drive comes in): when that is at its end, the files of our folder follow, but for the names it has had. */
-static struct { DIR *engines, *ours; } stems_dirs[8]; // engines: NULL free, 1 being filled
+static struct { DIR *engines, *ours; uint64_t *had; int n, room, sorted; } stems_dirs[8]; // engines: NULL free, 1 being filled; had: the names of the first folder
 static int stems_dirs_open;                           // how many are in use; nothing is looked up at 0
 
 /* #549: a library's Stems folder is read (a drive has come in, the unit has started). Old Stems that still wait for new ones have none coming: nothing of
@@ -17790,6 +17790,7 @@ __attribute__((noinline)) static void stems_home_opened(DIR *dir) {
             DIR *none = NULL;
             if (!__atomic_compare_exchange_n(&stems_dirs[i].engines, &none, (DIR *)1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
             stems_dirs[i].ours = second;
+            stems_dirs[i].n = stems_dirs[i].sorted = 0;
             __atomic_store_n(&stems_dirs[i].engines, dir, __ATOMIC_RELEASE);
             __atomic_add_fetch(&stems_dirs_open, 1, __ATOMIC_RELEASE);
             second = NULL;
@@ -17843,15 +17844,50 @@ int closedir(DIR *dir) {
     return real(dir);
 }
 
+/* The names Engine has had from the first folder, kept as numbers: to ask the drive for each of ours reads the whole FAT folder every time (1000 files in
+ * each: 0.3 s on a computer, once for every drive that comes in). */
+static uint64_t stems_name(const char *name) { // 0: no Stems file
+    const size_t n = strlen(name);
+    if (n <= 6 || strcmp(name + n - 6, ".stems")) return 0;
+    uint64_t h = 0xcbf29ce484222325u;
+    for (; *name; name++) h = (h ^ (unsigned char)*name) * 0x100000001b3u;
+    return h ? h : 1;
+}
+static int stems_name_order(const void *a, const void *b) {
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+static void stems_home_had(int i, uint64_t name) {
+    if (!name || stems_dirs[i].n < 0) return;
+    if (stems_dirs[i].n == stems_dirs[i].room) {
+        const int room = stems_dirs[i].room ? 2 * stems_dirs[i].room : 256;
+        uint64_t *more = realloc(stems_dirs[i].had, (size_t)room * sizeof *more);
+        if (!more) { stems_dirs[i].n = -1; return; } // no memory: the drive is asked
+        stems_dirs[i].had = more;
+        stems_dirs[i].room = room;
+    }
+    stems_dirs[i].had[stems_dirs[i].n++] = name;
+}
+
 static struct dirent64 *stems_home_next(DIR *dir, struct dirent64 *(*real)(DIR *)) {
     struct dirent64 *e = real ? real(dir) : NULL;
-    const int i = e ? -1 : stems_home_dir(dir), why = errno;
-    while (i >= 0 && (e = real(stems_dirs[i].ours))) {
-        struct stat s;
-        const size_t n = strlen(e->d_name);
-        if (n > 6 && !strcmp(e->d_name + n - 6, ".stems") && fstatat(dirfd(dir), e->d_name, &s, 0) && errno == ENOENT) break; // only what the library has not
+    const int why = errno, i = stems_home_dir(dir);
+    if (i < 0) return e;
+    if (e) {
+        stems_home_had(i, stems_name(e->d_name));
+        errno = why;
+        return e;
     }
-    if (!e) errno = why;
+    if (!stems_dirs[i].sorted && stems_dirs[i].n > 1) qsort(stems_dirs[i].had, (size_t)stems_dirs[i].n, sizeof *stems_dirs[i].had, stems_name_order);
+    stems_dirs[i].sorted = 1;
+    while ((e = real(stems_dirs[i].ours))) { // only what the library has not
+        struct stat s;
+        const uint64_t name = stems_name(e->d_name);
+        if (!name) continue;
+        if (stems_dirs[i].n < 0 ? fstatat(dirfd(dir), e->d_name, &s, 0) && errno == ENOENT
+                                : !stems_dirs[i].n || !bsearch(&name, stems_dirs[i].had, (size_t)stems_dirs[i].n, sizeof name, stems_name_order)) break;
+    }
+    errno = why;
     return e;
 }
 struct dirent64 *hook_readdir64(DIR *) __asm__("readdir64");
