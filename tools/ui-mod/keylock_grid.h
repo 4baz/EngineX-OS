@@ -30,6 +30,8 @@ struct sc_grid {
     double start;                    /* a start: the place that was asked for, */
     int gap;                         /* so many frames come before the grid, */
     float part;                      /* and the place itself lies so far behind the first of them */
+    int begins;                      /* it is being started, with a resampler in front: */
+    int song, whole, units;          /* the song's rate; so many of its frames are so many of the unit's */
     int block, tail, blocks;         /* frames in a block; from the newest frame it took to the one the newest sample is made for; blocks since the start */
     int stood;                       /* blocks since the tempo has moved last */
     double stretch;                  /* and what it was */
