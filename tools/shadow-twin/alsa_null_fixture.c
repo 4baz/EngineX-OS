@@ -331,7 +331,13 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         fprintf(stderr, "SBXA READI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
         fflush(stderr);
     }
-    return real_readi(pcm, buf, frames);
+    const snd_pcm_sframes_t got = real_readi(pcm, buf, frames);
+    /* The null device leaves the buffer as it was. The Mixstreams record and play with one buffer, so their microphone heard the block that was played
+     * last, headphones included, and Engine put it on Main (2026-12-24: the cue seemed to reach the audience). Nobody speaks here: silence. */
+    static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
+    if (!to_bytes) to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
+    if (got > 0 && buf && to_bytes) memset(buf, 0, (size_t)to_bytes(pcm, got));
+    return got;
 }
 
 /* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels). */
