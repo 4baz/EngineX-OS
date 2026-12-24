@@ -6556,6 +6556,8 @@ SERVICES_MAIN = """
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
+		const line = root.scTr("/Engine/Mixer/Channel" + ch + "/Line")
+		if (line && line.state) return // a turntable plays there: its knobs stay its EQ, whatever is loaded on the deck
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
 		const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))
 		if (!live && (!st || !st.state)) return
@@ -6572,6 +6574,8 @@ SERVICES_MAIN = """
 			if (st && st.stateChanged) st.stateChanged.connect(() => root.scSyncStemsEqChannel(c))
 			const ld = root.scTr("/Engine/Deck" + c + "/Track/SongLoaded")
 			if (ld && ld.stateChanged) ld.stateChanged.connect(() => { if (ld.state) root.scStemsEqLoaded(c) })
+			const line = root.scTr("/Engine/Mixer/Channel" + c + "/Line")
+			if (line && line.stateChanged) line.stateChanged.connect(() => { if (!line.state && ld && ld.state) root.scStemsEqLoaded(c) })
 			root.scSyncStemsEqChannel(c)
 		}
 	}
