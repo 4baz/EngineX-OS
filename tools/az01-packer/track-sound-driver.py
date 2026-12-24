@@ -97,8 +97,9 @@ def marks(x, sr):
     f[size // 2 + 1:] = 0
     f[1:size // 2] *= 2
     e, out, i = np.abs(np.fft.ifft(f))[:len(x) - len(m)], [], 0
-    while e.max() > 1e-3 and i < len(e):
-        if e[i] > e.max() / 2:
+    top = e.max()
+    while top > 1e-3 and i < len(e):
+        if e[i] > top / 2:
             k = i + int(np.argmax(e[i:i + int(0.02 * sr)]))
             if 0 < k < len(e) - 1:
                 b, c, d = e[k - 1:k + 2]
