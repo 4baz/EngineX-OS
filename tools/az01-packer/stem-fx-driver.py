@@ -1575,9 +1575,11 @@ def solo_untouched():
 
 
 def solo_shared():
-    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings)."""
+    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings).
+    The load belongs to Track Sound as well, always (install_song_sound, #464)."""
     with open(a.out + "/engine.log", errors="replace") as f:
-        return 2 if "engine-ui-hook: Stems FX pads on" in f.read() else 0
+        log = f.read()
+    return 2 if "engine-ui-hook: Stems FX pads on" in log else int("engine-ui-hook: decks without key lock are read through hook_song_frame" in log)
 
 
 def own_sas():
@@ -1613,9 +1615,9 @@ def solo_wants(levels, stay=()):
     """What the rule makes of Engine's levels (stem_solo.h), as gains."""
     if NEVER:  # Engine's own way
         return {p: 0.0 if v <= -40 else 10 ** (v / 20) for p, v in levels.items()}
-    top = max(list(levels.values()) + [0.0]) / 10.0
-    rest = 0.0 if top >= 1 else 0.01 + 0.99 * (1 - top) ** 1.163 if top > 0 else 1.0
-    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if v > 0 or p in stay else rest) for p, v in levels.items()}
+    top = max(list(levels.values()) + [0.0])
+    rest = lambda x: 0.0 if x >= 10 else 0.01 + 0.99 * (1 - x / 10) ** 1.163 if x > 0 else 1.0
+    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if p in stay else rest(top - max(v, 0.0))) for p, v in levels.items()}  # by how far behind the furthest (#551)
 
 
 def second_song():
@@ -1744,7 +1746,12 @@ def case_solo():
     is_heard("back at 12: everything is there again", whole)
     strip_turn(HIGH, 64, 127)
     strip_turn(LOW, 64, 90)
-    rule("high at 127 and low at 90: vocal and drums stay")
+    rule("high at 127 and low at 90: the vocal, and the drums by how far their knob is turned")
+    strip_turn(LOW, 90, 66)
+    rule("high at 127 and low just past 12: hardly any drums")
+    strip_turn(LOW, 66, 112)
+    rule("high at 127 and low at 112")
+    strip_turn(LOW, 112, 90)
     strip_turn(LOW, 90, 127)
     rule("high and low at 127")
     strip_turn(HIGH, 127, 64)
