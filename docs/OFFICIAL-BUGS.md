@@ -37,6 +37,7 @@ different programs: first generation, SC LIVE 4 and its family, and the 64-bit o
 4. **Synced decks in the sound**: the command of entry 1. The one a dance floor hears.
 5. **The sound itself**: the comparison of entry 3, once it is there.
 6. **Set recording and auto loops**: `s12-recorder-buffer`, `recording-usb-guard` and `s9-autoloop-sync` with the new program (their lines are in `tools/dev/c-tests.txt`).
+   These tests, and the next, know a program by its row in the table: fill that in first, step 1 gives the addresses.
 7. **Two linked units, one drops from the network**: `link-clock-start` with the new program.
 8. **Stems pads on a slow drive**: `SFX_STOCK=1 SFX_CASES=slow SFX_SLOW=250 bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP21 NH08`.
 9. **A drive pulled in the middle of something, a power cut, a damaged file**: the "without a check" list at the end, by hand. That is where units restart.
@@ -46,8 +47,8 @@ different programs: first generation, SC LIVE 4 and its family, and the 64-bit o
 | | |
 | --- | --- |
 | What the DJ hears | Two decks in SYNC are a few milliseconds apart: 9.4 ms on the players, 11.6 ms on the Mixstreams. With the same song on both decks it sounds hollow. It stays until SYNC is pressed again |
-| When | After a beat jump, a hot cue or a loop on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms |
-| Official versions | **5.0.3, 5.0.4, 5.3.0 and 5.4.0**, each measured in the sound of the official SC5000 software on 2026-12-24 (5.4.0 also on Mixstream Pro). Late after jumps of the leading deck: 46 of 46 with 5.0.4, 9 of 9 with 5.3.0; with 5.0.3 a beat jump 9.3 ms and a hot cue 7.2 ms. The instructions at that place are the same in all of them, so older versions and all models should have it too. It was first noted here as a bug of 5.4.0 only; that was wrong |
+| When | After a beat jump, a hot cue, a loop or a jump in slip mode on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms |
+| Official versions | **5.0.3, 5.0.4, 5.3.0 and 5.4.0**, each measured in the sound of the official SC5000 software on 2026-12-24 (5.4.0 also on Mixstream Pro). Late after jumps of the leading deck: 46 of 46 with 5.0.4, 19 of 19 with 5.3.0; with 5.0.3 a beat jump 9.3 ms and a hot cue 7.2 ms. The instructions at that place are the same in all of them, so older versions and all models should have it too. It was first noted here as a bug of 5.4.0 only; that was wrong |
 | Cause | All synced decks follow one beat clock. Engine sets that clock to the place the leading deck had one block of sound ago |
 | Our repair | Since 5.4.0.5 r2: the clock gets the place of the moment. `tools/ui-mod/sync_phase.h`, `install_sync_phase()` in `tools/ui-mod/engine_ui_hook.c`; checklist row 1143; switch `sync-phase` |
 | Is it still in a new version? | In the sound: `SFX_STOCK=1 SFX_DRIVER=$PWD/tools/az01-packer/sync-land-driver.py bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP07 NH08`. **FAIL** with jumps 9 to 12 ms late: still there. **PASS**: repaired officially. In the code: `tools/ui-mod/test_sync_phase.c` runs the clock of the official program itself and says whether it ends one block behind. At a glance: row 1143 of the code check |
@@ -121,8 +122,8 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | Switching a channel to LINE throws the deck's song out | measured 5.4.0 (PRIME 4, 4+, SC LIVE 4, PRIME 4 G2) | 765, #506 | UI `EmbeddedMain.qml` | `scLineKeep…`: the song comes back paused where it was | no check yet (ours: `LineKeepAcrossLineSwitchTest`) | - |
 | With "Hide Title/Artist" on, the Stems buttons are dead | reported; run 5.0.4, 5.3.0, 5.4.0 | 433, #336 | `stems` | `install_hide_title_stems_fix()` | code check; `hide-title-stems` | - |
 | Instant Double refuses with "Streaming quality mismatch" though both decks have the same song | reported; read 5.0.4, 5.3.0, 5.4.0 | 432, #336 | `instant-double` | two places in Instant Double: an unknown length is not a mismatch | code check | - |
-| Instant Double does not see a deck of the other unit after one of the two was restarted | measured on two units, 5.3.0 | 480 | UI `RemoteData.qml` | `scRefill`: asks for that deck again | no check yet (ours: `tools/ui-mod/test_instant_double.py`) | - |
-| The channel meter keeps the lights of LINE after the switch back (PRIME 4, 4+) | measured 5.4.0 | 1011, #333 | UI `VUMeter.qml` | the level is sent again after LINE | pack build; `FXLED_STOCK=1` with `line-meter-probe.qml` (row 1011) | - |
+| Instant Double does not see a deck of the other unit after one of the two was restarted | measured on two units, 5.3.0; read 5.4.0 (same file) | 480 | UI `RemoteData.qml` | `scRefill`: asks for that deck again | no check yet (ours: `tools/ui-mod/test_instant_double.py`) | - |
+| The channel meter keeps the lights of LINE after the switch back (PRIME 4, 4+) | measured 5.4.0; read 5.3.0 (same line) | 1011, #333 | UI `VUMeter.qml` | the level is sent again after LINE | pack build; `FXLED_STOCK=1` with `line-meter-probe.qml` (row 1011) | - |
 
 ### Waveforms and pictures
 
@@ -139,7 +140,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | What the DJ notices | Seen in | Row, issue | Switch | What we change | How to see it in a new version | Repaired officially in |
 | --- | --- | --- | --- | --- | --- | --- |
 | "Database corrupted" in the middle of a set, playlists empty | reported 2017 to 2026, *not proven* what damages it | 465, #336 | runs when a drive is mounted | `pkg/dbhealer/snapshot.go`: a copy that was checked, put back when the library is damaged | no check yet | - |
-| The unit restarts when a drive goes while one of its playlists is being removed | measured 5.4.0 (5 of 6, SC5000) | 955, #336 | UI `Craylist.qml`, `Historylist.qml` | the list is only removed while its drive is there | pack build | - |
+| The unit restarts when a drive goes while one of its playlists is being removed | measured 5.4.0 (5 of 6, SC5000); read 5.3.0 (same line) | 955, #336 | UI `Craylist.qml`, `Historylist.qml` | the list is only removed while its drive is there | pack build | - |
 | The unit restarts when a drive goes while one of its playlists is dragged | measured 5.4.0 (up to 10 of 24) | 956, #336 | UI `Craylist.qml` | the dragged row is let go of | pack build | - |
 | The unit can restart when a drive goes while a list still slides | read 5.4.0; measured with memory that is overwritten when freed, not seen on a unit | 974, #499 | UI, the track list | the waiting row is dropped with its drive | pack build | - |
 | Playlists are gone on the unit after an export with Engine DJ Desktop 5.0.0 | reported; read: 5.3.0 asks for a mark that this export leaves out | 454, #336 | runs when a drive is mounted | `pkg/dbhealer/db.go`, `healPlaylistPersistence()` | no check yet | - |
@@ -158,7 +159,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | Songs whose folder name ends with a space or a dot do not play | reported 1.x | -, H019 | none | `pkg/compat/path.go` | no check yet | - |
 | Playlist Bank: the button of a drive stays on the Prepare list (second generation) | reported; measured 5.4.0 | 1033 | UI `EmbeddedMain.qml` | the recall goes to the playlists | pack build; `tools/ui-mod/test_source_bank_recall.py` | - |
 | Sorted by comment, the comment runs through too narrow a column too fast to read | reported; measured 5.4.0 (PRIME GO) | 1034 | UI `SortRole.qml` | the column takes the width its text needs | pack build; `tools/ui-mod/test_comment_column.py` | - |
-| The choice of what Search looks at is forgotten at every start | reported; read 5.3.0 | 452, #336 | UI `Search.qml` | the choice is kept (`pkg/webui/ui_settings.go`) | pack build | - |
+| The choice of what Search looks at is forgotten at every start | reported; read 5.0.4, 5.3.0, 5.4.0 | 452, #336 | UI `Search.qml` | the choice is kept (`pkg/webui/ui_settings.go`) | pack build | - |
 
 ### Streaming
 
@@ -170,7 +171,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | "Fetching Track Info" stays after a login was cancelled | reported; read 5.0.4, 5.4.0 | -, H166 | UI `StreamingLoginDialog.qml`, `StreamingPairingDialog.qml` | the login is ended and the old source comes back | pack build | - |
 | A song is replaced by another one with the same number | measured 5.4.0; only met through numbers that EngineX gave | 973, #513 | `gateway` | a number of its own for each song | `TIDAL_CASES=twins` in the same bench | - |
 | TIDAL lists ignore the sort menu | read 5.0.4, 5.3.0, 5.4.0. *Only repaired for lists that come through EngineX* | 601, #438 | `gateway` | `pkg/webui` sorts them | no check yet | - |
-| A cloud account still says "log out" after it was logged out | reported; read 5.0.4, 5.4.0 | -, CF013 | UI `CloudUtilityDialog.qml` | the button says "log in" and does it | pack build | - |
+| A cloud account still says "log out" after it was logged out | reported; read 5.0.4, 5.3.0, 5.4.0 | -, CF013 | UI `CloudUtilityDialog.qml` | the button says "log in" and does it | pack build | - |
 
 ### Start, stop and network
 
@@ -198,13 +199,13 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | --- | --- | --- | --- | --- | --- | --- |
 | After hours of playing, search, lists and waveforms get slow | reported 2018 to 2026, *not proven*. Read: every touch writes to the internal memory for inMusic's statistics | -, EOS-05 | `telemetry-block`, `sqlite-tuning` | those files are kept in memory only | no check yet | - |
 | The browse knob does nothing after a change of view or Instant Double | reported; read 5.0.4, 5.4.0 | -, CF009, CF010 | UI `TrackList.qml`, `BreadcrumbStackView.qml` | the list takes the knob back | pack build | - |
-| On the Source page Back and the knob do nothing | read 5.0.4, 5.4.0 | -, CF008 | UI `SourceScreen.qml`, `SourceScreenState.qml` | they do what the page listens to | pack build | - |
-| A switch of layers stutters | measured 5.4.0 | 583 | UI `Deck.qml` | the deck's picture is not built again for it | pack build; `tools/az01-packer/layer-switch-sandbox.sh` | - |
+| On the Source page Back and the knob do nothing | read 5.0.4, 5.3.0, 5.4.0 | -, CF008 | UI `SourceScreen.qml`, `SourceScreenState.qml` | they do what the page listens to | pack build | - |
+| A switch of layers stutters | measured 5.4.0, new in it: 5.3.0 does not have that line | 583 | UI `Deck.qml` | the deck's picture is not built again for it | pack build; `tools/az01-packer/layer-switch-sandbox.sh` | - |
 | Touches are lost for two and a half seconds after the start | measured 5.4.0 | 856, #475 | UI, the start picture | they pass as soon as the first screen is drawn | pack build | - |
-| "Hide Title/Artist" does not hide them on the main view | reported; read 5.0.4, 5.4.0 | -, RA008 | UI `ArtistSong.qml`, `TrackDisplayText.qml` | they obey the setting | pack build | - |
-| The question "which deck?" stays open after "Load playlist" was closed | reported; read 5.0.4, 5.4.0 | -, RA001 | UI `SelectPlaylistDeckMenuLayoutBase.qml` | it closes with the menu | pack build | - |
-| Engine Connect shows no channel buttons (SC6000 with an X1800) | reported | 891 | UI `EngineConnect/Layer.qml` | four buttons when the mixer does not say how many | pack build | - |
-| The unit works though nothing moves: hidden waveforms and hidden "please wait" wheels go on turning | measured 5.4.0 | 791, 792 | UI `Spinner.qml`; Web Console "Rest the screen while the deck view is hidden" | what cannot be seen stands still | pack build | - |
+| "Hide Title/Artist" does not hide them on the main view | reported; read 5.0.4, 5.3.0, 5.4.0 | -, RA008 | UI `ArtistSong.qml`, `TrackDisplayText.qml` | they obey the setting | pack build | - |
+| The question "which deck?" stays open after "Load playlist" was closed | reported; read 5.0.4, 5.3.0, 5.4.0 | -, RA001 | UI `SelectPlaylistDeckMenuLayoutBase.qml` | it closes with the menu | pack build | - |
+| Engine Connect shows no channel buttons (SC6000 with an X1800) | reported; read 5.3.0, 5.4.0 | 891 | UI `EngineConnect/Layer.qml` | four buttons when the mixer does not say how many | pack build | - |
+| The unit works though nothing moves: hidden waveforms and hidden "please wait" wheels go on turning | measured 5.4.0; read 5.0.4, 5.3.0 | 791, 792 | UI `Spinner.qml`; Web Console "Rest the screen while the deck view is hidden" | what cannot be seen stands still | pack build | - |
 | Every waveform is built twice at a start | measured 5.4.0 | 1133, #461 | UI `Waveforms.qml` | only the one that is shown | pack build | - |
 | Streamed lists scroll less smoothly: hidden buttons are built again for every row | measured 5.4.0 | 987, #499 | UI, the track list | they are built when a row is swiped | pack build | - |
 
