@@ -108,6 +108,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r3: #545 Stems made on the deck can survive Engine DJ's "Export Stems"** | `stems_home.h`, `engine_ui_hook.c`, `internal/stems`, `pkg/webui` | 1150 | `9829dc4a3` | a sync by the real Engine DJ Desktop with Export Stems on | |
 | **r3: #546 The Stems Manager finds the tracks whose Stems can get better, and checks all of them at once** | `pkg/webui/index.html` | 1151 | `c508815dd` | - | |
 | **r3: The shadow of a new song shows the source's own waveform within seconds** | `wave_share.h`, `engine_ui_hook.c`, `pkg/webui` (`shadow_engine_wave.go`, `shadow_engine_wave_draw.go`), `build_packs.py` | 1152, 1153, 1154 | `7f0661034`, `c591fb2b5` | two real linked players, a song in no library | |
+| **r3: #549 Recalculating many songs no longer costs the old Stems** | `stems_old.go`, `stems_manager.go`, `stems_home.h`, `engine_ui_hook.c`, `build_packs.py` (`scMgrPoll`) | 1155 | `5981fc86b` | a big recalculation with a restart in the middle | |
 
 ## 1b. Deferred to the next update
 
