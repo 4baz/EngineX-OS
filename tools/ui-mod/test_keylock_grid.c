@@ -369,6 +369,46 @@ static int ticks(double begin_at, double percent, double rate) {
     return n;
 }
 
+/* And for a quarter of an hour, without the sound. A deck's place is a sum of beats, one step for every sample, and Engine takes the whole part of place times stretch, less that
+ * of the count of all it has given out: how often that does not go on by one, with the stretch and the part of that count that the reader has after a start at `begin_at`. */
+static int ticks_of_minutes(double begin_at, double percent, double rate, double bpm) {
+    static struct deck d;
+    sfx_ticks += 1000;
+    song_rate = rate;
+    make(&d, rate, 1);
+    tempo(&d, percent);
+    begin(&d, begin_at);
+    for (int i = 0; i < 3000; i++) next(&d);
+    const double stretch = SONG_FIELD(d.reader, READER_STRETCH + sizeof(double), double), frames = rate * 60 / bpm, step = bpm * (1 + percent / 100) / (rate * 60);
+    int n = 0, last = 0;
+    double beats = begin_at / frames, count = SONG_FIELD(SONG_FIELD(d.reader, READER_NOW, const char *), SOUND_LABEL, double);
+    int64_t before = (int64_t)(beats * frames * stretch), counted = (int64_t)count;
+    for (int i = 1; i < 900 * (int)rate; i++) {
+        beats += step;
+        const int64_t now = (int64_t)(beats * frames * stretch);
+        if (now != before + 1 && i > 4000 && i - last > 40) n++, last = i;
+        before = now;
+        if (i % 512) continue;
+        count += 512;
+        counted += 512;
+        if ((int64_t)count != counted) n++, counted = (int64_t)count;
+    }
+    const double most = 1 << 30; /* and the count of a deck that plays for hours: a part just below a whole number is rounded up some day */
+    return n + ((int64_t)(count + most) != counted + (int64_t)most);
+}
+static void minutes(int stage, const char *name) {
+    static const double by[] = {-8, -5, -3, -0.5, 0.7, 1.5, 2, 6};
+    int all = 0, starts = 0;
+    for (int i = 0; i < 32; i++, starts++) {
+        const double percent = by[i % 8], rate = i & 8 ? 44100 : 48000, bpm = i % 3 ? 174 : 120;
+        const int n = ticks_of_minutes(i & 16 ? 2 * (1 + percent / 100) : 0, percent, rate, bpm); /* and two samples later, where rounding leaves it just below the whole number */
+        if (stage == 1 && n) printf("%s: %+.1f %%, %.0f Hz, %.0f BPM, from the first sample on: %d ticks in a quarter of an hour\n", name, percent, rate, bpm, n);
+        all += n;
+    }
+    printf("%s, %s: %d songs from their first sample on for a quarter of an hour: %d ticks\n", name, stage ? "clean" : "official", starts, all);
+    assert(stage ? !all : all > starts);
+}
+
 /* One start on a low tone: the furthest it is from the song, and its sharpest corner over that of the tone. */
 static void one_start(double begin_at, double percent, double rate, double *apart, double *corner) {
     static struct deck d;
@@ -511,6 +551,7 @@ static void check(const char *path) {
             assert(song_plays && keylock_rooms);
         }
         if (stage == 1) all_rates(b->name), to_and_fro();
+        if (stage < 2) minutes(stage, b->name);
         for (unsigned i = 0; i < PLANS && !getenv("RATES_ONLY"); i++) {
             const struct plan *p = &plans[i];
             song_of_noise();
