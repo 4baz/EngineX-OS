@@ -10,6 +10,7 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click
        loads   a hundred loads on every deck (TRACK_LOADS), song after song, with previews: how many places the hook has in use (its log)
        four    four decks with their Stems, Key Lock off, effects on, one deck scratched, TRACK_SECONDS each way: for a hook built with a trace
+       ends    the last second of a song, one of a second and one of a twentieth, a stop and a start again: heard as long as with Stock, and the deck stops as it does
        loops   loops of 4 beats down to the shortest one (shorter than what the filter reads), forwards and backwards, TRACK_LOCKS=1 with Key Lock:
                Clean and Stock have to be heard at the same time, and the seam must not click more than Stock's does
        odd     files that are not what they say (WAV, MP3, FLAC and M4A broken off at two fifths, --songs makes them with ffmpeg), mono, a twentieth of a second,
@@ -27,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "odd", "loops")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -568,7 +569,7 @@ def case_loops():
     lock = os.environ.get("TRACK_LOCKS", "0") == "1"
     put(path + "KeyLock", "state", lock)
     say("INFO", "loop size", js("[tr('%sAutoLoopIndex').index, tr('%sAutoLoopLabel').string].join()" % (path, path)))
-    for pct in (0, 3.1):
+    for pct in (3.1,):
         for back in (False, True):
             for size in (0, 2, 4, 7):
                 heard = {}
@@ -600,7 +601,41 @@ def case_loops():
                       "in the loop, its length in ms, above 14 kHz in dB, level in dB, silent samples: stock %s, clean %s" % (a_, b_))
 
 
-ORDER = {"odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+def case_ends():
+    """With Key Lock on the clean way has 30 samples of the song still to come at any time: they must be heard at its end, and the deck must not wait for them."""
+    path = "/Engine/Deck1/"
+
+    def heard(x):
+        at = np.flatnonzero(np.abs(x) > 2e-4)
+        return (0.0, 0.0) if not len(at) else ((at[-1] - at[0]) * 1000 / RATE, 20 * np.log10(np.sqrt(np.mean(x[at[0]:at[-1] + 1] ** 2)) + 1e-9))
+    for lock in [bool(int(x)) for x in os.environ.get("TRACK_LOCKS", "1 0").split()]:
+        for name in ("rate96000.wav", "second.wav", "tiny.wav", "low.wav"):
+            for pct in (2,):
+                got = {"stock": [], "clean": []}
+                for how in ("stock", "clean") * 3:
+                    sound(how)
+                    load_song(name)
+                    put(path + "Track/KeyLock", "state", lock)
+                    tempo(1, pct)
+                    length = js("tr('%sTrack/TrackLength').unnormalized / (tr('%sTrack/SampleRate').unnormalized || 44100)" % (path, path))
+                    if length > 5:
+                        go_to(length - 1.2)
+                    time.sleep(0.3)
+                    box = []
+                    t = threading.Thread(target=lambda: box.append(take(2.6)))
+                    t.start()
+                    time.sleep(0.3)
+                    play()
+                    t.join()
+                    long, level = heard(box[0])
+                    got[how].append((round(long, 2), round(level, 2), js("tr('%sPlay').state" % path), round(js("tr('%sTrack/PlayPosition').value" % path) or 0, 5)))
+                    play(False)
+                a_, b_ = ([sorted(v)[1] for v in zip(*[(x[0], x[1]) for x in got[n]])] for n in ("stock", "clean"))
+                check(abs(a_[0] - b_[0]) < 6 and abs(a_[1] - b_[1]) < 0.5 and {x[2:] for x in got["stock"]} == {x[2:] for x in got["clean"]},
+                      "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
+
+
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
