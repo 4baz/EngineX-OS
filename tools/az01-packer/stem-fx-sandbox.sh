@@ -38,7 +38,7 @@ PORT=9120
 board_spec() {
     case "$1" in
         JP07) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;;
-        JP13) echo 'gen1|fw-5.4.0/SC6000|JP13|4|2|1280x800' ;;
+        JP13) echo 'gen1|fw-5.4.0/SC6000|JP07|4|2|1280x800' ;; # its Engine looks for the SC5000's sound card
         JP11) echo 'gen1|fw-5.4.0/PRIMEGO|JP11|8|2|1280x800' ;;
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|4|2|1280x800' ;; # its Engine writes four channels: with eight, half of every recorded block was not sound

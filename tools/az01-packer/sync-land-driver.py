@@ -133,11 +133,10 @@ def start():
 
 def cue():
     global was, then
-    tap(D1 + T + "QuickCue1Clear")
-    time.sleep(0.2)
-    tap(D1 + T + "QuickCue1")
-    time.sleep(0.8 + rng.random())
-    was, then = place(), time.time()
+    if not tr(D1 + T + "QuickCue1Exists"):
+        tap(D1 + T + "QuickCue1")
+        time.sleep(1 + rng.random())
+        was, then = place(), time.time()
     tap(D1 + T + "QuickCue1")
 
 
@@ -188,7 +187,7 @@ for move in order:
     was, then = place(), time.time()
     MOVES[move]()
     if move in JUMPS:
-        if until(lambda: abs(place() - was - (time.time() - then)), lambda d: d > 0.3, 3, 0.1) < 0.3:  # with Quantize a hot cue waits for its beat
+        if until(lambda: abs(place() - was - (time.time() - then)), lambda d: d > 0.3, 9 if move == "hot cue" else 1, 0.1) < 0.3:  # with Quantize a hot cue waits, some beats on a Mixstream
             still[move] += 1
             continue
     time.sleep(1.4)  # Engine glides to the new place
