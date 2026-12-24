@@ -574,7 +574,7 @@ def case_loops():
     path = "/Engine/Deck1/Track/"
     lock = os.environ.get("TRACK_LOCKS", "0") == "1"
     put(path + "KeyLock", "state", lock)
-    say("INFO", "loop size", js("[tr('%sAutoLoopIndex').index, tr('%sAutoLoopLabel').string].join()" % (path, path)))
+    say("INFO", "loop size", js("tr('%sAutoLoopIndex').index" % path))
     for pct in (3.1,):
         for back in (False, True):
             for size in (0, 2, 4, 7):
