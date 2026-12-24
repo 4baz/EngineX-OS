@@ -429,6 +429,70 @@ static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in
 }
 #endif
 
+/* #464: four decks without key lock, each with its song and its Stems, through song_reader.h: at a tempo, scratched, in reverse, over a load and with
+ * a source that is busy now and then. */
+static float rt_song[1 << 14][SR_CHANNELS];
+static _Alignas(16) unsigned char rt_song_reader[8][64], rt_song_source[256], rt_song_spots[2][64];
+static unsigned rt_song_missed, rt_song_own;
+static double rt_song_place(const void *spot, double at) { return spot == rt_song_spots[1] ? 5e6 - at : at; }
+static int rt_song_read(void *self, float *const *ch, uint32_t channels, int64_t start, uint32_t n) {
+    static unsigned tries;
+    if (++tries % 7 == 0) return 0;
+    const int back = SONG_FIELD(self, SONG_SPOT, const void *) == rt_song_spots[1];
+    const int64_t first = back ? 5000000 - start : start;
+    for (uint32_t c = 0; c < channels; c++) for (uint32_t i = 0; i < n; i++) ch[c][i] = rt_song[(back ? first - i : first + i) & ((1 << 14) - 1)][c];
+    return 1;
+}
+static uint32_t rt_song_frame(double at, void *self, uint32_t channels, float *out) {
+    (void)self;
+    rt_song_own++;
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)at & ((1 << 14) - 1)][c];
+    return 1;
+}
+static void rt_song_init(void) {
+    for (unsigned i = 0; i < 1 << 14; i++) for (unsigned c = 0; c < SR_CHANNELS; c++) rt_song[i][c] = 0.3f * sinf((float)(i % 8192) * 0.1f + (float)c);
+    song_read = rt_song_read;
+    song_frame_original = rt_song_frame;
+    for (unsigned k = 0; k < 8; k++) {
+        const void *spot = rt_song_spots[k / 2 == 3], *source = rt_song_source;
+        const int64_t length = 10000000;
+        memcpy(rt_song_reader[k] + SONG_SPOT, &spot, sizeof spot);
+        memcpy(rt_song_reader[k] + SONG_SOURCE, &source, sizeof source);
+        memcpy(rt_song_reader[k] + SONG_FRAMES, &length, sizeof length);
+    }
+    for (unsigned b = 0; b < 2; b++) {
+        const uintptr_t place = (uintptr_t)rt_song_place;
+        const uint32_t back = b;
+        memcpy(rt_song_spots[b] + SPOT_FN, &place, sizeof place);
+        memcpy(rt_song_spots[b] + SPOT_BACK, &back, sizeof back);
+    }
+    static uintptr_t slots[16];
+    slots[4] = (uintptr_t)hook_song_frame; /* as after the patch */
+    song_slots = slots;
+    song_sound_settings(1);
+    song_asked = 1;
+    song_sound_poll();
+    assert(song_plays);
+}
+static void rt_song_decks(int frames) {
+    static double at[4] = {1000.3, 2000.7, 3e6, 4e6};
+    static unsigned blocks;
+    blocks++;
+    if (blocks % 50 == 0) __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
+    song_step = blocks / 100 % 4 == 3 ? 1 : 0; /* the short filter as well, and the way there */
+    for (unsigned d = 0; d < 4; d++) {
+        const double speed = d == 0 ? 1.0088 : d == 1 ? 5.0 * ((int)(blocks % 16) - 8) / 8.0 : d == 2 ? 2.1768 : 0.92;
+        for (int i = 0; i < frames; i++) {
+            float two[2], eight[8];
+            assert(hook_song_frame(at[d], rt_song_reader[2 * d], 2, two) == 1 && hook_song_frame(at[d], rt_song_reader[2 * d + 1], 8, eight) == 1);
+            if (!(fabsf(two[0]) < 1.0f && fabsf(eight[7]) < 1.0f)) rt_song_missed++;
+            at[d] += speed;
+            if (at[d] > 4.9e6 || at[d] < 100) at[d] = 1e6;
+        }
+    }
+    assert(!rt_song_missed);
+}
+
 static void audio_block(int channels, int frames) {
     rt_copy_bytes = 0;
     rt_copy_max = 0;
@@ -486,6 +550,7 @@ static void audio_block(int channels, int frames) {
     }
     rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
+    rt_song_decks(frames);
     rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
@@ -547,6 +612,7 @@ static void *rt_contended_controls(void *unused) {
 #endif
 
 int main(int argc, char **argv) {
+    rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
     for (unsigned i = 0; i < MAX_FRAMES * 8u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;
