@@ -530,7 +530,30 @@ static int rt_kl_curve(float step, void *core, float *const *in, int n, float *c
     *at -= n;
     return given;
 }
+/* Engine names the speed before every sample (hook_keylock_tempo); its own function drops a change below a hundred-thousandth. */
+static unsigned rt_kl_named, rt_kl_missed, rt_kl_looked, rt_kl_stood[4]; /* samples since the step, with Clean */
+static void rt_kl_tempo(double speed, void *reader) {
+    struct rt_reader *r = reader;
+    const double exact = 1 / speed, beside = RT_READER(r, READER_STRETCH + 8, double) * speed - 1;
+    if (beside > 1e-5 || beside < -1e-5) RT_READER(r, READER_STRETCH, double) = RT_READER(r, READER_STRETCH + 8, double) = exact, rt_kl_named++;
+}
+static void rt_keylock_tempo(int frames, unsigned now) { /* four decks: the tempo takes a step too small for it every 64 blocks */
+    for (unsigned d = 0; d < 4; d++) {
+        struct rt_reader *r = &rt_readers[d];
+        const double speed = (1.015 + 0.01 * d) * (1 + 0.000006 * (now / 64 % 2));
+        for (int i = 0; i < frames; i++) {
+            hook_keylock_tempo(speed, r);
+            RT_READER(r, READER_LAST, double) += 1;
+        }
+        const double beside = RT_READER(r, READER_STRETCH + 8, double) * speed - 1;
+        rt_kl_stood[d] = song_on && now % 64 ? rt_kl_stood[d] + (unsigned)frames : 0;
+        if (rt_kl_stood[d] < 128 * 42) continue;
+        rt_kl_looked++;
+        if (beside > 1e-9 || beside < -1e-9) rt_kl_missed++;
+    }
+}
 static void rt_keylock_init(void) {
+    keylock_tempo = rt_kl_tempo;
     keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
     keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
     keylock_cores[0] = (uintptr_t)rt_kl_table;
@@ -553,7 +576,7 @@ static void rt_keylock_init(void) {
         rt_stretchers[d].core.vtable = rt_kl_table;
     }
 }
-static void rt_keylock_decks(void) {
+static void rt_keylock_decks(int frames) {
     const unsigned now = rt_keylock_blocks++;
     const int was = song_on;
     float pitch = 1.0f, *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
@@ -580,6 +603,7 @@ static void rt_keylock_decks(void) {
         for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
         t->in += 512;
     }
+    rt_keylock_tempo(frames, now);
     song_on = was;
 }
 
@@ -643,7 +667,7 @@ static void audio_block(int channels, int frames) {
     rt_song_decks(frames);
     const size_t others = rt_copy_bytes; /* the key lock part has a limit of its own, so that the one for all the rest stays as it was */
     rt_copy_bytes = 0;
-    rt_keylock_decks();
+    rt_keylock_decks(frames);
     assert(rt_copy_bytes <= 57344u); /* five stretchers at once: 6 KB for a block of each, and all of them just started */
     rt_copy_bytes = others;
     rt_sync_phase(frames);
@@ -1054,6 +1078,7 @@ int main(int argc, char **argv) {
     }
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);
+    assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
     return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;
