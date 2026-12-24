@@ -4617,6 +4617,9 @@ struct engine_build {
     // reset, and its function), and TrackDeck's two handlers that ask for a reset: with a place in the event (a jump, SYNC, MASTER), and with
     // the deck's own (the end of a scratch, a jump off the beat). 0: not verified, not installed.
     uint32_t sync_step_slot, sync_step_fn, sync_reset_fn, sync_ask_fn, sync_ask_own_fn;
+    // How near its clock a synced deck has to be: the 0.0002 beats in the function that holds it there, once a block (64 bit: the instruction that loads
+    // the number, and where in the same page of numbers 0.000002 stands).
+    uint32_t sync_near_at, sync_nearer_at;
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
     uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
@@ -9318,7 +9321,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
-     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c,
+     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
@@ -9539,7 +9542,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
-     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8,
+     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
@@ -9614,7 +9617,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
-     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88,
+     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
@@ -9990,8 +9993,31 @@ static void hook_sync_ask_own(void *deck, const void *event) {
     sync_ask_own_original(deck, event);
 }
 
+/* Engine holds a synced deck within 0.0002 beats of the clock, five samples at 120 BPM, and does nothing about what is left. Two decks with the same song are up
+ * to ten samples apart then, another number after every press of SYNC: together they have holes in the treble, at 2 kHz and up. What is left goes the way
+ * the rest goes, in a fraction of a second at a thousandth of the speed; at 0.000002 beats it is a twentieth of a sample. */
+static void install_sync_near(uintptr_t base, size_t page) {
+    static const double official = 0.0002, nearer = 0.000002;
+    if (!build->sync_near_at) return;
+    const uintptr_t at = base + build->sync_near_at;
+#if defined(__aarch64__)
+    const uint32_t *p = (const uint32_t *)at; // adrp x0, page; fabs d0, d8; ldr d1, [x0, #n]
+    if (p[-2] >> 31 != 1 || (p[-2] & 0x1f00001fu) != 0x10000000u || (p[0] & 0xffc003ffu) != 0xfd400001u) return;
+    int64_t pages = (int64_t)((((p[-2] >> 5) & 0x7ffffu) << 2) | ((p[-2] >> 29) & 3u));
+    if (pages & (1LL << 20)) pages -= 1LL << 21;
+    const uintptr_t from = ((at - 8) & ~(uintptr_t)0xfff) + (uintptr_t)(pages * 4096), to = base + build->sync_nearer_at;
+    if (memcmp((const void *)(from + ((p[0] >> 10) & 0xfffu) * 8u), &official, sizeof official) || to < from || to >= from + 32768 || (to & 7) || memcmp((const void *)to, &nearer, sizeof nearer)) return;
+    const uint32_t code = 0xfd400001u | (uint32_t)((to - from) / 8) << 10;
+#else
+    const double code = nearer; // the number stands behind the function's code
+    if (memcmp((const void *)at, &official, sizeof official)) return;
+#endif
+    if (try_patch_bytes(HF_SYNC_PHASE, at, &code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: synced decks are held on the same sample\n");
+}
+
 static void install_sync_phase(uintptr_t base, size_t page) {
     if (!build || !build->sync_step_slot || !hf_on(HF_SYNC_PHASE)) return;
+    install_sync_near(base, page);
     uintptr_t *slot = (uintptr_t *)(base + build->sync_step_slot);
     const uintptr_t ask = base + build->sync_ask_fn, own = base + build->sync_ask_own_fn;
     if (slot[0] != base + build->sync_step_fn || slot[1] != base + build->sync_reset_fn) return;
