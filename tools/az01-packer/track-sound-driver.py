@@ -26,6 +26,8 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
                and how far deck 2 is behind for every second of it. TRACK_WAYS=official for a software without Track Sound; same.jsonl has all of it
        lead    the same two, the master's tempo moved by hand; then how evenly deck 2 plays while the master is paused, scratched, looped, in slip, or no longer the master
        double  LOAD pressed twice on deck 2 while a song plays on deck 1 (Instant Double), TRACK_ROUNDS times each: TRACK_LOCKS, TRACK_HELD='0 1' SYNC off or on before, TRACK_SAME
+       doubles the same with SYNC off, out of a loop, in slip, after a beat jump, backwards and out of a paused deck: TRACK_PAIRS='1>2 2>1 3>1', TRACK_DOUBLES='plain loop slip', TRACK_LOCKS
+       first   a low tone played from its very first sample: how often in ten seconds a sample is left out or played twice, TRACK_SAME in %, TRACK_WAYS
        look    only says, step by step, which song, tempo and grid the decks have while one is loaded and doubled, and what the libraries hold
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
@@ -35,7 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "doubles", "look", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "doubles", "first", "look", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -948,6 +950,7 @@ def case_doubles():
     cases = {"plain": None, "loop": loop(5), "slip": slip, "jumped": lambda d: tap("/Engine/Deck%d/Track/BeatJump/JumpForward" % d), "backwards": backwards, "paused": None}
     for src, dst in [tuple(int(v) for v in w.split(">")) for w in os.environ.get("TRACK_PAIRS", "1>2 2>1").split()]:
         route(src, dst)
+        js("(function(){for(const d of [1,2,3,4]){const t=tr('/Engine/Deck'+d+'/Play');if(t&&t.state!==undefined)t.state=false}return 1})()")  # a double takes the deck that plays
         for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0").split()]:
             for what in os.environ.get("TRACK_DOUBLES", " ".join(cases)).split():
                 for d in (src, dst):
@@ -1075,6 +1078,39 @@ def case_odd():
             check(True, "%s (%.1f s), Key Lock %s: Engine is still running" % (name, length, "on" if lock else "off"), "; ".join(line))
 
 
+def case_first():
+    """A low tone played from its very first sample with Key Lock on: how often in ten seconds a sample is left out or played twice. What a clean tone of this pitch is not, sample by sample."""
+    load_song("low.wav")
+    put("/Engine/Deck1/Track/KeyLock", "state", True)
+    ways = os.environ.get("TRACK_WAYS", "stock clean").split()
+    for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 2 -3 0.7").split()]:
+        for name in ways:
+            if name != "official":
+                sound(name)
+            play(False)
+            tempo(1, pct)
+            go_to(0)
+            time.sleep(0.5)
+            at, count = frames(), int(12 * RATE)
+            play()
+            until(frames, lambda n: n >= at + count, 260, 0.1)
+            with open(PCM, "rb") as f:
+                f.seek(at * 4 * a.channels)
+                x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
+            x = x[:, 2 * loudest_pair(x)]
+            begins = int(np.argmax(np.abs(x) > 1e-4)) + RATE // 5  # what the start itself does is another matter
+            x, w = x[begins:begins + 10 * RATE], 2 * np.pi * 420 / RATE
+            rest = np.abs(x[2:] - 2 * np.cos(w) * x[1:-1] + x[:-2]) / (np.abs(x).max() * w)  # one sample left out is 1
+            hits = np.flatnonzero(rest > 0.2)
+            ticks = [int(h) for i, h in enumerate(hits) if i == 0 or h - hits[i - 1] > 40]
+            text = "%s, Key Lock, from the very first sample, %+.1f %%" % (name, pct)
+            detail = "%d ticks in ten seconds, at %s s; the largest %.2f, between them %.4f" % (len(ticks), " ".join("%.2f" % (t / RATE + 0.2) for t in ticks[:12]), rest.max(), np.percentile(rest, 99.9))
+            check(not ticks, text, detail) if name == "clean" else say("INFO", text, detail)
+    play(False)
+    put("/Engine/Deck1/Track/KeyLock", "state", False)
+    tempo(1, 0)
+
+
 def case_loops():
     """The deck jumps at every seam, a hundred times a second in the shortest loop, and each time the filter has to have the song on both sides of it."""
     load_song("master.wav")
@@ -1150,7 +1186,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "doubles": case_doubles, "look": case_look, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "doubles": case_doubles, "first": case_first, "look": case_look, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

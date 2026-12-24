@@ -3,7 +3,8 @@
  *   - the official way they are strangers to each other, and a deck stands wherever its last start or bend left it, a sample and more off;
  *   - with the hook they make the same sound, at the same moment, and it stays where the song is, whatever the tempo did;
  *   - while the tempo moves a high tone trembles no more than it does without all this;
- *   - the first sound after a start is the song itself, without a click; `stock` is the official sound to the last bit. */
+ *   - the first sound after a start is the song itself, without a click, and a song played from its very first sample does not tick;
+ *   - `stock` is the official sound to the last bit. */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
@@ -346,6 +347,28 @@ static void to_and_fro(void) {
     assert(fabs(SONG_FIELD(d.reader, READER_STRETCH, double) * other - 1) < 1e-12);
 }
 
+/* A low tone for ten seconds, its tempo named before every sample: how often one is left out or played twice, which is a corner in the tone. */
+static int ticks(double begin_at, double percent, double rate) {
+    static struct deck d;
+    const double w = 2 * M_PI * 300 / 44100, own = 0.3 * w * w * (44100 / rate) * (44100 / rate);
+    for (int i = 0; i < FRAMES; i++) song[0][i] = song[1][i] = (float)(0.3 * sin(i * w));
+    sfx_ticks += 1000;
+    song_rate = 44100;
+    make(&d, rate, 1);
+    tempo(&d, percent);
+    begin(&d, begin_at);
+    int n = 0, last = 0;
+    float before[2] = {0, 0};
+    for (int i = 0; i < 480000; i++) {
+        tempo(&d, percent);
+        const float now = next(&d);
+        if (i > 4000 && fabs(now - 2 * before[1] + before[0]) > 8 * own && i - last > 8) n++, last = i;
+        before[0] = before[1];
+        before[1] = now;
+    }
+    return n;
+}
+
 /* One start on a low tone: the furthest it is from the song, and its sharpest corner over that of the tone. */
 static void one_start(double begin_at, double percent, double rate, double *apart, double *corner) {
     static struct deck d;
@@ -528,6 +551,17 @@ static void check(const char *path) {
             const double by = (const double[]){0.02, 0.15, 1, 4}[i], with = tremble(15000, by, 1), without = tremble(15000, by, 0);
             printf("%s, 15 kHz while the tempo moves by +-%.2f %%: its pitch jumps by %.1f dB, without the grid %.1f dB\n", b->name, by, with, without);
             assert(with < without + 1.5);
+        }
+        static int official_ticks[8]; /* a song played from its very first sample; and from another one, where nothing ever ticks */
+        for (int i = 0, all = 0; i < 8; i++) {
+            const double at = i < 6 ? 0 : 44100, by = (const double[]){1.5, 2, -3, 0.7, 1.5, -3, 1.5, 0.7}[i], rate = i == 4 || i == 5 ? 48000 : 44100;
+            const int n = ticks(at, by, rate);
+            printf("%s, %s, from sample %.0f on, %+.1f %%, %.0f Hz: %d ticks in ten seconds\n", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", at, by, rate, n);
+            all += n;
+            if (!stage) official_ticks[i] = n;
+            assert(stage != 0 || i != 5 || all > 8);
+            assert(stage != 1 || !n);
+            assert(stage != 2 || n == official_ticks[i]);
         }
         static const struct { double begin, tempo, rate; } starts[] = {{20000.25, 2, 44100}, {20479.9, -6, 44100}, {20480.5, 7.9, 44100}, {0, 2, 44100}, {1.5, -50, 44100}, {30000.6, 2, 48000}, {2, 8, 48000}, {70000, 40, 44100}};
         static double official[sizeof starts / sizeof *starts];

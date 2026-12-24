@@ -46,6 +46,7 @@ struct sc_curve {
     double speed;               /* the deck's, while the reader has another stretch than it asks for (hook_keylock_tempo), */
     uint32_t look;              /* when that was seen last, */
     int stands;                 /* and for how long it has been that */
+    double beside;              /* the stretch that hook_keylock_begin set beside the exact one */
     uint32_t seen;              /* samples taken */
     uint32_t first, last;       /* the places that wait */
     uint32_t past;              /* samples of the past in room->song that are the song's, up to SC_CURVE_PAST */

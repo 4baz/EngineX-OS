@@ -10282,7 +10282,11 @@ static int hook_keylock_first(void *self) {
  * block later; its first frames are asked for from the place itself on, and hook_keylock_front plays what lies before the grid as the song has it. A song with another
  * sample rate than the unit's comes through a resampler, which begins at a whole frame of the song: only at every 147th, for 44.1 kHz on a unit of 48, are
  * its frames always the same ones, so there it begins, and nothing is heard of the frames that are too early. `Pro` does not make the same sound twice, on
- * a grid or not: it begins where it did. */
+ * a grid or not: it begins where it did.
+ * A song that is played from its very first sample stands on a whole number of stretched frames at every sample. Engine cuts that number to a whole one, and
+ * rounding tips it over now and then: 6 to 11 times in the first ten seconds a sample is left out or played twice, a faint tick. So such a start has a
+ * stretch a ten-billionth beside the exact one, too little for hook_keylock_tempo to care. That takes the place off the edge faster than rounding can bring it
+ * back, and a fiftieth of a sample in an hour. */
 static void hook_keylock_begin(void *reader) {
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *), *source = SONG_FIELD(reader, READER_SOURCE, void *);
     const int efficient = SONG_FIELD(keylock_core(stretcher), 0, uintptr_t) == keylock_cores[KEYLOCK_EFFICIENT];
@@ -10319,6 +10323,10 @@ static void hook_keylock_begin(void *reader) {
         k->grid.gap = (int)(next - begun + 0.5);
         k->grid.part = (float)(start - begun - off);
         begun += k->grid.gap;
+    }
+    if (on && start >= -2 && stretch != 1 && stretch != k->beside) { // the reader starts two frames before the deck's place: is that on the edge between two?
+        const double at = (start + 2) * stretch, part = at - (double)(int64_t)at, hair = part < 1e-6 ? 1e-10 : part > 1 - 1e-6 ? -1e-10 : 0;
+        if (hair != 0) *(double *)((char *)reader + READER_STRETCH + sizeof(double)) = k->beside = stretch * (1 + hair);
     }
     k->grid.start = start;
     k->grid.reader = reader;
