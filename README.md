@@ -318,10 +318,10 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 ## New in 5.4.0.5 r2
 
+- **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
 - **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
 - **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
 - **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
-- **USB drives and SD cards are there at once again**: until now nearly every model waited ten seconds for an answer to a question that was outside the screen.
 
 ### New in 5.4.0.5
 
@@ -342,6 +342,8 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench; the new start has also run on a real SC LIVE 4.
 
 <!-- NEW-IN-5.4.0.5-r2: written by one list for the guide and the READMEs -->
+- **Synced decks stay exactly together**: a bug of the official 5.4.0, repaired on all 16 models. After a beat jump, a hot cue or a loop on the leading deck the synced deck played about 10 milliseconds late, which sounds hollow, until SYNC was pressed again; a plain press of SYNC did it about one time in fifteen. Now it lands within half a millisecond. Measured with the real software of five models on a test bench, not heard on a real unit yet.
+- **The loudest hits stay in the large waveform**: from the second load on the official 5.4.0 could leave them out, so one song looked different on two linked players. Now both draw the same picture.
 - **A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. The magnifier on the first screen finds a setting by its name (**Find a setting**). The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same.
 - **On the newer units the film plays while the unit loads**: on SC LIVE 2, SC LIVE 4, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro GO, PRIME 4 G2 and SYSTEM ONE our picture is there as soon as EngineX gets control, and the film ends when the unit is ready. It used to come after the loading and made the wait longer. EngineX also takes over at once instead of waiting two to four seconds for the official software to close, and the first tap on the decks works. On a real SC LIVE 4, from the power button: our picture came after 36.5 seconds and the unit was ready after 41; now it is 14.5 and 34 (film switched off).
 - **SC5000, SC6000, PRIME 4, PRIME 2, PRIME GO and Mixstream Pro** show a short piece of the film that stays no longer than the official start picture. A touch ends it.
@@ -361,6 +363,9 @@ Decks that already show 5.4.0.5 update in `Settings → About / Update → Updat
 - **Mods can add their own tiles to the Control Center**: they come after ours, and a Mod no longer has to replace the whole page for it, so several Mods work side by side. A tile that cannot be loaded is left out, and the rest of the page stays as it is.
 - **The XDJ-AZ theme 3.1.3** (PRIME 4, PRIME 4+, PRIME 4 G2) is in the unit's own list of Mods. Please update 3.1.0 to 3.1.2: their older Offline Library page loads over a deck that is playing.
 - **Linked players have less to do**: drawing the other player's decks takes about half the work at rest and a good third less while a deck plays. And a track that was never analysed no longer leaves its lane empty on the other player.
+- **Stems on the EQ knobs: keep one part, fade the rest.** With **Stems EQ Mode** on, a knob past 12 o'clock only made its part louder. Now the Web Console has a choice, **Deck → Stems → Stems EQ past 12 o'clock → Only this part**: the part stays as loud as it is and the others fade the further you turn, until only this part is left; two knobs turned right keep both. **Louder** is still the default.
+- **Headphone Gain on more models**: the official software of PRIME 4 and PRIME 4+ can make the headphones up to 10 dB louder or quieter. Now SC LIVE 2 and 4, PRIME 2, PRIME GO, PRIME GO+, the Mixstreams, PRIME 4 G2 and SYSTEM ONE have it too: **Settings → Mixer → Headphone Gain**, or **Deck → Sound** in the Web Console. Above 0 dB a limiter holds loud passages. Start low.
+- **PRIME GO, PRIME GO+ and the Mixstreams: the track name has the whole line while a deck plays.** The previous / next arrows beside it step aside and come back when the deck stops. The Web Console takes them away for good: **Deck → Screen and language → Previous / next arrows beside the track name**.
 - **TIDAL stays signed in on second-generation units** also when TIDAL is busy at the moment the unit takes over Engine's sign-in. Until now that could end in a sign-out after a restart.
 - **Settings Copy sends only settings the first unit really uses**: an old value that a PRIME 4 G2 does not even show could switch on `Fader Echo` on a PRIME 4. And the notice of a streaming source that failed is in the deck's language.
 

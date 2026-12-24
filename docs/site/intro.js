@@ -558,6 +558,11 @@ window.ENGINEX_INTRO = {
     "title": { "s": "{v} r2 的新内容", "t": "{v} r2 的新內容", "e": "New in {v} r2" },
     "items": [
       {
+        "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
+        "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
+        "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
+      },
+      {
         "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
         "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
         "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
@@ -571,11 +576,6 @@ window.ENGINEX_INTRO = {
         "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
         "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
         "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
-      },
-      {
-        "s": "**U 盘和 SD 卡重新立即可用**：以前几乎所有机型都要为一个显示在屏幕外的问题等十秒。",
-        "t": "**隨身碟和 SD 卡重新立即可用**：以前幾乎所有機型都要為一個顯示在螢幕外的問題等十秒。",
-        "e": "**USB drives and SD cards are there at once again**: until now nearly every model waited ten seconds for an answer to a question that was outside the screen."
       }
     ],
     "before": {
