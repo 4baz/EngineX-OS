@@ -6,7 +6,7 @@
  *  - a jump: the deck names its place before it plays that block; the clock takes it at the start of the next one, in place of its own step;
  *  - two resets in one block (SYNC and MASTER close together, two decks): the second waits, and is taken after the next block's step;
  *  - a new leader: another thread reads its place, some 30 ms after SYNC or MASTER, and leaves it with the clock as a reset that waits. Whether
- *    that is late is chance: about one SYNC in ten.
+ *    that is late is chance: about one SYNC in fifteen.
  * Every synced deck then plays one block late from there on: 9.4 ms on the players (450 frames at 48 kHz), 11.6 ms on the Mixstreams (512 at
  * 44.1 kHz). The official software has it too.
  *
