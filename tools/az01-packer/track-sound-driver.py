@@ -103,13 +103,6 @@ def go_to(second, d=1):
     put("/Engine/Deck%d/Track/SetSongPosition" % d, "value", second * float(sr if (sr or 0) > 8000 else 44100) / float(length))
 
 
-def card_rate():
-    n, t = frames(), time.time()
-    time.sleep(2)
-    n = (frames() - n) / (time.time() - t)
-    return min((44100, 48000, 96000), key=lambda r: abs(r - n))
-
-
 def loudest_pair(x):
     return int(np.argmax([np.abs(x[:, 2 * k]).max() for k in range(x.shape[1] // 2)]))
 
@@ -194,7 +187,7 @@ def case_moves():
         "nothing": lambda: time.sleep(1.0),
         "scratch": wheel,
         "tempo": lambda: [(tempo(1, z), time.sleep(0.1)) for z in (1, 3, 6, 3, -2, -6, 0)],
-        "reverse": lambda: (put("/Engine/Deck1/Track/Bleep", "state", True), time.sleep(0.8), put("/Engine/Deck1/Track/Bleep", "state", False)),
+        "reverse": lambda: [(put("/Engine/Deck1/Track/Bleep", "state", v), time.sleep(0.2)) for v in (True, False) * 8],
         "stop and start": lambda: [(put("/Engine/Deck1/Play", "state", v), time.sleep(0.2)) for v in (False, True) * 10],  # where the tone is cut is chance: often
         "jump": lambda: [(go_to(10 + 0.7301 * i), time.sleep(0.3)) for i in range(12)],
         "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False, True, False)],
@@ -332,7 +325,7 @@ time.sleep(2)
 js("dismiss()")
 until(lambda: os.path.exists(a.root + "/media/STICK/Engine Library/Database2/m.db"), bool, 60, 1)
 until(lambda: os.path.exists(PCM), bool, 60, 0.5)
-RATE = rate = card_rate()
+RATE = rate = 48000 if a.board in ("JP07", "JP13") else 44100  # what Engine works at; the sandbox's card may run a little faster than that
 for name in a.cases or ["sound", "loud", "moves"]:
     began = time.time()
     try:
