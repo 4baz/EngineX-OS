@@ -1574,6 +1574,12 @@ def solo_untouched():
     return sum(int.from_bytes(engine_memory(base + at, 8 if WIDE else 4), "little") == base + own for at, own in solo_places())
 
 
+def solo_shared():
+    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings)."""
+    with open(a.out + "/engine.log", errors="replace") as f:
+        return 2 if "engine-ui-hook: Stems FX pads on" in f.read() else 0
+
+
 def own_sas():
     all_on()
     press(1)
@@ -1650,7 +1656,7 @@ def case_solo():
     stems_eq(1)
     strip_centre()
     ready()
-    n = len(solo_places())
+    n = len(solo_places()) - solo_shared()
     check(solo_untouched() == n, "the choice is off, as it is by default: Engine's %d places are its own" % n, solo_untouched())
     sas = own_sas()
     whole, ref = dict.fromkeys(PARTS, 1.0), {}
@@ -1971,6 +1977,47 @@ def case_soloslow():
 
 
 @case
+def case_outload():
+    """A part that an EQ knob has taken out (Stems EQ Mode, at its bottom) stays out in the song that is loaded next, in the official way of the knobs.
+    Engine sets the levels again for the new song, but goes on with the whole track when that comes before the song's Stems are in place: the part the
+    DJ took out is back until the knob moves. SFX_LOADS (24) songs, played at once; with SFX_STOCK=1 this is the official software."""
+    loads, songs = int(os.environ.get("SFX_LOADS", "24")), second_song()
+    if not check(songs and songs[1], "two songs have their Stems", songs):
+        return
+    stems_eq(1), strip_centre(), ready()
+    sas = own_sas()
+    knobs = {"high": (HIGH, 0), "mid": (MID, 1), "low": (LOW, 2)}
+    for name, (which, _) in [("high", knobs["high"]), ("low", knobs["low"])]:
+        strip_centre()
+        strip_turn(which, 64, 0)
+        until(lambda: engine_part_state(sas), lambda v: v["now"] == 1 and 0.0 in v["gain"], 5, 0.05)
+        want, took, seen_ = engine_part_state(sas)["gain"], [], []
+        for i in range(loads // 2):
+            time.sleep(0.5)
+            songs.reverse()
+            js("(load('/media/STICK/music/%s.wav', 1), tr('/Engine/Deck1/Play').state = true, 1)" % songs[0])
+            until(lambda: js("deck(1)"), lambda v: v["loaded"] and v["stemmed"] and v["playing"], 10, 0.02)
+            t, whole, states = time.time(), 0, []
+            while time.time() - t < 4:
+                v, now = engine_part_state(sas), int(1000 * (time.time() - t))
+                brief = (v["now"], v["next"] != 0, v["stems"], v["ready"], v["silent"], tuple(v["gain"]))
+                if not states or states[-1][1] != brief:
+                    states.append((now, brief))
+                if v["now"] != 1 or v["gain"] != want:
+                    whole = now + 1  # the last moment it was not so
+                time.sleep(0.02)
+            took.append(whole)
+            seen_.append(states[-6:])
+        late = [i for i, x in enumerate(took) if x > 3000]
+        check(took and not late, "%s at its bottom, a song loaded and played: the part stays out in every one of %d loads" % (name, len(took)),
+              "gains %s; the last ms of 4 s at which it was not so: %s" % (want, took))
+        for i in late[:4]:
+            say("INFO", "load %d: ms, parts play, asked for, stems, ready, silent, gains" % (i + 1), seen_[i])
+    strip_centre()
+    stems_eq(0)
+
+
+@case
 def case_solobase():
     """The choice off, for a comparison with another build: the same place of the track with the same knobs, every sample kept (solo-*.npy)."""
     stems_eq(1)
@@ -1999,7 +2046,7 @@ def case_solobase():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase", "outload")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -2012,7 +2059,7 @@ try:
     if analysed_deck() if a.cases == ["live"] else stemmed_deck():
         play()
         time.sleep(1)
-        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two"):  # nothing is measured in the sound: only what Engine says
+        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two", "outload"):  # nothing is measured in the sound: only what Engine says
             CASES[a.cases[0]]()
             raise SystemExit
         time.sleep(2)
