@@ -28,6 +28,7 @@ let pollReply = null;
 const verifies = [];        // request ids the deck asked the server to verify
 let verifyReply = {ok: true}, verifyHeld = null;
 let scMgrPolling = false;
+let scStemTotal = 0, scStemCount = 0; // Engine's own Stems queue: tracks of this run, and how many are left
 let pendingPlayer = null;
 const scRePrepareTimeout = {restart(){}, stop(){}};
 let scStemSlots = {};        // root.scStemSlots: universal-id library slot -> {uuid, base, at}, learned from drawn rows
@@ -357,6 +358,14 @@ assert.deepEqual(log, [['remove', '42']]);
 assert.equal(scMgrPolling, false);
 scMgrPoll();                                                     // a flow is running: no request is even asked for
 assert.equal(gets.length, 2);
+""")
+
+    def test_polling_says_how_many_tracks_engine_still_has_to_make(self):
+        """#549: the server hands the next Recalculate over only when Engine is nearly through, so it has to know."""
+        self.js(r"""
+pollReply = null;
+for (const [total, count] of [[0, 0], [1, 0], [1, 1], [3, 2], [200, 200], [0, 1]]) { scStemTotal = total; scStemCount = count; scMgrPoll(); }
+assert.deepEqual(gets.map(u => /\/requests\/next\?left=(\d+)$/.exec(u)[1]), ['0', '1', '1', '2', '200', '0']); // Engine names the total first, and forgets it first
 """)
 
     def test_the_deck_flow_still_asks_the_dj_for_its_own_taps(self):
