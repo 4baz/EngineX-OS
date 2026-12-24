@@ -1,7 +1,7 @@
 /* The last step of Key Lock (keylock_curve.h and its functions in the hook), on the time stretcher of each official Engine 5.4.0: the program is put
  * into memory, one of its stretchers is made by its own function, and driven as Engine's deck drives it.
  *   - the official sound: a steady tone gets a second one beside it (the fault this repairs);
- *   - with the hook it is one tone at its full level, at every tempo, every sample rate, with a shifted key, in both of Engine's qualities;
+ *   - with the hook it is one tone at its full level, at every tempo, every sample rate, with a shifted key, in each of Engine's qualities;
  *   - it is the same sound at the same time: up to a few kHz, where the official curve is right, every sample that is given out is the official one, so two decks
  *     lie together as they did; and Engine finds the place it is told right, and corrects nothing;
  *   - the choice can be changed in the middle of a song, and nothing but the treble changes; `stock` is the official sound to the last bit. */
@@ -19,7 +19,7 @@ float (*volatile engine_needs_floorf)(float) = floorf;
 typedef int (*create_fn)(float rate, float least, void **out, int channels, int mode);
 static create_fn create;
 enum { SECONDS = 3, RATE_MOST = 192000, SOUND = RATE_MOST * SECONDS * 2 };
-enum { PRO, EFFICIENT }; /* the library's own numbers for Engine's `Pro` and `Efficient` */
+enum { PRO, EFFICIENT, MOBILE }; /* the library's own numbers for Engine's names */
 static float song[2][SOUND], official[2][SOUND + 65536], heard[2][SOUND + 65536];
 
 static uintptr_t slot(void *stretcher, unsigned n) { return (*(uintptr_t **)stretcher)[n]; }
@@ -142,7 +142,7 @@ static double apart(int from, int to) {
 static void both(const char *name, const struct deck *d, double tone_hz) {
     double was, level, was_level, f;
     char what[96];
-    snprintf(what, sizeof what, "%s, %s, %.0f Hz, %+.5g %%%s%s", name, d->mode == PRO ? "Pro" : "Efficient", d->rate, d->tempo, d->key != 1 ? ", shifted key" : "", d->jump ? ", a jump" : "");
+    snprintf(what, sizeof what, "%s, %s, %.0f Hz, %+.5g %%%s%s", name, d->mode == PRO ? "Pro" : d->mode == EFFICIENT ? "Efficient" : "Mobile", d->rate, d->tempo, d->key != 1 ? ", shifted key" : "", d->jump ? ", a jump" : "");
     // A low tone: the same samples, only the last few are still to come.
     tone(d->rate, 1000 * d->rate / 44100);
     song_on = 0;
@@ -213,10 +213,11 @@ static void check(const char *path) {
     r = play(&two, heard);
     assert(!memcmp(heard[0], official[0], (size_t)r.out * sizeof(float)) && !memcmp(heard[1], official[1], (size_t)r.out * sizeof(float)) && r.late == 0);
 
-    // Every tempo, both qualities, a jump, a shifted key, every rate a song can have.
+    // Every tempo, every quality, a jump, a shifted key, every rate a song can have.
     static const double tempos[] = {2, -6, 0.02, -0.02, 1.2825587, -2, 6, 8, -8, 16, -16, 50, -50, 0};
     for (int mode = EFFICIENT; mode >= PRO; mode--) {
         for (unsigned t = 0; t < sizeof tempos / sizeof *tempos; t++) both(b->name, &(struct deck){44100, tempos[t], 1, mode, 0, -1, NULL, 0}, 15000);
+        if (mode == PRO) both(b->name, &(struct deck){44100, 2, 1, MOBILE, 0, -1, NULL, 0}, 15000);
         both(b->name, &(struct deck){44100, 2, 1, mode, 1, -1, NULL, 0}, 15000);
         both(b->name, &(struct deck){44100, -6, 1, mode, 1, -1, NULL, 0}, 15000);
         both(b->name, &(struct deck){44100, 2, 1.0594631f, mode, 0, -1, NULL, 0}, 12000);

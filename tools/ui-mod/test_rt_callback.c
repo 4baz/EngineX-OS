@@ -499,7 +499,7 @@ static unsigned rt_keylock_blocks;
 static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0; return 0; }
 static int rt_kl_front(void *self, float *const *in, int n, float *const *out, int how) {
     (void)in, (void)n, (void)how;
-    return hook_keylock_curve_standard(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
+    return hook_keylock_curve_efficient(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
 }
 static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
 static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
@@ -542,7 +542,7 @@ static void rt_keylock_decks(void) {
         assert(hook_keylock_place(t) <= t->in);
         hook_keylock_stretch(stretch, t, &pitch, 1);
         const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
-        const int given = hook_keylock_curve_standard(step, &t->core, out, whole, out);
+        const int given = hook_keylock_curve_efficient(step, &t->core, out, whole, out);
         assert(given > 0 && given < 600);
         for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
         t->in += 512;
