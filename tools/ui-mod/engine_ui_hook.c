@@ -103,10 +103,12 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #endif
 #include "stems_folder_row.h"
 #include "stems_encode.h"
-#include "live_stems.h"
+#include "live_stems.h" /* and song_reader.h */
+#include "song_guard.h"
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
+#include "keylock_curve.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
 
@@ -2135,6 +2137,11 @@ static void stems_ahead(void);
 #endif
 // #541: past 12 o'clock an EQ knob on the Stems leaves only its own part (stems_eq_past=only), see stem_solo_settings.
 static void stem_solo_settings(int on);
+// #464: what a song sounds like when its tempo or its rate is changed (track_sound=clean, the default, or stock), see hook_song_frame.
+static int song_sound_of(const char *value);
+static void song_sound_settings(int clean);
+static void song_sound_poll(void);
+static void song_guard_look(uint64_t took_ns, unsigned frames, unsigned rate);
 static unsigned solo_changed; // what the main thread does next (stem_solo_look): bit 0-3 a deck's gains and lights again, bit 16-19 its lights, SOLO_SWITCHED all of it
 static void stem_solo_look(void);
 static int solo_on; // it is on now
@@ -3771,6 +3778,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     mic_fx_tempo_poll();
     mic_fx_aux_publish();
     track_gain_poll();
+    song_sound_poll();
     xrun_publish_once();
     static struct stat previous;
     static int had_settings;
@@ -3806,6 +3814,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
     int stems_solo = 0;
+    int song_sound = 1;
     float mic_beats = 0.5f;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
@@ -3831,6 +3840,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
             else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
+            else if (!strncmp(line, "track_sound=", 12)) song_sound = song_sound_of(line + 12);
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
@@ -3918,6 +3928,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         stem_fx_settings(stems_fx);
 #endif
         stem_solo_settings(stems_solo);
+        song_sound_settings(song_sound);
     }
     __atomic_store_n(&tg_level, hf_on(HF_TRACK_GAIN) ? track_gain : SC_TG_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
@@ -4485,7 +4496,7 @@ static void *ls_poll_thread(void *arg);
 // while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
-    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) ||
+    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) || hf_on(HF_SONG_SOUND) ||
              __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) start_thread(lim_poll);
     if (ls_hooks_installed) start_thread(ls_poll_thread);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
@@ -4538,6 +4549,7 @@ enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVER
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
+enum { KEYLOCK_EFFICIENT, KEYLOCK_PRO, KEYLOCK_MOBILE, KEYLOCK_KINDS }; // Engine's names; every unit has `Efficient` until its hidden setting is changed
 struct engine_build {
     const char *name;
     uchar id[20];
@@ -4605,6 +4617,9 @@ struct engine_build {
     // reset, and its function), and TrackDeck's two handlers that ask for a reset: with a place in the event (a jump, SYNC, MASTER), and with
     // the deck's own (the end of a scratch, a jump off the beat). 0: not verified, not installed.
     uint32_t sync_step_slot, sync_step_fn, sync_reset_fn, sync_ask_fn, sync_ask_own_fn;
+    // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
+    // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
+    uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -4639,6 +4654,7 @@ struct engine_build {
     uint32_t ls_stem_read_slot, ls_stem_read_fn;
     uint32_t ls_keep_fn; // the same vtable's slot 21: keep a place of the track, and the pieces before and after it, in memory (stems_ahead, stems_look)
     uint32_t ls_single_fn; // the same vtable's slot 4: one frame of a deck without key lock, at a place between two frames of its track
+    uint32_t song_frame_fn; // the same slot of DirectAccessSource (sfx_reader_vtable), which draws the curve (#464, hook_song_frame)
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
     uint32_t ls_sas_gain_off[4]; // [Vocal, Bass, Drums, Melody]
@@ -6373,6 +6389,8 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
                                    int out_channels, float *const *out, int frames) {
     audio_callback_fn orig = (audio_callback_fn)dsp_originals[DSP_MASTER];
     uint32_t rc;
+    struct timespec began, done; // what the whole block takes, for song_guard.h
+    clock_gettime(CLOCK_MONOTONIC, &began);
     bt_send_seen = 0;
     unsigned encodes = __atomic_load_n(&bt_encodes, __ATOMIC_ACQUIRE);
     bt_idle = encodes != bt_seen ? 0 : bt_idle < BT_IDLE ? bt_idle + 1 : BT_IDLE;
@@ -6477,6 +6495,10 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
             bt_capture(out_channels, out, frames, render);
             if (bt_send_seen) bt_flush(bt_send_self);
         }
+    }
+    if (out && out_channels > 0 && frames > 0) {
+        clock_gettime(CLOCK_MONOTONIC, &done);
+        song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, rate);
     }
     return rc;
 }
@@ -7096,6 +7118,147 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
     return ret;
 }
 
+/* #464: a song that is played with Key Lock off, and its Stems, by song_reader.h in the place of Engine's curve through four frames.
+ *
+ * StemAccessSource, which mixes a deck's parts, reads the song and the Stems through one DirectAccessSource each: slot 4 gives one frame at a place
+ * between two frames. It is replaced, and brings what the longer filter needs itself (song_fetch). It turns the place the deck asks for into the place
+ * of the song first: in reverse the song's places go down while the deck's go up. The filter works with the song's places, so it hears a change of
+ * direction, and what it kept of the song stays right.
+ *
+ * track_sound= clean (the default) or stock: then nothing is replaced, or, once it was, Engine's own function plays. The memory (1.3 MB) is taken when a
+ * deck is read without key lock for the first time; until the tables are there, a second or two later, Engine's curve plays, and the sound fades over.
+ *
+ * The source has a lock that nobody waits for: slot 4 takes it for every frame, and gives silence and says no when another thread has it. The filter asks
+ * for frames that are played a moment later; if the lock is taken then, there are several more tries before one is missed. */
+#if defined(__aarch64__)
+enum { SONG_SPOT = 8, SONG_SOURCE = 32, SONG_FRAMES = 48, SOURCE_START = 224, SOURCE_PROVIDER = 240, SPOT_FN = 24, SPOT_ADJUST = 32, SONG_PART_TAPS = 64 };
+#else
+enum { SONG_SPOT = 4, SONG_SOURCE = 16, SONG_FRAMES = 32, SOURCE_START = 136, SOURCE_PROVIDER = 148, SPOT_FN = 12, SPOT_ADJUST = 16, SONG_PART_TAPS = 32 }; // a deck's parts are four times the work
+#endif
+#define SONG_FIELD(self, off, type) (*(type const *)((const char *)(self) + (off)))
+typedef uint32_t (*song_frame_fn)(double at, void *self, uint32_t channels, float *out);
+struct song_tables { const struct sr_tables *song, *parts, *less; }; // less: 32 taps, when the unit has too much to do (song_guard.h)
+struct song_deck {
+    const void *self;   // the DirectAccessSource it is for; 0: free
+    int busy;           // a render thread is in it
+    unsigned tick;      // the output block it was read in last (sfx_ticks)
+    const void *source; // what the song was read from last,
+    unsigned loads;     // song_loads and
+    int64_t frames;     // and the length of the song
+    struct sr_reader reader;
+};
+enum {
+    SONG_DECKS = 12,   // four decks have a song and Stems each; behind these, one for each deck's Live Stems (hook_ls_single)
+    SONG_IDLE = 400    // output blocks, about two seconds, after which one that was not read is given to a reader that has none
+};
+static song_frame_fn song_frame_original; // NULL: not this Engine
+static song_frame_fn song_ask; // the same function: what song_fetch reads the song with
+static uintptr_t *song_slots; // DirectAccessSource's
+static size_t song_page;
+static struct song_deck *song_decks;         // from here to song_on: written by the settings thread, in this order
+static struct song_tables song_made;
+static const struct song_tables *song_plays; // song_made, when it is ready
+static int song_on;                          // the choice is clean
+static int song_asked;                       // a deck was read without key lock
+static unsigned song_loads;                  // songs and Stems that were given to a deck
+static unsigned song_step, song_used;        // song_guard.h: the step now, and whether a deck was read this way in this block
+static struct sc_curve_room *keylock_rooms;  // the same for decks with key lock (keylock_curve.h): the memory of hook_keylock_curve,
+static void (*keylock_gone)(void *self);     // when it is installed
+
+static int song_sound_of(const char *value) {
+    const size_t n = strcspn(value, " \t\r\n");
+    return !(n == 5 && !strncmp(value, "stock", n));
+}
+
+// The place of the song for a place of the deck, as Engine's two functions ask for it.
+static double song_spot(const void *self, double at) {
+    const char *spot = SONG_FIELD(self, SONG_SPOT, const char *);
+    const intptr_t adjust = SONG_FIELD(spot, SPOT_ADJUST, intptr_t); // a pointer to a member function: its lowest bit says that it is virtual
+    uintptr_t fn = SONG_FIELD(spot, SPOT_FN, uintptr_t);
+    spot += adjust >> 1;
+    if (adjust & 1) fn = SONG_FIELD(*(const char *const *)spot, fn, uintptr_t);
+    return ((double (*)(const void *, double))fn)(spot, at);
+}
+
+/* Frames of the song by the same function that reads a deck without key lock anyway, each at a whole place, where it gives the frame as it is. Not
+ * by slot 2, the block read of a deck with key lock: that one says yes to a block that runs into a piece that is not loaded yet and leaves silence
+ * there, and it runs out of its memory behind the end of a piece that has less in it than it should. Here every frame has an answer of its own. It
+ * is one read for a frame of the song; the curve makes four for every frame that is heard. */
+struct song_from { void *self; double at; };
+static int song_fetch(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[]) {
+    const struct song_from *f = from;
+    const int64_t frames = SONG_FIELD(f->self, SONG_FRAMES, int64_t);
+    const double start = SONG_FIELD(SONG_FIELD(f->self, SONG_SOURCE, const char *), SOURCE_START, double), here = (double)(int32_t)f->at;
+    const double place = song_spot(f->self, here) - start, way = song_spot(f->self, here + 1.0) - start - place; // in reverse the song goes back
+    const int back = way < 0.0;
+    if (!(back ? way > -1.001 && way < -0.999 : way > 0.999 && way < 1.001)) return 0; // not a place that goes one by one
+    for (uint32_t i = 0; i < n; i++) {
+        float frame[SR_CHANNELS] = {0.0f};
+        if (at + i >= 0 && at + i < frames) { // before and behind the song: silence
+            const double wanted = (double)(int32_t)(at + i);
+            // Where the song starts between two frames Engine wants the neighbours as well: at both ends of the song it says no, and the frame is right.
+            if (!song_ask(here + (back ? place - wanted : wanted - place), f->self, channels, frame) && at + i >= 2 && at + i < frames - 3) return 0;
+        }
+        for (uint32_t c = 0; c < channels; c++) to[c][i] = frame[c];
+    }
+    return 1;
+}
+
+// The place where this reader's samples are kept, held for one frame. NULL: another thread is in it, or there is none.
+static struct song_deck *song_hold(const void *self, struct song_deck *decks) {
+    const unsigned now = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
+    struct song_deck *pick = NULL;
+    for (unsigned i = 0; i < SONG_DECKS; i++) {
+        struct song_deck *d = &decks[i];
+        const void *of = __atomic_load_n(&d->self, __ATOMIC_ACQUIRE);
+        if (of == self) {
+            if (__atomic_exchange_n(&d->busy, 1, __ATOMIC_ACQUIRE)) return NULL;
+            if (__atomic_load_n(&d->self, __ATOMIC_RELAXED) == self) return d;
+            __atomic_store_n(&d->busy, 0, __ATOMIC_RELEASE); // given away in this moment
+            return NULL;
+        }
+        if (!of ? !pick || pick->self : !pick && now - __atomic_load_n(&d->tick, __ATOMIC_RELAXED) > SONG_IDLE) pick = d;
+    }
+    if (!pick || __atomic_exchange_n(&pick->busy, 1, __ATOMIC_ACQUIRE)) return NULL;
+    if (pick->self && now - pick->tick <= SONG_IDLE) {
+        __atomic_store_n(&pick->busy, 0, __ATOMIC_RELEASE);
+        return NULL;
+    }
+    __atomic_store_n(&pick->self, self, __ATOMIC_RELEASE);
+    pick->frames = -1; // whatever it kept is not this reader's
+    pick->reader.wet = 0.0f;
+    return pick;
+}
+
+static uint32_t hook_song_frame(double at, void *self, uint32_t channels, float *out) {
+    const struct song_tables *t = __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE);
+    const int on = __atomic_load_n(&song_on, __ATOMIC_RELAXED);
+    if (!t && on && !__atomic_load_n(&song_asked, __ATOMIC_RELAXED)) __atomic_store_n(&song_asked, 1, __ATOMIC_RELEASE);
+    const int64_t frames = SONG_FIELD(self, SONG_FRAMES, int64_t);
+    if (!t || frames <= 0 || !(at > -1e9 && at < 1e9)) return song_frame_original(at, self, channels, out);
+    const char *source = SONG_FIELD(self, SONG_SOURCE, const char *);
+    const double place = song_spot(self, at) - SONG_FIELD(source, SOURCE_START, double);
+    if (!(place >= 0.0 && place < (double)frames)) return song_frame_original(at, self, channels, out); // before and behind the song Engine has its own answers
+    struct song_deck *d = song_hold(self, song_decks);
+    if (!d) return song_frame_original(at, self, channels, out);
+    const unsigned loads = __atomic_load_n(&song_loads, __ATOMIC_ACQUIRE);
+    const void *provider = SONG_FIELD(source, SOURCE_PROVIDER, const void *);
+    if (d->loads != loads || d->frames != frames || d->source != provider) {
+        d->loads = loads;
+        d->frames = frames;
+        d->source = provider;
+        sr_forget(&d->reader);
+    }
+    __atomic_store_n(&d->tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+    struct song_from from = {self, at};
+    const unsigned step = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
+    if (on && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
+    const uint32_t ret = sr_play(&d->reader, step ? t->less : channels > 2 ? t->parts : t->song, on && step < SONG_GUARD_LAST, place, channels, song_fetch, &from,
+                                 song_frame_original, at, self, out);
+    __atomic_store_n(&d->busy, 0, __ATOMIC_RELEASE);
+    return ret;
+}
+
 /* A deck without key lock, one output frame at a time (vtable slot 4). Engine's function is only replaced when a deck gets Live Stems, or Stems
  * FX is switched on, or a Stems pad is pressed on a deck that is not read in blocks, for the first time. */
 typedef uint32_t (*ls_single_fn)(double at, void *self, uint32_t channels, float *out);
@@ -7118,6 +7281,9 @@ static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *
         float gains[4];
         for (unsigned k = 0; k < 4; k++) gains[k] = *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
         const int now = slot && !ls_in_reverse(self);
+        const struct song_tables *clean = __atomic_load_n(&song_on, __ATOMIC_RELAXED) ? __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) : NULL; // #464
+        ls_singles[i].tables = clean ? clean->parts : NULL;
+        ls_singles[i].reader = clean ? &song_decks[SONG_DECKS + i].reader : NULL;
         ls_to_single(&ls_singles[i], &ls_hook_decks[i].rt, gains);
         ls_single_frame(&ls_singles[i], now ? slot->shm : NULL, now ? slot->bytes : 0, at - (double)start, gains, out);
     }
@@ -7582,8 +7748,10 @@ static void solo_count_load(const void *reader);
 static void *hook_sfx_attach(void *reader, void *source) {
     solo_count_load(reader);
     sfx_count_load(reader);
+    __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
     void *ret = sfx_attach_original(reader, source);
     sfx_count_load(reader);
+    __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
     return ret;
 }
 
@@ -7677,7 +7845,10 @@ static int stem_solo_lights(void *sas, int again);
 static void solo_count_load(const void *reader);
 static void *hook_sfx_attach(void *reader, void *source) {
     solo_count_load(reader);
-    return sfx_attach_original(reader, source);
+    __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
+    void *ret = sfx_attach_original(reader, source);
+    __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
+    return ret;
 }
 static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) { // #541 only: the 64-bit models have their own Stems FX
     stem_solo_knobs(sas, (const float[SC_SOLO_PARTS]){vocal, bass, drums, melody});
@@ -8059,6 +8230,80 @@ static void install_stem_solo(uintptr_t base, size_t page) {
     solo_base = base;
     solo_page = page;
     solo_known = 1;
+}
+
+/* #464, the settings thread's part of hook_song_frame. */
+static const struct sr_tables *song_table(unsigned taps) {
+    static int said;
+    char *block = sc_mem_take(sr_tables_bytes(taps) + 15, "the clean track sound", &said);
+    if (!block) return NULL;
+    struct sr_tables *t = (struct sr_tables *)(((uintptr_t)block + 15) & ~(uintptr_t)15);
+    sr_tables_make(t, taps);
+    return t;
+}
+static struct song_guard song_guard; // the audio thread's (song_guard_look)
+static int song_why;                 // of the last step: why << 16 | per cent of its time
+static void song_guard_look(uint64_t took_ns, unsigned frames, unsigned rate) {
+    const unsigned was = song_guard.step;
+    const unsigned step = song_guard_block(&song_guard, (int)__atomic_exchange_n(&song_used, 0, __ATOMIC_RELAXED), took_ns, rate ? frames * UINT64_C(1000000000) / rate : 0,
+                                           __atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED), __atomic_load_n(&song_loads, __ATOMIC_RELAXED));
+    if (step == was) return;
+    __atomic_store_n(&song_why, song_guard.why << 16 | (int)song_guard.percent, __ATOMIC_RELAXED);
+    __atomic_store_n(&song_step, step, __ATOMIC_RELEASE);
+}
+static void song_sound_poll(void) {
+    static int said;
+    static unsigned step_said;
+    const unsigned step = __atomic_load_n(&song_step, __ATOMIC_ACQUIRE);
+    if (step != step_said) {
+        const int why = __atomic_load_n(&song_why, __ATOMIC_RELAXED);
+        static const char *const what[] = {"the full filter again", "the short filter", "Engine's curve"};
+        step_said = step;
+        if (why >> 16 == SONG_GUARD_GAP) fprintf(stderr, "engine-ui-hook: the clean track sound: %s, the sound card had a gap\n", what[step]);
+        else if (why >> 16 == SONG_GUARD_TIME) fprintf(stderr, "engine-ui-hook: the clean track sound: %s, the sound took %d %% of its time\n", what[step], why & 0xffff);
+        else fprintf(stderr, "engine-ui-hook: the clean track sound: %s\n", what[step]);
+    }
+    static unsigned most;
+    unsigned used = 0;
+    for (unsigned i = 0; song_decks && i < SONG_DECKS; i++) used += __atomic_load_n(&song_decks[i].self, __ATOMIC_RELAXED) != NULL;
+    if (used > most) fprintf(stderr, "engine-ui-hook: decks without key lock: %u of %d places in use\n", most = used, SONG_DECKS);
+    if (!song_on || song_plays || !__atomic_load_n(&song_asked, __ATOMIC_ACQUIRE)) return;
+    struct song_tables *t = &song_made;
+    if (!song_decks) {
+        char *block = sc_mem_take((SONG_DECKS + LS_INDEX_DECKS) * sizeof *song_decks + 15, "the clean track sound", &said);
+        if (!block) return;
+        song_decks = (struct song_deck *)(((uintptr_t)block + 15) & ~(uintptr_t)15);
+    }
+    if (keylock_gone && !keylock_rooms) { // decks with key lock (keylock_curve.h)
+        struct sc_curve_room *rooms = (struct sc_curve_room *)sc_mem_take(SC_CURVE_STRETCHERS * sizeof *rooms, "the clean track sound", &said);
+        if (!rooms) return;
+        __atomic_store_n(&keylock_rooms, rooms, __ATOMIC_RELEASE);
+    }
+    if (!t->song && !(t->song = song_table(64))) return;
+    if (!t->less && !(t->less = song_table(32))) return;
+    t->parts = SONG_PART_TAPS == 64 ? t->song : t->less;
+    __atomic_store_n(&song_plays, t, __ATOMIC_RELEASE);
+    fprintf(stderr, "engine-ui-hook: the clean track sound is ready\n");
+}
+static void song_sound_settings(int clean) {
+    if (!song_frame_original) return;
+    if (clean && song_slots[4] != (uintptr_t)hook_song_frame) {
+        if (song_slots[11] != (uintptr_t)hook_sfx_attach) {
+            sfx_attach_original = (void *(*)(void *, void *))song_slots[11];
+            patch_pointer(HF_SONG_SOUND, song_slots + 11, (uintptr_t)hook_sfx_attach, song_page);
+        }
+        patch_pointer(HF_SONG_SOUND, song_slots + 4, (uintptr_t)hook_song_frame, song_page);
+        fprintf(stderr, "engine-ui-hook: decks without key lock are read through hook_song_frame\n");
+    }
+    __atomic_store_n(&song_on, clean, __ATOMIC_RELEASE);
+}
+static void install_song_sound(uintptr_t base, size_t page) {
+    if (!hf_on(HF_SONG_SOUND) || !build || !build->song_frame_fn || !dsp_originals[DSP_MASTER]) return; // without the callback's time there is no guard
+    uintptr_t *slots = (uintptr_t *)(base + build->sfx_reader_vtable);
+    if (slots[4] != base + build->song_frame_fn || slots[11] != base + build->sfx_attach_fn) return;
+    song_slots = slots;
+    song_page = page;
+    song_ask = song_frame_original = (song_frame_fn)slots[4];
 }
 
 static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
@@ -9072,6 +9317,7 @@ static const struct engine_build engine_builds[] = {
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c,
+     .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9087,7 +9333,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1,
                              0x87, 0xf4, 0x00, 0x90, 0x08, 0xfa, 0x00, 0xf0},
      .ls_deck_idx_off = 0xc0, .ls_deck_sas_off = 0xe0, .ls_deck_stemmed_qobj_off = 0x2d0,
-     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0, .ls_single_fn = 0x10a4630, .ls_keep_fn = 0x10a4ba0,
+     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0, .ls_single_fn = 0x10a4630, .song_frame_fn = 0xfc96ec, .ls_keep_fn = 0x10a4ba0,
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
@@ -9291,6 +9537,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8,
+     .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
@@ -9309,7 +9556,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1c5b6e8, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350, .ls_single_fn = 0xfea544, .ls_keep_fn = 0xfeaa30,
+     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350, .ls_single_fn = 0xfea544, .song_frame_fn = 0xf08050, .ls_keep_fn = 0xfeaa30,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
@@ -9364,6 +9611,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88,
+     .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
@@ -9382,7 +9630,7 @@ static const struct engine_build engine_builds[] = {
      .ls_deck_ctor_fn = 0x1ccbc78, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
-     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840, .ls_single_fn = 0xffbde8, .ls_keep_fn = 0xffc2d4,
+     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840, .ls_single_fn = 0xffbde8, .song_frame_fn = 0xf18294, .ls_keep_fn = 0xffc2d4,
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
@@ -9781,6 +10029,120 @@ static void install_sync_phase(uintptr_t base, size_t page) {
     patch_pointer(HF_SYNC_PHASE, &slot[1], (uintptr_t)hook_sync_reset, page);
     patch_pointer(HF_SYNC_PHASE, &slot[0], (uintptr_t)hook_sync_step, page);
     fprintf(stderr, "engine-ui-hook: synced decks land on the beat after a jump of the master\n");
+}
+
+/* keylock_curve.h in Engine. The stretcher a deck holds passes its calls on to an object that passes them on to the one that does the work, and that one
+ * calls its slot 9 for the curve: ours is there instead. Five slots of the outer one are watched: a start, its first samples, the stretch
+ * Engine asks for, the place it is told, and the end. While the choice is `stock` the library's curve plays, bit for bit, and ours only keeps up with it, so the choice counts at
+ * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
+ * hook_song_frame, a second or two after the first deck with key lock was started. */
+enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_CURVE = 9, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
+static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
+static uintptr_t keylock_cores[KEYLOCK_KINDS]; // the vtables of the objects that do the work
+static int (*keylock_curve[KEYLOCK_KINDS])(float step, void *core, float *const *in, int n, float *const *out);
+static int (*keylock_start)(void *self), (*keylock_front)(void *self, float *const *in, int n, float *const *out, int how);
+static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync);
+static int64_t (*keylock_place)(void *self);
+
+static void *keylock_core(void *self) { return SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), 2 * sizeof(void *), void *); }
+static struct sc_curve *keylock_of(const void *core) { return sc_curve_find(keylocks, core, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED)); }
+
+static int hook_keylock_curve(int kind, float step, void *core, float *const *in, int n, float *const *out) {
+    struct sc_curve *k = keylock_of(core);
+    if (!k || !k->known) return keylock_curve[kind](step, core, in, n, out);
+    if (n <= 0 || !(step > 0.4f && step < 4.0f)) {
+        k->known = 0;
+        k->first = k->last;
+        return keylock_curve[kind](step, core, in, n, out);
+    }
+    const struct song_tables *t = __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE);
+    const unsigned guard = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
+    const int on = __atomic_load_n(&song_on, __ATOMIC_RELAXED);
+    struct sc_curve_room *rooms = __atomic_load_n(&keylock_rooms, __ATOMIC_ACQUIRE);
+    if (on && !t && !__atomic_load_n(&song_asked, __ATOMIC_RELAXED)) __atomic_store_n(&song_asked, 1, __ATOMIC_RELEASE);
+    if (rooms && !k->room) sc_curve_lodge(k, &rooms[k - keylocks]);
+    if (k->room) sc_curve_take_in(k, (const float *const[2]){in[0], in[1]}, n); // the library's curve writes over it
+    const int theirs = keylock_curve[kind](step, core, in, n, out);
+    if (on && t && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
+    return sc_curve_run(k, step, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL);
+}
+static int hook_keylock_curve_efficient(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_EFFICIENT, step, core, in, n, out); }
+static int hook_keylock_curve_pro(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_PRO, step, core, in, n, out); }
+static int hook_keylock_curve_mobile(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_MOBILE, step, core, in, n, out); }
+
+static int hook_keylock_start(void *self) {
+    const int ret = keylock_start(self);
+    void *core = keylock_core(self);
+    const uintptr_t kind = SONG_FIELD(core, 0, uintptr_t);
+    const int channels = SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), sizeof(void *), int);
+    if (channels != 2 || (kind != keylock_cores[0] && kind != keylock_cores[1] && kind != keylock_cores[2])) return ret;
+    struct sc_curve *k = sc_curve_take(keylocks, core, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED));
+    if (k) sc_curve_start(k);
+    return ret;
+}
+
+static int hook_keylock_front(void *self, float *const *in, int n, float *const *out, int how) {
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) k->front = 1;
+    const int ret = keylock_front(self, in, n, out, how);
+    if (k) k->front = 0;
+    return ret;
+}
+
+static int hook_keylock_stretch(float stretch, void *self, float *pitch, int sync) {
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) k->stretch = stretch;
+    return keylock_stretch(stretch, self, pitch, sync);
+}
+
+static int64_t hook_keylock_place(void *self) {
+    const int64_t says = keylock_place(self);
+    const struct sc_curve *k = keylock_of(keylock_core(self));
+    return k ? sc_curve_place(k, says) : says;
+}
+
+// It is deleted: the next one at this address begins with a start of its own.
+static void hook_keylock_gone(void *self) {
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) {
+        k->known = 0;
+        k->first = k->last;
+        __atomic_store_n(&k->of, NULL, __ATOMIC_RELEASE);
+    }
+    keylock_gone(self);
+}
+
+static void install_keylock(uintptr_t base, size_t page) {
+    static const char refused[] = "engine-ui-hook: decks with key lock keep the official sound: not the Engine this was made for\n";
+    if (!hf_on(HF_SONG_SOUND) || !build) return;
+    uintptr_t *slots = (uintptr_t *)(base + build->keylock_vtable), *cores[KEYLOCK_KINDS];
+    static const char *const names[] = {"19CElastiqueEffV3Core", "17CElastiqueProCore", "25CElastiqueEffV3mobileCore"};
+    static int (*const ours[])(float, void *, float *const *, int, float *const *) = {hook_keylock_curve_efficient, hook_keylock_curve_pro, hook_keylock_curve_mobile};
+    if (!build->keylock_vtable || !song_frame_original || strcmp(((const char *const *)slots[-1])[1], "21CElastiqueProV3Direct")) { // the typeinfo; its second word is the name
+        fputs(refused, stderr);
+        return;
+    }
+    for (unsigned i = 0; i < KEYLOCK_KINDS; i++) {
+        cores[i] = (uintptr_t *)(base + build->keylock_core_vtable[i]);
+        if (strcmp(((const char *const *)cores[i][-1])[1], names[i]) || cores[i][KEYLOCK_CURVE] != base + build->keylock_curve_fn[i]) {
+            fputs(refused, stderr);
+            return;
+        }
+        keylock_cores[i] = (uintptr_t)cores[i];
+        keylock_curve[i] = (int (*)(float, void *, float *const *, int, float *const *))cores[i][KEYLOCK_CURVE];
+    }
+    keylock_gone = (void (*)(void *))slots[KEYLOCK_GONE];
+    keylock_start = (int (*)(void *))slots[KEYLOCK_START];
+    keylock_stretch = (int (*)(float, void *, float *, int))slots[KEYLOCK_STRETCH];
+    keylock_place = (int64_t (*)(void *))slots[KEYLOCK_PLACE];
+    keylock_front = (int (*)(void *, float *const *, int, float *const *, int))slots[KEYLOCK_FRONT];
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_GONE, (uintptr_t)hook_keylock_gone, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_START, (uintptr_t)hook_keylock_start, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_FRONT, (uintptr_t)hook_keylock_front, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_STRETCH, (uintptr_t)hook_keylock_stretch, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_PLACE, (uintptr_t)hook_keylock_place, page);
+    for (unsigned i = 0; i < KEYLOCK_KINDS; i++) patch_pointer(HF_SONG_SOUND, cores[i] + KEYLOCK_CURVE, (uintptr_t)ours[i], page);
+    fprintf(stderr, "engine-ui-hook: decks with key lock are read through hook_keylock_curve\n");
 }
 
 /* Streaming Stems import-only guard (non-RT, runs on EMain):
@@ -10536,6 +10898,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads") install_stem_fx(base, page);
 #endif
     install_stem_solo(base, page);
+    install_song_sound(base, page);
+    install_keylock(base, page); // after it: it leans on the settings, the guard and the memory of hook_song_frame
     int library_analyze = install_library_analyze(base, page, "/run/enginex/library-analyze.sock");
     start_feature_workers(dsp_ready);
     if (library_analyze) start_thread(la_listener);

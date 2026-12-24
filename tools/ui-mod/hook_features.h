@@ -47,6 +47,7 @@
     X(REVERB_TAIL, "reverb-tail") \
     X(JOG_NUDGE, "jog-nudge") \
     X(SRC_MODE, "src-mode") \
+    X(SONG_SOUND, "song-sound") \
     X(SQLITE_TUNING, "sqlite-tuning") \
     X(TELEMETRY_BLOCK, "telemetry-block") \
     X(VENDOR_UPDATE_BLOCK, "vendor-update-block") \

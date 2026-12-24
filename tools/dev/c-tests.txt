@@ -107,6 +107,14 @@ color-fx-harness any OUT=$W sh tools/ui-mod/colorfx/harness/run_harness_tests.sh
 pre-echo-lab any,alone sh tools/pre-echo-lab/run-tests.sh $W/build
 src-lab any,alone gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/src-lab $ALLOCWRAPS tools/src-lab/test_src_lab.c tools/src-lab/src_lab.c -lm -o $O && $O
 src-lab-armhf arm32,alone $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/src-lab $ALLOCWRAPS tools/src-lab/test_src_lab.c tools/src-lab/src_lab.c -lm -o $O && $O
+song-reader any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_song_reader.c -lm -o $O && $O
+song-reader-asan any gcc -std=gnu11 $ASAN -Wall -Wextra -Werror tools/ui-mod/test_song_reader.c -lm -o $O && $O
+song-reader-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_song_reader.c -lm -o $O && $O
+song-sound-hook arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_song_sound_hook.c $LIBS -o $O && $O $ENGINE_AZ04
+song-sound-hook-asan arm gcc -std=gnu11 $ASAN tools/ui-mod/test_song_sound_hook.c $LIBS -o $O && $O
+song-sound-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_song_sound_hook.c $LIBS -o $O && $O $ENGINE_GEN1 && $O $ENGINE_SCLIVE4
+keylock-curve arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_keylock_curve.c $LIBS -o $O && $O $ENGINE_AZ04
+keylock-curve-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_keylock_curve.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 src-mode arm gcc -std=gnu11 -O2 tools/ui-mod/test_src_mode.c $LIBS -o $O && $O
 src-mode-armhf arm32 $A32 -std=gnu11 -O2 tools/ui-mod/test_src_mode.c $LIBS -o $O && $O
 trackgain arm gcc -std=gnu11 $ASAN -Wall -Wextra -Werror tools/ui-mod/test_trackgain.c $LIBS -o $O && $O

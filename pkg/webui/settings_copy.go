@@ -27,7 +27,7 @@ var copyUIEnums = map[string][]string{
 	"stemsQuality":   uiStemsQualities,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
-	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes, "trackSound": uiTrackSounds,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
@@ -117,6 +117,9 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	}
 	if v.StemsEqPast != "only" { // the same for #541
 		delete(all, "stemsEqPast")
+	}
+	if v.TrackSound != "stock" { // and for Track Sound (#464)
+		delete(all, "trackSound")
 	}
 	return all
 }
@@ -222,6 +225,10 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	// Every version that has Stems EQ Mode sends it, so without this key the other deck's knobs make their part louder.
 	if _, ok := values["stemsEqPast"]; !ok && values["stemsEqMode"] != nil && copyUISupported("stemsEqPast", board) {
 		merged["stemsEqPast"] = json.RawMessage(`"louder"`)
+	}
+	// Every version sends Auto-Gain.
+	if _, ok := values["trackSound"]; !ok && values["autoGain"] != nil {
+		merged["trackSound"] = json.RawMessage(`"clean"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings

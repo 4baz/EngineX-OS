@@ -53,6 +53,9 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "phono_output.h"
 #include "jog_nudge.h"
 #include "src_mode.h"
+#include "song_reader.h"
+#include "song_guard.h"
+#include "keylock_curve.h"
 #include "dvs_rt.h"
 #include "mixer_inputs.h"
 #include "pioneer_fx.h"
@@ -126,6 +129,105 @@ static unsigned stems_stand_in(void *from, int64_t at, uint32_t n, float *const 
     for (unsigned c = 0; c < 2 * SC_SFX_PARTS; ++c)
         for (uint32_t i = 0; to[c] && i < n; ++i) to[c][i] = dry[c & 1][((uint32_t)at + i) % MAX_FRAMES];
     return 15;
+}
+
+/* #464: what a block costs with four decks without key lock, by the long filter, each with its Stems (eight channels) as well. */
+static int song_stand_in(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[])
+{
+    (void)from;
+    for (uint32_t c = 0; c < channels; ++c)
+        for (uint32_t i = 0; i < n; ++i) to[c][i] = dry[c & 1][((uint32_t)at + i) % MAX_FRAMES];
+    return 1;
+}
+static unsigned song_blocks(void)
+{
+    static struct sr_reader songs[4][2];
+    static _Alignas(16) unsigned char room[1 << 20];
+    struct sr_tables *t = (struct sr_tables *)room;
+    static const double speeds[] = {0.92, 1.06, 2.2, 7.5};
+    unsigned missed = 0;
+    assert(sr_tables_bytes(64) <= sizeof room);
+    sr_tables_make(t, 64);
+    resident(songs, sizeof songs);
+    for (unsigned i = 0; i < MAX_FRAMES; ++i) dry[0][i] = dry[1][i] = 0.1f * sinf((float)i * 0.065f);
+    for (unsigned s = 0; s < 4; ++s) {
+        const unsigned frames = s & 1 ? 512 : 225;
+        const uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass)
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d)
+                    for (unsigned i = 0; i < frames; ++i) {
+                        float two[2], eight[8];
+                        const double at = 10000 + d * 100000 + (block * (double)frames + i) * speeds[s];
+                        const int ok = sr_frame(&songs[d][0], t, at, 2, song_stand_in, NULL, two) & sr_frame(&songs[d][1], t, at, 8, song_stand_in, NULL, eight);
+                        observed = ok ? two[0] + eight[7] : 0.0f;
+                    }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+            }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("songs-4-decks-stems", frames, (unsigned)(speeds[s] * 100), budget, maximum, misses);
+        missed += misses;
+    }
+    return missed;
+}
+
+/* #544: the end of the time stretcher of four decks with key lock in the same block. Each has 512 samples of its song at a time, so this comes once in
+ * two to five blocks, and not for all four at once; and as many again with a key that is shifted up. */
+static unsigned keylock_blocks(void)
+{
+    static struct sc_curve curves[4];
+    static struct sc_curve_room rooms[4];
+    static _Alignas(16) unsigned char room[1 << 20];
+    static float out[2][4096];
+    struct sr_tables *t = (struct sr_tables *)room;
+    static const float steps[] = {0.998086f, 1.059463f};
+    unsigned missed = 0;
+    sr_tables_make(t, 64);
+    resident(curves, sizeof curves);
+    resident(rooms, sizeof rooms);
+    resident(out, sizeof out);
+    for (unsigned s = 0; s < 2; ++s) {
+        const uint64_t budget = (uint64_t)225 * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass) {
+            double at[4] = {0, 0, 0, 0};
+            for (unsigned d = 0; d < 4; ++d) {
+                curves[d].room = &rooms[d];
+                sc_curve_start(&curves[d]);
+            }
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d) {
+                    int theirs = 0;
+                    for (; (int)at[d] < 501; at[d] += (double)steps[s]) theirs++;
+                    at[d] -= 501;
+                    sc_curve_take_in(&curves[d], (const float *const[2]){dry[0], dry[1]}, 501);
+                    const int given = sc_curve_run(&curves[d], steps[s], 501, (float *const[2]){out[0], out[1]}, theirs, t);
+                    observed = out[0][given / 2];
+                    assert(curves[d].known);
+                }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+            }
+        }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("key-lock-4-decks", 225, (unsigned)(steps[s] * 100), budget, maximum, misses);
+        missed += misses;
+    }
+    return missed;
 }
 
 int main(void)
@@ -255,6 +357,8 @@ int main(void)
         report("stem-fx-4-decks", frames, 0, budget, maximum, misses);
         failures += misses;
     }
+    failures += song_blocks();
+    failures += keylock_blocks();
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {

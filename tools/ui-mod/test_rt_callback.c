@@ -429,6 +429,127 @@ static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in
 }
 #endif
 
+/* #464: four decks without key lock, each with its song and its Stems, through song_reader.h: at a tempo, scratched, in reverse, over a load and with
+ * a source that is busy now and then. */
+static float rt_song[1 << 14][SR_CHANNELS];
+static _Alignas(16) unsigned char rt_song_reader[8][64], rt_song_source[256], rt_song_spots[2][64];
+static unsigned rt_song_missed, rt_song_own;
+static double rt_song_place(const void *spot, double at) { return spot == rt_song_spots[1] ? 5e6 - at : at; }
+static uint32_t rt_song_ask(double at, void *self, uint32_t channels, float *out) { /* one frame, as Engine gives it at a whole place */
+    static unsigned tries;
+    if (++tries % 1900 == 0) return 0;
+    const double place = rt_song_place(SONG_FIELD(self, SONG_SPOT, const void *), at);
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)place & ((1 << 14) - 1)][c];
+    return 1;
+}
+static uint32_t rt_song_frame(double at, void *self, uint32_t channels, float *out) {
+    (void)self;
+    rt_song_own++;
+    for (uint32_t c = 0; c < channels; c++) out[c] = rt_song[(unsigned)at & ((1 << 14) - 1)][c];
+    return 1;
+}
+static void rt_song_init(void) {
+    for (unsigned i = 0; i < 1 << 14; i++) for (unsigned c = 0; c < SR_CHANNELS; c++) rt_song[i][c] = 0.3f * sinf((float)(i % 8192) * 0.1f + (float)c);
+    song_ask = rt_song_ask;
+    song_frame_original = rt_song_frame;
+    for (unsigned k = 0; k < 8; k++) {
+        const void *spot = rt_song_spots[k / 2 == 3], *source = rt_song_source;
+        const int64_t length = 10000000;
+        memcpy(rt_song_reader[k] + SONG_SPOT, &spot, sizeof spot);
+        memcpy(rt_song_reader[k] + SONG_SOURCE, &source, sizeof source);
+        memcpy(rt_song_reader[k] + SONG_FRAMES, &length, sizeof length);
+    }
+    for (unsigned b = 0; b < 2; b++) {
+        const uintptr_t place = (uintptr_t)rt_song_place;
+        memcpy(rt_song_spots[b] + SPOT_FN, &place, sizeof place);
+    }
+    static uintptr_t slots[16];
+    slots[4] = (uintptr_t)hook_song_frame; /* as after the patch */
+    song_slots = slots;
+    song_sound_settings(1);
+    song_asked = 1;
+    song_sound_poll();
+    assert(song_plays);
+}
+static void rt_song_decks(int frames) {
+    static double at[4] = {1000.3, 2000.7, 3e6, 4e6};
+    static unsigned blocks;
+    blocks++;
+    if (blocks % 50 == 0) __atomic_fetch_add(&song_loads, 1, __ATOMIC_ACQ_REL);
+    song_step = blocks / 100 % 4 == 3 ? 1 : 0; /* the short filter as well, and the way there */
+    for (unsigned d = 0; d < 4; d++) {
+        const double speed = d == 0 ? 1.0088 : d == 1 ? 5.0 * ((int)(blocks % 16) - 8) / 8.0 : d == 2 ? 2.1768 : 0.92;
+        for (int i = 0; i < frames; i++) {
+            float two[2], eight[8];
+            assert(hook_song_frame(at[d], rt_song_reader[2 * d], 2, two) == 1 && hook_song_frame(at[d], rt_song_reader[2 * d + 1], 8, eight) == 1);
+            if (!(fabsf(two[0]) < 1.0f && fabsf(eight[7]) < 1.0f)) rt_song_missed++;
+            at[d] += speed;
+            if (at[d] > 4.9e6 || at[d] < 100) at[d] = 1e6;
+        }
+    }
+    assert(!rt_song_missed);
+}
+
+/* Four decks with key lock (keylock_curve.h): a stretcher each that calls its curve as the library does, while the tempo moves, the song jumps, the key is
+ * shifted, the choice is changed, and with one that is made and deleted all the time. */
+static float rt_kl_block[2][2 * 1200];
+static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; } rt_stretchers[5];
+static uintptr_t rt_kl_table[17];
+static unsigned rt_keylock_blocks;
+static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0; return 0; }
+static int rt_kl_front(void *self, float *const *in, int n, float *const *out, int how) {
+    (void)in, (void)n, (void)how;
+    return hook_keylock_curve_efficient(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
+}
+static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
+static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
+static void rt_kl_gone(void *self) { (void)self; }
+static int rt_kl_curve(float step, void *core, float *const *in, int n, float *const *out) {
+    double *at = &((struct { const void *vtable; double at; } *)core)->at;
+    int given = 0;
+    (void)in;
+    for (; (int)*at < n; *at += (double)step) out[0][given] = out[1][given] = 0.25f, given++;
+    *at -= n;
+    return given;
+}
+static void rt_keylock_init(void) {
+    keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
+    keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
+    keylock_cores[0] = (uintptr_t)rt_kl_table;
+    for (unsigned d = 0; d < 5; d++) {
+        rt_stretchers[d].inner = &rt_stretchers[d].within;
+        rt_stretchers[d].within.channels = 2;
+        rt_stretchers[d].within.core = &rt_stretchers[d].core;
+        rt_stretchers[d].core.vtable = rt_kl_table;
+    }
+}
+static void rt_keylock_decks(void) {
+    const unsigned now = rt_keylock_blocks++;
+    const int was = song_on;
+    float pitch = 1.0f, *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
+    song_on = now % 97 < 80;
+    for (unsigned d = 0; d < 5; d++) {
+        struct rt_stretcher *t = &rt_stretchers[d];
+        const float stretch = 1.0f / (0.92f + 0.05f * (float)d + 0.0001f * (float)(now / 8 % 100));
+        const int whole = (int)(stretch * 512);
+        for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        if (d == 4 && now % 40 == 39) hook_keylock_gone(t);
+        if (now % (300 + d) == 0 || (d == 4 && now % 40 == 0)) {
+            hook_keylock_start(t);
+            hook_keylock_stretch(stretch, t, &pitch, 1);
+            assert(hook_keylock_front(t, out, 256, out, 0) > 200);
+        }
+        assert(hook_keylock_place(t) <= t->in);
+        hook_keylock_stretch(stretch, t, &pitch, 1);
+        const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
+        const int given = hook_keylock_curve_efficient(step, &t->core, out, whole, out);
+        assert(given > 0 && given < 600);
+        for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
+        t->in += 512;
+    }
+    song_on = was;
+}
+
 static void audio_block(int channels, int frames) {
     rt_copy_bytes = 0;
     rt_copy_max = 0;
@@ -486,6 +607,12 @@ static void audio_block(int channels, int frames) {
     }
     rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
+    rt_song_decks(frames);
+    const size_t others = rt_copy_bytes; /* the key lock part has a limit of its own, so that the one for all the rest stays as it was */
+    rt_copy_bytes = 0;
+    rt_keylock_decks();
+    assert(rt_copy_bytes <= 57344u); /* five stretchers at once: 6 KB for a block of each, and all of them just started */
+    rt_copy_bytes = others;
     rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
@@ -547,6 +674,8 @@ static void *rt_contended_controls(void *unused) {
 #endif
 
 int main(int argc, char **argv) {
+    rt_keylock_init();
+    rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
     for (unsigned i = 0; i < MAX_FRAMES * 8u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;

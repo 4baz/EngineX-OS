@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "song_reader.h"
+
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error EXLS requires little-endian PCM and atomics
 #endif
@@ -358,6 +360,8 @@ struct ls_single {
     double was;
     float gain[4], wet, apart[2]; /* wet: how far Engine's mix is replaced; apart: by what it differs */
     float edge[2];                /* the last frame that was played */
+    const struct sr_tables *tables; /* the song is made by song_reader.h (#464): the parts as well, or what the others leave of the mix is not the melody */
+    struct sr_reader *reader;       /* where it keeps them; NULL: Engine's curve */
 };
 
 /* Key lock switched while a part is out: the other way of reading goes on from here, or the part would flash up. */
@@ -416,6 +420,26 @@ static inline unsigned ls_window(const struct ls_shm_region *shm, size_t bytes, 
     return LS_LOAD(p[0].slot->seq) == p[0].seq && (cut == n || LS_LOAD(p[1].slot->seq) == p[1].seq) ? planes : 0;
 }
 
+/* The parts for song_reader.h: vocals left and right, bass, drums, melody. */
+struct ls_from { struct ls_single *s; const struct ls_shm_region *shm; size_t bytes; };
+static inline int ls_fetch(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[])
+{
+    const struct ls_from *f = (const struct ls_from *)from;
+    float part[4][LS_WINDOW][2];
+    for (uint32_t done = 0; done < n; done += LS_WINDOW) {
+        const uint32_t run = n - done < LS_WINDOW ? n - done : LS_WINDOW;
+        const unsigned planes = ls_window(f->shm, f->bytes, at + done, part);
+        if (!planes)
+            return 0;
+        if (at + done + LS_WINDOW > 0 && at + done < (int64_t)LS_LOAD(f->shm->header.total_frames)) /* outside of the track it says nothing */
+            f->s->planes = planes;
+        for (uint32_t c = 0; c < channels; c++)
+            for (uint32_t i = 0; i < run; i++)
+                to[c][done + i] = c / 2 < planes ? part[c / 2][i][c & 1] : 0.f;
+    }
+    return 1;
+}
+
 static inline float ls_towards(float v, float to)
 {
     const float step = 1.f / LS_RAMP;
@@ -426,6 +450,7 @@ static inline float ls_towards(float v, float to)
 static inline void ls_single_frame(struct ls_single *s, const struct ls_shm_region *shm, size_t bytes, double at, const float gains[4], float out[2])
 {
     int all = 1, there = 0;
+    float now[4][2] = {{0.f, 0.f}};
     for (unsigned k = 0; k < 4; k++) {
         if (!ls_finite(gains[k]) || gains[k] < 0.f || gains[k] > 4.f)
             shm = NULL;
@@ -439,11 +464,17 @@ static inline void ls_single_frame(struct ls_single *s, const struct ls_shm_regi
         s->bound = shm;
         s->generation = shm ? LS_LOAD(shm->header.generation) : 0;
         s->planes = s->wait = 0;
+        if (s->reader)
+            sr_forget(s->reader);
     }
     int64_t place = (int64_t)at;
     place -= at < (double)place;
     const float t = (float)(at - (double)place);
-    if (shm) {
+    if (shm && s->tables && s->reader) {
+        struct ls_from from = {s, shm, bytes};
+        there = sr_frame(s->reader, s->tables, at, 8, ls_fetch, &from, &now[0][0]);
+        s->from = -LS_WINDOW * 4; /* s->part is not read now */
+    } else if (shm) {
         there = s->planes && place > s->from && place + 2 < s->from + LS_WINDOW;
         if (!there && s->wait)
             s->wait--;
@@ -455,17 +486,22 @@ static inline void ls_single_frame(struct ls_single *s, const struct ls_shm_regi
         }
     }
     s->was = at;
-    if (there) {
+    if (there && !(s->tables && s->reader)) {
         const unsigned i = (unsigned)(place - s->from);
+        for (unsigned k = 0; k < s->planes; k++) {
+            const float (*f)[2] = (const float (*)[2])&s->part[k][i];
+            for (unsigned c = 0; c < 2; c++)
+                now[k][c] = t == 0.f ? f[0][c] : ls_between(f[-1][c], f[0][c], f[1][c], f[2][c], t);
+        }
+    }
+    if (there) {
         for (unsigned k = 0; k < 4; k++)
             s->gain[k] = ls_towards(s->gain[k], gains[k]);
         for (unsigned c = 0; c < 2; c++) {
             float y = 0.f, sum = 0.f;
             for (unsigned k = 0; k < s->planes; k++) {
-                const float (*f)[2] = (const float (*)[2])&s->part[k][i];
-                const float v = t == 0.f ? f[0][c] : ls_between(f[-1][c], f[0][c], f[1][c], f[2][c], t);
-                y += s->gain[k] * v;
-                sum += v;
+                y += s->gain[k] * now[k][c];
+                sum += now[k][c];
             }
             if (s->planes == 3)
                 y += s->gain[3] * (out[c] - sum);
