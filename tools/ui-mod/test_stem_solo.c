@@ -36,8 +36,17 @@ static void test_rule(void) {
     /* nothing past 12: nothing changes, whatever is below */
     CHECK(!sc_solo_rule((const float[4]){0, -40, -12, 0}, 0, left) && left[0] == 1 && left[1] == 1 && left[2] == 1 && left[3] == 1, "changed below 12");
     CHECK(sc_solo_rule((const float[4]){TOP, 0, -12, 0}, 0, left) == 1 && left[0] == 1 && !left[1] && !left[2] && !left[3], "the far right alone");
-    /* two past 12: both stay, the rest goes by the one that is turned further */
-    CHECK(sc_solo_rule((const float[4]){TOP / 4, 0, TOP / 2, 0}, 0, left) == 5 && left[0] == 1 && left[2] == 1 && left[1] == sc_solo_rest(TOP / 2) && left[3] == left[1], "two past 12");
+    /* two past 12: the rest goes by the one that is turned further, its part is whole, and the second one's comes back by how far its knob is behind (#551) */
+    CHECK(sc_solo_rule((const float[4]){TOP / 4, 0, TOP / 2, 0}, 0, left) == 5 && left[2] == 1 && left[0] == sc_solo_rest(TOP / 4) && left[1] == sc_solo_rest(TOP / 2) && left[3] == left[1], "two past 12");
+    before = 0.0f;
+    for (int cc = 64; cc <= 127; cc++) { /* one at the far right, the second from 12 to there: from silence to whole, always louder, and no step is a jump */
+        const float db = TOP * (float)(cc - 64) / 63.0f;
+        const unsigned past = sc_solo_rule((const float[4]){TOP, 0, 0, db}, 0, left);
+        CHECK(past == (cc > 64 ? 9u : 1u) && left[0] == 1 && !left[1] && !left[2] && left[3] >= before && left[3] - before < 0.02f, "the second knob at step %d: %f after %f", cc, (double)left[3], (double)before);
+        if (cc == 96) CHECK(in_db(left[3]) < -6.0f && in_db(left[3]) > -8.0f, "the second knob halfway: its part at %.1f dB", (double)in_db(left[3]));
+        before = left[3];
+    }
+    CHECK(before == 1.0f, "both at the far right: the second part at %f", (double)before);
     CHECK(sc_solo_rule((const float[4]){1, 1, 1, 1}, 0, left) == 15 && left[0] == 1 && left[1] == 1 && left[2] == 1 && left[3] == 1, "all past 12");
     CHECK(sc_solo_rule((const float[4]){TOP, 0, 0, 0}, 1u << BASS, left) == 1 && left[1] == 1 && !left[2] && !left[3], "a part a pad brought back");
 }
@@ -310,8 +319,11 @@ static void test_knobs(void) {
     knob(1, VOCAL, TOP);
     CHECK(plays(1, 1, 0, 0, 0) && lights[1] == LIT(VOCAL), "far right: only the vocal, lights %x", lights[1]);
     CHECK(switched(1) == 15 && GET(sas[1], SFX_LEVELS + 4 * DRUMS, float) == 0.0f && GET(sas[1], SFX_LEVELS, float) == TOP, "Engine's own levels are not the knobs' any more");
-    knob(1, DRUMS, TOP / 4); /* the second one: at its level at once, the rest stays out by the further one */
-    CHECK(plays(1, 1, 0, 1, 0) && lights[1] == LIT(VOCAL, DRUMS), "two past 12, lights %x", lights[1]);
+    knob(1, DRUMS, TOP / 4); /* the second one: a little (#551), the rest stays out by the further one */
+    CHECK(plays(1, 1, 0, sc_solo_rest(TOP - TOP / 4), 0) && lights[1] == LIT(VOCAL, DRUMS), "two past 12, lights %x", lights[1]);
+    knob(1, DRUMS, TOP);
+    CHECK(plays(1, 1, 0, 1, 0) && lights[1] == LIT(VOCAL, DRUMS), "two at the far right, lights %x", lights[1]);
+    knob(1, DRUMS, TOP / 4);
     knob(1, VOCAL, 0.0f);
     const float quarter = sc_solo_rest(TOP / 4);
     CHECK(plays(1, quarter, quarter, 1, quarter), "the first one back at 12");

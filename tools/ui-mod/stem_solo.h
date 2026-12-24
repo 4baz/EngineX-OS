@@ -2,7 +2,8 @@
  *
  * Engine plays a part louder when its knob is turned past 12. Here the part stays at its own level, and the parts whose knob is not past 12 fade
  * out the further that knob is turned: the way a knob takes its own part out below 12 (scTransformStemKnob), mirrored. Halfway they are 7 dB down,
- * at the end they are silent. With two knobs past 12 both parts stay, and the rest goes by the one that is turned further. Below 12 nothing changes.
+ * at the end they are silent. With two knobs past 12 the rest goes by the one that is turned further. Its part plays whole, the second one's by how far its
+ * knob is behind (#551): a little past 12 it is a little louder than the rest, halfway 7 dB down, beside the first it is whole. Below 12 nothing changes.
  *
  * No libm, no memory, no state: the hook runs it on a deck's render thread (stem_solo_amounts in engine_ui_hook.c). */
 #ifndef ENGINEX_STEM_SOLO_H
@@ -23,7 +24,7 @@ static float sc_solo_rest(float db) {
 }
 
 /* db: the four levels as their knobs have them. stay: the parts (bits) a pad brought back while they were silent. left: what to play each part's
- * own level with; a part whose knob is past 12 plays at 0 dB. Returns the parts whose knob is past 12; 0 leaves every part as it is. */
+ * own level with; the part whose knob is furthest past 12 plays at 0 dB. Returns the parts whose knob is past 12; 0 leaves every part as it is. */
 static unsigned sc_solo_rule(const float db[SC_SOLO_PARTS], unsigned stay, float left[SC_SOLO_PARTS]) {
     unsigned past = 0;
     float most = 0.0f;
@@ -32,8 +33,7 @@ static unsigned sc_solo_rule(const float db[SC_SOLO_PARTS], unsigned stay, float
             past |= 1u << k;
             if (db[k] > most) most = db[k];
         }
-    const float rest = sc_solo_rest(most);
-    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) left[k] = (past | stay) >> k & 1u ? 1.0f : rest;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) left[k] = stay >> k & 1u ? 1.0f : sc_solo_rest(past >> k & 1u ? most - db[k] : most);
     return past;
 }
 #endif
