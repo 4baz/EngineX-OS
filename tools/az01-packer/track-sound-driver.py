@@ -194,18 +194,30 @@ def started():
 
 
 def load_known(name, d=1):
-    """The song with its name and beat grid, as a DJ has it who loads from the list. By its path, which is all this driver has, a file comes without both (120 BPM) while its
-    drive is the one that is browsed, and EngineX browses the only drive by itself. So it is doubled to the other deck and back: a double loads the library's row."""
-    what = lambda x: str(js("[tr('/Engine/Deck%d/Track/FileName').string,+tr('/Engine/Deck%d/OriginalBPM').unnormalized,tr('/Engine/Deck%d/Track/SongAnalyzed').state].join()" % (x, x, x)))
-    known = lambda v: v.startswith(name + ",") and v.endswith("true") and not v.startswith(name + ",120,")
-    load_song(name, d)
-    if not known(what(d)):
-        for to in (3 - d, d):
-            time.sleep(1.2)
-            tap("/Engine/Deck%d/InstantDouble/Sync" % to)
-            if not until(lambda: what(to), known, 30, 0.3):
-                raise RuntimeError("no grid for %s on deck %d: %s" % (name, to, what(to)))
-    return what(d)
+    """The song with its name and beat grid: from the library's list, as a DJ takes it. By its path, which is all the probe's load() has, a file comes without both and goes by
+    120 BPM while its drive is the one that is browsed (EngineX browses the only drive by itself), and its double, a load from the library, by the real tempo."""
+    known = lambda: (lambda v: v[0] == name and v[2] and abs((v[1] or 120) - 120) > 0.01)(
+        js("[tr('/Engine/Deck%d/Track/FileName').string,+tr('/Engine/Deck%d/OriginalBPM').unnormalized,tr('/Engine/Deck%d/Track/SongAnalyzed').state]" % (d, d, d)))
+    js("(load(%s, %d), 1)" % (json.dumps("/media/STICK/music/" + name), d))  # the library gets it
+    if until(known, bool, 12, 0.3):
+        return
+    for n in range(8):
+        have = browse()
+        js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % (n % max(1, len(have))))
+        time.sleep(0.4)
+        js("(tr('/Client/Librarian/LoadToDeck%d').state = true, 1)" % d)
+        if until(known, bool, 8, 0.3):
+            js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+            return
+    raise RuntimeError("%s has no beat grid on deck %d" % (name, d))
+
+
+def load_any(name, d):
+    """Another song, no matter whether the deck knows its name."""
+    js("(load(%s, %d), 1)" % (json.dumps("/media/STICK/music/" + name), d))
+    time.sleep(0.5)
+    until(lambda: js("tr('/Engine/Deck%d/Track/SongLoaded').state&&!tr('/Engine/Deck%d/Track/SongLoading').state" % (d, d)), bool, 15, 0.2)
+    time.sleep(1)
 
 
 def seconds_of(d=1):
@@ -854,7 +866,7 @@ def case_double():
                     for d in (1, 2):
                         put("/Engine/Deck%d/Play" % d, "state", False)
                         tap("/Engine/Deck%d/UnSync" % d)
-                    load_song(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)
+                    load_any(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)
                     for d in (1, 2):
                         put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
                     tempo(1, pct), tempo(2, pct)
@@ -910,19 +922,22 @@ def case_look():
                              "'analysed '+g('Track/SongAnalyzed','state'),'original '+(+g('OriginalBPM','unnormalized')).toFixed(3),'now '+(+g('CurrentBPM','unnormalized')).toFixed(3),'speed '+(+g('Speed','value')).toFixed(5),"
                              "'range '+g('SpeedRange','string'),'sync '+g('SyncMode','string'),'master '+g('DeckIsMaster','state'),'plays '+g('Play','state')].join(' ')}).concat(['master tempo '+(+(tr('/Engine/Master/MasterTempo')||{}).unnormalized).toFixed(3)]).join(' | ')"))
     song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+    started()
     show("before")
-    time.sleep(float(os.environ.get("TRACK_WAIT", "0")))
-    say("INFO", "library before", library_rows(song))
-    say("INFO", "load on deck 1", load_song(song, 1)); show("deck 1 has the song")
-    say("INFO", "library", library_rows(song))
-    time.sleep(4); show("four seconds later"); say("INFO", "library", library_rows(song))
-    say("INFO", "load on deck 2", load_song(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)); show("deck 2 has another song")
+    if os.environ.get("TRACK_KNOWN", "1") == "1":
+        load_known(song, 1)
+    else:
+        say("INFO", "load on deck 1", load_song(song, 1))
+    show("deck 1 has the song"); say("INFO", "library", library_rows(song))
+    if os.environ.get("TRACK_OTHER", "low") != "-":
+        say("INFO", "load on deck 2", load_song(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)); show("deck 2 has another song")
     put("/Engine/Deck1/Play", "state", True); time.sleep(1); show("deck 1 plays")
-    tap("/Engine/Deck1/RequestMaster"), tap("/Engine/Deck1/Sync"), tap("/Engine/Deck2/Sync"); time.sleep(0.7); show("SYNC on both")
+    if os.environ.get("TRACK_HELD", "1") == "1":
+        tap("/Engine/Deck1/RequestMaster"), tap("/Engine/Deck1/Sync"), tap("/Engine/Deck2/Sync"); time.sleep(0.7); show("SYNC on both")
     tap("/Engine/Deck2/InstantDouble/Sync")
-    for i in range(10):
-        time.sleep(0.4); show("double +%.1f s" % (0.4 * (i + 1)))
-    say("INFO", "beside", beside(3, 0.5))
+    for i in range(8):
+        time.sleep(0.4); show("double +%.1f s" % (0.4 * (i + 1))); say("INFO", "beside", beside(2, 0.2))
+    say("INFO", "beside", beside(4, 0.5))
     for d in (1, 2):
         put("/Engine/Deck%d/Play" % d, "state", False)
 
