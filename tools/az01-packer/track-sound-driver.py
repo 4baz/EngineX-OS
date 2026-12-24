@@ -10,6 +10,10 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click
        loads   a hundred loads on every deck (TRACK_LOADS), song after song, with previews: how many places the hook has in use (its log)
        four    four decks with their Stems, Key Lock off, effects on, one deck scratched, TRACK_SECONDS each way: for a hook built with a trace
+       loops   loops of 4 beats down to the shortest one (shorter than what the filter reads), forwards and backwards, TRACK_LOCKS=1 with Key Lock:
+               Clean and Stock have to be heard at the same time, and the seam must not click more than Stock's does
+       odd     files that are not what they say (WAV, MP3, FLAC and M4A broken off at two fifths, --songs makes them with ffmpeg), mono, a twentieth of a second,
+               22 to 192 kHz: played up to where they really end, behind it and backwards from there, TRACK_LOCKS='0 1' without and with Key Lock
   and with Key Lock on:
        keylock two tones at 0, +2, -6 and +7.9 %, backwards as well: the strongest thing beside each. Clean has nothing within 80 dB, Stock has it 14 dB below
        kmoves  the moves of above, and the choice changed in the middle of the sound
@@ -23,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "odd", "loops")
 
 
 def songs(folder):
@@ -110,8 +114,23 @@ def marks(x, sr):
     return np.array(out)
 
 
+def odd_songs(folder):
+    """A tone of 1 kHz, 60 seconds; what is behind the 24th was never copied."""
+    import subprocess
+    tone = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
+    for name, rate, seconds, how in (("cut.wav", 44100, 60, ["-ac", "2"]), ("cut.mp3", 44100, 60, ["-ac", "2", "-q:a", "2"]), ("cut.flac", 44100, 60, ["-ac", "2"]),
+                                     ("cut.m4a", 44100, 60, ["-ac", "2", "-b:a", "256k", "-movflags", "+faststart"]), ("mono.wav", 44100, 60, ["-ac", "1"]),
+                                     ("mono.mp3", 44100, 60, ["-ac", "1"]), ("tiny.wav", 44100, 0.05, ["-ac", "2"]), ("second.wav", 44100, 1, ["-ac", "2"]),
+                                     *(("rate%d.wav" % n, n, 60, ["-ac", "2"]) for n in (22050, 88200, 96000, 192000))):
+        out = "%s/%s" % (folder, name)
+        subprocess.run([*tone, "sine=f=1000:r=%d:d=%s" % (rate, seconds), "-filter:a", "volume=8dB", *how, out], check=True)
+        if name.startswith("cut"):
+            os.truncate(out, os.path.getsize(out) * 2 // 5)
+
+
 if "--songs" in sys.argv:
     songs(sys.argv[sys.argv.index("--songs") + 1])
+    odd_songs(sys.argv[sys.argv.index("--songs") + 1])
     sys.exit(0)
 
 head = open(os.path.join(HERE, "stem-fx-driver.py")).read()  # the probe, the sound card's recording, the panel, loading with Stems
@@ -507,7 +526,81 @@ def case_beat():
     tempo(1, 0)
 
 
-ORDER = {"keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+def case_odd():
+    """Engine reads such a song in single frames, and there it answers with silence behind the real end. Whatever reads it in blocks has to hold there as well."""
+    alive = lambda: os.path.exists(a.root + "/proc/%d" % a.engine)
+    only = os.environ.get("TRACK_ODD", "")
+    names = [n for n in sorted(os.listdir(a.root + "/media/STICK/music")) if n.split(".")[0] in ("cut", "mono", "tiny", "second", "rate22050", "rate88200", "rate96000", "rate192000") and only in n]
+    for lock in [bool(int(x)) for x in os.environ.get("TRACK_LOCKS", "0 1").split()]:
+        for name in names:
+            line = []
+            for how in ("stock", "clean"):
+                sound(how)
+                load_song(name)
+                put("/Engine/Deck1/Track/KeyLock", "state", lock)
+                tempo(1, 1.7)
+                length = js("tr('/Engine/Deck1/Track/TrackLength').unnormalized / (tr('/Engine/Deck1/Track/SampleRate').unnormalized || 44100)")
+                spots = {"at 10 s": 10, "over the real end": 22.5, "behind it": 40, "the last second": max(length - 1.5, 0)} if length > 5 else {"all": 0}
+                for what, second in spots.items():
+                    if second < length:
+                        go_to(second)
+                    play()
+                    time.sleep(0.3)
+                    x = take(2.5)
+                    if what in ("behind it", "over the real end"):
+                        put("/Engine/Deck1/Track/Bleep", "state", True)
+                        time.sleep(0.7)
+                        put("/Engine/Deck1/Track/Bleep", "state", False)
+                    play(False)
+                    s, bin_ = spectrum(x), RATE / len(x)
+                    top = int(np.argmax(s))
+                    line.append("%s, %s: %.0f Hz %.1f dB, highest %.3f" % (how, what, top * bin_, 20 * np.log10(s[top] + 1e-9), np.abs(x).max()))
+                    if not alive():
+                        check(False, "%s (%.1f s), Key Lock %s: Engine is still running" % (name, length, "on" if lock else "off"), "; ".join(line))
+                        return
+            check(True, "%s (%.1f s), Key Lock %s: Engine is still running" % (name, length, "on" if lock else "off"), "; ".join(line))
+
+
+def case_loops():
+    """The deck jumps at every seam, a hundred times a second in the shortest loop, and each time the filter has to have the song on both sides of it."""
+    load_song("master.wav")
+    path = "/Engine/Deck1/Track/"
+    lock = os.environ.get("TRACK_LOCKS", "0") == "1"
+    put(path + "KeyLock", "state", lock)
+    say("INFO", "loop size", js("[tr('%sAutoLoopIndex').index, tr('%sAutoLoopLabel').string].join()" % (path, path)))
+    for pct in (0, 3.1):
+        for back in (False, True):
+            for size in (0, 2, 4, 7):
+                heard = {}
+                for how in ("stock", "clean", "stock", "clean"):
+                    sound(how)
+                    tempo(1, pct)
+                    play(False)
+                    put(path + "AutoLoopIndex", "index", size)
+                    go_to(20)
+                    time.sleep(0.4)
+                    js("(tr('%sAutoLoopEnable').state = true, tr('%sAutoLoopEnable').state = false, 1)" % (path, path))
+                    if back:
+                        put(path + "Bleep", "state", True)
+                    play()
+                    time.sleep(0.6)
+                    x = take(1.5)
+                    on = js("tr('%sLoopEnableState').state" % path)
+                    play(False)
+                    if back:
+                        put(path + "Bleep", "state", False)
+                    if js("tr('%sLoopEnableState').state" % path):
+                        js("(tr('%sAutoLoopEnable').state = true, tr('%sAutoLoopEnable').state = false, 1)" % (path, path))
+                    s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+                    f = np.fft.rfftfreq(len(x), 1 / RATE)
+                    c = np.fft.irfft(np.abs(np.fft.rfft(x - x.mean(), 2 * len(x))) ** 2)[int(0.002 * RATE):int(1.2 * RATE)]
+                    heard[how] = [on, round((int(np.argmax(c)) + int(0.002 * RATE)) * 1000 / RATE, 2), 10 * np.log10(s[f > 14000].sum() / s.sum() + 1e-12), 10 * np.log10(np.mean(x ** 2) + 1e-12), int((np.abs(x) < 1e-7).sum())]
+                a_, b_ = heard["stock"], heard["clean"]
+                check(b_[0] == a_[0] and abs(b_[1] - a_[1]) < 0.1 and abs(b_[3] - a_[3]) < 1 and b_[4] <= a_[4] + 32, "loop size %d, Key Lock %s, %+.1f %%%s" % (size, "on" if lock else "off", pct, ", backwards" if back else ""),
+                      "in the loop, its length in ms, above 14 kHz in dB, level in dB, silent samples: stock %s, clean %s" % (a_, b_))
+
+
+ORDER = {"odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
