@@ -97,7 +97,9 @@ int main(void) {
     CHECK(all_exact(&h) && !hp_limit, "0 dB: every output to the bit");
 
     static const struct { const char *text; float gain; } steps[] = {{"headphone_gain=6\n", 1.99526f}, {"headphone_gain=10\n", 3.16228f}, {"headphone_gain=1\n", 1.12202f},
-        {"headphone_gain=-10\n", 0.316228f}, {"headphone_gain=-1\n", 0.891251f}, {"headphone_gain=99\n", 3.16228f}, {"headphone_gain=-99\n", 0.316228f}, {"headphone_gain=loud\n", 1.0f}};
+        {"headphone_gain=-10\n", 0.316228f}, {"headphone_gain=-1\n", 0.891251f}, {"headphone_gain=-6 \r\n", 0.501187f},
+        /* what the service does not take for a gain is 0 dB on both screens, so it is here: never louder than what the DJ reads */
+        {"headphone_gain=99\n", 1.0f}, {"headphone_gain=11\n", 1.0f}, {"headphone_gain=-99\n", 1.0f}, {"headphone_gain=10dB\n", 1.0f}, {"headphone_gain=9.5\n", 1.0f}, {"headphone_gain=loud\n", 1.0f}, {"headphone_gain=\n", 1.0f}};
     level = 0.2f; /* +10 dB stays below the limiter's knee */
     for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++) {
         settings(steps[i].text);
@@ -109,6 +111,18 @@ int main(void) {
         snprintf(what, sizeof what, "%.*s: x%.4f to x%.4f, the others to the bit, no jump in the turn (%.4f a sample)", (int)strcspn(steps[i].text, "\n"), steps[i].text, (double)h.least, (double)h.most, (double)turn);
         CHECK(near(h.most, steps[i].gain) && near(h.least, steps[i].gain) && quiet && others_exact(&h, 1) && turn < 0.01f, what);
     }
+
+    /* a file that cannot be read for a moment: quieter headphones stay quiet */
+    settings("headphone_gain=-10\n");
+    hear(60, 1);
+    four_deck_settings = "/nonexistent/settings.conf";
+    lim_poll_once();
+    h = hear(300, 1);
+    CHECK(near(h.most, 0.316228f) && near(h.least, 0.316228f), "the settings cannot be read: the headphones stay at -10 dB");
+    settings("lang=en\n");
+    hear(60, 1);
+    h = hear(300, 1);
+    CHECK(all_exact(&h), "a file without the setting: 0 dB again");
 
     /* a loud song: a boost ends in the limiter, also while it is taken back; the limiter of the other outputs stays off */
     level = 0.95f;

@@ -3724,11 +3724,20 @@ static int lim_poll_timeout(int inotify_ok) {
     return timeout_ms;
 }
 
+enum { SC_HP_MAX_DB = 10 };
+/* What headphone_gain= says: a whole number from -10 to +10, as the service writes and reads it (validHeadphoneGain). Anything else is 0 dB here as well,
+ * because both screens say 0 dB then: the headphones are never louder than what the DJ reads. */
+static int headphone_gain_of(const char *text) {
+    char *end;
+    const long db = strtol(text, &end, 10);
+    if (end == text) return 0;
+    end += strspn(end, " \t\r\n");
+    return !*end && db >= -SC_HP_MAX_DB && db <= SC_HP_MAX_DB ? (int)db : 0;
+}
 /* #540: the output pair a model's headphones are on, by its board code. Measured in each model's real 5.4.0 Engine: the pair that follows the
  * headphone level (/Engine/Mixer/Cue/Volume/Level, which the knob writes), and on the PRIME 2, whose knob does not go through Engine, the pair
  * that is silent without a channel's CUE. 0 for the PRIME 4 and PRIME 4+ (their mixer chip makes the headphones and has the official setting) and
  * for the players, which have no headphone socket. */
-enum { SC_HP_MAX_DB = 10 };
 static int headphone_pair_of(const char *code) {
     static const struct { char code[6]; char pair; } boards[] = {
         {"JP11", 1}, {"JP11S", 1}, {"JC16", 1}, {"NH08", 1}, {"NH08S", 1}, {"NH10", 1}, {"JP20", 2}, {"JP21", 2}, {"JP24", 1}, {"RMZ2", 1},
@@ -3785,6 +3794,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int dvs_m[4] = {0, 0, 0, 0};
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
+    const int readable = f != NULL;
     if (f) {
         char *line = NULL;
         size_t capacity = 0;
@@ -3797,7 +3807,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_low=", 14)) eq_db[0] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_mid=", 14)) eq_db[1] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
-            else if (!strncmp(line, "headphone_gain=", 15)) hp_db = atoi(line + 15);
+            else if (!strncmp(line, "headphone_gain=", 15)) hp_db = headphone_gain_of(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
@@ -3873,7 +3883,9 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         }
         __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
         const int phones = hf_on(HF_DSP_GUARDS) && alsa_read_trimmed_line(product_code_path, code, sizeof code) ? headphone_pair_of(code) : 0;
-        const float loud = sc_oeq_db(hp_db > SC_HP_MAX_DB ? SC_HP_MAX_DB : hp_db < -SC_HP_MAX_DB ? -SC_HP_MAX_DB : hp_db);
+        static int hp_db_read; // the last one from a file that could be read: when it cannot for a moment, quieter headphones do not jump up
+        if (readable) hp_db_read = hp_db;
+        const float loud = sc_oeq_db(hp_db_read);
         uint32_t loud_bits;
         memcpy(&loud_bits, &loud, sizeof loud_bits);
         __atomic_store_n(&hp_gain_bits, loud_bits, __ATOMIC_RELAXED);
