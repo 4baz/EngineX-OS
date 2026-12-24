@@ -594,7 +594,9 @@ def case_loops():
                     s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
                     f = np.fft.rfftfreq(len(x), 1 / RATE)
                     c = np.fft.irfft(np.abs(np.fft.rfft(x - x.mean(), 2 * len(x))) ** 2)[int(0.002 * RATE):int(1.2 * RATE)]
-                    heard[how] = [on, round((int(np.argmax(c)) + int(0.002 * RATE)) * 1000 / RATE, 2), 10 * np.log10(s[f > 14000].sum() / s.sum() + 1e-12), 10 * np.log10(np.mean(x ** 2) + 1e-12), int((np.abs(x) < 1e-7).sum())]
+                    first = int(np.argmax(c > 0.9 * c.max()))  # the first round that is as alike as any later one
+                    first += int(np.argmax(c[first:first + int(0.001 * RATE)]))
+                    heard[how] = [on, round((first + int(0.002 * RATE)) * 1000 / RATE, 2), round(float(10 * np.log10(s[f > 14000].sum() / s.sum() + 1e-12)), 2), round(float(10 * np.log10(np.mean(x ** 2) + 1e-12)), 2), int((np.abs(x) < 1e-7).sum())]
                 a_, b_ = heard["stock"], heard["clean"]
                 check(b_[0] == a_[0] and abs(b_[1] - a_[1]) < 0.1 and abs(b_[3] - a_[3]) < 1 and b_[4] <= a_[4] + 32, "loop size %d, Key Lock %s, %+.1f %%%s" % (size, "on" if lock else "off", pct, ", backwards" if back else ""),
                       "in the loop, its length in ms, above 14 kHz in dB, level in dB, silent samples: stock %s, clean %s" % (a_, b_))
@@ -606,7 +608,7 @@ def case_ends():
 
     def heard(x):
         at = np.flatnonzero(np.abs(x) > 2e-4)
-        return (0.0, 0.0) if not len(at) else ((at[-1] - at[0]) * 1000 / RATE, 20 * np.log10(np.sqrt(np.mean(x[at[0]:at[-1] + 1] ** 2)) + 1e-9))
+        return (0.0, 0.0) if not len(at) else (float((at[-1] - at[0]) * 1000 / RATE), 20 * float(np.log10(np.sqrt(np.mean(x[at[0]:at[-1] + 1] ** 2)) + 1e-9)))
     for lock in [bool(int(x)) for x in os.environ.get("TRACK_LOCKS", "1 0").split()]:
         for name in ("rate96000.wav", "second.wav", "tiny.wav", "low.wav"):
             for pct in (2,):
