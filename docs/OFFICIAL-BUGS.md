@@ -22,7 +22,7 @@ EngineX corrects it while that program runs. This page keeps those repairs in on
 
 | | |
 | --- | --- |
-| What the DJ hears | Two decks in SYNC are a few milliseconds apart: 9.4 ms on the players, 11.6 ms on the Mixstreams. With the same song on both decks it sounds hollow. It stays until SYNC is pressed again |
+| What the DJ hears | Two decks in SYNC, on one unit or on two linked players, are a few milliseconds apart: 9.4 ms on the players, 11.6 ms on the Mixstreams. With the same song on both decks it sounds hollow. It stays until SYNC is pressed again |
 | When | After a beat jump, a hot cue or a loop on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms |
 | Official versions | **5.0.3, 5.0.4, 5.3.0 and 5.4.0**, each measured in the sound of the official SC5000 software on 2026-12-24 (5.4.0 also on Mixstream Pro). Late after jumps of the leading deck: 46 of 46 with 5.0.4, 9 of 9 with 5.3.0; with 5.0.3 a beat jump 9.3 ms and a hot cue 7.2 ms. The instructions at that place are the same in all of them, so older versions and all models should have it too. It was first noted here as a bug of 5.4.0 only; that was wrong |
 | Cause | All synced decks follow one beat clock. Engine sets that clock to the place the leading deck had one block of sound ago |
