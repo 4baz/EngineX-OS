@@ -10076,11 +10076,11 @@ enum { KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // a slot of the reader, and of i
 #if defined(__aarch64__)
 enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
        SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228,
-       SWR_CONTEXT = 40, SWR_OUT_ROOM = 184, SWR_OUT = 208, SWR_SILENCE_ROOM = 232, SWR_SILENCE = 256, SWR_LATE = 280 };
+       SWR_CONTEXT = 40, SWR_LATE = 280 };
 #else
 enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_POSITION = 224, READER_RESAMPLER = 232,
        SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124,
-       SWR_CONTEXT = 20, SWR_OUT_ROOM = 96, SWR_OUT = 108, SWR_SILENCE_ROOM = 120, SWR_SILENCE = 132, SWR_LATE = 144 };
+       SWR_CONTEXT = 20, SWR_LATE = 144 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
 static uintptr_t keylock_cores[KEYLOCK_KINDS]; // the vtables of the objects that do the work
@@ -10090,7 +10090,7 @@ static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync)
 static int64_t (*keylock_place)(void *self);
 static int (*keylock_give)(void *self, float *const *in, int n), (*keylock_first)(void *self);
 static void (*keylock_begin)(void *reader), (*keylock_anew)(void *resampler);
-static int (*swr_give)(void *context, void *out, int most, const void *in, int frames); // libswresample's, which Engine has loaded
+static int (*swr_give)(void *context, void *const *out, int most, const void *const *in, int frames); // libswresample's, which Engine has loaded
 static int64_t (*swr_late)(void *context, int64_t base);
 
 static void *keylock_core(void *self) { return SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), 2 * sizeof(void *), void *); }
@@ -10151,9 +10151,28 @@ static char *keylock_resampler(const void *reader) {
     return r && swr_late && SONG_FIELD(r, 0, const uintptr_t *)[KEYLOCK_ANEW] == (uintptr_t)hook_keylock_anew ? r : NULL;
 }
 
+/* So many frames of silence into the resampler, and what it makes of them thrown away: `out` samples and no more, 0: all. 0: it would not. In pieces of 32 as
+ * Engine does it: a larger one would make it take memory. The buffers are ours, Engine's own for this hold no more than that. out -1: is there a sample? */
+static int keylock_silence(void *context, int frames, int out) {
+    enum { PIECE = 32 };
+    static const float silence[PIECE];
+    float dropped[2][PIECE];
+    void *const to[2] = {dropped[0], dropped[1]};
+    const void *const from[2] = {silence, silence};
+    if (out < 0) return swr_give(context, to, 1, from, frames);
+    for (int all = !out, more = 0; frames > 0 || out > 0 || all;) { // more: it was not done with the last piece
+        const int most = all || out > PIECE ? PIECE : out, piece = more && most ? 0 : frames < PIECE ? frames : PIECE, made = swr_give(context, to, most, from, piece);
+        if (made < 0 || (!made && !piece)) return all && !made;
+        more = made == most;
+        frames -= piece;
+        if (!all) out -= made;
+    }
+    return 1;
+}
+
 /* The resampler begins anew with silence, but keeps its place between two frames of the song, a different one at every start: the frames it makes for two
- * decks then lie between different ones, and two decks with the same song are not the same in the treble. So it is moved on to a whole frame, by at most a period of
- * silence. Only for the start of a deck that is on the grid. */
+ * decks then lie between different ones, and two decks with the same song are not the same in the treble. So it is moved on by silence, at most a period and a few
+ * frames, until it is where it is at every start. Only for a deck that starts on the grid. */
 static void hook_keylock_anew(void *resampler) {
     keylock_anew(resampler);
     for (int i = 0; i < SC_CURVE_STRETCHERS; i++) {
@@ -10161,19 +10180,19 @@ static void hook_keylock_anew(void *resampler) {
         if (!__atomic_load_n(&g->begins, __ATOMIC_ACQUIRE) || keylock_resampler(g->reader) != resampler) continue;
         void *context = SONG_FIELD(resampler, SWR_CONTEXT, void *);
         // One that was never fed holds nothing: silence first, then it begins as at every later start.
-        for (int tries = 0; tries < 4 && !SONG_FIELD(resampler, SWR_LATE, int); tries++) {
-            const float *const *silence = SONG_FIELD(resampler, SWR_SILENCE_ROOM, const float *const *);
-            const float *const *room = SONG_FIELD(resampler, SWR_OUT_ROOM, const float *const *); // each the first of a list of vectors
-            if (swr_give(context, SONG_FIELD(resampler, SWR_OUT, void *), (int)(room[1] - room[0]), SONG_FIELD(resampler, SWR_SILENCE, const void *), (int)(silence[1] - silence[0])) < 0) return;
+        if (!SONG_FIELD(resampler, SWR_LATE, int)) {
+            keylock_silence(context, 256, 0);
             keylock_anew(resampler);
         }
         const int64_t late = swr_late(context, (int64_t)g->song * g->units * 64); // in parts of a frame, which have to be `units`-ths
         int out = 0;
-        if (late % 64) return;
+        if (late <= 0 || late % 64) return;
         const int between = (int)((g->units - late / 64 % g->units) % g->units);
         while (between && (between + (int64_t)g->whole * out) % g->units) out++;
-        if (out && swr_give(context, SONG_FIELD(resampler, SWR_OUT, void *), out, SONG_FIELD(resampler, SWR_SILENCE, const void *), (between + g->whole * out) / g->units) == out)
-            *(int *)((char *)resampler + SWR_LATE) = (int)swr_late(context, g->song);
+        if (!keylock_silence(context, (int)((between + (int64_t)g->whole * out) / g->units), out)) return;
+        // From 96 kHz down it still holds a frame more or less: one by one until the next sample comes, and it is where it always is then.
+        for (int tries = 0; tries < 8 && !keylock_silence(context, 1, -1); tries++) {}
+        *(int *)((char *)resampler + SWR_LATE) = (int)swr_late(context, g->song);
         return;
     }
 }
@@ -10326,7 +10345,7 @@ static void install_keylock(uintptr_t base, size_t page) {
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_BEGIN, (uintptr_t)hook_keylock_begin, page);
     for (unsigned i = 0; i < KEYLOCK_KINDS; i++) patch_pointer(HF_SONG_SOUND, cores[i] + KEYLOCK_CURVE, (uintptr_t)ours[i], page);
     uintptr_t *resampler = (uintptr_t *)(base + build->keylock_resampler_vtable);
-    swr_give = (int (*)(void *, void *, int, const void *, int))dlsym(RTLD_DEFAULT, "swr_convert");
+    swr_give = (int (*)(void *, void *const *, int, const void *const *, int))dlsym(RTLD_DEFAULT, "swr_convert");
     swr_late = (int64_t (*)(void *, int64_t))dlsym(RTLD_DEFAULT, "swr_get_delay");
     if (swr_give && swr_late && !strcmp(((const char *const *)resampler[-1])[1], "N3air15FFmpegResamplerE") && (resampler[KEYLOCK_ANEW] & ~(uintptr_t)1) == base + build->keylock_anew_fn) {
         keylock_anew = (void (*)(void *))resampler[KEYLOCK_ANEW];

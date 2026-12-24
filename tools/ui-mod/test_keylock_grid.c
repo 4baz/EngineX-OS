@@ -39,6 +39,7 @@ static uintptr_t source_slots[12];
 
 /* What stands between when the song has another sample rate than the unit. With libswresample here: that one, begun anew as Engine's air::FFmpegResampler
  * does it (what is in it is thrown away, silence, its own delay). Without: a curve that begins at a whole frame of the song. */
+enum { PIECE = 32 };
 struct between {
     union {
         struct { uintptr_t *slots; struct between *self; };
@@ -46,8 +47,7 @@ struct between {
     };
     double place, way;
     void *swr, *outs[2], *silent[2];
-    float *out_room[3], *silence_room[3]; /* std::vectors */
-    float out[2][4096], silence[2][1024], in[2][1024];
+    float out[2][PIECE + 512], silence[2][PIECE + 512], in[2][1024], drop[2][4096]; /* Engine's hold PIECE samples; behind them something else lies */
 };
 static void *(*swr_new)(void);
 static int (*swr_go)(void *), (*opt_int)(void *, const char *, int64_t, int), (*opt_text)(void *, const char *, const char *, int), (*opt_format)(void *, const char *, int, int);
@@ -66,14 +66,27 @@ static void swr_find(void) {
     opt_text = (int (*)(void *, const char *, const char *, int))dlsym(u, "av_opt_set");
     opt_format = (int (*)(void *, const char *, int, int))dlsym(u, "av_opt_set_sample_fmt");
 }
+/* Memory that is asked for in a start: from the end of Engine's own clearing to the first frame of the song. */
+static int starts, took;
+#if !defined(__SANITIZE_ADDRESS__)
+extern void *__libc_memalign(size_t, size_t);
+int posix_memalign(void **to, size_t align, size_t size) {
+    took += starts;
+    *to = __libc_memalign(align, size);
+    return *to ? 0 : ENOMEM;
+}
+#endif
 static float way_of(struct between *r) { return (float)r->way; }
 static void begin_of(struct between *r) {
+    starts = 0;
     r->place = -1;
     if (!r->swr) return;
-    while (swr_in_out(r->swr, r->outs, 4096, NULL, 0) > 0);
-    for (int late = (int)swr_delay(r->swr, (int64_t)song_rate); late > 0; late -= 1024) swr_in_out(r->swr, r->outs, 4096, r->silent, late < 1024 ? late : 1024);
-    while (swr_in_out(r->swr, r->outs, 4096, NULL, 0) > 0);
+    for (int c = 0; c < 2; c++) for (int i = PIECE; i < PIECE + 512; i++) assert(r->out[c][i] == 7 && r->silence[c][i] == 7);
+    while (swr_in_out(r->swr, r->outs, PIECE, NULL, 0) > 0);
+    for (int late = (int)swr_delay(r->swr, (int64_t)song_rate); late > 0; late -= PIECE) swr_in_out(r->swr, r->outs, PIECE, r->silent, late < PIECE ? late : PIECE);
+    while (swr_in_out(r->swr, r->outs, PIECE, NULL, 0) > 0);
     *(int *)(r->is + SWR_LATE) = (int)swr_delay(r->swr, (int64_t)song_rate);
+    starts = 1;
 }
 static uintptr_t between_slots[12] = {[10] = (uintptr_t)way_of, [11] = (uintptr_t)begin_of};
 static void between_make(struct between *r, double rate) {
@@ -90,13 +103,11 @@ static void between_make(struct between *r, double rate) {
             opt_format(r->swr, name, 8, 0);
         }
         assert(swr_go(r->swr) >= 0);
-        for (int c = 0; c < 2; c++) r->outs[c] = r->out[c], r->silent[c] = r->silence[c];
+        for (int c = 0; c < 2; c++) {
+            r->outs[c] = r->out[c], r->silent[c] = r->silence[c];
+            for (int i = PIECE; i < PIECE + 512; i++) r->out[c][i] = r->silence[c][i] = 7;
+        }
         *(void **)(r->is + SWR_CONTEXT) = r->swr;
-        *(void **)(r->is + SWR_OUT) = r->outs;
-        *(void **)(r->is + SWR_SILENCE) = r->silent;
-        r->out_room[0] = r->out[0], r->out_room[1] = r->out[0] + 4096, r->silence_room[0] = r->silence[0], r->silence_room[1] = r->silence[0] + 1024;
-        *(void **)(r->is + SWR_OUT_ROOM) = r->out_room;
-        *(void **)(r->is + SWR_SILENCE_ROOM) = r->silence_room;
     }
     r->slots = between_slots;
     r->self = r;
@@ -153,6 +164,7 @@ static void make(struct deck *d, double rate, float key) {
 /* The next n frames of the unit's rate. The preroll is what the reader wants to have thrown away. */
 static void between_of(struct between *r, float *const *to, int n) {
     struct deck *d = (struct deck *)((char *)r - offsetof(struct deck, between_rates));
+    starts = 0;
     if (r->swr) {
         int64_t *at = &SET(d->reader, POSITION, int64_t);
         for (int done = 0; done < n;) {
@@ -160,7 +172,7 @@ static void between_of(struct between *r, float *const *to, int n) {
             const void *in[2] = {r->in[0], r->in[1]};
             block_of(NULL, (float *const[2]){r->in[0], r->in[1]}, 2, *at, (uint32_t)m);
             *at += m;
-            void *out[2] = {late > 0 ? r->out[0] : to[0] + done, late > 0 ? r->out[1] : to[1] + done};
+            void *out[2] = {late > 0 ? r->drop[0] : to[0] + done, late > 0 ? r->drop[1] : to[1] + done};
             const int got = swr_in_out(r->swr, out, late > 0 ? 4096 : n - done, in, m);
             assert(got >= 0);
             if (late > 0) *(int *)(r->is + SWR_LATE) = 0;
@@ -337,6 +349,44 @@ static double tremble(double hz, double by, int grid) {
     return 10 * log10(rest / all + 1e-12);
 }
 
+/* Every pair of rates there is, a deck that was just loaded and one that has played for any time: the stretcher always begins on the same place of the grid, to a
+ * hundred-thousandth of a frame, and nothing is written or read behind Engine's small buffers (begin_of looks at what lies there). */
+static void all_rates(const char *name) {
+    static const double rates[] = {8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000}, units[] = {44100, 48000};
+    static struct deck d;
+    unsigned seed = 5;
+    for (unsigned u = 0; u < 2; u++)
+        for (unsigned r = 0; r < sizeof rates / sizeof *rates; r++) {
+            double same = -1;
+            for (int deck = 0; deck < 2; deck++) {
+                sfx_ticks += 1000;
+                song_rate = rates[r];
+                make(&d, units[u], 1);
+                tempo(&d, 1.5);
+                for (int start = 0; start < 12; start++) {
+                    seed = seed * 1103515245u + 12345u;
+                    begin(&d, 100 + (seed >> 8) % 400000 * 0.73);
+                    const struct sc_grid *g = &keylock_of(keylock_core(SONG_FIELD(d.reader, READER_STRETCHER, void *)))->grid;
+                    assert(g->reader && !g->begins);
+                    /* The first 32 frames a resampler ever gets make it take its memory, four times, in this very start: Engine's own or our silence, a moment earlier. */
+                    if (took <= 4 && !start) took = 0;
+                    if (took) {
+                        fprintf(stderr, "FAIL %s, a song of %.0f Hz on a unit of %.0f: start %d of deck %d takes memory %d times\n", name, rates[r], units[u], start, deck, took);
+                        exit(1);
+                    }
+                    const double on = g->begun + 512 - 512 * floor((g->begun + 256) / 512); /* 512: right on it */
+                    if (same < 0) same = on;
+                    if (fabs(on - same) > 1e-5 || fabs(on - 512) > 2.5) {
+                        fprintf(stderr, "FAIL %s, a song of %.0f Hz on a unit of %.0f: start %d of deck %d begins at %.6f, another one at %.6f\n", name, rates[r], units[u], start, deck, on - 512, same - 512);
+                        exit(1);
+                    }
+                    for (int i = 0, n = (int)((seed >> 4) % 9000); i < n; i++) next(&d);
+                }
+            }
+        }
+    printf("%s: every start on the same place of the grid, 24 pairs of rates\n", name);
+}
+
 static void check(const char *path) {
     static const uint32_t vtables[] = {0x2c8c75c, 0x2d0de48, 0x2e2fc38}, fetches[] = {0x184df08, 0x1899a20, 0x18c9228};
     static const struct plan plans[] = {
@@ -391,7 +441,8 @@ static void check(const char *path) {
             song_sound_poll();
             assert(song_plays && keylock_rooms);
         }
-        for (unsigned i = 0; i < PLANS; i++) {
+        if (stage == 1) all_rates(b->name);
+        for (unsigned i = 0; i < PLANS && !getenv("RATES_ONLY"); i++) {
             const struct plan *p = &plans[i];
             song_of_noise();
             pair(p, first, second);
