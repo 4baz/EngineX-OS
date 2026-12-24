@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "look", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "doubles", "look", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -634,16 +634,23 @@ def together(one, two):
     return levels(b_), [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in levels(b_ * np.exp(2j * np.pi * f * more / RATE))], track
 
 
+def route(one, two):
+    """Consoles: deck `one` in the main output, deck `two` in the headphones; both go through the same mixer. A player has a pair of outputs for each layer."""
+    if a.board in ("JP07", "JP08", "JP13", "JP14"):
+        return
+    rows = [("Channel%d/%s" % (n, path), field, value) for n in (1, 2, 3, 4) for path, field, value in
+            (("PFL", "state", n == two), ("Fader", "value", float(n == one)), ("Volume/Level", "value", float(n == one)))]
+    for path, field, value in rows + [("Cue/CueMix/Blend", "value", 0.0), ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)]:
+        try:
+            put("/Engine/Mixer/" + path, field, value)
+        except RuntimeError as e:
+            if "Channel3" not in path and "Channel4" not in path:
+                say("INFO", "mixer", repr(e)[:120])
+
+
 def same_begin(both=True):
     """Two decks with the same song, each on a pair of outputs of its own; Quantize on. both: deck 2 gets it, too."""
-    if a.board not in ("JP07", "JP08", "JP13", "JP14"):  # deck 1 in the main output, deck 2 in the headphones: both go through the same mixer
-        for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
-                                   ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
-                                   ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)):
-            try:
-                put("/Engine/Mixer/" + path, field, value)
-            except RuntimeError as e:
-                say("INFO", "mixer", repr(e)[:120])
+    route(1, 2)
     js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
        "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
     song = os.environ.get("TRACK_SONG", "same-44100")
@@ -914,6 +921,81 @@ def case_double():
     tempo(1, 0)
 
 
+def case_doubles():
+    """Instant Double out of the states a DJ can be in: which deck, a loop, backwards, slip, a paused deck. What the second deck does then, and how many samples it is behind."""
+    song, other = os.environ.get("TRACK_SONG", "same-44100"), os.environ.get("TRACK_OTHER", "low") + ".wav"
+    same_begin(False)
+    load_known(song + ".wav", 2)  # the library has it from here on
+    way = os.environ.get("TRACK_WAYS", "clean")
+    if way != "official":
+        sound(way)
+    look = lambda d: js("(function(){const e=q=>tr('/Engine/Deck%d/'+q)||{};return {plays:e('PlayState').state,backwards:e('Track/Direction').state,loop:e('Track/LoopEnableState').state,"
+                        "slip:e('Track/SlipModeActive').state,at:+(+e('Track/TrackPosition').unnormalized).toFixed(1),bpm:+(+e('CurrentBPM').unnormalized).toFixed(3)}})()" % d)
+
+    def loop(size):
+        def do(d):
+            put("/Engine/Deck%d/Track/AutoLoopIndex" % d, "index", size)
+            tap("/Engine/Deck%d/Track/AutoLoopEnable" % d)
+        return do
+
+    def slip(d):
+        put("/Engine/Deck%d/Track/SlipMode" % d, "state", True)
+        time.sleep(0.2)
+        tap("/Engine/Deck%d/Track/BeatJump/JumpForward" % d)
+
+    def backwards(d):
+        put("/Engine/Deck%d/Track/Direction" % d, "state", not js("tr('/Engine/Deck%d/Track/Direction').state" % d))
+    cases = {"plain": None, "loop": loop(5), "slip": slip, "jumped": lambda d: tap("/Engine/Deck%d/Track/BeatJump/JumpForward" % d), "backwards": backwards, "paused": None}
+    for src, dst in [tuple(int(v) for v in w.split(">")) for w in os.environ.get("TRACK_PAIRS", "1>2 2>1").split()]:
+        route(src, dst)
+        for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0").split()]:
+            for what in os.environ.get("TRACK_DOUBLES", " ".join(cases)).split():
+                for d in (src, dst):
+                    put("/Engine/Deck%d/Play" % d, "state", False)
+                    tap("/Engine/Deck%d/UnSync" % d)
+                    put("/Engine/Deck%d/Track/SlipMode" % d, "state", False)
+                    if js("tr('/Engine/Deck%d/Track/LoopEnableState').state" % d):
+                        tap("/Engine/Deck%d/Track/AutoLoopEnable" % d)
+                load_any(other, dst)
+                if js("tr('/Engine/Deck%d/Track/FileName').string" % src) != song + ".wav":
+                    load_known(song + ".wav", src)
+                    load_any(other, dst)
+                for d in (src, dst):
+                    put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
+                    tempo(d, 1.5)
+                go_to(14.3, src)
+                time.sleep(0.3)
+                if what != "paused":
+                    put("/Engine/Deck%d/Play" % src, "state", True)
+                time.sleep(1.1)
+                if cases[what]:
+                    cases[what](src)
+                time.sleep(0.53)
+                tap("/Engine/Deck%d/InstantDouble/Sync" % dst)
+                text = "%s, Instant Double from deck %d to %d, %s%s, SYNC off, +1.5 %%" % (way, src, dst, what, ", with Key Lock" if lock else "")
+                if not until(lambda: deck_state(dst), lambda v: song in (v["song"] or ""), 15, 0.1):
+                    say("FAIL", text, "deck %d did not get the song" % dst)
+                    continue
+                time.sleep(1.5)
+                one, two = look(src), look(dst)
+                if what == "paused":  # it stands where the other one stands
+                    check(not two["plays"] and abs(one["at"] - two["at"]) < 2, text, "%s | %s" % (one, two))
+                    continue
+                if what == "backwards":  # the second deck plays forwards, as officially
+                    say("INFO", text, "%s | %s" % (one, two))
+                    backwards(src)
+                    continue
+                x, y = two_decks(3)
+                if src > dst and a.board in ("JP07", "JP08", "JP13", "JP14"):
+                    x, y = y, x
+                rows, laid, track = together(x, y)
+                mean = [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in rows]
+                detail = "%+.2f samples behind; together over one, at 100 Hz, 1, 3, 8, 12 kHz: %s | %s | %s" % (float(np.median(track)), " ".join("%+.1f" % v for v in mean), one, two)
+                check(min(mean) > 5.5 and one["loop"] == two["loop"], text, detail) if way == "clean" else say("INFO", text, detail)
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+
+
 def library_rows(name):
     """What the libraries on the drive and in the unit have about a file."""
     import glob
@@ -1068,7 +1150,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "look": case_look, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "doubles": case_doubles, "look": case_look, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

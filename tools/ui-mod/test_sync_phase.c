@@ -1,7 +1,8 @@
 /* A synced deck lands on the beat after a jump of the master (sync_phase.h).
  *
  * Runs Engine's own code: TrackDeck's two handlers that ask for a phase reset, and the beat clock's functions that are told it and that step
- * the clock, from the three stock 5.4.0 Engines, first as shipped (the clock ends one block behind the master), then after the hook's edits.
+ * the clock, and the handler of an Instant Double, from the three stock 5.4.0 Engines, first as shipped (the clock ends one block behind the master, a double one
+ * sample behind the other deck), then after the hook's edits.
  *
  *   gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_sync_phase.c -ldl -lpthread -lm -o t && ./t <engine-5.4.0-az04>
  *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard \
@@ -118,6 +119,40 @@ static double held_within(void) {
     return v;
 }
 
+/* An Instant Double: the handler of the deck that gets the song, with ours in the place of Engine's jump. What it is told to go, in samples of the deck. */
+static struct { double beats; const void *stack, *modifier; int times; } told;
+static void jumps(double beats, void *stack, void *modifier) { told.beats = beats; told.stack = stack; told.modifier = modifier; told.times++; }
+static void stand_in(size_t page) { /* where the handler's last instruction goes: `jumps` */
+#if defined(__aarch64__)
+    const uint32_t *b_ = (const uint32_t *)(base + b->double_fn) + 7;
+    const uintptr_t at = (uintptr_t)b_ + (uintptr_t)(intptr_t)((int32_t)(*b_ << 6) >> 4);
+    uint32_t code[4] = {0x58000050u, 0xd61f0200u};
+    const uint64_t to = (uintptr_t)jumps;
+    memcpy(&code[2], &to, 8);
+#else
+    const uint32_t *b_ = (const uint32_t *)(base + b->double_fn) + 10;
+    const uintptr_t at = (uintptr_t)b_ + 8 + (uintptr_t)(intptr_t)((int32_t)(*b_ << 8) >> 6);
+    const uint32_t code[2] = {0xe51ff004u, (uint32_t)(uintptr_t)jumps};
+#endif
+    assert(!mprotect((void *)(at & ~(page - 1)), 2 * page, PROT_READ | PROT_WRITE | PROT_EXEC));
+    memcpy((void *)at, code, sizeof code);
+    __builtin___clear_cache((char *)at, (char *)at + sizeof code);
+}
+static double doubled(double named, double own, double bpm, double rate) {
+    static _Alignas(16) char modifier[128];
+    unit(128, 48000, 450);
+    memset(modifier, 0, sizeof modifier);
+    ptr(modifier, sp_at.double_stack, decks[1].stack);
+    at_beat(1, own);
+    put(decks[1].stack, sp_at.stack_rate, rate);
+    put(decks[1].stack, sp_at.stack_tempo, bpm);
+    put(event, sp_at.double_place, named);
+    told.times = 0;
+    ((void (*)(void *, const void *))(base + b->double_fn))(modifier, event);
+    assert(told.times == 1 && told.stack == decks[1].stack && told.modifier == modifier);
+    return (own + told.beats - named) * rate * 60 / bpm;
+}
+
 static void check(const char *path) {
     base = load_engine(path, &b);
     const size_t page = (size_t)getpagesize();
@@ -139,6 +174,10 @@ static void check(const char *path) {
     step(); /* without one it is the step alone */
     assert(near(get(record, RECORD_BEATS), 201.84985 + block));
 
+    /* As shipped: a double goes to the place that the other deck has just played. */
+    stand_in(page);
+    assert(near(doubled(11.613333143, 0, 128, 48000), 0) && near(doubled(27.2, 3.4, 174, 44100), 0));
+
     /* Switched off: the same bytes, the same places. */
     select_build(b);
     FILE *f = fopen(conf, "w"); assert(f); fputs("sync-phase\n", f); fclose(f);
@@ -148,11 +187,24 @@ static void check(const char *path) {
     assert(*(uintptr_t *)(base + b->sync_step_slot) == slot && held_within() == 0.0002);
     at_beat(0, jumped);
     assert(near(land(0, jumped, block), jumped));
+    assert(near(doubled(11.613333143, 0, 128, 48000), 0));
 
     unlink(conf); hf_reload();
     install_sync_phase(base, page);
     if (*(uintptr_t *)(base + b->sync_step_slot) == slot) { fprintf(stderr, "FAIL %s: not installed\n", b->name); exit(1); }
     if (held_within() != 0.000002) { fprintf(stderr, "FAIL %s: a synced deck is left %g beats beside the clock\n", b->name, held_within()); exit(1); }
+
+    /* A double goes one sample further, at any tempo and rate; and to the named place itself when a deck's numbers make no sense. */
+    static const struct { double named, own, bpm, rate; } twice[] = {{11.613333143, 0, 128, 48000}, {27.232866247, 0.020254889, 129.92, 48000}, {301.75, 12.5, 124.16, 44100}, {0.0, 8.0, 60, 44100}, {-3.5, 0, 240, 96000}};
+    for (unsigned i = 0; i < sizeof twice / sizeof *twice; i++) {
+        const double on = doubled(twice[i].named, twice[i].own, twice[i].bpm, twice[i].rate);
+        if (fabs(on - 1) > 1e-6) { fprintf(stderr, "FAIL %s: a double lands %.6f samples behind the other deck's next one\n", b->name, 1 - on); exit(1); }
+    }
+    assert(doubled(5, 1, NAN, 48000) != doubled(5, 1, 128, 48000) && told.beats == 4.0 + 128.0 / (48000 * 60.0));
+    doubled(5, 1, NAN, 48000); assert(told.beats == 4);
+    doubled(5, 1, 0, 48000); assert(told.beats == 4);
+    doubled(5, 1, 128, 0); assert(told.beats == 4);
+    doubled(5, 1, -128, 48000); assert(told.beats == 4);
 
     /* A jump: asked before the block's step. Both handlers. */
     at_beat(0, jumped);

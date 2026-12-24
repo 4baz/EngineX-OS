@@ -32,17 +32,18 @@ struct sp_layout {
     uint16_t deck_source, source_place;                            /* TrackDeck -> its sync source, and the place in that which the clock is told */
     uint16_t deck_stack, stack_sync, sync_mirror, sync_leads;      /* TrackDeck -> its PositionModifierStack; the SyncModifier in that, its word that is 1 when the bar counts mirrored, its byte that says this deck is the master */
     uint16_t stack_beats, stack_slip, slip_on, slip_beats;         /* the deck's place in beats; while it slips, the place it would have */
+    uint16_t stack_rate, stack_tempo, double_stack, double_place;  /* samples a second, and the deck's tempo; a modifier's stack, and the place in the event of an Instant Double */
 };
 
 static const struct sp_layout sp_at =
 #if defined(__aarch64__)
     {.clock_record = 48, .clock_rate = 96, .clock_frames = 120, .record_tempo = 24, .record_beats = 32, .clock_waits = 104, .clock_place = 112,
      .deck_source = 48, .source_place = 192, .deck_stack = 200, .stack_sync = 616, .sync_mirror = 224, .sync_leads = 144,
-     .stack_beats = 80, .stack_slip = 448, .slip_on = 152, .slip_beats = 136};
+     .stack_beats = 80, .stack_slip = 448, .slip_on = 152, .slip_beats = 136, .stack_rate = 96, .stack_tempo = 392, .double_stack = 48, .double_place = 16};
 #else
     {.clock_record = 28, .clock_rate = 56, .clock_frames = 80, .record_tempo = 24, .record_beats = 32, .clock_waits = 64, .clock_place = 72,
      .deck_source = 32, .source_place = 104, .deck_stack = 120, .stack_sync = 416, .sync_mirror = 144, .sync_leads = 80,
-     .stack_beats = 40, .stack_slip = 288, .slip_on = 120, .slip_beats = 104};
+     .stack_beats = 40, .stack_slip = 288, .slip_on = 120, .slip_beats = 104, .stack_rate = 56, .stack_tempo = 232, .double_stack = 24, .double_place = 8};
 #endif
 
 static inline double sp_f64(const char *p, unsigned at) { double v; memcpy(&v, p + at, sizeof v); return v; }
@@ -78,6 +79,16 @@ static inline double sp_now(const struct sp_layout *at, const char *deck, const 
     if (!stack || !(block > 0)) return named;
     const double now = sp_place(at, stack), on = now - named;
     return on > -1.5 * block && on < 1.5 * block ? now : named;
+}
+
+/* An Instant Double sends a deck to the place where another one stands, in beats. That one has given the sample of this place and goes on with the next, but a deck
+ * that has jumped begins with the sample of the place itself: it is one sample behind from then on. SYNC takes that out; without SYNC it stays, and the highest notes of the two
+ * together are up to 4 dB too quiet. The way to go, in beats, with that sample. It never leads out of a loop: Engine waits with a double until the place is more than
+ * a block of sound away from both ends. */
+static inline double sp_double(const struct sp_layout *at, const char *stack, const char *event) {
+    const double tempo = sp_f64(stack, at->stack_tempo), rate = sp_f64(stack, at->stack_rate);
+    const double sample = tempo > 1 && tempo < 2000 && rate > 1000 && rate < 1e6 ? tempo / (rate * 60) : 0;
+    return sp_f64(event, at->double_place) - sp_f64(stack, at->stack_beats) + sample;
 }
 
 enum {

@@ -4622,6 +4622,7 @@ struct engine_build {
     // How near its clock a synced deck has to be: the 0.0002 beats in the function that holds it there, once a block (64 bit: the instruction that loads
     // the number, and where in the same page of numbers 0.000002 stands).
     uint32_t sync_near_at, sync_nearer_at;
+    uint32_t double_fn; // what a deck does with the event of an Instant Double (InstantDoubleModifier): it jumps to the place the event names
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
     uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
@@ -9325,7 +9326,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
-     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .sync_nearer_at = 0x1eda908,
+     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
@@ -9546,7 +9547,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
-     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0,
+     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
@@ -9621,7 +9622,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
-     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8,
+     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
@@ -10019,9 +10020,41 @@ static void install_sync_near(uintptr_t base, size_t page) {
     if (try_patch_bytes(HF_SYNC_PHASE, at, &code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: synced decks are held on the same sample\n");
 }
 
+/* A double lands on the very sample (sp_double). Its handler only works out how far away the named place is and goes on to the jump that all modifiers of
+ * a deck's place share, so it is ours as a whole, and the jump is where its last instruction goes. */
+static void (*double_jump)(double beats, void *stack, void *modifier);
+
+static void hook_double(void *modifier, const void *event) {
+    void *stack = (void *)sp_ptr(modifier, sp_at.double_stack);
+    double_jump(sp_double(&sp_at, stack, event), stack, modifier);
+}
+
+static void install_double(uintptr_t base, size_t page) {
+    if (!build->double_fn) return;
+    const uint32_t *p = (const uint32_t *)(base + build->double_fn);
+#if defined(__aarch64__)
+    // bti c; mov x2, x1; mov x1, x0; ldr x0, [x0, #48]; ldr d1, [x2, #16]; ldr d0, [x0, #80]; fsub d0, d1, d0; b
+    static const uint32_t stock[7] = {0xd503245fu, 0xaa0103e2u, 0xaa0003e1u, 0xf9401800u, 0xfd400841u, 0xfd402800u, 0x1e603820u};
+    if (memcmp(p, stock, sizeof stock) || (p[7] & 0xfc000000u) != 0x14000000u) return;
+    const uintptr_t jumps = (uintptr_t)&p[7] + (uintptr_t)(intptr_t)((int32_t)(p[7] << 6) >> 4);
+    uint32_t code[4] = {0x58000050u /* ldr x16, [pc, #8] */, 0xd61f0200u /* br x16 */};
+    const uint64_t to = (uintptr_t)hook_double;
+    memcpy(&code[2], &to, 8);
+#else
+    // mov r3, r1; mov r1, r0; ldr r0, [r0, #24]; vldr d0, [r3, #8]; push {fp}; add fp, sp, #0; vldr d16, [r0, #40]; vsub.f64 d0, d0, d16; add sp, fp, #0; pop {fp}; b
+    static const uint32_t stock[10] = {0xe1a03001u, 0xe1a01000u, 0xe5900018u, 0xed930b02u, 0xe52db004u, 0xe28db000u, 0xedd00b0au, 0xee300b60u, 0xe28bd000u, 0xe49db004u};
+    if (memcmp(p, stock, sizeof stock) || (p[10] & 0xff000000u) != 0xea000000u) return;
+    const uintptr_t jumps = (uintptr_t)&p[10] + 8 + (uintptr_t)(intptr_t)((int32_t)(p[10] << 8) >> 6);
+    const uint32_t code[2] = {0xe51ff004u /* ldr pc, [pc, #-4] */, (uint32_t)(uintptr_t)hook_double};
+#endif
+    double_jump = (void (*)(double, void *, void *))jumps;
+    if (try_patch_bytes(HF_SYNC_PHASE, (uintptr_t)p, code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: an instant double lands on the very sample\n");
+}
+
 static void install_sync_phase(uintptr_t base, size_t page) {
     if (!build || !build->sync_step_slot || !hf_on(HF_SYNC_PHASE)) return;
     install_sync_near(base, page);
+    install_double(base, page);
     uintptr_t *slot = (uintptr_t *)(base + build->sync_step_slot);
     const uintptr_t ask = base + build->sync_ask_fn, own = base + build->sync_ask_own_fn;
     if (slot[0] != base + build->sync_step_fn || slot[1] != base + build->sync_reset_fn) return;
