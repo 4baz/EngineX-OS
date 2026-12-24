@@ -187,6 +187,9 @@ func TestOldStemsComeBack_549(t *testing.T) {
 	}
 	g.made(smDeskStem)
 	g.next("?left=0")
+	if l := g.statusList(t); l[0].Status != "failed" || l[0].Reason != stemsWhyNotMade || l[1].Reason != stemsWhyNotMade || l[2].Status != "done" {
+		t.Fatalf("what the page says: %+v", l)
+	}
 	g.stands("ours", smOwnStem, "stem-"+smOwnStem) // the computer's sync leaves it alone there
 	g.stands("library", smOwnStem, "")
 	g.stands("library", smDeskStem, "new")

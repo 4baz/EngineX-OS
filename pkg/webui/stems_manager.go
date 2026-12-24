@@ -106,6 +106,8 @@ const (
 	stemsWhyNotIdentified = "not_identified"
 	// stemsWhyAudioUnreadable refuses a request whose track's audio file cannot be read for its fingerprint when it is made.
 	stemsWhyAudioUnreadable = "audio_unreadable"
+	// stemsWhyNotMade ends a Recalculate that Engine had taken into its queue and is through with, without new Stems (#549).
+	stemsWhyNotMade = "not_made"
 )
 
 type stemsManagerState struct {

@@ -205,6 +205,14 @@ static void test_again(void) {
         CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && is(ENGINES, "new") && !raw(OLD), "the new ones are there: the old ones go");
     }
     clean();
+    setting("stems_home=library\n");
+    put(ENGINES, "old, come back");
+    put(TEMP, "new");
+    CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && is(ENGINES, "new") && !raw(TEMP), "old ones that came back, and Engine makes new ones after all: they take their place");
+    put(LIB "/Stems/other", "x"); put(LIB "/Stems/third", "y");
+    CHECK(renameat2(AT_FDCWD, LIB "/Stems/other", AT_FDCWD, LIB "/Stems/third", 1) == -1 && errno == EEXIST && is(LIB "/Stems/third", "y"), "any other file is replaced only when Engine says so");
+    CHECK(renameat2(AT_FDCWD, LIB "/Stems/other", AT_FDCWD, ENGINES, 1) == -1 && errno == EEXIST && is(ENGINES, "new"), "nor does a stranger replace a song's Stems");
+    clean();
     setting("stems_home=enginex\n");
     assert(!system("mkdir -p '" LIB "/.enginex/stems'"));
     put(SC_STEMS_AGAIN, ENGINES "\n");

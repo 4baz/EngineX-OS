@@ -17573,6 +17573,15 @@ __attribute__((noinline)) static int stems_old_keep(const char *path) {
     return moved;
 }
 
+/* A finished file ("<name>.stems_temp" -> "<name>.stems") that must not replace one of its name (RENAME_NOREPLACE). When new Stems did not come the old ones
+ * are back, but Engine goes on believing that the song has none until it reads the folder again; the DJ asks for them once more, and what comes then replaces
+ * the old ones. */
+static int stems_old_again(const char *from, const char *to) {
+    char old[PATH_MAX];
+    const size_t n = to ? strlen(to) : 0;
+    return is_engine() && hf_on(HF_STEMS) && from && sc_stems_old(to, 0, old, sizeof old) && !strncmp(from, to, n) && !strcmp(from + n, "_temp");
+}
+
 /* The new Stems are there: the old ones go. */
 __attribute__((noinline)) static void stems_old_done(const char *path) {
     char old[PATH_MAX];
@@ -17666,6 +17675,7 @@ int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpa
     static void *cache;
     int (*real)(int, const char *, int, const char *, unsigned int) = next_symbol(&cache, "renameat2");
     int rc;
+    if (flags == 1 && stems_old_again(oldpath, newpath)) flags = 0;
     if (real) {
         rc = real(olddirfd, oldpath, newdirfd, newpath, flags);
     } else {

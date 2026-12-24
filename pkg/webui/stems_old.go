@@ -154,7 +154,9 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	}
 	st.mu.Unlock()
 	for _, w := range over {
-		settleOldStems(w.lib, w.name)
+		if settleOldStems(w.lib, w.name) {
+			st.notMade(w.id)
+		}
 	}
 	if left > 0 {
 		return
@@ -178,11 +180,22 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	}
 }
 
-// settleOldStems ends the wait of one file: gone when the new Stems are there, back in its place when they are not.
-func settleOldStems(lib, name string) {
+// notMade corrects a request that counted as done when Engine took it: Engine is through, and no new Stems have come.
+func (st *stemsManagerState) notMade(id string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for i := range st.reqs {
+		if st.reqs[i].ID == id && st.reqs[i].Status == "done" {
+			st.reqs[i].Status, st.reqs[i].Reason = "failed", stemsWhyNotMade
+		}
+	}
+}
+
+// settleOldStems ends the wait of one file: gone when the new Stems are there, back in its place (true) when they are not.
+func settleOldStems(lib, name string) (back bool) {
 	dir := filepath.Join(lib, filepath.FromSlash(stemsOldDir))
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || !stems.IsSafeStemFilename(name) {
-		return
+		return false
 	}
 	made := false
 	for _, ours := range []bool{false, true} {
@@ -203,6 +216,8 @@ func settleOldStems(lib, name string) {
 			os.Remove(old)
 		} else if err := os.MkdirAll(home, 0o755); err == nil && stems.VerifyStemsDir(lib, home) == nil {
 			made = os.Rename(old, filepath.Join(home, name)) == nil
+			back = made
 		}
 	}
+	return back
 }
