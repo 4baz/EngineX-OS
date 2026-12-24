@@ -1379,4 +1379,4 @@ Regression checklist walk: every row with an automated test is covered by the su
 
 ### 7.6 Issues
 
-Nothing was closed with this release. `#543` (SYNC) and `#544` (the sound at a changed tempo) are our own records of official bugs, opened on 2026-12-24 with the label `official-bug`; both stay open until the official software has repaired them. `#543` got a comment with the release. The answers to the reporters of `#333`, `#457`, `#466`, `#470`, `#475`, `#493`, `#506`, `#534`, `#537`, `#538`, `#540`, `#541` and `#542` are written and wait for the maintainer's word.
+At the release nothing was closed. `#543` (SYNC) and `#544` (the sound at a changed tempo) are our own records of official bugs, opened on 2026-12-24 with the label `official-bug`; the lasting record is `docs/OFFICIAL-BUGS.md`. `#543` was closed at 09:00 UTC with a link to this release; `#544` stays open until its repair is out. The answers to the reporters of `#333`, `#457`, `#466`, `#470`, `#475`, `#493`, `#506`, `#534`, `#537`, `#538`, `#540`, `#541` and `#542` are written and wait for the maintainer's word.
