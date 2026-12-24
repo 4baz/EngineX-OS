@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -583,8 +583,8 @@ def together(one, two):
     return levels(b_), [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in levels(b_ * np.exp(2j * np.pi * f * more / RATE))], track
 
 
-def same_begin():
-    """Two decks with the same song, each on a pair of outputs of its own; Quantize on."""
+def same_begin(both=True):
+    """Two decks with the same song, each on a pair of outputs of its own; Quantize on. both: deck 2 gets it, too."""
     if a.board not in ("JP07", "JP08", "JP13", "JP14"):  # deck 1 in the main output, deck 2 in the headphones: both go through the same mixer
         for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
                                    ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
@@ -596,7 +596,9 @@ def same_begin():
     js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
        "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
     song = os.environ.get("TRACK_SONG", "same-44100")
-    load_song(song + ".wav", 1), load_song(song + ".wav", 2)
+    load_song(song + ".wav", 1)
+    if both:
+        load_song(song + ".wav", 2)
 
 
 def tap(path):
@@ -795,6 +797,71 @@ def case_lead():
     tempo(1, 0)
 
 
+def deck_state(d):
+    """What Engine says of a deck: song, playing, Key Lock, tempo, and whether SYNC holds it."""
+    return js("(function(){const g=(p,k)=>{const t=tr('/Engine/Deck%d/'+p);return t?t[k]:null};return {song:g('Track/FileName','string'),plays:g('Play','state'),lock:g('Track/KeyLock','state'),"
+              "speed:g('Speed','value'),at:g('Track/TrackPosition','unnormalized'),sync:(function(){try{const c=PlanckGUI.deck[%d].syncInfoViewController;return [c.showSyncActiveColor,c.syncLeadEnabled]}catch(e){return String(e).slice(0,60)}})()}})()" % (d, d - 1))
+
+
+def beside(times=6, every=1.0):
+    """Where both decks are, read in one moment, several times: how far deck 2 is from deck 1 in ms of the song, and how much further it goes in a second."""
+    got = []
+    for _ in range(times):
+        v = [float(x) for x in str(js("[tr('/Engine/Deck1/Track/TrackPosition').unnormalized,tr('/Engine/Deck2/Track/TrackPosition').unnormalized,"
+                                      "(tr('/Engine/Deck1/OriginalBPM')||{unnormalized:0}).unnormalized,(tr('/Engine/Deck2/OriginalBPM')||{unnormalized:0}).unnormalized].join()")).split(",")]
+        got.append(((v[1] - v[0]) / 44.1, v[2], v[3], v[0] / 44100))
+        time.sleep(every)
+    return "deck 2 from deck 1 " + " ".join("%+.0f" % g[0] for g in got) + " ms; the song has %.4f BPM on deck 1 and %.4f on deck 2; deck 1 went %.2f s" % (got[-1][1], got[-1][2], got[-1][3] - got[0][3])
+
+
+def case_double():
+    """Instant Double: a song plays on deck 1, LOAD is pressed twice on deck 2, which then plays the same song from the same place. Is it the same sound? With and without
+    Key Lock (TRACK_LOCKS), with SYNC on or off before (TRACK_HELD), at several tempos (TRACK_SAME), TRACK_ROUNDS times each. Deck 1's song has been analysed before; when both decks
+    analyse a new song at the same moment one of them can end without a beat grid, and SYNC then goes by 120 BPM (official as well)."""
+    same_begin(False)
+    way, song, rounds = os.environ.get("TRACK_WAYS", "clean"), os.environ.get("TRACK_SONG", "same-44100"), int(os.environ.get("TRACK_ROUNDS", "3"))
+    if way != "official":
+        sound(way)
+    for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0 1").split()]:
+        for held in [bool(int(v)) for v in os.environ.get("TRACK_HELD", "1").split()]:
+            for pct in [float(v) for v in os.environ.get("TRACK_SAME", "0 1.5 -3").split()]:
+                text, got = "%s, Instant Double %s Key Lock, SYNC %s, %+.1f %%" % (way, "with" if lock else "without", "on" if held else "off", pct), []
+                for r in range(rounds):
+                    for d in (1, 2):
+                        put("/Engine/Deck%d/Play" % d, "state", False)
+                        tap("/Engine/Deck%d/UnSync" % d)
+                    load_song(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)
+                    for d in (1, 2):
+                        put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
+                    tempo(1, pct), tempo(2, pct)
+                    go_to(4 + 7.3 * r)
+                    time.sleep(0.3)
+                    put("/Engine/Deck1/Play", "state", True)
+                    if held:
+                        tap("/Engine/Deck1/RequestMaster"), tap("/Engine/Deck1/Sync"), tap("/Engine/Deck2/Sync")
+                    time.sleep(1.37)
+                    tap("/Engine/Deck2/InstantDouble/Sync")
+                    if not until(lambda: deck_state(2), lambda v: song in (v["song"] or "") and v["plays"], 15, 0.1):
+                        say("FAIL", text, "deck 2 did not get the song")
+                        continue
+                    time.sleep(2)
+                    rows, laid, track = together(*two_decks(6))
+                    got.append(([float(10 * np.log10(np.mean(10 ** (x / 10)))) for x in rows], [float(np.percentile(x, 5)) for x in rows],
+                                [float(np.sqrt(np.mean(np.diff(x) ** 2))) for x in rows], float(np.median(track))))
+                    with open(os.path.join(a.out, "double.jsonl"), "a") as f:
+                        f.write(json.dumps({"what": text, "round": r, "mean": got[-1][0], "low": got[-1][1], "moves": got[-1][2], "laid": laid, "track": track}) + "\n")
+                if not got:
+                    continue
+                show = lambda v: " ".join("%+.1f" % x for x in v)
+                detail = "%d times; together over one, at 100 Hz, 1, 3, 8, 12 kHz: mean %s, the lowest 5 %% of the worst time %s, moves from look to look by up to %s dB; deck 2 %s samples behind; %s" % (
+                    len(got), show(np.mean([g[0] for g in got], 0)), show(np.min([g[1] for g in got], 0)), " ".join("%.1f" % x for x in np.max([g[2] for g in got], 0)),
+                    " ".join("%+.2f" % g[3] for g in got), beside(2, 0.5))
+                check(min(min(g[0]) for g in got) > 5.5, text, detail) if way == "clean" else say("INFO", text, detail)
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+    tempo(1, 0)
+
+
 def case_odd():
     """Engine reads such a song in single frames, and there it answers with silence behind the real end. Whatever reads it in blocks has to hold there as well."""
     alive = lambda: os.path.exists(a.root + "/proc/%d" % a.engine)
@@ -905,7 +972,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
