@@ -1,6 +1,7 @@
 // Engine's large waveform filled with rekordbox's (rekordbox_wave.h), against a stand-in for Engine's builder and job and
 // for stream-sync. Included after test_rekordbox_file.h by test_stems_feature.c (armhf) and test_az04_hook.c (64-bit):
 // the offsets of the builder differ between the two.
+// And what the hook does for every track: the loudest hit stays in the waveform on every load.
 #ifndef TEST_REKORDBOX_WAVE_H
 #define TEST_REKORDBOX_WAVE_H
 
@@ -250,10 +251,89 @@ static void test_rekordbox_wave_elsewhere(void) {
     assert(!system(cmd));
 }
 
+// The loudest hit of a track, block by block as Engine works it out in all three 5.4.0 builds: the first load takes the peak from it, every later
+// one divides by that peak, and a block with a band above 1 is drawn as silence.
+enum { RBW_HITS = 3000 };
+static float rbw_hit[3]; // its sums of squares
+static int rbw_missing;
+// The root as Engine takes it: an estimate, two steps, and not rounded to the nearest. That is why the very hit a peak came from can end up above it.
+#include <arm_neon.h>
+#if !defined(__aarch64__)
+__attribute__((target("fpu=neon")))
+#endif
+static float rbw_root(float v) {
+    const float32x4_t x = vdupq_n_f32(v);
+    float32x4_t r = vrsqrteq_f32(x);
+    r = vmulq_f32(vrsqrtsq_f32(vmulq_f32(x, r), r), r);
+    r = vmulq_f32(vrsqrtsq_f32(vmulq_f32(x, r), r), r);
+    return vgetq_lane_f32(vmulq_f32(x, r), 0);
+}
+static void rbw_loudest_run(void *job) {
+    float scale[3];
+    assert(job == rbw_job);
+    memcpy(scale, rbw_builder + WF_B_SCALE, sizeof scale);
+    int silent = 0;
+    for (int c = 0; c < 3; c++) {
+        const float height = rbw_root(rbw_hit[c] * scale[c]);
+        silent |= height > 1.f;
+        assert(height > 0.9999f && height < 1.0001f);
+    }
+    rbw_missing += silent;
+    rbw_stock_runs++;
+}
+static void test_waveform_keeps_its_loudest_hit(void) {
+    wf_run_orig = rbw_loudest_run;
+    int before = 0;
+    unsigned seed = 1;
+    for (int k = 0; k < RBW_HITS; k++) {
+        const int channels = 1 + (k & 1), frames = k % 3 ? 420 : 457;
+        const float n = (float)(frames * channels * channels);
+        float peaks[3], scale[3];
+        rbw_new_builder_of(frames, 6300, 1, "PLAIN/Music/a.mp3"); // no rekordbox drive: nobody is asked
+        rbw_put_i32(rbw_builder, WF_B_CHANNELS, channels);
+        int silent = 0;
+        for (int c = 0; c < 3; c++) {
+            rbw_hit[c] = n * (0.01f + 0.99f * (float)(rand_r(&seed) % 100000) / 100000.f);
+            peaks[c] = rbw_root(rbw_hit[c] * (1.f / n));
+            scale[c] = 1.f / (n * (peaks[c] * peaks[c]));
+            silent |= rbw_root(rbw_hit[c] * scale[c]) > 1.f;
+        }
+        before += silent;
+        rbw_put(rbw_builder, WF_B_PEAKS, peaks, sizeof peaks), rbw_put(rbw_builder, WF_B_SCALE, scale, sizeof scale);
+        waveform_job_run(rbw_job);
+        float after[3];
+        memcpy(after, rbw_builder + WF_B_PEAKS, sizeof after);
+        assert(!memcmp(after, peaks, sizeof peaks)); // what the drawing reads stays as it was
+    }
+    // The fault itself: without the hair many a loudest hit is missing. The 64-bit processor rounds once where the other does twice: seldom there.
+    printf("the loudest hit was missing in %d of %d tracks\n", before, RBW_HITS);
+    assert(before > (sizeof(void *) == 4 ? RBW_HITS / 10 : 0));
+    assert(!rbw_missing && rbw_stock_runs == 1);
+    // A silent band has no peak: Engine divides by 1 there, and the other bands are still kept.
+    const float some[3] = {0.5f, 0.f, 0.25f}, by[3] = {1.f / (1680 * 0.25f), 1.f / 1680, 1.f / (1680 * 0.0625f)};
+    float now[3];
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_put(rbw_builder, WF_B_PEAKS, some, 12), rbw_put(rbw_builder, WF_B_SCALE, by, 12);
+    wf_keep_loudest(rbw_builder);
+    memcpy(now, rbw_builder + WF_B_SCALE, 12);
+    for (int c = 0; c < 3; c++) assert(now[c] < by[c] && now[c] > by[c] * 0.9999f);
+    // First load, peaks not known, or numbers that are not the division by these peaks: nothing is touched.
+    for (int k = 0; k < 4; k++) {
+        const float odd[3] = {by[0], by[1], k == 1 ? by[2] * 2 : by[2]};
+        rbw_new_builder(6300, k != 0, "PLAIN/Music/a.mp3"), rbw_put(rbw_builder, WF_B_PEAKS, some, 12), rbw_put(rbw_builder, WF_B_SCALE, odd, 12);
+        if (k == 2) rbw_put_i32(rbw_builder, WF_B_CHANNELS, 0);
+        if (k == 3) rbw_put_i32(rbw_builder, WF_B_FRAMES, 9000);
+        wf_keep_loudest(rbw_builder);
+        memcpy(now, rbw_builder + WF_B_SCALE, 12);
+        assert(!memcmp(now, odd, 12));
+    }
+    wf_run_orig = rbw_stock_run;
+}
+
 static void test_rekordbox_wave(void) {
     test_rekordbox_wave_blocks();
     test_rekordbox_wave_job();
     test_rekordbox_wave_elsewhere();
+    test_waveform_keeps_its_loudest_hit();
     puts("Engine's large waveform is whole at once from rekordbox's, or Engine's own as before: PASS");
 }
 

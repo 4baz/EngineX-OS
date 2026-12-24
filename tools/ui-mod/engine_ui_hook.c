@@ -13245,6 +13245,7 @@ static void oa_install(void) {
 #define WF_B_SMOOTH        0xbcu
 #endif
 #define WF_BLOCK_BYTES 12u
+#define WF_B_SCALE (WF_B_COUNT + 4) // three floats: a block's sum of squares times this is its height, squared
 #define WF_JOB_BLOCKS_DONE 1 // the job's signal (first block, blocks): redraw them
 #ifndef WF_REKORDBOX_WAIT_MS
 #define WF_REKORDBOX_WAIT_MS 1500
@@ -13316,6 +13317,28 @@ static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
     return count;
 }
 
+// Engine takes a block for damaged when one of its bands comes out above 1, and draws silence there. With the track's peaks known (every load
+// but the first) it divides by them, and the hit a peak was taken from comes out as 1 or as 1.0000001, as the rounding falls: from the second
+// load on the loudest hit was missing, and every one like it. Where a drum computer plays that is all of them: at 126 BPM a beat is exactly 50
+// blocks long. One song then showed two different waveforms, on one player after the other, and beside its shadow deck. A hair less, and it stays.
+static void wf_keep_loudest(uchar *b) {
+    const int channels = wf_i32(b, WF_B_CHANNELS), frames = wf_i32(b, WF_B_FRAMES);
+    if (!b[WF_B_PEAKS_KNOWN] || channels < 1 || channels > 16 || frames < 16 || frames > 8192) return;
+    float scale[3], peaks[3];
+    memcpy(scale, b + WF_B_SCALE, sizeof scale);
+    memcpy(peaks, b + WF_B_PEAKS, sizeof peaks);
+    for (int c = 0; c < 3; c++) {
+        const float peak = peaks[c] == 0.f ? 1.f : peaks[c], one = scale[c] * peak * peak * (float)(frames * channels * channels);
+        if (!(one > 0.999f && one < 1.001f)) return; // not the division by these peaks: left as it is
+        scale[c] *= 0.99999f;
+    }
+    memcpy(b + WF_B_SCALE, scale, sizeof scale);
+}
+
+#ifdef SC_WAVE_RECORD
+#include "wave_record.h"
+#endif
+
 static void waveform_job_run(void *job) {
     uchar *builder;
     memcpy(&builder, (uchar *)job + WF_JOB_BUILDER_OFF, sizeof builder);
@@ -13337,7 +13360,12 @@ static void waveform_job_run(void *job) {
                 wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
         free(reply);
     }
+    if (builder) wf_keep_loudest(builder);
+#ifdef SC_WAVE_RECORD
+    wave_record(job, builder);
+#else
     wf_run_orig(job);
+#endif
 }
 
 static void install_rekordbox_wave(uintptr_t base, size_t page) {

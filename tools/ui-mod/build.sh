@@ -27,6 +27,8 @@ if [ -n "$(printf '%s' "$disable" | tr -d ' ')" ]; then
     set -- "-DENGINEX_HOOK_DISABLE=\"$list\""
     echo "hook features off in this build: $list" >&2
 fi
+# ENGINEX_WAVE_RECORD=1: for sandboxes, every large waveform Engine finishes is written to /tmp/waves (wave_record.h).
+[ -z "${ENGINEX_WAVE_RECORD-}" ] || set -- "$@" -DSC_WAVE_RECORD
 "${cross}gcc" -O2 -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,now -Wl,-z,defs -Wl,-z,max-page-size=4096 -o "$out" engine_ui_hook.c -ldl -lpthread
 # Before strip, for the names. Engine locks all of it in memory on every deck; now 0.9 MB on 32 bits.
