@@ -91,7 +91,7 @@ func (h *hookDir) wave(song string, w hookWave) {
 	var b bytes.Buffer
 	entries := (w.blocks + w.step - 1) / w.step
 	b.WriteString("EXWAVE1\x00")
-	binary.Write(&b, binary.LittleEndian, []int32{w.frames, w.blocks, w.step, entries, int32(len(song)), 0})
+	binary.Write(&b, binary.LittleEndian, []int32{w.frames, w.blocks, w.step, entries, int32(len(song)), 3}) // three blocks at the end Engine never reached
 	binary.Write(&b, binary.LittleEndian, []int64{w.size, w.mtime})
 	binary.Write(&b, binary.LittleEndian, w.peaks)
 	b.WriteString(song)
@@ -280,6 +280,9 @@ func TestCopyBringsTheSourcesBlocks(t *testing.T) {
 	f := b.fetchCopyWave(t.Context(), p, port)
 	if len(f) != engineWaveHead+6*105*waveSec || string(f[:8]) != engineWaveMagic || binary.LittleEndian.Uint32(f[24:]) != 0 || !bytes.Equal(f[8:24], binaryInts(waveFrame, waveSec*105, 1, waveSec*105)) {
 		t.Fatalf("%d bytes", len(f))
+	}
+	if n := binary.LittleEndian.Uint32(f[28:]); n != 3 {
+		t.Fatalf("the copy's Engine is told of %d blocks at the end that nobody has done, not of 3", n)
 	}
 	for i := range 105 * waveSec {
 		if v := testEntry(i); !bytes.Equal(f[engineWaveHead+6*i:][:6], v[:]) {

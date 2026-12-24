@@ -141,6 +141,27 @@ def lane(im: Image.Image) -> np.ndarray:
     return np.asarray(im.crop(LANE)).astype(int)
 
 
+def judge(name: str, rows: list[dict], within: float) -> list[str]:
+    """A row is a moment on A and one on B up to two seconds apart: what changes within it is judged by the next one. B has `within` seconds from
+    the first sight of A's waveform, and again when A's deck goes somewhere else (to its first beat, a seek); from then on B's lane stays A's."""
+    has = [r for r in rows if r["litA"] > 5 and r["at"] > 0.5]
+    if not has:
+        return [f"{name}: unit A drew nothing"]
+    bad, since, place, same = [], has[0]["at"], rows[0]["seek"][0], False
+    for r in has:
+        if r["seek"][0] != place:
+            since, place, same = r["at"], r["seek"][0], False
+            continue  # it went there before or after the picture was taken
+        if r["mean"] <= LIMIT:
+            if not same:
+                print(f"   A's waveform from {since} s, the same on B from {r['at']} s")
+            same = True
+        elif same or r["at"] - since > within:
+            what = "another one again" if same else f"not A's, which is there since {since} s"
+            bad.append(f"{name}: at {r['at']} s B's lane is {what} ({r['mean']} of 255, {r['B']})")
+    return bad
+
+
 def one(n: int, name: str, a, keep: Path, pids: dict) -> list[str]:
     before = {s: used(pids[s])[0] for s in "AB"}
     twin.ev("A", f"root.rtTr('/Client/Librarian/AddToDatabaseAndLoadToDeck1').url='file:///data/music/{name}';'load'", timeout=40)
@@ -166,22 +187,7 @@ def one(n: int, name: str, a, keep: Path, pids: dict) -> list[str]:
     for s in "AB":
         cpu, mem = used(pids[s])
         print(f"   service of {s}: {cpu - before[s]:.2f} s of processor, {mem:.0f} MB")
-    # A row is a moment on A and one on B up to two seconds apart: what changes within it is judged by the next one. Where A's own picture
-    # changes (drawn, put on its first beat, moved), B has --within seconds for the new one, and never longer.
-    has = [r for r in rows if r["litA"] > 5 and r["at"] > 0.5]
-    if not has:
-        return [f"{name}: unit A drew nothing"]
-    bad, since, same = [], has[0]["at"], False
-    for before_, r in zip([None] + has, has):
-        if before_ and (r["seek"][0] != before_["seek"][0] or abs(r["litA"] - before_["litA"]) > 0.5):
-            since, same = r["at"], False
-        if r["mean"] <= LIMIT:
-            if not same:
-                print(f"   A's picture from {since} s, B's from {r['at']} s")
-            same = True
-        elif same or r["at"] - since > a.within:
-            bad.append(f"{name}: at {r['at']} s B's lane is {'another one again' if same else 'not yet A' + chr(39) + 's of ' + str(since) + ' s'} ({r['mean']} of 255, {r['B']})")
-    return bad
+    return judge(name, rows, a.within)
 
 
 def main() -> int:

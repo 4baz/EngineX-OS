@@ -391,7 +391,7 @@ static void test_wave_share(void) {
     memcpy(head, b + 8, sizeof head), memcpy(file, b + 32, sizeof file), memcpy(peaks, b + 48, sizeof peaks);
     struct stat st;
     assert(!stat(song, &st) && file[0] == 12 && file[1] == (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec);
-    assert(head[0] == RBW_FRAMES && head[1] == 6300 && head[2] == 1 && head[3] == 6300 && head[4] == (int)strlen(song));
+    assert(head[0] == RBW_FRAMES && head[1] == 6300 && head[2] == 1 && head[3] == 6300 && head[4] == (int)strlen(song) && !head[5]);
     assert(peaks[0] == 0.5f && peaks[1] == 0.25f && peaks[2] == 0.125f && !memcmp(b + 60, song, strlen(song)));
     const unsigned char *e = b + 60 + strlen(song);
     for (int i = 0; i < 6300; i++)
@@ -409,8 +409,8 @@ static void test_wave_share(void) {
     rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
     waveform_job_run(rbw_job);
     assert(wsh_read("/nowhere/other.mp3", b, sizeof b) == 60 + 18 + 6 * 6300);
-    memcpy(file, b + 32, sizeof file);
-    assert(!file[0] && !file[1] && b[78 + 6 * 6179 + 2] == (6179 + 80) % 200 && !b[78 + 6 * 6180] && !b[78 + 6 * 6299 + 5]);
+    memcpy(file, b + 32, sizeof file), memcpy(head, b + 8, sizeof head);
+    assert(head[5] == 120 && !file[0] && !file[1] && b[78 + 6 * 6179 + 2] == (6179 + 80) % 200 && !b[78 + 6 * 6180] && !b[78 + 6 * 6299 + 5]);
     wsh_leave = 6300;
     rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/empty.mp3");
     waveform_job_run(rbw_job);
@@ -432,9 +432,9 @@ static void test_wave_share(void) {
     char beside[PATH_MAX + 8];
     snprintf(beside, sizeof beside, "%s%s", copy, SC_RBW_COPY);
     wf_run_orig = rbw_stock_run, wf_activate = rbw_wave_signal;
-    for (int k = 0; k < 5; k++) { // whole; peaks not known; the RGB style's blocks; another length; cut short
+    for (int k = 0; k < 6; k++) { // whole; peaks not known; the RGB style's blocks; another length; cut short; more missing than there is
         static unsigned char mine[60 + 6 * 6300];
-        const int32_t h[6] = {k == 2 ? 140 : RBW_FRAMES, k == 3 ? 6200 : 6300, 1, k == 3 ? 6200 : 6300, 0, 0};
+        const int32_t h[6] = {k == 2 ? 140 : RBW_FRAMES, k == 3 ? 6200 : 6300, 1, k == 3 ? 6200 : 6300, 0, k == 5 ? 6301 : 13};
         memcpy(mine, "EXWAVE1", 8), memcpy(mine + 8, h, sizeof h);
         for (int i = 0; i < 6300; i++)
             for (int c = 0; c < 6; c++) mine[60 + 6 * i + c] = i == 77 ? 255 : (unsigned char)((i + 40 * c) % 200);
@@ -443,7 +443,8 @@ static void test_wave_share(void) {
         waveform_job_run(rbw_job);
         assert(rbw_stock_runs == 1 && rbw_marked == (k ? 0 : 6300) && rbw_signalled == (k ? 0 : 6300));
         for (int i = 0; !k && i < 6300; i++) {
-            assert(!sc_ws_untouched(rbw_blocks[i])); // all ones would be a block nobody has done
+            assert(sc_ws_untouched(rbw_blocks[i]) == (i >= 6300 - 13)); // all ones: a block nobody has done, as at the end of the source's
+            if (i >= 6300 - 13) continue;
             for (int c = 0; c < 6; c++) assert(i == 77 ? rbw_blocks[i][c] >= 0xfffe : rbw_blocks[i][c] == 257 * ((i + 40 * c) % 200));
         }
         assert(k || (rbw_blocks[6300][0] == 0xffff && rbw_blocks[6300][5] == 0xffff)); // none beyond

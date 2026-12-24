@@ -13775,8 +13775,9 @@ static int wf_fill_copy(void *job, uchar *b, const uchar *file, size_t size) {
     const int channels = wf_i32(b, WF_B_CHANNELS), count = wf_i32(b, WF_B_COUNT);
     uchar *blocks = wf_blocks(b);
     float silence[16] = {0};
+    int rest = 0;
     // A builder that does not know the song's peaks divides its blocks by them at the end; these are finished. A copy comes with its peaks.
-    const uchar *entries = blocks && b[WF_B_PEAKS_KNOWN] ? sc_ws_entries(file, size, wf_i32(b, WF_B_FRAMES), count) : NULL;
+    const uchar *entries = blocks && b[WF_B_PEAKS_KNOWN] ? sc_ws_entries(file, size, wf_i32(b, WF_B_FRAMES), count, &rest) : NULL;
     if (!entries) return 0;
     const wf_block_fn_t mark = (*(const wf_block_fn_t *const *)b)[4];
     const void *meta = (*(const wf_meta_fn_t *const *)job)[0](job);
@@ -13784,7 +13785,8 @@ static int wf_fill_copy(void *job, uchar *b, const uchar *file, size_t size) {
     for (int i = 0; i < count; i++) {
         if (!(i & 1023) && __atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE)) return i;
         uint16_t block[6];
-        sc_ws_block(entries + 6 * (size_t)i, block);
+        if (i < count - rest) sc_ws_block(entries + 6 * (size_t)i, block);
+        else memset(block, 0xff, sizeof block); // the source's Engine never came so far either
         mark(b, i, silence, channels);
         memcpy(blocks + (size_t)i * WF_BLOCK_BYTES, block, sizeof block);
         if (i - first == 16383 || i == count - 1) {

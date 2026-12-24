@@ -9,7 +9,8 @@
 //   SC_WS_DIR/<number of the path>-<n>.job   while a job works on it, so that nobody decodes the song a second time meanwhile
 //   SC_WS_DIR/engine                         this Engine's process number: it shares its waveforms
 //
-// A .wave: "EXWAVE1\0", then 32-bit numbers (samples in a block, blocks in the song, blocks to one entry, entries, length of the path, 0),
+// A .wave: "EXWAVE1\0", then 32-bit numbers (samples in a block, blocks in the song, blocks to one entry, entries, length of the path, blocks at
+// the end that Engine never reached: the audio of an AAC file is a little shorter than its header says),
 // two of 64 bits (size of the audio file and its time of change in ns, both 0 for a file that is not here), three floats (how loud each band's
 // highest block is), the path, and the entries: three heights and three strengths of colour, a byte each. A .job: the process number, a line, the path.
 //
@@ -128,7 +129,9 @@ static int sc_ws_end(const char *path, const char *job, const struct sc_ws_wave 
     if (w && w->blocks && w->count > 0 && w->frames > 0) {
         char part[PATH_MAX], name[PATH_MAX];
         const int step = (w->count + SC_WS_ENTRIES - 1) / SC_WS_ENTRIES;
-        const int32_t head[6] = {w->frames, w->count, step, (w->count + step - 1) / step, (int32_t)strlen(path), 0};
+        int rest = 0;
+        while (rest < w->count && sc_ws_untouched(w->blocks + 6 * (size_t)(w->count - 1 - rest))) rest++;
+        const int32_t head[6] = {w->frames, w->count, step, (w->count + step - 1) / step, (int32_t)strlen(path), rest};
         struct stat st = {0};
         int64_t file[2] = {0, 0};
         if (!stat(path, &st)) file[0] = (int64_t)st.st_size, file[1] = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
@@ -160,13 +163,14 @@ static int sc_ws_end(const char *path, const char *job, const struct sc_ws_wave 
 // A shadow deck's copy has the same music as the song on the other player: its blocks are the picture here too, and Engine need not read the copy
 // for them. The file comes with the copy (SC_RBW_COPY, pkg/webui/shadow_wave.go). The entries, or NULL: made in another style, of another length,
 // with several blocks to an entry, or not one of these files.
-static const unsigned char *sc_ws_entries(const unsigned char *file, size_t size, int frames, int count) {
+static const unsigned char *sc_ws_entries(const unsigned char *file, size_t size, int frames, int count, int *rest) {
     int32_t head[6];
     if (size < 60 || memcmp(file, "EXWAVE1", 8)) return NULL;
     memcpy(head, file + 8, sizeof head);
     if (head[0] != frames || head[1] != count || head[2] != 1 || head[3] != count || count < 1 || head[4] < 0 || head[4] > PATH_MAX ||
-        size != 60 + (size_t)head[4] + 6 * (size_t)count)
+        head[5] < 0 || head[5] > count || size != 60 + (size_t)head[4] + 6 * (size_t)count)
         return NULL;
+    *rest = head[5];
     return file + 60 + head[4];
 }
 
