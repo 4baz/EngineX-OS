@@ -28,7 +28,7 @@ screen · [known, not repaired](#known-not-repaired) · [repairs without a check
 In this order. `OLD` is the 5.4.0 program we know, `NEW` the new one, both the file `usr/Engine/Engine` out of the official images. There are three
 different programs: first generation, SC LIVE 4 and its family, and the 64-bit one of PRIME 4 G2 and SYSTEM ONE.
 
-1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 15 of the
+1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 16 of the
    bugs below ("Code check") and gives the new addresses.
 2. **Did the official screens change?** Build the UI pack (`tools/ui-mod/build_packs.py`) from the new files. It stops at every official screen file whose text at a
    repaired place is no longer the one we know ("Pack build"): read that file before the repair is made to fit again.
@@ -70,15 +70,17 @@ different programs: first generation, SC LIVE 4 and its family, and the 64-bit o
 
 ## 3. Songs do not sound clean at a changed tempo (#544)
 
-First noted as "the sound of 5.4 is harsher than that of earlier versions". Measured on 2026-12-24 with the official software of three versions; the repair is being tested.
+First noted as "the sound of 5.4 is harsher than that of earlier versions". Measured on 2026-12-24 with the official software of three versions.
 
 | | |
 | --- | --- |
 | What the DJ hears | High notes sound slightly harsh, not clean |
 | When | **Key Lock on:** as soon as the tempo is not at 0. **Key Lock off:** whenever the song has to be converted: every tempo but 0; 44.1 kHz songs on SC5000 and SC6000 and 48 kHz songs on the other models even at 0 |
 | Official versions | 5.0.4, 5.3.0 and 5.4.0 alike (SC5000, PRIME 4 and Mixstream Pro software). New in 5.4.0: a clean converter for songs of another sample rate with Key Lock on, and a better last conversion on the players, 48 to 96 kHz (`Output Resampler` chooses, #464, rows 509 and 1035). It no longer softens the treble (at 16 kHz 1.5 dB louder than 5.3.0 with Key Lock off, 3.5 dB with Key Lock on) and lets the false tones of the step before it through 1 to 3 dB louder. So SC5000 and SC6000 do sound harsher with 5.4.0 than with 5.3.0 |
-| Cause | **Key Lock on:** Engine asks its time stretcher for an exact length and gets a rounded pitch (at +2 % 14,971 Hz instead of 15,000), which the stretcher takes back with a short curve: a second tone 84 Hz beside each high one, 14 dB below it at 15 kHz, so that its level goes up and down. **Key Lock off:** the song is read with a curve through four samples: 15 kHz comes out 1.7 dB too quiet with a false tone 14 dB below it |
-| Our repair | Being tested, not in a release yet |
+| Cause | One and the same: a curve through four samples of the song where a filter belongs. **Key Lock off:** the song itself is read with it: 15 kHz comes out 1.7 dB too quiet with a false tone 14 dB below it. **Key Lock on:** the time stretcher works in whole samples and spreads its result over the length the tempo asks for with the same curve, at places that wander: a second tone 84 Hz beside each high one, 14 dB below it at 15 kHz, so that its level goes up and down |
+| Our repair | Since 5.4.0.5 r3, on all 16 models: a filter over 64 samples at exactly the places where Engine asks. Key Lock off: `hook_song_frame()` with `tools/ui-mod/song_reader.h`, and `song_guard.h`, which steps back to less work when a unit is late. Key Lock on: `tools/ui-mod/keylock_curve.h`; the stretcher's own curve still counts the samples, only the values are ours, so two decks stay together as they do officially. False tones 95 dB and more below the music, treble complete. Checklist rows 1145 to 1149; switch `song-sound`; the DJ chooses with `Track Sound` (Settings, Profile, Playback): `Clean`, or `Stock` for the official sound |
+| Is it still in a new version? | In the sound: `python3 tools/az01-packer/track-sound-driver.py --songs <folder>`, then `SFX_NO_DRAW=1 SFX_SONGS=<folder> SFX_DRIVER=$PWD/tools/az01-packer/track-sound-driver.py SFX_CASES='sound keylock' bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JC11 JP07`: the lines of `Stock` are the official software. False tones 14 dB below the tone: still there. 80 dB and more: repaired officially. At a glance: row 1145 of the code check (Key Lock off) |
+| To take ours out | Key Lock on alone: leave `keylock_vtable` at 0 for that build. Both: leave `song_frame_fn` at 0 |
 | Repaired officially in | - |
 
 ## All repairs
@@ -106,6 +108,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | What the DJ notices | Seen in | Row, issue | Switch | What we change | How to see it in a new version | Repaired officially in |
 | --- | --- | --- | --- | --- | --- | --- |
 | Two synced decks are a few milliseconds apart after a jump | measured 5.0.3, 5.0.4, 5.3.0, 5.4.0 | 1143, #543 | `sync-phase` | entry 1 | entry 1; code check | - |
+| Songs do not sound clean as soon as their tempo is changed; on SC5000 and SC6000 every 44.1 kHz song | measured 5.0.4, 5.3.0, 5.4.0 | 1145, 1146, #544 | `song-sound` | entry 3 | entry 3; code check | - |
 | A loud pop, then the master stays silent until a restart | reported (2018 to 2026). Read: a broken number is passed on to the sound card, and a card that has stopped is not started again; same code 5.0.4, 5.3.0, 5.4.0 | 437, #336 | `dsp-guards` | the check in `hook_master_output()`, the new start in `snd_pcm_writei()` | no check yet | - |
 | A set recording to USB stops with "drive speed is too slow" after the drive paused for four seconds | reported; run 5.0.4, 5.3.0, 5.4.0 | 434, #336 | `dsp-guards` | `install_recorder_buffer_guard()`: 24 seconds instead of 4 | code check; `s12-recorder-buffer` | - |
 | Stop, Eject and Power Off hang while a set is recorded to a slow stick | met on a unit with EngineX, 5.4.0; read 5.0.4, 5.3.0, 5.4.0 (same code): the job that writes waits for itself | 609 | `dsp-guards`; UI `RecordingQuitHandler.qml` | `install_recorder_stop_guard()` | code check; `recording-usb-guard` | - |
@@ -215,7 +218,6 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 
 | What the DJ notices | Seen in | Issue |
 | --- | --- | --- |
-| Songs do not sound clean as soon as their tempo is changed (entry 3) | measured 5.0.4, 5.3.0, 5.4.0 | #544, the repair is being tested |
 | SC LIVE 4: microphone and AUX reach the master 40 to 60 ms late, with a second copy behind | reported since 2023; not measured by us | #336 (S2) |
 | SYSTEM ONE: all buttons, lights and platters stop now and then, the screen goes on | reported 2026; it may be the hardware | #336 (S21) |
 | Drives in the Mac format (HFS+): no preview, and changes made on the unit do not last | reported 2021. EngineX has its own way for such drives (row 430) | #336 (S14) |

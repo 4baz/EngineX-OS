@@ -316,26 +316,37 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r2
+## New in 5.4.0.5 r3
+
+- **Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off.
+- **Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds.
+- **Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive.
+
+### New in 5.4.0.5 and r2
 
 - **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
 - **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
 - **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
 - **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
-
-### New in 5.4.0.5
-
 - **DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another.
 - **Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE).
 - **48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. It runs on a real SC5000M.
 - **SoundCloud, Beatport and Spotify stay signed in**, on a slow line too.
-- **Music and microphone together in the live stream** on SC LIVE 2 and the Mixstreams.
-- **Read-only rekordbox sticks** keep your hot cue comments, and Mac (APFS) drives show tracks, cues and waveforms.
-- **The start-up film can be switched off**, and the decks are there sooner.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r3
+
+Mostly about the sound. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r3 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r3: written by one list for the guide and the READMEs -->
+- **Songs stay clean when you change the tempo**: an old fault of the official software (we measured it in 5.0.4, 5.3.0 and 5.4.0), repaired on all 16 models. With Key Lock off every high note had a false tone only 14 dB below it and lost some level; on SC5000 and SC6000 that happened to 44.1 kHz songs even at 0 %. With Key Lock on, high notes fluttered at every tempo but 0 %. Now the false tones are more than 90 dB down and the treble is complete; beats, attacks and SYNC stay exactly where they were.
+- **`Track Sound`: compare for yourself**: `Profile → Playback → Track Sound`, or **Deck → Sound** in the Web Console. `Clean` is on by default, `Stock` is the official sound, and the change counts at once, also while a song plays. If a unit ever has too much to do, it goes back to the lighter official way by itself until the next song is loaded.
+- **Linked players: a new song shows its real waveform at once**: until now the shadow of a song that nobody had analysed said "Waiting for source analysis" for 15 to 30 seconds, or showed a drawing that looked different. Now it has the waveform that the source's own Engine draws, two to four seconds after the load, and it stays that picture. Both players need r3.
+- **Stems made on the deck survive "Export Stems"**: when Engine DJ on the computer syncs a drive with **Export Stems** on, it deletes all Stems it has not made itself. With **Deck → Stems → Keep new Stems in → EngineX folder** in the Web Console, the Stems that the deck, your computer or your server make go into a folder of our own on the drive, and the sync leaves it alone. The deck plays them as usual. It is off by default, because decks without this version cannot play them. Stems made earlier stay where they are.
+- **Better Stems for a whole library**: choose **Better quality available** in **Library → Stems Manager**, check all tracks shown with one tap, and recalculate them.
 
 ### 5.4.0.5 r2
 
