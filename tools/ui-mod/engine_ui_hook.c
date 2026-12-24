@@ -10076,11 +10076,11 @@ enum { KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // a slot of the reader, and of i
 #if defined(__aarch64__)
 enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
        SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228,
-       SWR_CONTEXT = 40, SWR_OUT = 208, SWR_SILENCE = 256, SWR_LATE = 280 };
+       SWR_CONTEXT = 40, SWR_OUT_ROOM = 184, SWR_OUT = 208, SWR_SILENCE_ROOM = 232, SWR_SILENCE = 256, SWR_LATE = 280 };
 #else
 enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_POSITION = 224, READER_RESAMPLER = 232,
        SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124,
-       SWR_CONTEXT = 20, SWR_OUT = 108, SWR_SILENCE = 132, SWR_LATE = 144 };
+       SWR_CONTEXT = 20, SWR_OUT_ROOM = 96, SWR_OUT = 108, SWR_SILENCE_ROOM = 120, SWR_SILENCE = 132, SWR_LATE = 144 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
 static uintptr_t keylock_cores[KEYLOCK_KINDS]; // the vtables of the objects that do the work
@@ -10160,6 +10160,13 @@ static void hook_keylock_anew(void *resampler) {
         const struct sc_grid *g = &keylocks[i].grid;
         if (!__atomic_load_n(&g->begins, __ATOMIC_ACQUIRE) || keylock_resampler(g->reader) != resampler) continue;
         void *context = SONG_FIELD(resampler, SWR_CONTEXT, void *);
+        // One that was never fed holds nothing: silence first, then it begins as at every later start.
+        for (int tries = 0; tries < 4 && !SONG_FIELD(resampler, SWR_LATE, int); tries++) {
+            const float *const *silence = SONG_FIELD(resampler, SWR_SILENCE_ROOM, const float *const *);
+            const float *const *room = SONG_FIELD(resampler, SWR_OUT_ROOM, const float *const *); // each the first of a list of vectors
+            if (swr_give(context, SONG_FIELD(resampler, SWR_OUT, void *), (int)(room[1] - room[0]), SONG_FIELD(resampler, SWR_SILENCE, const void *), (int)(silence[1] - silence[0])) < 0) return;
+            keylock_anew(resampler);
+        }
         const int64_t late = swr_late(context, (int64_t)g->song * g->units * 64); // in parts of a frame, which have to be `units`-ths
         int out = 0;
         if (late % 64) return;

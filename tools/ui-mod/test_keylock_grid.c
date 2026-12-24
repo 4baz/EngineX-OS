@@ -46,6 +46,7 @@ struct between {
     };
     double place, way;
     void *swr, *outs[2], *silent[2];
+    float *out_room[3], *silence_room[3]; /* std::vectors */
     float out[2][4096], silence[2][1024], in[2][1024];
 };
 static void *(*swr_new)(void);
@@ -93,6 +94,9 @@ static void between_make(struct between *r, double rate) {
         *(void **)(r->is + SWR_CONTEXT) = r->swr;
         *(void **)(r->is + SWR_OUT) = r->outs;
         *(void **)(r->is + SWR_SILENCE) = r->silent;
+        r->out_room[0] = r->out[0], r->out_room[1] = r->out[0] + 4096, r->silence_room[0] = r->silence[0], r->silence_room[1] = r->silence[0] + 1024;
+        *(void **)(r->is + SWR_OUT_ROOM) = r->out_room;
+        *(void **)(r->is + SWR_SILENCE_ROOM) = r->silence_room;
     }
     r->slots = between_slots;
     r->self = r;
@@ -198,7 +202,7 @@ static double strange(const float *a, const float *b, int from, int to) {
     return 10 * log10(apart / all + 1e-12);
 }
 
-struct plan { double rate, song, tempo, to; double begin; int later; double off; float key; };
+struct plan { double rate, song, tempo, to; double begin; int later; double off; float key; int fresh; };
 
 /* The first deck plays from `begin` on, the second one joins it `later` samples after, `off` frames beside it. Half way both go to another tempo. */
 static void pair(const struct plan *p, float *a, float *b) {
@@ -209,8 +213,10 @@ static void pair(const struct plan *p, float *a, float *b) {
     make(&two, p->rate, p->key);
     tempo(&one, p->tempo);
     tempo(&two, p->tempo);
-    begin(&one, p->begin + 90001.3); /* both play already when they jump there */
-    for (int i = 0; i < 9001; i++) next(&one);
+    if (!p->fresh) { /* both play already when they jump there; else the first one has just been loaded */
+        begin(&one, p->begin + 90001.3);
+        for (int i = 0; i < 9001; i++) next(&one);
+    }
     begin(&two, p->begin + 50001.7);
     for (int i = 0; i < 1234; i++) next(&two);
     begin(&one, p->begin);
@@ -334,14 +340,16 @@ static double tremble(double hz, double by, int grid) {
 static void check(const char *path) {
     static const uint32_t vtables[] = {0x2c8c75c, 0x2d0de48, 0x2e2fc38}, fetches[] = {0x184df08, 0x1899a20, 0x18c9228};
     static const struct plan plans[] = {
-        {44100, 44100, 1.5, 1.5, 20000.25, 33333, 0, 1},
-        {44100, 44100, -6, -6, 70000.5, 40001, 0, 1},
-        {44100, 44100, 1.5, 4.2, 5000, 50000, 0, 1},
-        {44100, 44100, 7.9, 3, 300, 71234, 0, 1},
-        {44100, 44100, 1.5, 3, 5000, 33334, 0, 1.0594631f}, /* a shifted key */
-        {48000, 44100, 1.5, 1.5, 20000, 33333, 0, 1},       /* a player with a song of 44.1 kHz */
-        {44100, 48000, -6, -4, 20000, 33333, 0, 1},
-        {96000, 96000, 1.5, 1.5, 20000, 33333, 0, 1},
+        {44100, 44100, 1.5, 1.5, 20000.25, 33333, 0, 1, 1},
+        {44100, 44100, -6, -6, 70000.5, 40001, 0, 1, 0},
+        {44100, 44100, 1.5, 4.2, 5000, 50000, 0, 1, 0},
+        {44100, 44100, 7.9, 3, 300, 71234, 0, 1, 0},
+        {44100, 44100, 1.5, 3, 5000, 33334, 0, 1.0594631f, 0}, /* a shifted key */
+        {48000, 44100, 1.5, 1.5, 20000, 33333, 0, 1, 0},       /* a player with a song of 44.1 kHz */
+        {44100, 48000, -6, -4, 20000, 33333, 0, 1, 0},
+        {48000, 44100, 1.5, 1.5, 20000, 33333, 0, 1, 1},
+        {44100, 48000, 1.5, 2, 20000, 33333, 0, 1, 1},
+        {96000, 96000, 1.5, 1.5, 20000, 33333, 0, 1, 0},
     };
     enum { PLANS = sizeof plans / sizeof *plans };
     static uint64_t was[PLANS][2];
@@ -389,7 +397,7 @@ static void check(const char *path) {
             pair(p, first, second);
             const double before = strange(first, second, SOUND / 4, SOUND / 2), after = strange(first, second, SOUND * 3 / 4, SOUND);
             printf("%s, %s, %.0f Hz (song %.0f), %+.1f then %+.1f %%%s: not in common %.1f dB, after the bend %.1f dB", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", p->rate, p->song, p->tempo, p->to,
-                   p->key != 1 ? ", shifted key" : "", before, after);
+                   p->key != 1 ? ", shifted key" : p->fresh ? ", one just loaded" : "", before, after);
             if (stage == 1) assert(before < -28 && after < -28);
             else assert(before > -10 && after > -10);
             if (!stage) was[i][0] = sum_of(first), was[i][1] = sum_of(second);
@@ -404,7 +412,7 @@ static void check(const char *path) {
         }
         for (int i = 0; stage && i < 2; i++) { /* a tempo so near the one the reader knows that it is not told: every few seconds a sample is left out or played twice */
             double off[2];
-            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1}, i ? 0.000008 : -0.000008, off);
+            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i ? 0.000008 : -0.000008, off);
             printf("%s, %s, a tempo 0.0008 %% beside: heard %+.2f and %+.2f samples beside the place\n", b->name, stage == 1 ? "clean" : "stock", off[0], off[1]);
             if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
         }
