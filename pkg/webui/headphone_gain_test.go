@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,6 +58,32 @@ func TestHeadphoneGainSettings540(t *testing.T) {
 	}
 	if copyUIAllowed("headphoneGain") {
 		t.Error("Settings Copy would carry one model's headphone level to another")
+	}
+}
+
+// One list of lines for the hook (test_headphone_gain.c) and for the service: the headphones never play louder than what both screens say.
+func TestHeadphoneGainLines540(t *testing.T) {
+	list, err := os.ReadFile(filepath.Join("..", "..", "tools", "ui-mod", "headphone_gain_lines.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	lines := regexp.MustCompile(`(?m)^LINE\(("(?:[^"\\]|\\.)*"), (-?\d+)\)$`).FindAllStringSubmatch(string(list), -1)
+	if len(lines) < 30 || len(lines) != strings.Count(string(list), "\nLINE(") {
+		t.Fatalf("%d lines read of %d", len(lines), strings.Count(string(list), "\nLINE("))
+	}
+	for _, line := range lines {
+		text, err := strconv.Unquote(line[1])
+		if err != nil {
+			t.Fatalf("%s: %v", line[1], err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := strconv.Itoa(ui.loadUI().HeadphoneGain); got != line[2] {
+			t.Errorf("%s: the service says %s dB, the list %s dB", line[1], got, line[2])
+		}
 	}
 }
 
@@ -147,5 +174,53 @@ process.stdout.write((row.hidden?'hidden':'shown')+' '+num.value+' '+vals['[data
 		if out, err := exec.Command(node, "-e", script, c[0], c[1], c[2]).CombinedOutput(); err != nil || string(out) != c[3] {
 			t.Errorf("%s %s %s: %q %v, want %q", c[0], c[1], c[2], out, err, c[3])
 		}
+	}
+}
+
+// A slider of the console that was used last keeps the focus. What the unit sets afterwards must still move its knob, or the next press of an arrow key
+// starts from the old value: 15 dB up when the unit had been turned from +8 to -6. Under the finger, and until its own changes are answered, it stays.
+func TestConsoleSliderFollowsTheUnit540(t *testing.T) {
+	page, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script := `const k={dataset:{num:'headphoneGain'},value:'0'},label={},waiting=[],said=[];
+const document={activeElement:k,querySelectorAll:s=>s==='[data-num]'?[k]:[],querySelector:()=>label},setVal=()=>{};
+let last={headphoneGain:0};
+function showUI(v){last=v;const caps={headphoneGain:true},off=[];
+@BLOCK@
+}
+const api=(q)=>new Promise((yes,no)=>waiting.push({q,yes,no})),action=async f=>{try{await f()}catch(e){showUI(last)}};
+@NUMTEXT@
+@HANDLERS@
+const tick=()=>new Promise(r=>setTimeout(r,0)),say=what=>said.push(what+': '+k.value+' '+label.textContent);
+const turn=x=>{k.value=String(x);k.oninput()},let_go=()=>{if(k.onpointerup)k.onpointerup()};
+(async()=>{
+turn(8);let_go();k.onchange();waiting.shift().yes({headphoneGain:8});await tick();say('set here');
+showUI({headphoneGain:-6});say('set on the unit');
+turn(-4);showUI({headphoneGain:-6});say('under the finger');
+k.value='-6';k.oninput();let_go();showUI({headphoneGain:2});say('let go where it was');
+turn(3);k.onchange();turn(4);k.onchange();const [a,b]=waiting.splice(0);a.yes({headphoneGain:3});await tick();say('two presses, one answered');b.yes({headphoneGain:4});await tick();say('both answered');
+turn(9);k.onchange();waiting.shift().no(new Error('not saved'));await tick();say('not saved');
+process.stdout.write(said.join(' | '));
+})()`
+	for name, expr := range map[string]string{
+		"@BLOCK@":    `(?m)^\{const eq=caps\.outputEq===true.*$`,
+		"@NUMTEXT@":  `(?m)^const numText=.*$`,
+		"@HANDLERS@": `(?m)^for\(const e of document\.querySelectorAll\('\[data-num\]'\)\)\{const k=.*$`,
+	} {
+		code := regexp.MustCompile(expr).FindAllString(string(page), -1)
+		if len(code) != 1 {
+			t.Fatalf("%s: %d places in the page", name, len(code))
+		}
+		script = strings.Replace(script, name, code[0], 1)
+	}
+	want := "set here: 8 +8 dB | set on the unit: -6 -6 dB | under the finger: -4 -4 dB | let go where it was: 2 +2 dB | two presses, one answered: 4 +4 dB | both answered: 4 +4 dB | not saved: 4 +4 dB"
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil || string(out) != want {
+		t.Errorf("%v\n got %s\nwant %s", err, out, want)
 	}
 }

@@ -12847,7 +12847,7 @@ def switch_entry(text, flag, key, extra="", call="scCall"):
 
 
 def slider_entry(text, prop, key, lo, hi, shown, value_text):
-    """A setting on Engine's own slider row; it plays while it moves and is saved when it rests (scSlide)."""
+    """A setting on Engine's own slider row: the number follows the finger, the setting is saved and heard when the slider rests (scSlide)."""
     return (f'\n\t\tEntryBase.PrefsSliderEntry {{\n\t\t\ttext: "{text}"\n\t\t\tvisible: {shown}\n'
             f'\t\t\tfrom: {lo}\n\t\t\tto: {hi}\n\t\t\tstepSize: 1\n\t\t\tsnapMode: 1 // Slider.SnapAlways\n'
             f'\t\t\tsliderValue: root.{prop}\n\t\t\tsliderValueText: {value_text}\n'
