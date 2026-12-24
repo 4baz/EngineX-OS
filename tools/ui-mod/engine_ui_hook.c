@@ -8259,9 +8259,9 @@ static void song_sound_poll(void) {
         const int why = __atomic_load_n(&song_why, __ATOMIC_RELAXED);
         static const char *const what[] = {"the full filter again", "the short filter", "Engine's curve"};
         step_said = step;
-        if (why >> 16 == SONG_GUARD_GAP) fprintf(stderr, "engine-ui-hook: decks without key lock: %s, the sound card had a gap\n", what[step]);
-        else if (why >> 16 == SONG_GUARD_TIME) fprintf(stderr, "engine-ui-hook: decks without key lock: %s, the sound took %d %% of its time\n", what[step], why & 0xffff);
-        else fprintf(stderr, "engine-ui-hook: decks without key lock: %s\n", what[step]);
+        if (why >> 16 == SONG_GUARD_GAP) fprintf(stderr, "engine-ui-hook: the clean track sound: %s, the sound card had a gap\n", what[step]);
+        else if (why >> 16 == SONG_GUARD_TIME) fprintf(stderr, "engine-ui-hook: the clean track sound: %s, the sound took %d %% of its time\n", what[step], why & 0xffff);
+        else fprintf(stderr, "engine-ui-hook: the clean track sound: %s\n", what[step]);
     }
     static unsigned most;
     unsigned used = 0;
@@ -8283,7 +8283,7 @@ static void song_sound_poll(void) {
     if (!t->less && !(t->less = song_table(32))) return;
     t->parts = SONG_PART_TAPS == 64 ? t->song : t->less;
     __atomic_store_n(&song_plays, t, __ATOMIC_RELEASE);
-    fprintf(stderr, "engine-ui-hook: decks without key lock: the clean sound\n");
+    fprintf(stderr, "engine-ui-hook: the clean track sound is ready\n");
 }
 static void song_sound_settings(int clean) {
     if (!song_frame_original) return;

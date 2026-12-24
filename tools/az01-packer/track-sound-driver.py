@@ -522,6 +522,6 @@ for name in a.cases or ["sound", "loud", "moves"]:
     except Exception as e:
         say("FAIL", "case %s stopped" % name, repr(e)[:300])
     say("INFO", "case %s took %d s" % (name, time.time() - began))
-for l in log_lines("decks without key lock"):
+for l in log_lines("decks without key lock") + log_lines("the clean track sound"):
     say("INFO", "log", l[-160:])
 sys.exit(1 if failures else 0)
