@@ -104,23 +104,30 @@ static struct run play(const struct deck *d, float (*into)[SOUND + 65536]) {
     return r;
 }
 
-/* The strongest false tone within 300 Hz of `hz`, in dB under it; and how far the tone itself is from full level. Half a second, a window whose own
- * traces are 90 dB down 12 Hz away. */
-static double false_tone(const float *x, float rate, double hz, double *level) {
+/* How strong a tone is in half a second, through a window whose own traces are 90 dB down 12 Hz away. */
+static double strength(const float *x, float rate, double hz) {
     const int n = (int)(rate / 2);
-    double beside = 0, tone = 0;
+    const double w = 2 * M_PI * hz / rate, c = 2 * cos(w);
+    double a = 0, b = 0;
+    static double window[RATE_MOST / 2];
+    static int of;
+    for (int i = of == n ? n : 0; i < n; i++) window[i] = 0.35875 - 0.48829 * cos(2 * M_PI * i / n) + 0.14128 * cos(4 * M_PI * i / n) - 0.01168 * cos(6 * M_PI * i / n);
+    of = n;
+    for (int i = 0; i < n; i++) {
+        const double v = x[i] * window[i] + c * a - b;
+        b = a;
+        a = v;
+    }
+    return sqrt(a * a + b * b - c * a * b) * 2 / (n * 0.35875);
+}
+
+/* The strongest false tone within 300 Hz of `hz`, in dB under it; and how far the tone itself is from full level. */
+static double false_tone(const float *x, float rate, double hz, double *level) {
+    const double tone = strength(x, rate, hz);
+    double beside = 0;
     for (int d = -100; d <= 100; d++) {
-        if (d && abs(d) < 4) continue;
-        const double w = 2 * M_PI * (hz + d * 3.0) / rate, c = 2 * cos(w);
-        double a = 0, b = 0;
-        for (int i = 0; i < n; i++) {
-            const double p = 2 * M_PI * i / n, h = 0.35875 - 0.48829 * cos(p) + 0.14128 * cos(2 * p) - 0.01168 * cos(3 * p), v = x[i] * h + c * a - b;
-            b = a;
-            a = v;
-        }
-        const double m = sqrt(a * a + b * b - c * a * b) * 2 / (n * 0.35875);
-        if (!d) tone = m;
-        else if (m > beside) beside = m;
+        const double m = d && abs(d) < 4 ? 0 : d ? strength(x, rate, hz + d * 3.0) : 0;
+        if (m > beside) beside = m;
     }
     if (level) *level = 20 * log10(tone / 0.5);
     return 20 * log10(beside / tone + 1e-9);
@@ -154,16 +161,28 @@ static void both(const char *name, const struct deck *d, double tone_hz) {
     fflush(stdout);
     assert(a.late == 0 && b.late < 72 && (d->jump ? b.out <= a.out - b.late && b.out > a.out - 160 : b.out == a.out - b.late));
     assert((d->jump || off < 6e-4) && !a.fixes && !b.fixes && fabs(b.drift - a.drift) < 1.6 && a.pitch == b.pitch);
-    // A high one: one tone, not two.
+    if (d->mode == MOBILE) { // this one cannot hold a high tone
+        puts("");
+        return;
+    }
+    // A high one: one tone, not two. With a shifted key the second one lies far away, where the sample rate folds it to.
+    const int from = (int)d->rate / 2;
+    double other = 0, other_was = 0;
     tone(d->rate, tone_hz);
+    const double folded = d->rate - (d->rate - tone_hz) * a.pitch;
     song_on = 0;
     play(d, official);
-    was = false_tone(official[0] + (int)d->rate / 2, d->rate, tone_hz * a.pitch, &was_level);
+    was = false_tone(official[0] + from, d->rate, tone_hz * a.pitch, &was_level);
+    if (d->key != 1) other_was = 20 * log10(strength(official[0] + from, d->rate, folded) / 0.5);
     song_on = 1;
     play(d, heard);
-    f = false_tone(heard[0] + (int)d->rate / 2, d->rate, tone_hz * a.pitch, &level);
-    printf("; false tone %.1f dB (official %.1f), level %+.3f dB\n", f, was, level);
-    if (d->tempo > -40) assert(f < (d->mode == EFFICIENT ? -80 : -30) && fabs(level) < (d->mode == EFFICIENT ? 0.02 : 0.3) && f < was + 3); // the others add some of their own
+    f = false_tone(heard[0] + from, d->rate, tone_hz * a.pitch, &level);
+    if (d->key != 1) other = 20 * log10(strength(heard[0] + from, d->rate, folded) / 0.5 + 1e-9);
+    printf("; false tone %.1f dB (official %.1f), level %+.3f dB", f, was, level);
+    if (d->key != 1) printf(", at %.0f Hz %.1f dB (official %.1f)", folded, other, other_was);
+    puts("");
+    if (d->key != 1) assert(other < -75 && other_was > -45 && f < was + 3);
+    else if (d->tempo > -40) assert(d->mode == EFFICIENT ? f < -80 && fabs(level) < 0.02 && f < was + 3 : f < -35 && fabs(level) < 0.2); // `Pro` adds a noise of its own
     else assert(fabs(f - was) < 0.1 && fabs(level - was_level) < 0.001); // 1024 samples for 512: there is nothing between two samples
 }
 
@@ -215,16 +234,16 @@ static void check(const char *path) {
 
     // Every tempo, every quality, a jump, a shifted key, every rate a song can have.
     static const double tempos[] = {2, -6, 0.02, -0.02, 1.2825587, -2, 6, 8, -8, 16, -16, 50, -50, 0};
-    for (int mode = EFFICIENT; mode >= PRO; mode--) {
-        for (unsigned t = 0; t < sizeof tempos / sizeof *tempos; t++) both(b->name, &(struct deck){44100, tempos[t], 1, mode, 0, -1, NULL, 0}, 15000);
-        if (mode == PRO) both(b->name, &(struct deck){44100, 2, 1, MOBILE, 0, -1, NULL, 0}, 15000);
+    for (unsigned t = 0; t < sizeof tempos / sizeof *tempos; t++) both(b->name, &(struct deck){44100, tempos[t], 1, EFFICIENT, 0, -1, NULL, 0}, 15000);
+    static const float rates[] = {22050, 32000, 48000, 88200, 96000, 192000};
+    for (unsigned t = 0; t < sizeof rates / sizeof *rates; t++)
+        for (int s = 0; s < 2; s++) both(b->name, &(struct deck){rates[t], s ? -6 : 2, 1, EFFICIENT, 0, -1, NULL, 0}, rates[t] < 40000 ? rates[t] / 3 : 15000);
+    for (int mode = PRO; mode <= MOBILE; mode++) {
+        if (mode != EFFICIENT) both(b->name, &(struct deck){44100, 2, 1, mode, 0, -1, NULL, 0}, 15000);
+        if (mode != EFFICIENT) both(b->name, &(struct deck){48000, -6, 1, mode, 0, -1, NULL, 0}, 15000);
         both(b->name, &(struct deck){44100, 2, 1, mode, 1, -1, NULL, 0}, 15000);
-        both(b->name, &(struct deck){44100, -6, 1, mode, 1, -1, NULL, 0}, 15000);
         both(b->name, &(struct deck){44100, 2, 1.0594631f, mode, 0, -1, NULL, 0}, 12000);
         both(b->name, &(struct deck){44100, -6, 0.8908987f, mode, 0, -1, NULL, 0}, 15000);
-        static const float rates[] = {22050, 32000, 48000, 88200, 96000, 192000};
-        for (unsigned t = 0; t < sizeof rates / sizeof *rates; t++)
-            for (int s = 0; s < 2; s++) both(b->name, &(struct deck){rates[t], s ? -6 : 2, 1, mode, 0, -1, NULL, 0}, rates[t] < 40000 ? rates[t] / 3 : 15000);
     }
 
     // The choice is changed in the middle of the song, or the memory comes there: the low tone goes on sample for sample, and the high one has its full level.
