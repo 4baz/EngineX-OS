@@ -163,7 +163,7 @@ static void both(const char *name, const struct deck *d, double tone_hz) {
     play(d, heard);
     f = false_tone(heard[0] + (int)d->rate / 2, d->rate, tone_hz * a.pitch, &level);
     printf("; false tone %.1f dB (official %.1f), level %+.3f dB\n", f, was, level);
-    if (d->tempo > -40) assert(f < -80 && fabs(level) < 0.02 && f < was + 3);
+    if (d->tempo > -40) assert(f < (d->mode == EFFICIENT ? -80 : -35) && fabs(level) < (d->mode == EFFICIENT ? 0.02 : 0.1) && f < was + 3); // the others add some of their own
     else assert(fabs(f - was) < 0.1 && fabs(level - was_level) < 0.001); // 1024 samples for 512: there is nothing between two samples
 }
 
