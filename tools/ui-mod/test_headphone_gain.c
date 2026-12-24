@@ -11,17 +11,18 @@ int hook_test_engine;
 static int failed;
 #define CHECK(ok, what) do { int good_ = (ok); printf("%s: %s\n", good_ ? "ok" : "FAIL", what); failed += !good_; } while (0)
 
-static void settings(const char *text) {
+static void settings_of(const char *text, size_t length) {
     static char path[] = "/tmp/enginex-test-phones-conf";
     static long stamp = 1700000000;
     FILE *f = fopen(path, "w");
-    assert(f && fputs(text, f) >= 0 && !fclose(f));
+    assert(f && fwrite(text, 1, length, f) == length && !fclose(f));
     struct timespec t[2] = {{stamp, 0}, {stamp, 0}};
     stamp += 5;
     assert(!utimensat(AT_FDCWD, path, t, 0));
     four_deck_settings = path;
     lim_poll_once();
 }
+static void settings(const char *text) { settings_of(text, strlen(text)); }
 static void board(const char *code) {
     static char path[] = "/tmp/enginex-test-phones-board";
     FILE *f = fopen(path, "w");
@@ -112,13 +113,37 @@ int main(void) {
         CHECK(near(h.most, steps[i].gain) && near(h.least, steps[i].gain) && quiet && others_exact(&h, 1) && turn < 0.01f, what);
     }
 
-    /* a file that cannot be read for a moment: quieter headphones stay quiet */
-    settings("headphone_gain=-10\n");
-    hear(60, 1);
-    four_deck_settings = "/nonexistent/settings.conf";
-    lim_poll_once();
-    h = hear(300, 1);
-    CHECK(near(h.most, 0.316228f) && near(h.least, 0.316228f), "the settings cannot be read: the headphones stay at -10 dB");
+    /* every line settings.conf can have about it: what the service makes of it, and so both screens (headphone_gain_test.go reads the same list) */
+    static const struct { const char *text; size_t length; int db; } lines[] = {
+#define LINE(text, db) {text, sizeof text - 1, db},
+#include "headphone_gain_lines.h"
+#undef LINE
+    };
+    int wrong = 0;
+    for (unsigned i = 0; i < sizeof lines / sizeof *lines; i++) {
+        float gain;
+        settings_of(lines[i].text, lines[i].length);
+        memcpy(&gain, &hp_gain_bits, sizeof gain);
+        if (near(gain, powf(10.0f, (float)lines[i].db / 20))) continue;
+        printf("     %.*s: %+.1f dB, the screens say %+d dB\n", (int)strcspn(lines[i].text, "\n"), lines[i].text, 20 * log10((double)gain), lines[i].db);
+        wrong++;
+    }
+    CHECK(!wrong, "every line of the list: the headphones do what both screens say");
+
+    /* a file that is not there, or opens and cannot be read (a directory does that): quieter headphones stay quiet, and no boost outlives the file */
+    static const char *const gone[] = {"/nonexistent/settings.conf", "/tmp"};
+    for (int i = 0; i < 4; i++) {
+        settings(i & 1 ? "headphone_gain=10\n" : "headphone_gain=-10\n");
+        hear(60, 1);
+        four_deck_settings = gone[i / 2];
+        lim_poll_once();
+        hear(60, 1);
+        h = hear(300, 1);
+        const float want = i & 1 ? 1.0f : 0.316228f;
+        char what[120];
+        snprintf(what, sizeof what, "settings.conf %s: %s", i / 2 ? "cannot be read" : "is not there", i & 1 ? "+10 dB ends" : "-10 dB stays");
+        CHECK(near(h.most, want) && near(h.least, want), what);
+    }
     settings("lang=en\n");
     hear(60, 1);
     h = hear(300, 1);
