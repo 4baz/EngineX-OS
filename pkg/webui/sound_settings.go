@@ -16,7 +16,17 @@ import (
 // EngineX's own Output EQ (#511) and Mic FX (#493). Both run in engine_ui_hook.c (output_eq.h, mic_fx.h) from settings.conf; neither
 // uses Engine's own licensed features of the same names.
 
-const outputEQMaxDB = 12 // SC_OEQ_MAX_DB
+const (
+	outputEQMaxDB      = 12 // SC_OEQ_MAX_DB
+	headphoneGainMaxDB = 10 // SC_HP_MAX_DB, as the official setting
+)
+
+// headphoneGainBoards are the models whose headphones Engine mixes itself (headphone_pair_of in engine_ui_hook.c has the same list, with the output
+// pair). PRIME 4 and PRIME 4+ have the official Headphone Gain for their mixer chip; players have no headphone socket.
+var headphoneGainBoards = map[string]bool{
+	"PRIMEGO": true, "PRIMEGOPLUS": true, "PRIME2": true, "MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true,
+	"SCLIVE2": true, "SCLIVE4": true, "PRIME4G2": true, "SYSTEMONE": true,
+}
 
 var (
 	uiMicFXTypes = []string{"off", "reverb", "echo"}
@@ -26,6 +36,8 @@ var (
 )
 
 func validOutputEQ(n int) bool { return n >= -outputEQMaxDB && n <= outputEQMaxDB }
+
+func validHeadphoneGain(n int) bool { return n >= -headphoneGainMaxDB && n <= headphoneGainMaxDB }
 
 func (v *uiSettings) outputEQBand(key string) *int {
 	switch key {
@@ -50,6 +62,9 @@ func (v uiSettings) soundText() string {
 		if n := *v.outputEQBand(key); n != 0 && validOutputEQ(n) {
 			text += key + "=" + strconv.Itoa(n) + "\n"
 		}
+	}
+	if v.HeadphoneGain != 0 && validHeadphoneGain(v.HeadphoneGain) {
+		text += "headphone_gain=" + strconv.Itoa(v.HeadphoneGain) + "\n"
 	}
 	if v.MicFX != "off" && slices.Contains(uiMicFXTypes, v.MicFX) {
 		text += "mic_fx=" + v.MicFX + "\n"
@@ -89,6 +104,13 @@ func (v *uiSettings) updateSound(q url.Values) error {
 			}
 			*next.outputEQBand(key) = n
 		}
+	}
+	if q.Has("headphoneGain") {
+		n, err := strconv.Atoi(q.Get("headphoneGain"))
+		if err != nil || !validHeadphoneGain(n) {
+			return bad
+		}
+		next.HeadphoneGain = n
 	}
 	if q.Has("micFx") {
 		if next.MicFX = q.Get("micFx"); !slices.Contains(uiMicFXTypes, next.MicFX) {

@@ -4,7 +4,7 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
+# Boards: JP07 JP11 JC11 JC16 NH08 (first generation), JP20 JP21 JC11S JP11S NH08S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
 # Engine's own; and `slow`, `mutes`, `monkey`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
 # with its Stems, is kept). RMZ2 plays with its platter motors off: with them on its decks wait for the platters, and there are none here.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
@@ -40,6 +40,10 @@ board_spec() {
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|JC11S|8|2|1280x800' ;;
         NH10) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROGO|NH10|8|2|1280x800' ;;
+        JC16) echo 'gen1|fw-5.4.0/PRIME2|JC16|8|2|1280x800' ;;
+        JP20) echo 'gen2|fw-5.4.0/SCLIVE2|JP20|8|2|1280x800' ;;
+        JP11S) echo 'gen2|fw-5.4.0-gen2/PRIMEGOPLUS|JP11|8|2|1280x800' ;;
+        NH08S) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROPLUS|NH08|4|2|1280x800' ;;
         JP24) echo 'az04|fw-5.4.0-gen2/PRIME4G2|JP24|8|8|1280x800' ;;
         RMZ2) echo 'az04|fw-5.4.0-gen2/SYSTEMONE|RMZ2|8|8|800x1280' ;;
         *) echo "unsupported board $1" >&2; return 1 ;;

@@ -189,6 +189,19 @@ START_LATER = """
 """
 
 
+def skip_keys_rest(indent: str) -> str:
+    """#542: when the previous / next arrows (#146) stand beside a deck's track name. They do nothing while the deck plays, and take 80 points from a name that
+    has about 300 on a PRIME GO: after a second of playing the whole line is the name's, a second after a stop they are back. A tap on CUE changes nothing.
+    With the switch in the Web Console off they are never there."""
+    return (f"{indent}property bool scPlaysOn: false\n"
+            f"{indent}Timer {{\n"
+            f"{indent}    interval: 1000\n"
+            f"{indent}    running: artistSong.scNoSkipKeys && artistSong.scPlaysOn !== artistSong.scPlaying\n"
+            f"{indent}    onTriggered: artistSong.scPlaysOn = artistSong.scPlaying\n"
+            f"{indent}}}\n"
+            f"{indent}readonly property bool scSkipKeysOn: scNoSkipKeys && !scPlaysOn && !(typeof root !== \"undefined\" && root && root.scTrackArrows === false)\n")
+
+
 def later_loader(shown: str, wanted: str, indent: str, when: str = "scLater") -> str:
     """The lines of a Loader whose content waits for root.scLater (or scLast). shown: it is on the screen now; wanted: stock's own condition for having it at all.
     Out of sight it is built in slices between two pictures; when it is shown meanwhile, `asynchronous: false` makes Qt finish it at once.
@@ -1854,6 +1867,10 @@ SERVICES_MAIN = """
 	property int scOutputEqMid: 0
 	property int scOutputEqHigh: 0
 	readonly property bool scHasOutputEq: !scIsPlayerBoard && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	// #540: the official Headphone Gain serves the mixer chip of the PRIME 4 and PRIME 4+ only. Where Engine mixes the headphones itself, ours does it
+	// (engine_ui_hook.c, headphone_pair_of has the same models).
+	property int scHeadphoneGain: 0
+	readonly property bool scHasHeadphoneGain: ["JP11", "JP11S", "JC16", "NH08", "NH08S", "NH10", "JP20", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !Config.ui.preferences.hasHeadphoneGain
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"
@@ -1873,13 +1890,14 @@ SERVICES_MAIN = """
 		if (key === "outputEqLow") scOutputEqLow = value
 		else if (key === "outputEqMid") scOutputEqMid = value
 		else if (key === "outputEqHigh") scOutputEqHigh = value
+		else if (key === "headphoneGain") scHeadphoneGain = value
 		else if (key === "micFxAmount") scMicFxAmount = value
 		else if (key === "micFx2Amount") scMic2FxAmount = value
 		else return
 		scSlidePending[key] = value
 		scSlideSave.restart()
 	}
-	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "headphoneGain" ? scHeadphoneGain : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
 	function scSlideFlush() {
 		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
 		scSlidePending = ({})
@@ -6316,6 +6334,7 @@ SERVICES_MAIN = """
 	// Perf wave 2: Web Console switch "Rest hidden waveforms" (pauseHiddenWaveforms / pause_hidden_waveforms). Its default follows
 	// uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PAUSE_HIDDEN_WAVEFORMS_DEFAULT here; a test keeps both equal).
 	property bool scPauseHiddenWaveforms: @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
+	property bool scTrackArrows: true // #542: the previous / next arrows beside the track name (ArtistSong.qml), Web Console only
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property int scStagelinqTimeout: 5
@@ -8428,6 +8447,7 @@ SERVICES_MAIN = """
 			else if (key === "outputEqLow") scOutputEqLow = parseInt(val) || 0
 			else if (key === "outputEqMid") scOutputEqMid = parseInt(val) || 0
 			else if (key === "outputEqHigh") scOutputEqHigh = parseInt(val) || 0
+			else if (key === "headphoneGain") scHeadphoneGain = parseInt(val) || 0
 			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
@@ -9024,6 +9044,7 @@ SERVICES_MAIN = """
 			scOutputEqLow = v.outputEqLow || 0
 			scOutputEqMid = v.outputEqMid || 0
 			scOutputEqHigh = v.outputEqHigh || 0
+			scHeadphoneGain = v.headphoneGain || 0
 			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
 			scMic2FxAmount = v.micFx2Amount === undefined ? 50 : v.micFx2Amount
 		}
@@ -9103,6 +9124,7 @@ SERVICES_MAIN = """
 			if (v.cueCountdown !== undefined) scCueCountdown = !!v.cueCountdown
 			else if (v.cue_countdown !== undefined) scCueCountdown = v.cue_countdown !== "0" && v.cue_countdown !== 0 && v.cue_countdown !== false
 			if (v.pauseHiddenWaveforms !== undefined) scPauseHiddenWaveforms = !!v.pauseHiddenWaveforms
+			if (v.trackArrows !== undefined) scTrackArrows = !!v.trackArrows
 			if (v.driveProtect !== undefined) scDriveProtect = !!v.driveProtect
 			else if (v.drive_protect !== undefined) scDriveProtect = v.drive_protect !== "0" && v.drive_protect !== 0 && v.drive_protect !== false
 			if (v.transitionHints !== undefined) scTransitionHints = !!v.transitionHints
@@ -9282,6 +9304,7 @@ SERVICES_MAIN = """
 		root.scKeyboardLayouts = ["en_US"]
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		root.scPauseHiddenWaveforms = @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
+		root.scTrackArrows = true
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
@@ -9340,6 +9363,7 @@ SERVICES_MAIN = """
 			else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout = val
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "pause_hidden_waveforms") root.scPauseHiddenWaveforms = val !== "0" && val.toLowerCase() !== "false"
+			else if (key === "track_arrows") root.scTrackArrows = val !== "0" && val.toLowerCase() !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
 			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
 			else if (key === "hint_size") root.scHintSize = root.scHintSizeOf(val)
@@ -18968,6 +18992,7 @@ def edits(dev: bool):
         prefs + "MixerTabContent.qml": [
             ('import "Entries"\n',
              'import "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            ("HeadphoneGain {},", "HeadphoneGain {}," + slider_entry("Headphone Gain", "scHeadphoneGain", "headphoneGain", -10, 10, "root.scHasHeadphoneGain", "root.scDb(root.scHeadphoneGain)").rstrip()),
             ("OutputEQ {},", "OutputEQ {}," + OUTPUT_EQ_ENTRIES.rstrip()),
             *([("XFaderCutInLeft {},", """EntryBase.SwitchEntry {
             text: "Crossfader Reverse"
@@ -22250,9 +22275,10 @@ def edits(dev: bool):
          "    readonly property bool scNoSkipKeys: [\"JP11\", \"JP11S\", \"NH08\", \"NH08S\", \"NH10\"].indexOf(Config.device.name) >= 0\n"
          "    readonly property QObjProperty pScPlay: deckIndex > 0 ? Planck.getProperty(`/Engine/Deck${deckIndex}/PlayState`) : null\n"
          "    readonly property bool scPlaying: !!(pScPlay && pScPlay.translator && pScPlay.translator.state)\n"
+         + skip_keys_rest("    ") +
          "    Row {\n"
          "        id: scSkipKeys\n"
-         "        visible: artistSong.scNoSkipKeys && artistSong.deckIndex > 0 && !(artistSong.scHead && artistSong.scHead.title)\n"
+         "        visible: artistSong.scSkipKeysOn && artistSong.deckIndex > 0 && !(artistSong.scHead && artistSong.scHead.title)\n"
          "        Layout.fillHeight: true\n"
          "        Layout.alignment: Qt.AlignVCenter\n"
          "        opacity: artistSong.scPlaying ? 0.3 : 1\n"
@@ -25492,9 +25518,10 @@ def legacy_qml_fixes():
              "	readonly property bool scNoSkipKeys: [\"JP11\", \"JP11S\", \"NH08\", \"NH08S\", \"NH10\"].indexOf(Config.device.name) >= 0\n"
              "	readonly property QObjProperty pScPlay: Planck.getProperty(`/Engine/Deck${deckIndex}/PlayState`)\n"
              "	readonly property bool scPlaying: !!(pScPlay && pScPlay.translator && pScPlay.translator.state)\n"
+             + skip_keys_rest("	") +
              "	Row {\n"
              "		id: scSkipKeys\n"
-             "		visible: artistSong.scNoSkipKeys\n"
+             "		visible: artistSong.scSkipKeysOn\n"
              "		anchors { right: parent.right; top: parent.top; bottom: parent.bottom }\n"
              "		opacity: artistSong.scPlaying ? 0.3 : 1\n"
              "		Repeater {\n"
