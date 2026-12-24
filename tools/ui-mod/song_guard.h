@@ -3,9 +3,10 @@
  * Once per block, on the audio thread, with what the whole callback took: everything Engine and the hook compute for that block. The steps:
  * 0 the full filter, 1 the short one (32 taps), 2 Engine's own curve. Down when
  *  - the sound card reported a gap while a deck was read this way, or
- *  - SONG_GUARD_FULL / SONG_GUARD_HEAVY = 4 blocks close together took more than three quarters of their time. The filter's own share can grow by a
- *    fifth of a block at once (four decks with their Stems, all scratched in one moment), so a quarter has to be free. A single late block says
- *    nothing: the card has more than one block in hand, and a load or a new page costs one now and then.
+ *  - SONG_GUARD_FULL / SONG_GUARD_HEAVY = 4 blocks close together took more than seven eighths of their time. The filter's own share is a few per cent
+ *    and can grow by less than a tenth of a block at once (four decks with their Stems, all scratched in one moment): that much has to be free.
+ *    Not more: Engine alone needs about four fifths of the time of the oldest units with four decks, Stems and effects, and gets along. A single late
+ *    block says nothing: the card has more than one block in hand, and a load or a new page costs one now and then.
  * After a step it waits SONG_GUARD_HOLD blocks (a third of a second), to see what that one brought. Up again only with the next load, so that it does not
  * go to and fro within a song. The reader fades every step (SR_FADE). */
 #ifndef ENGINEX_SONG_GUARD_H
@@ -36,7 +37,7 @@ static inline unsigned song_guard_block(struct song_guard *g, int used, uint64_t
         g->heat = 0;
         return g->step;
     }
-    if (took_ns > block_ns - block_ns / 4) g->heat += SONG_GUARD_HEAVY;
+    if (took_ns > block_ns - block_ns / 8) g->heat += SONG_GUARD_HEAVY;
     else if (g->heat) g->heat--;
     if (g->hold) {
         g->hold--;
