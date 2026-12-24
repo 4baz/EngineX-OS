@@ -30,6 +30,13 @@ type shadowSourceEntry struct {
 	// The worker's place in the file, for the receiver's progress ring.
 	read, size atomic.Int64
 	part       *enginedb.DisplayWave // under the cache's lock: what the worker has so far, from the start of the track
+
+	// Under the cache's lock: Engine's own waveform of this song (sourceDisplayEngine), when its job was last seen at work, since when
+	// the entry is here; idle: nobody needed the file read yet; plain: a receiver that cannot draw Engine's asked.
+	engine          *engineWave
+	engineAt, since time.Time
+	idle, plain     bool
+	stop            atomic.Bool // the reading is no longer wanted: Engine's waveform is there
 }
 
 type shadowSourceCache struct {
@@ -50,6 +57,21 @@ func (s *Server) sourceDisplayAssetFor(ctx context.Context, path, key, gridGen s
 }
 
 func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key, gridGen string, detail bool) (*shadowDisplayAsset, error) {
+	if detail {
+		c := &s.shadow.sourceDisplay
+		defer func() {
+			c.mu.Lock()
+			if e := c.entries[stableTrackKey(key)]; e != nil {
+				e.plain = true
+			}
+			c.mu.Unlock()
+		}()
+	}
+	return s.sourceDisplayAssetDecode(ctx, d, key, gridGen, detail, true)
+}
+
+// sourceDisplayAssetDecode, without decode, leaves the file unread: Engine's own waveform is on its way.
+func (s *Server) sourceDisplayAssetDecode(ctx context.Context, d deckState, key, gridGen string, detail, decode bool) (*shadowDisplayAsset, error) {
 	path := d.Path
 	stableKey := stableTrackKey(key)
 	reqKey := key
@@ -63,6 +85,12 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 	}
 	if e := c.entries[stableKey]; e != nil && e.req == reqKey && !e.asset.provisional {
 		e.at = time.Now()
+		if decode && detail && e.idle && e.asset.Waveform == nil {
+			pending := *e.asset
+			pending.DetailPending = true
+			e.asset = &pending
+			s.queueSourceLocked(e)
+		}
 		a := e.asset
 		if size := e.size.Load(); a.DetailPending && (size > 0 || e.part != nil) {
 			copyAsset := *a
@@ -100,7 +128,10 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 			a.Waveform, a.DetailSource = e.asset.Waveform, e.asset.DetailSource
 			a.Detail = true
 		} else if e.asset.provisional && !a.provisional && a.Waveform == nil && !e.working {
-			e.queued = true // read before the file was whole (a stream still coming in): now it is
+			e.queued = !e.idle // read before the file was whole (a stream still coming in): now it is
+		}
+		if decode && detail && e.idle && a.Waveform == nil {
+			s.queueSourceLocked(e)
 		}
 		a.DetailPending = a.Waveform == nil && (e.queued || e.working || a.provisional)
 		e.asset, e.path, e.req, e.at = a, path, reqKey, time.Now()
@@ -121,10 +152,10 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 	if !detail {
 		return a, nil
 	}
-	e := &shadowSourceEntry{asset: a, path: path, key: stableKey, req: reqKey, at: time.Now()}
+	e := &shadowSourceEntry{asset: a, path: path, key: stableKey, req: reqKey, at: time.Now(), since: time.Now()}
 	if a.Waveform == nil {
 		a.DetailPending = true
-		e.queued = true
+		e.queued, e.idle = decode, !decode
 	}
 	c.entries[stableKey] = e
 	if !c.trim(stableKey) {
@@ -136,6 +167,17 @@ func (s *Server) sourceDisplayAssetForDeck(ctx context.Context, d deckState, key
 		go s.shadowSourceWorker()
 	}
 	return a, nil
+}
+
+// queueSourceLocked has the file of an idle entry read after all. The caller holds the cache's lock.
+func (s *Server) queueSourceLocked(e *shadowSourceEntry) {
+	c := &s.shadow.sourceDisplay
+	e.idle, e.queued = false, !e.working
+	e.stop.Store(false)
+	if e.queued && !c.running {
+		c.running = true
+		go s.shadowSourceWorker()
+	}
 }
 
 // provisionalDisplay is a track this deck's Engine still analyses, as far as the deck itself knows it: no overview, no
@@ -242,7 +284,7 @@ func (t *shadowSourceTicker) Tick() error {
 	if time.Now().After(t.deadline) {
 		return context.DeadlineExceeded
 	}
-	if !t.s.shadowSourceLoaded(t.key) {
+	if t.job != nil && t.job.stop.Load() || !t.s.shadowSourceLoaded(t.key) {
 		return context.Canceled
 	}
 	// Bounded checks in the streaming decoder: a burst of work, then yielded time.
@@ -322,7 +364,9 @@ func (s *Server) shadowSourceWorker() {
 		}
 		if c.entries[job.key] == job {
 			job.working, job.part = false, nil
-			if errors.Is(err, context.Canceled) {
+			if job.stop.Swap(false) {
+				job.idle = true // read again only if somebody needs it
+			} else if errors.Is(err, context.Canceled) {
 				delete(c.entries, job.key)
 			} else {
 				if early && !copyAsset.provisional && !copyAsset.Detail { // the analysis came while the file was read before it was whole
@@ -362,6 +406,7 @@ func (c *shadowSourceCache) trim(keep string) bool {
 			if e.asset.Waveform != nil {
 				size += cap(e.asset.Waveform.Bands)
 			}
+			size += e.engine.size()
 			if key != keep && !e.queued && !e.working && (oldest == "" || e.at.Before(c.entries[oldest].at)) {
 				oldest = key
 			}

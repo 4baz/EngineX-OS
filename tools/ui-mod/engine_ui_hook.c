@@ -56,6 +56,7 @@
 #include "rekordbox_stage.h"
 #include "rekordbox_file.h"
 #include "rekordbox_wave.h"
+#include "wave_share.h"
 #if defined(__aarch64__)
 // The 64-bit models have no shadow copies: they take the paths and the statement test of this one.
 #pragma GCC diagnostic push
@@ -13707,15 +13708,21 @@ static int wf_i32(const uchar *b, unsigned off) {
     return v;
 }
 
-// Fills the builder from w; emits the job's signal as it goes. Returns the blocks filled.
-static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
+// The builder's blocks, or NULL when it is not laid out as expected.
+static uchar *wf_blocks(const uchar *b) {
     const int channels = wf_i32(b, WF_B_CHANNELS), frames = wf_i32(b, WF_B_FRAMES), count = wf_i32(b, WF_B_COUNT);
     uchar *blocks, *end;
     memcpy(&blocks, b + WF_B_BLOCKS, sizeof blocks);
     memcpy(&end, b + WF_B_BLOCKS + sizeof blocks, sizeof end);
-    if (channels < 1 || channels > 16 || frames < 16 || frames > 8192 || count < 1 || !blocks || end < blocks ||
-        (size_t)(end - blocks) != ((size_t)count + 1) * WF_BLOCK_BYTES || !sc_rbw_fits(w, (long long)count * frames))
-        return 0;
+    return channels < 1 || channels > 16 || frames < 16 || frames > 8192 || count < 1 || !blocks || end < blocks ||
+           (size_t)(end - blocks) != ((size_t)count + 1) * WF_BLOCK_BYTES ? NULL : blocks;
+}
+
+// Fills the builder from w; emits the job's signal as it goes. Returns the blocks filled.
+static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
+    const int channels = wf_i32(b, WF_B_CHANNELS), frames = wf_i32(b, WF_B_FRAMES), count = wf_i32(b, WF_B_COUNT);
+    uchar *blocks = wf_blocks(b);
+    if (!blocks || !sc_rbw_fits(w, (long long)count * frames)) return 0;
     float smooth[3][3], top[3] = {0, 0, 0}, silence[16] = {0};
     memcpy(smooth, b + WF_B_SMOOTH + 36, sizeof smooth); // the colours'; the heights take rekordbox's own fall
     for (int c = 0; c < 3; c++) smooth[c][2] = 0;
@@ -13762,6 +13769,33 @@ static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
     return count;
 }
 
+// The same for a shadow deck's copy, from the finished blocks of the player whose song it is (wave_share.h).
+static int wf_fill_copy(void *job, uchar *b, const uchar *file, size_t size) {
+    const int channels = wf_i32(b, WF_B_CHANNELS), count = wf_i32(b, WF_B_COUNT);
+    uchar *blocks = wf_blocks(b);
+    float silence[16] = {0};
+    // A builder that does not know the song's peaks divides its blocks by them at the end; these are finished. A copy comes with its peaks.
+    const uchar *entries = blocks && b[WF_B_PEAKS_KNOWN] ? sc_ws_entries(file, size, wf_i32(b, WF_B_FRAMES), count) : NULL;
+    if (!entries) return 0;
+    const wf_block_fn_t mark = (*(const wf_block_fn_t *const *)b)[4];
+    const void *meta = (*(const wf_meta_fn_t *const *)job)[0](job);
+    int first = 0;
+    for (int i = 0; i < count; i++) {
+        if (!(i & 1023) && __atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE)) return i;
+        uint16_t block[6];
+        sc_ws_block(entries + 6 * (size_t)i, block);
+        mark(b, i, silence, channels);
+        memcpy(blocks + (size_t)i * WF_BLOCK_BYTES, block, sizeof block);
+        if (i - first == 16383 || i == count - 1) {
+            int done = i + 1 - first;
+            void *args[] = {NULL, &first, &done};
+            wf_activate(job, meta, WF_JOB_BLOCKS_DONE, args);
+            first = i + 1;
+        }
+    }
+    return count;
+}
+
 // Engine takes a block for damaged when one of its bands comes out above 1, and draws silence there. With the track's peaks known (every load
 // but the first) it divides by them, and the hit a peak was taken from comes out as 1 or as 1.0000001, as the rounding falls: from the second
 // load on the loudest hit was missing, and every one like it. Where a drum computer plays that is all of them: at 126 BPM a beat is exactly 50
@@ -13784,14 +13818,30 @@ static void wf_keep_loudest(uchar *b) {
 #include "wave_record.h"
 #endif
 
+// The finished waveform of builder, for the players that show this one's decks. The blocks say whether it is finished: a job that was broken off
+// (another song, another style, Engine ending) leaves the rest of them untouched, all ones. The builder's state does not: Engine changes it at the
+// end of a good job too. At the end of a file that is shorter than its header says a few may be missing; they are silence.
+static int wf_finished(const uchar *b, struct sc_ws_wave *w) {
+    w->count = wf_i32(b, WF_B_COUNT), w->frames = wf_i32(b, WF_B_FRAMES);
+    memcpy(w->peaks, b + WF_B_PEAKS, sizeof w->peaks);
+    w->blocks = (const uint16_t *)wf_blocks(b);
+    if (!w->blocks) return 0;
+    int missing = 0;
+    for (int i = 0; i < w->count; i++) missing += sc_ws_untouched(w->blocks + 6 * (size_t)i);
+    return missing <= w->count / 50;
+}
+
 static void waveform_job_run(void *job) {
     uchar *builder;
     memcpy(&builder, (uchar *)job + WF_JOB_BUILDER_OFF, sizeof builder);
     const struct oa_string *file = (const void *)((uchar *)job + WF_JOB_PATH_OFF);
-    char path[PATH_MAX];
+    char path[PATH_MAX], marker[PATH_MAX] = "";
     int copy = 0;
-    if (builder && file->ptr && file->size > 0 && file->size < PATH_MAX / 3 &&
-        utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path) && ((copy = oa_is_shadow_path(path)) || sc_rbw_on_stick(path))) {
+    const int named = builder && file->ptr && file->size > 0 && file->size < PATH_MAX / 3 &&
+                      utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path);
+    if (named) copy = oa_is_shadow_path(path);
+    if (named && !copy) sc_ws_begin(path, marker);
+    if (named && (copy || sc_rbw_on_stick(path))) {
         const long long started = sc_rbs_mono_ns();
         size_t size = 0;
         int status = 0, filled = 0;
@@ -13799,9 +13849,11 @@ static void waveform_job_run(void *job) {
                                     : sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
         const long long read = sc_rbs_mono_ns();
         struct sc_rbw_wave wave;
-        if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
+        const int own = copy && reply && size > 8 && !memcmp(reply, "EXWAVE1", 8);
+        if (own) filled = wf_fill_copy(job, builder, reply, size);
+        else if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
         const char *from = copy ? " of a shadow copy" : !strncmp(path, "net://", 6) ? " over Engine Link" : "";
-        fprintf(stderr, "engine-ui-hook: rekordbox waveform%s: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", from, filled,
+        fprintf(stderr, "engine-ui-hook: %s waveform%s: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", own ? "the source's" : "rekordbox", from, filled,
                 wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
         free(reply);
     }
@@ -13811,6 +13863,13 @@ static void waveform_job_run(void *job) {
 #else
     wf_run_orig(job);
 #endif
+    if (named && !copy) {
+        const long long over = sc_rbs_mono_ns();
+        struct sc_ws_wave w;
+        const int whole = wf_finished(builder, &w);
+        if (sc_ws_end(path, marker, whole ? &w : NULL))
+            fprintf(stderr, "engine-ui-hook: large waveform for linked players: %d blocks in %.1f ms\n", w.count, (double)(sc_rbs_mono_ns() - over) / 1e6);
+    }
 }
 
 static void install_rekordbox_wave(uintptr_t base, size_t page) {
@@ -13821,6 +13880,7 @@ static void install_rekordbox_wave(uintptr_t base, size_t page) {
     if (!wf_activate) wf_activate = dlsym(RTLD_DEFAULT, "_ZN11QMetaObject8activateEP7QObjectPKS_iPPv");
     if (!wf_activate) return;
     wf_run_orig = (wf_run_fn_t)run;
+    sc_ws_open();
     patch_pointer(HF_RB_BRIDGE, slot, (uintptr_t)waveform_job_run, page);
     fprintf(stderr, "engine-ui-hook: rekordbox detail waveforms enabled\n");
 }

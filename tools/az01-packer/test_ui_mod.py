@@ -4819,7 +4819,7 @@ class ShadowDisplayTest(unittest.TestCase):
     def js(self, body):
         names = ("scDeckLocked", "scPhaseMeterOf", "scWaveformPositionOf", "scShadowVisible", "scShadowDeckFor", "scShadowData", "scShadowRate", "scShadowPosition",
                  "scShadowBeatIndex", "scShadowBeatAt", "scShadowGrid", "scShadowNextCue", "scShadowCuesFor", "scShadowAsset",
-                 "scShadowProperties", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
+                 "scShadowProperties", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowStands", "scShadowArrivalLook", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
                  "scShadowApply", "scShadowFeed", "scShadowEmpty", "scShadowScratchLine", "scShadowScratchRelease", "scShadowSpeed", "scShadowCues", "scShadowBeat",
                  "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
@@ -4851,6 +4851,7 @@ Object.assign(globalThis, {
     scShadowSent: [], scShadowFullAt: 0, scShadowPostFull: true, scShadowLive: {seen: 0},
     scShadowScratchTimer: {running: false, start() {this.running=true}, stop() {this.running=false}, tick() {}},
     scShadowNudgeTimer: {running: false, start() {this.running=true}, stop() {this.running=false}},
+    scShadowArrivals: {}, scShadowArrivalTimer: {running: false, start() {this.running=true}, stop() {this.running=false}},
     scShadowLoopTimer: {running: false, start() {this.running=true}, stop() {this.running=false}},
     scShadowTickTimer: {interval: 40}, scShadowBusyAt: 0, scShadowRoleDirty: true,
     scGcLoadSeq: 0, scGcRuns: 0, scGcLastMs: 0, scGcProps: null,
@@ -6128,6 +6129,28 @@ assert.strictEqual(scope.cueInfo,ci); assert.equal(asked,1);
         # Off-window tiles are not drawn; the window moves with the grid, not per frame.
         self.assertIn("visible: index >= scDisplay.tileLo && index <= scDisplay.tileHi", layer)
         self.assertIn("model: scDisplay.cues", layer)
+
+    def test_the_lanes_own_pictures_come_before_the_rest_of_the_song(self):
+        # All twelve pictures of a song were asked for at once, and the lane's own waited for the others: 1.3 s on a unit.
+        layer = bp.SHADOW_LAYER
+        self.assertIn('source: near || scTiles.restOf === String(scDisplay.tiles[0]) ? scDisplay.waveAsset(scDisplay.tiles[index]) : ""', layer)
+        self.assertIn("readonly property bool near: index >= scDisplay.tileLo && index <= scDisplay.tileHi", layer)
+        self.assertIn("onStatusChanged: if (status !== Image.Loading && near) scTiles.landed()", layer)
+        start = layer.index("            function landed() {")
+        landed = layer[start:layer.index("\n            }", start) + 14]
+        self.js(r"""
+const Image = {Null: 0, Ready: 1, Loading: 2, Error: 3}, scDisplay = {tileLo: -1, tileHi: 2, tiles: Array(12).fill(0).map((x, i) => '/w?tile=' + i)};
+let restOf = '-', status = Array(12).fill(0);
+const count = 12, itemAt = i => ({status: status[i]});
+LANDED
+status[0] = Image.Ready; status[1] = Image.Loading; status[2] = Image.Loading;
+landed(); assert.equal(restOf, '-', 'the lane still waits for two of its own');
+status[1] = Image.Error; landed(); assert.equal(restOf, '-');
+status[2] = Image.Ready; landed(); assert.equal(restOf, '/w?tile=0', 'now the rest of the song');
+scDisplay.tiles = ['/v?tile=0', '']; status = [Image.Loading, 0];
+landed(); assert.equal(restOf, '/w?tile=0', 'another song begins with its own again');
+status[0] = Image.Ready; landed(); assert.equal(restOf, '/v?tile=0', 'a picture its source has not finished holds nothing up');
+""".replace("LANDED", landed.strip()))
 
     def test_legacy_polls_are_not_skipped_by_display_version_cache(self):
         self.js(r"""
@@ -7730,6 +7753,72 @@ assert.equal(scShadowData(2).rate,1.031028);
         self.assertNotIn("0.55 : 0.22", layer)
         self.assertIn('Rectangle { visible: scBeat.bar; x: 1; y: 8; width: 2; height: scBeat.height - 16; color: Style.icon01Color }', layer)
         self.assertIn('text: scBeat.bar ? scBeat.beat.number / 4 + 1 : ""', layer)
+
+    def test_shadow_waveform_asks_for_the_colours_engine_mixes(self):
+        # The source Engine's own waveform is drawn between two colours a band: stream-sync needs the faded set beside the full one.
+        layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: w\n}\n", "waveform")
+        fades = re.findall(r"readonly property color (\w+Fade): (.+)", layer)
+        self.assertEqual([name for name, _ in fades], ["lowFade", "midFade", "highFade"])
+        self.assertIn("x: scDisplay.screenX(startMs + scDisplay.waveformStart)", layer) # an AAC file's blocks begin before the music
+        for band in ("Low", "Mid", "High"): # a theme or a change of the style asks for new pictures
+            self.assertIn(f"on{band}FadeChanged: paletteUpdate.restart()", layer)
+        refresh = layer[layer.index("function refreshPalette() {"):]
+        refresh = refresh[:refresh.index("\n        }\n") + 10]
+        for kind in ("track", "performance", "overview"):
+            self.assertNotIn("FadeChanged", bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: w\n}\n", kind))
+        ShadowDisplayTest.js(self, """
+const saturation = 1, brightAmp = 2, brightGain = 3, brightFloor = 4, half = false;
+const full = {Low: '#f2126bfd', Mid: '#e601e771', High: '#f2ffffff'}, faded = {Low: '#800759d5', Mid: '#9908f302', High: '#73ffffff'};
+const pastLowColor = '#1', pastMidColor = '#2', pastHighColor = '#3';
+let paletteQuery, pastPaletteQuery;
+for (const [wave, rgb, remote] of [[true, false, false], [true, true, false], [true, false, true], [false, false, false]]) {
+    const owner = {isRemoteDeck: remote};
+    for (const b in full) { owner['color' + b + 'Color'] = full[b]; owner['height' + b + 'Color'] = faded[b] }
+    const lowColor = full.Low, midColor = full.Mid, highColor = full.High;
+    const lowFade = """ + fades[0][1] + """, midFade = """ + fades[1][1] + """, highFade = """ + fades[2][1] + """;
+    """ + refresh + """
+    refreshPalette();
+    const q = new URLSearchParams(paletteQuery), want = rgb || remote ? full : faded;
+    assert.deepEqual([q.get('low'), q.get('mid'), q.get('high')], Object.values(full).map(c => c.slice(1)));
+    if (wave) assert.deepEqual([q.get('lowFade'), q.get('midFade'), q.get('highFade')], Object.values(want).map(c => c.slice(1)));
+    else assert(!q.has('lowFade'));
+    assert.equal(q.get('brightFloor'), '4');
+}
+""")
+
+    def test_cover_stays_until_the_copy_stands_where_the_source_is(self):
+        # Two linked SC5000 at a unit's speed: Engine had the copy, the cover went, and the lane showed the start of the song for a second
+        # before it went to the source's place. Fails before: the cover goes with at.ready.
+        ShadowDisplayTest.js(self, """
+let line = {currentPosition: 0};
+globalThis.PlanckGUI = {waveformPositionItem: () => line};
+globalThis.scTr = path => path.endsWith('/Track/SampleRate') ? {value: 44100} : {};
+globalThis.scShadowDisplayFetch = () => {}; globalThis.scShadowApply = () => {}; globalThis.scShadowEmpty = () => {};
+const e = {deck: 2, path: '/copy.mp3', id: 'k', key: 'K', displayTrack: 'T', positionMs: 20000, at: now, playing: false, pitch: 0, jumps: 0};
+const apply = () => scShadowApplyAll([Object.assign({}, e, {at: now})], false);
+scShadowAt[2] = {path: '/copy.mp3', id: 'k', ready: false};
+apply(); assert(scShadowDisplay[2] && scShadowDisplay[2].engine);
+// Engine has it, at its start: the source's picture stays, and is looked at without another answer.
+scShadowAt[2].ready = true; now += 100; apply();
+assert(scShadowDisplay[2], 'the start of the song is shown'); assert(scShadowArrivalTimer.running);
+now += 40; scShadowArrivalLook(); assert(scShadowDisplay[2]);
+line = {currentPosition: 20058 * 44.1}; now += 40; scShadowArrivalLook(); assert(scShadowDisplay[2], 'eight dots beside it');
+line = {currentPosition: 20000 * 44.1 - 1}; now += 40; scShadowArrivalLook();
+assert(!scShadowDisplay[2], 'the cover goes with the first look'); assert(!scShadowArrivalTimer.running);
+// A jump of the source later is Engine's to follow: no cover comes back.
+line = {currentPosition: 5}; now += 1000; apply(); assert(!scShadowDisplay[2]);
+// A song that plays: its place has moved on meanwhile.
+scShadowAt[2] = {path: '/copy.mp3', id: 'k', ready: true}; e.playing = true; now += 100; const began = now; apply(); e.at = began;
+assert(scShadowDisplay[2]);
+now += 1000; line = {currentPosition: 21000 * 44.1}; scShadowArrivalLook(); assert(!scShadowDisplay[2]);
+// A line that never comes keeps nobody waiting for more than two and a half seconds.
+scShadowAt[2] = {path: '/copy.mp3', id: 'k', ready: true}; line = {currentPosition: 0}; e.playing = false; apply(); assert(scShadowDisplay[2]);
+now += 2400; scShadowArrivalLook(); assert(scShadowDisplay[2]); now += 200; scShadowArrivalLook(); assert(!scShadowDisplay[2]);
+// Another song meanwhile: the cover is its own, not taken away for the old one.
+scShadowAt[2] = {path: '/copy.mp3', id: 'k', ready: true}; apply(); assert(scShadowDisplay[2]);
+scShadowAt[2] = {path: '/next.mp3', id: 'n', ready: false}; line = {currentPosition: 20000 * 44.1}; now += 40; scShadowArrivalLook();
+assert(scShadowDisplay[2]); assert(!scShadowArrivalTimer.running);
+""")
 
     def test_shadow_layer_restores_the_stock_visible_binding_not_a_value(self):
         # 11-10, Engine mode: no waveform on the shadow decks. Binding read the
@@ -10626,6 +10715,65 @@ assert.ok(Math.abs(line() - before) < 2);
 now += 426; moved = -5000; scShadowTick(); run(80);
 assert.equal(scShadowPrev[1].jumps, jumps + 1);
 assert.ok(Math.abs(line() - before + 5000) < 40);
+""")
+
+    def test_a_new_song_put_on_its_first_beat_is_told_there(self):
+        # Two linked SC5000: when the analysis of a new song ends, Engine draws the deck at its first beat and TrackPosition goes on saying 0
+        # (-1024 in an AAC file). Posted as it was, the other player's lane stood 0.35 s beside for as long as the deck was not touched.
+        ShadowDisplayTest.js(self, r"""
+const posts = [];
+globalThis.XMLHttpRequest = class { open(m, u) { this.readyState = 1 } send(b) { posts.push(b ? JSON.parse(b) : null); this.readyState = 4; this.status = 200 } };
+globalThis.scShadowPoll = () => {};
+let position = -1024, line = -1024, cue = 0, playing = false;
+globalThis.PlanckGUI = {waveformPositionItem: d => d === 1 ? {currentPosition: line} : null};
+globalThis.scTr = path => ({color: '#ffffff', index: 0,
+    get value() { return path.endsWith('/SampleRate') ? 44100 : path.endsWith('/Deck1/Track/CuePosition') ? cue : 0 },
+    get state() { return path.startsWith('/Engine/Deck1/') && (path.endsWith('/SongLoaded') || (path.endsWith('/PlayState') && playing)) },
+    get unnormalized() { return path.endsWith('/Deck1/Track/TrackPosition') ? position : path.endsWith('/TrackLength') ? 400 * 44100 : 0 },
+    get string() { return path === '/Engine/Deck1/Track/TrackUri' ? 'file:///a.m4a' : '' }});
+const run = ms => { for (let t = 0; t < ms; t += 80) { now += 80; scShadowTick() } }, last = () => posts.filter(p => p).pop()[0].positionMs;
+run(1200); assert.equal(last(), -1024 / 44.1);
+line = 15635; run(700); assert.equal(last(), -1024 / 44.1, 'a line without a cue point there says nothing');
+cue = 15635; run(700); assert.equal(last(), 15635 / 44.1);
+cue = 16659; run(700); assert.equal(last(), 15635 / 44.1, 'one coder frame beside');
+line = 500000; run(700); assert.equal(last(), -1024 / 44.1, 'a line somewhere else is on its way');
+line = 15635; position = 987840; run(700); assert.equal(last(), 987840 / 44.1, 'the deck was moved: its own position holds');
+""")
+
+    def test_the_first_beat_is_told_at_once(self):
+        # It came with the next heartbeat, up to half a second later: the other player's lane stood at the start of the song for so long.
+        ShadowDisplayTest.js(self, r"""
+const posts = [];
+globalThis.XMLHttpRequest = class { open(m, u) { this.readyState = 1 } send(b) { posts.push(b ? JSON.parse(b) : null); this.readyState = 4; this.status = 200 } };
+globalThis.scShadowPoll = () => {};
+let line = 0, cue = 0;
+globalThis.PlanckGUI = {waveformPositionItem: d => d === 1 ? {currentPosition: line} : null};
+globalThis.scTr = path => ({color: '#ffffff', index: 0,
+    get value() { return path.endsWith('/SampleRate') ? 44100 : path.endsWith('/Deck1/Track/CuePosition') ? cue : 0 },
+    get state() { return path.startsWith('/Engine/Deck1/') && path.endsWith('/SongLoaded') },
+    get unnormalized() { return path.endsWith('/TrackLength') ? 400 * 44100 : 0 },
+    get string() { return path === '/Engine/Deck1/Track/TrackUri' ? 'file:///a.wav' : '' }});
+const tick = () => { now += scShadowTickTimer.interval; scShadowTick() }, last = () => posts.filter(p => p).pop()[0].positionMs;
+for (let i = 0; i < 40; i++) tick();
+for (const t0 = now; now - scShadowPostAt > 40 || now === t0;) tick(); // just after a heartbeat
+assert.equal(last(), 0);
+cue = 15635; tick(); // the property first, Engine's line a moment later
+const at = now; line = 15635;
+while (last() !== 15635 / 44.1) { tick(); assert.ok(now - at <= 200, 'told after ' + (now - at) + ' ms') }
+const sent = posts.length;
+for (const t0 = now; now - t0 < 4000;) tick();
+assert.ok(posts.length - sent <= 18, (posts.length - sent) + ' posts in 4 s'); // and back to a heartbeat every half second
+""")
+
+    def test_a_deck_at_the_start_of_an_aac_file_stands_before_the_music(self):
+        # Engine counts from the coder's lead-in: -1024 samples. The other player's lane stood at 0, three dots beside.
+        ShadowDisplayTest.js(self, r"""
+const s = {at: now, positionMs: -1024 / 44.1, playing: false, pitch: 0, meta: {durationMs: 200000, waveformStartMs: -1024 / 44.1}};
+assert.equal(scShadowPosition(s, now), -1024 / 44.1);
+s.meta = {durationMs: 200000};
+assert.equal(scShadowPosition(s, now), 0, 'a waveform of ours begins with the music');
+s.meta = null;
+assert.equal(scShadowPosition(s, now), 0);
 """)
 
     def normal_tick(self, pitch, moved):

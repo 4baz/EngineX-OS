@@ -329,11 +329,169 @@ static void test_waveform_keeps_its_loudest_hit(void) {
     wf_run_orig = rbw_stock_run;
 }
 
+// What the linked players get of this player's own waveforms (wave_share.h). wsh_run stands for Engine's job: it looks at what is on the disk
+// while it works, fills the blocks, and is broken off where the test wants it.
+static char wsh_dir[PATH_MAX];
+static int wsh_leave, wsh_saw_job, wsh_saw_wave; // wsh_leave: so many blocks at the end stay untouched
+static int wsh_count(const char *end) {
+    int n = 0;
+    DIR *d = opendir(wsh_dir);
+    if (!d) return -1;
+    for (struct dirent *e; (e = readdir(d));) {
+        const size_t have = strlen(e->d_name), want = strlen(end);
+        n += have >= want && !strcmp(e->d_name + have - want, end);
+    }
+    closedir(d);
+    return n;
+}
+static void wsh_run(void *job) {
+    assert(job == rbw_job);
+    wsh_saw_job = wsh_count(".job"), wsh_saw_wave = wsh_count(".wave");
+    const int count = wf_i32(rbw_builder, WF_B_COUNT);
+    for (int i = 0; i < count - wsh_leave; i++)
+        for (int c = 0; c < 6; c++) rbw_blocks[i][c] = (uint16_t)(257 * ((i + 40 * c) % 200));
+    rbw_put(rbw_builder, WF_B_PEAKS, (const float[3]){0.5f, 0.25f, 0.125f}, 12); // learnt by the first load
+    rbw_put_i32(rbw_builder, WF_BUILDER_STATE_OFF, 1); // Engine's own does, whether it came to the end or not
+    rbw_stock_runs++;
+}
+static size_t wsh_read(const char *path, unsigned char *out, size_t cap) {
+    char name[PATH_MAX + 64];
+    snprintf(name, sizeof name, "%s/%016llx.wave", wsh_dir, (unsigned long long)sc_ws_number(path));
+    FILE *f = fopen(name, "rb");
+    if (!f) return 0;
+    const size_t n = fread(out, 1, cap, f);
+    fclose(f);
+    return n;
+}
+static void test_wave_share(void) {
+    static unsigned char b[7 * SC_WS_ENTRIES + PATH_MAX];
+    char song[PATH_MAX], name[PATH_MAX + 64];
+    int32_t head[6];
+    int64_t file[2];
+    float peaks[3];
+    snprintf(wsh_dir, sizeof wsh_dir, "%s/shared", rbw_dir), sc_ws_dir = wsh_dir;
+    mkdir(wsh_dir, 0755);
+    snprintf(name, sizeof name, "%s/0123-4.job", wsh_dir), fclose(fopen(name, "w")); // of an Engine that crashed
+    sc_ws_open();
+    assert(!wsh_count(".job") && wsh_count("engine") == 1);
+    snprintf(name, sizeof name, "%s/engine", wsh_dir);
+    FILE *f = fopen(name, "r");
+    int pid = 0;
+    assert(f && fscanf(f, "%d", &pid) == 1 && pid == (int)getpid());
+    fclose(f);
+    snprintf(song, sizeof song, "%s/song.mp3", rbw_dir);
+    f = fopen(song, "w"), fputs("twelve bytes", f), fclose(f);
+    wf_run_orig = wsh_run;
+    // A song nobody has analysed, its peaks not known: a marker while the job works, the finished blocks afterwards.
+    rbw_new_builder(6300, 0, "PLAIN/Music/a.mp3"), rbw_job_file(song);
+    waveform_job_run(rbw_job);
+    assert(wsh_saw_job == 1 && !wsh_saw_wave && !wsh_count(".job") && !wsh_count(".part") && wsh_count(".wave") == 1);
+    size_t n = wsh_read(song, b, sizeof b);
+    assert(n == 60 + strlen(song) + 6 * 6300 && !memcmp(b, "EXWAVE1", 8));
+    memcpy(head, b + 8, sizeof head), memcpy(file, b + 32, sizeof file), memcpy(peaks, b + 48, sizeof peaks);
+    struct stat st;
+    assert(!stat(song, &st) && file[0] == 12 && file[1] == (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec);
+    assert(head[0] == RBW_FRAMES && head[1] == 6300 && head[2] == 1 && head[3] == 6300 && head[4] == (int)strlen(song));
+    assert(peaks[0] == 0.5f && peaks[1] == 0.25f && peaks[2] == 0.125f && !memcmp(b + 60, song, strlen(song)));
+    const unsigned char *e = b + 60 + strlen(song);
+    for (int i = 0; i < 6300; i++)
+        for (int c = 0; c < 6; c++) assert(e[6 * i + c] == (i + 40 * c) % 200);
+    // A job that is broken off leaves nothing half done, and the song's finished picture stays.
+    wsh_leave = 3000;
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file(song);
+    waveform_job_run(rbw_job);
+    assert(wsh_saw_job == 1 && !wsh_count(".job") && !wsh_count(".part") && wsh_read(song, b, sizeof b) == n);
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
+    waveform_job_run(rbw_job);
+    assert(!wsh_read("/nowhere/other.mp3", b, sizeof b) && wsh_count(".wave") == 1);
+    // A song on another player: no file to look at here. A file a little shorter than its header says: silence at the end. A job that could fill nothing has no picture.
+    wsh_leave = 120;
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
+    waveform_job_run(rbw_job);
+    assert(wsh_read("/nowhere/other.mp3", b, sizeof b) == 60 + 18 + 6 * 6300);
+    memcpy(file, b + 32, sizeof file);
+    assert(!file[0] && !file[1] && b[78 + 6 * 6179 + 2] == (6179 + 80) % 200 && !b[78 + 6 * 6180] && !b[78 + 6 * 6299 + 5]);
+    wsh_leave = 6300;
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/empty.mp3");
+    waveform_job_run(rbw_job);
+    assert(!wsh_read("/nowhere/empty.mp3", b, sizeof b));
+    wsh_leave = 0;
+    // A shadow deck's copy is another player's song: that one shares it.
+    char copy[PATH_MAX];
+    snprintf(copy, sizeof copy, "%s/enginex/shadow-v3/peer-0123456789abcdef/a.mp3", rbw_dir);
+    snprintf(name, sizeof name, "%s/enginex", rbw_dir), mkdir(name, 0755);
+    snprintf(name, sizeof name, "%s/enginex/shadow-v3", rbw_dir), mkdir(name, 0755);
+    snprintf(name, sizeof name, "%s/enginex/shadow-v3/peer-0123456789abcdef", rbw_dir), mkdir(name, 0755);
+    fclose(fopen(copy, "w"));
+    assert(oa_is_shadow_path(copy));
+    const int before = wsh_count(".wave");
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file(copy);
+    waveform_job_run(rbw_job);
+    assert(!wsh_saw_job && wsh_count(".wave") == before && rbw_stock_runs == 1);
+    // The source's blocks came with the copy: Engine finds every block done, in the source's own picture, announced once.
+    char beside[PATH_MAX + 8];
+    snprintf(beside, sizeof beside, "%s%s", copy, SC_RBW_COPY);
+    wf_run_orig = rbw_stock_run, wf_activate = rbw_wave_signal;
+    for (int k = 0; k < 5; k++) { // whole; peaks not known; the RGB style's blocks; another length; cut short
+        static unsigned char mine[60 + 6 * 6300];
+        const int32_t h[6] = {k == 2 ? 140 : RBW_FRAMES, k == 3 ? 6200 : 6300, 1, k == 3 ? 6200 : 6300, 0, 0};
+        memcpy(mine, "EXWAVE1", 8), memcpy(mine + 8, h, sizeof h);
+        for (int i = 0; i < 6300; i++)
+            for (int c = 0; c < 6; c++) mine[60 + 6 * i + c] = i == 77 ? 255 : (unsigned char)((i + 40 * c) % 200);
+        f = fopen(beside, "wb"), fwrite(mine, 1, 60 + 6 * (size_t)h[3] - (k == 4), f), fclose(f);
+        rbw_new_builder(6300, k != 1, "PLAIN/Music/a.mp3"), rbw_job_file(copy);
+        waveform_job_run(rbw_job);
+        assert(rbw_stock_runs == 1 && rbw_marked == (k ? 0 : 6300) && rbw_signalled == (k ? 0 : 6300));
+        for (int i = 0; !k && i < 6300; i++) {
+            assert(!sc_ws_untouched(rbw_blocks[i])); // all ones would be a block nobody has done
+            for (int c = 0; c < 6; c++) assert(i == 77 ? rbw_blocks[i][c] >= 0xfffe : rbw_blocks[i][c] == 257 * ((i + 40 * c) % 200));
+        }
+        assert(k || (rbw_blocks[6300][0] == 0xffff && rbw_blocks[6300][5] == 0xffff)); // none beyond
+    }
+    unlink(beside);
+    wf_run_orig = wsh_run;
+    // Only the last few songs stay, the newest of them.
+    for (int i = 0; i < 3 * SC_WS_FILES; i++) {
+        char each[64];
+        snprintf(each, sizeof each, "/nowhere/%d.mp3", i);
+        rbw_new_builder(100, 1, "PLAIN/Music/a.mp3"), rbw_job_file(each);
+        waveform_job_run(rbw_job);
+        nanosleep(&(struct timespec){0, 12000000}, NULL); // the disk's clock has steps
+        assert(wsh_count(".wave") <= SC_WS_FILES && wsh_read(each, b, sizeof b));
+    }
+    assert(wsh_count(".wave") == SC_WS_FILES && !wsh_read(song, b, sizeof b) && !wsh_read("/nowhere/3.mp3", b, sizeof b));
+    // An hour's mix is no larger than a file may be: several blocks to an entry, their mean.
+    static uint16_t many[6 * 200000];
+    for (int i = 0; i < 200000; i++) many[6 * i] = i % 2 ? 257 * 200 : 0, many[6 * i + 5] = 257;
+    const struct sc_ws_wave mix = {many, 420, 200000, {1, 1, 1}};
+    assert(sc_ws_end("/nowhere/mix.wav", "", &mix) && wsh_read("/nowhere/mix.wav", b, sizeof b) == 60 + 16 + 6 * 100000);
+    memcpy(head, b + 8, sizeof head);
+    assert(head[1] == 200000 && head[2] == 2 && head[3] == 100000 && b[76] == 100 && !b[77] && b[81] == 1 && b[76 + 6 * 99999] == 100);
+    // Long songs take the room of several short ones: the newest stays, whatever its size.
+    const struct sc_ws_wave large = {many, 420, 160000, {1, 1, 1}};
+    for (int i = 0; i < 6; i++) {
+        char each[64];
+        snprintf(each, sizeof each, "/nowhere/long %d.wav", i);
+        assert(sc_ws_end(each, "", &large) && wsh_read(each, b, sizeof b));
+        nanosleep(&(struct timespec){0, 12000000}, NULL);
+    }
+    assert(wsh_count(".wave") == (int)(SC_WS_BYTES / (60 + 6 * 160000)));
+    // No room or no directory: the song plays on, nothing else happens.
+    sc_ws_dir = "/nowhere/at/all";
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file(song);
+    waveform_job_run(rbw_job);
+    assert(rbw_stock_runs == 1);
+    sc_ws_dir = SC_WS_DIR;
+    wf_run_orig = rbw_stock_run;
+    puts("The finished large waveform is there for the linked players, whole or not at all: PASS");
+}
+
 static void test_rekordbox_wave(void) {
     test_rekordbox_wave_blocks();
     test_rekordbox_wave_job();
     test_rekordbox_wave_elsewhere();
     test_waveform_keeps_its_loudest_hit();
+    test_wave_share();
     puts("Engine's large waveform is whole at once from rekordbox's, or Engine's own as before: PASS");
 }
 

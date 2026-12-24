@@ -543,6 +543,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/decks/{n}/audio", s.peerAudioGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/perf", s.peerPerfGet)
 	s.mux.HandleFunc("GET /peer/decks/{n}/display", s.peerDisplayGet)
+	s.mux.HandleFunc("GET /peer/decks/{n}/wave", s.peerWaveGet)
 	s.mux.HandleFunc("GET /peer/tracklist", s.peerTracklistHandler)
 	s.mux.HandleFunc("POST /peer/tracklist", s.peerTracklistHandler)
 	s.mux.HandleFunc("GET /api/tracklist", s.handleTracklist)

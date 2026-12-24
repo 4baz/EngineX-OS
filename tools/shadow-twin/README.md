@@ -161,6 +161,17 @@ SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- 
 
 ---
 
+## 5c. A song nobody has analysed, on both screens (`check_shadow_cover.py`)
+
+Loads new songs on player A at a unit's speed and compares the large waveforms of both screens dot by dot, from the load until player B's Engine has its copy: A's own picture has to be there within four seconds of A's, without a gap or a change afterwards.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> python3 tools/shadow-twin/twin.py build --local
+SHADOW_TWIN_WORK=<same> enginex-run sandbox -- python3 tools/shadow-twin/check_shadow_cover.py                # 3-Band; --style rgb for the RGB style
+```
+
+---
+
 ## 6. A DJ set on both players (`dj_set.py`)
 
 Plays both players as a DJ does, from a seed: loads from the own and the other player's stick, MASTER handed over, pitch, jog, cues, loops, jumps, slip, reverse, scratches, layers; now and then a stick is changed, the cable is out for ten seconds or a player starts again. Every deviation between a deck and its lane on the other player, a slow load, a second analysis or a lost beat is one `LEAD` line; the last lines count them.

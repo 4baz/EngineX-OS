@@ -10,8 +10,9 @@ import (
 )
 
 // A shadow deck's copy is a track of its own to this deck's Engine: it reads the whole copy at every load to draw the large
-// waveform. Where the source is on a rekordbox stick the picture exists. It is fetched with the copy and kept beside it,
-// in the form the hook takes (bridge.OnDemandWave.Encode), and goes with the copy.
+// waveform. Where the source is on a rekordbox stick, or the source's Engine has drawn it (shadow_engine_wave.go), the picture
+// exists. It is fetched with the copy and kept beside it, in a form the hook takes (bridge.OnDemandWave.Encode, or the hook's own
+// file), and goes with the copy.
 const (
 	shadowWaveExt  = ".rbwave"
 	shadowWavePart = ".rbwave.part" // it is on its way: the hook waits a moment for it (sc_rbw_read_copy)
@@ -39,6 +40,16 @@ func (s *Server) fetchShadowWave(ctx context.Context, net string) []byte {
 		return nil
 	}
 	return b
+}
+
+// fetchCopyWave is the large waveform for a copy of peer p's song: rekordbox's, else the one the source's Engine made.
+func (s *Server) fetchCopyWave(ctx context.Context, p peerDeck, port int) []byte {
+	own := make(chan []byte, 1)
+	go func() { own <- s.fetchEngineWaveFile(ctx, p, port) }()
+	if b := s.fetchShadowWave(ctx, p.Net); b != nil {
+		return b
+	}
+	return <-own
 }
 
 // saveShadowWave puts the waveform beside the copy local, which is not published yet. One that is not here by now is saved
