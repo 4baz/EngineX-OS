@@ -174,7 +174,7 @@ static void song_of_noise(void) {
 }
 
 /* Clicks: how many samples from its place a deck lets them be heard, on the average of the first and of the second half. */
-static void place_of_clicks(const struct plan *p, double off[2]) {
+static void place_of_clicks(const struct plan *p, double slower, double off[2]) {
     enum { GAP = 11025 };
     static struct deck d;
     unsigned seed = 7;
@@ -188,9 +188,10 @@ static void place_of_clicks(const struct plan *p, double off[2]) {
     make(&d, p->rate, 1);
     tempo(&d, p->tempo);
     begin(&d, p->begin);
+    d.speed *= 1 - slower;
     static double places[SOUND];
     for (int i = 0; i < SOUND; i++) {
-        if (i == SOUND / 2) tempo(&d, p->to);
+        if (i == SOUND / 2) tempo(&d, p->to), d.speed *= 1 - slower;
         places[i] = d.at * p->song / p->rate;
         first[i] = next(&d);
     }
@@ -318,11 +319,17 @@ static void check(const char *path) {
             if (stage == 2) assert(was[i][0] == sum_of(first) && was[i][1] == sum_of(second));
             if (p->key == 1) {
                 double off[2];
-                place_of_clicks(p, off);
+                place_of_clicks(p, 0, off);
                 printf("; heard %+.2f and %+.2f samples beside the place", off[0], off[1]);
                 if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
             }
             puts("");
+        }
+        for (int i = 0; stage && i < 2; i++) { /* a tempo so near the one the reader knows that it is not told: every few seconds a sample is left out or played twice */
+            double off[2];
+            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1}, i ? 0.000008 : -0.000008, off);
+            printf("%s, %s, a tempo 0.0008 %% beside: heard %+.2f and %+.2f samples beside the place\n", b->name, stage == 1 ? "clean" : "stock", off[0], off[1]);
+            if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
         }
         for (int i = 0; stage == 1 && i < 4; i++) {
             const double by = (const double[]){0.02, 0.15, 1, 4}[i], with = tremble(15000, by, 1), without = tremble(15000, by, 0);
