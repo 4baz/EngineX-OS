@@ -10285,8 +10285,10 @@ static int hook_keylock_first(void *self) {
  * a grid or not: it begins where it did.
  * A song that is played from its very first sample stands on a whole number of stretched frames at every sample. Engine cuts that number to a whole one, and
  * rounding tips it over now and then: 6 to 11 times in the first ten seconds a sample is left out or played twice, a faint tick. So such a start has a
- * stretch a ten-billionth beside the exact one, too little for hook_keylock_tempo to care. That takes the place off the edge faster than rounding can bring it
- * back, and a fiftieth of a sample in an hour. */
+ * stretch five billionths beside the exact one, too little for hook_keylock_tempo to care. Less is not enough: a deck's place is a sum of beats, and from the
+ * 64th beat on every step of that is up to 1.5e-10 samples beside the exact one, from the 512th on 1.2e-9; with 1e-10 the tick is back after one minute, with
+ * 9e-10 after eleven. And upwards: the reader keeps the part of its first frame with the count of all it has given out, and one just below a whole
+ * number is rounded up when that count is large, which was a sample less after 44 seconds. The sound stays at its place: the part is reckoned with. */
 static void hook_keylock_begin(void *reader) {
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *), *source = SONG_FIELD(reader, READER_SOURCE, void *);
     const int efficient = SONG_FIELD(keylock_core(stretcher), 0, uintptr_t) == keylock_cores[KEYLOCK_EFFICIENT];
@@ -10325,7 +10327,7 @@ static void hook_keylock_begin(void *reader) {
         begun += k->grid.gap;
     }
     if (on && start >= -2 && stretch != 1 && stretch != k->beside) { // the reader starts two frames before the deck's place: is that on the edge between two?
-        const double at = (start + 2) * stretch, part = at - (double)(int64_t)at, hair = part < 1e-6 ? 1e-10 : part > 1 - 1e-6 ? -1e-10 : 0;
+        const double at = (start + 2) * stretch, part = at - (double)(int64_t)at, hair = part < 1e-6 || 1 - part < at * 4e-9 ? 5e-9 : part > 1 - 1e-6 ? -5e-9 : 0;
         if (hair != 0) *(double *)((char *)reader + READER_STRETCH + sizeof(double)) = k->beside = stretch * (1 + hair);
     }
     k->grid.start = start;
@@ -10346,7 +10348,7 @@ static void hook_keylock_tempo(double speed, void *reader) {
     keylock_tempo(speed, reader);
     double *const asked = (double *)((char *)reader + READER_STRETCH + sizeof(double));
     const double off = *asked * speed - 1;
-    if (!(off > 1e-9 || off < -1e-9) || !(off < 2e-5 && off > -2e-5)) return;
+    if (!(off > 1e-8 || off < -1e-8) || !(off < 2e-5 && off > -2e-5)) return; // 1e-8: a sample in 38 minutes; hook_keylock_begin's own is below it
     const int64_t last = (int64_t)SONG_FIELD(reader, READER_LAST, double);
     if (last & (LOOK - 1)) return;
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *); // Engine itself does not touch it here
