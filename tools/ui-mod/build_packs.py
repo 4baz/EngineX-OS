@@ -19546,6 +19546,11 @@ def edits(dev: bool):
              "			}\n"),
             ("						contentView.scrollPage(contentView.pScrollPage.translator.value < 0, true)\n",
              "						contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)\n"),
+            # Page Up of a USB keyboard: from the first playlist on to the folder's name, as from the first row
+            ("				} else if (event.key === Qt.Key_PageUp) {\n					if (currentRowIndex === 0) {\n",
+             "				} else if (event.key === Qt.Key_PageUp) {\n					if (currentRowIndex === (scNoStems ? 1 : 0)) {\n"),
+            ("						scrollPage(true, true)\n",
+             "						scScrollPage(true)\n"),
             ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
              "			onCurrentRowIndexChanged: scRowMoved()\n"),
             ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",
