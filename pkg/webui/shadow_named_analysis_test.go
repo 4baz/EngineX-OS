@@ -141,12 +141,13 @@ type sourceStick struct {
 func newSourceStick(t *testing.T) *sourceStick {
 	t.Helper()
 	noOtherTestsDecks(t)
-	oldEvery, oldMedia, oldData, oldBeacon, oldAfter := perfGenEvery, shadowMediaRoot, shadowDataRoot, shadowBeaconOn, shadowUnmarkedAfter
-	perfGenEvery, shadowBeaconOn = 0, false
+	oldEvery, oldMedia, oldData, oldBeacon, oldAfter := perfGenEveryNs.Swap(0), shadowMediaRoot, shadowDataRoot, shadowBeaconOn, shadowUnmarkedAfter
+	shadowBeaconOn = false
 	media := t.TempDir()
 	shadowMediaRoot = media
 	t.Cleanup(func() {
-		perfGenEvery, shadowMediaRoot, shadowDataRoot, shadowBeaconOn, shadowUnmarkedAfter = oldEvery, oldMedia, oldData, oldBeacon, oldAfter
+		perfGenEveryNs.Store(oldEvery)
+		shadowMediaRoot, shadowDataRoot, shadowBeaconOn, shadowUnmarkedAfter = oldMedia, oldData, oldBeacon, oldAfter
 	})
 	dir := filepath.Join(media, "USB1", "Engine Library/Database2")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

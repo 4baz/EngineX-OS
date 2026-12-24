@@ -2988,7 +2988,11 @@ func (s *Server) onDemandMountAndRel(srcPath string) (mount, rel string, ok bool
 // warm on-demand cache) without ever triggering a cold on-demand build on the
 // position-post path. Steady-state position posts hit the stat-pinned per-deck
 // cache with zero SQLite queries, file reads, zlib work, or hashing.
-var perfGenEvery = time.Second
+var perfGenEveryNs atomic.Int64 // atomic for the tests: one sets it while the loop of a server from an earlier one still reads it
+
+func init() { perfGenEveryNs.Store(int64(time.Second)) }
+
+func perfGenEvery() time.Duration { return time.Duration(perfGenEveryNs.Load()) }
 
 type perfGenAt struct {
 	valid     bool
@@ -3012,18 +3016,18 @@ func (s *Server) perfGen(ctx context.Context, d deckState) string {
 	s.shadow.perfMu.Lock()
 	g := s.shadow.perfGens[d.Deck]
 	s.shadow.perfMu.Unlock()
-	every := perfGenEvery
+	every := perfGenEvery()
 	if g.gen == "" && d.streamURI != "" && !d.loadedAt.IsZero() && time.Since(d.loadedAt) > 30*time.Second {
-		every = 5 * perfGenEvery // a streamed track still without analysis: its libraries' signatures catch a new row
+		every = 5 * perfGenEvery() // a streamed track still without analysis: its libraries' signatures catch a new row
 	}
 	if g.valid && g.key == d.Key && g.sig == sig && g.warmEntry == warmEntry {
 		if g.gen != "" || !hasSource || time.Since(g.at) < every {
-			if warmEntry == nil || time.Since(g.at) < perfGenEvery {
+			if warmEntry == nil || time.Since(g.at) < perfGenEvery() {
 				return g.gen
 			}
 		}
 	}
-	if g.valid && g.key == d.Key && g.gen != "" && !sig.rbxOK && g.warmEntry == warmEntry && time.Since(g.at) < perfGenEvery {
+	if g.valid && g.key == d.Key && g.gen != "" && !sig.rbxOK && g.warmEntry == warmEntry && time.Since(g.at) < perfGenEvery() {
 		return g.gen
 	}
 	next := perfGenAt{valid: true, key: d.Key, sig: sig, warmEntry: warmEntry, at: time.Now()}
