@@ -52,7 +52,7 @@ First noted as "the sound of 5.4 is harsher than that of earlier versions". Meas
 | --- | --- |
 | What the DJ hears | High notes sound slightly harsh, not clean |
 | When | **Key Lock on:** as soon as the tempo is not at 0. **Key Lock off:** whenever the song has to be converted: every tempo but 0; 44.1 kHz songs on SC5000 and SC6000 and 48 kHz songs on the other models even at 0 |
-| Official versions | 5.0.4, 5.3.0 and 5.4.0 alike (SC5000, PRIME 4 and Mixstream Pro software). New in 5.4.0 is only the last conversion of the players, 48 to 96 kHz (`Output Resampler` chooses, #464, rows 509 and 1035), and a clean converter for 48 kHz songs with Key Lock on |
+| Official versions | 5.0.4, 5.3.0 and 5.4.0 alike (SC5000, PRIME 4 and Mixstream Pro software). New in 5.4.0: a clean converter for songs of another sample rate with Key Lock on, and a better last conversion on the players, 48 to 96 kHz (`Output Resampler` chooses, #464, rows 509 and 1035). It no longer softens the treble (at 16 kHz 1.5 dB louder than 5.3.0 with Key Lock off, 3.5 dB with Key Lock on) and lets the false tones of the step before it through 1 to 3 dB louder. So SC5000 and SC6000 do sound harsher with 5.4.0 than with 5.3.0 |
 | Cause | **Key Lock on:** Engine asks its time stretcher for an exact length and gets a rounded pitch (at +2 % 14,971 Hz instead of 15,000), which the stretcher takes back with a short curve: a second tone 84 Hz beside each high one, 14 dB below it at 15 kHz, so that its level goes up and down. **Key Lock off:** the song is read with a curve through four samples: 15 kHz comes out 1.7 dB too quiet with a false tone 14 dB below it |
 | Our repair | Being tested, not in a release yet |
 | Repaired officially in | - |
