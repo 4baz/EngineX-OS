@@ -1574,6 +1574,12 @@ def solo_untouched():
     return sum(int.from_bytes(engine_memory(base + at, 8 if WIDE else 4), "little") == base + own for at, own in solo_places())
 
 
+def solo_shared():
+    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings)."""
+    with open(a.out + "/engine.log", errors="replace") as f:
+        return 2 if "engine-ui-hook: Stems FX pads on" in f.read() else 0
+
+
 def own_sas():
     all_on()
     press(1)
@@ -1650,7 +1656,7 @@ def case_solo():
     stems_eq(1)
     strip_centre()
     ready()
-    n = len(solo_places())
+    n = len(solo_places()) - solo_shared()
     check(solo_untouched() == n, "the choice is off, as it is by default: Engine's %d places are its own" % n, solo_untouched())
     sas = own_sas()
     whole, ref = dict.fromkeys(PARTS, 1.0), {}
