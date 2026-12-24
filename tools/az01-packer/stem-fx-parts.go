@@ -127,9 +127,11 @@ func processor(in io.Reader, out io.Writer) error {
 	}
 	ch, _ := strconv.Atoi(h["numChannels"])
 	hz, _ := strconv.ParseFloat(h["sampleRate"], 64)
-	if ch != 2 || hz != rate {
-		return fmt.Errorf("only the test track (2 channels, %d Hz), not %v", rate, h)
+	if ch != 2 || hz <= 0 {
+		return fmt.Errorf("only tracks with 2 channels, not %v", h)
 	}
+	_, err = os.Stat("/mnt/ex/split")
+	split := err == nil // any song: every part is a quarter of the sound itself, so that all of them together are the song
 	fmt.Fprint(w, "preparing=ready\n\npreparing=ready\nnumReturnChannels=8\n\n")
 	w.Flush()
 	at := 0
@@ -146,7 +148,8 @@ func processor(in io.Reader, out io.Writer) error {
 		if err != nil || n < 0 {
 			return fmt.Errorf("numSamples %q", h["numSamples"])
 		}
-		if _, err := io.CopyN(io.Discard, r, int64(n*ch*4)); err != nil {
+		heard := make([]byte, n*ch*4)
+		if _, err := io.ReadFull(r, heard); err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "returnFrames=%d\n\n", n)
@@ -154,6 +157,10 @@ func processor(in io.Reader, out io.Writer) error {
 		for p := 0; p < 4; p++ {
 			for i := 0; i < n; i++ {
 				a, b := part(p, at+i)
+				if split {
+					a = float64(math.Float32frombits(binary.LittleEndian.Uint32(heard[i*4:]))) / 4
+					b = float64(math.Float32frombits(binary.LittleEndian.Uint32(heard[(n+i)*4:]))) / 4
+				}
 				binary.LittleEndian.PutUint32(buf[(2*p*n+i)*4:], math.Float32bits(float32(a)))
 				binary.LittleEndian.PutUint32(buf[((2*p+1)*n+i)*4:], math.Float32bits(float32(b)))
 			}

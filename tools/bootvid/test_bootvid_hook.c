@@ -269,7 +269,14 @@ static void test_egl_swap_touches_fb0_stop_once(void) {
 }
 
 /* #475: the start film's player copies no picture into the shared memory before Engine's splash wants one: the hook asks, and takes the one it then gets, not
- * the old one that lies there. A player that does not answer costs a moment. */
+ * the old one that lies there. A player that does not answer costs 150 ms, on a busy unit too, where every nap takes far longer than it was asked for; one that
+ * is gone costs nothing. */
+static int g_nap_late; /* ns that every nap of the hook takes longer */
+int nanosleep(const struct timespec *want, struct timespec *left) {
+    struct timespec t = *want;
+    t.tv_nsec += g_nap_late;
+    return clock_nanosleep(CLOCK_MONOTONIC, 0, &t, left) ? -1 : 0;
+}
 static struct { struct bootvid_shm_hdr h; uint8_t px[2][64 * 96]; } g_given;
 static void *gives(void *late) {
     while (!__atomic_load_n(&g_given.h.reserved[BOOTVID_ASKS], __ATOMIC_ACQUIRE)) usleep(1000);
@@ -282,12 +289,15 @@ static void *gives(void *late) {
 static void test_start_film_is_asked_for_its_picture(void) {
     uint8_t sentinel[64] = {0};
     memcpy(sentinel, bootvid_sentinel_magic_rgba, sizeof(bootvid_sentinel_magic_rgba));
-    for (int way = 0; way < 3; way++) { /* 0: it answers, 1: it is gone, 2: another player, which always copies */
+    const pid_t gone = fork();
+    if (!gone) _exit(0);
+    assert(gone > 0 && waitpid(gone, NULL, 0) == gone);
+    for (int way = 0; way < 4; way++) { /* 0: it answers, 1: it is stopped, 2: another player, which always copies, 3: it is gone */
         install_mocks();
         memset(&g_bv, 0, sizeof(g_bv));
         memset(g_given.px[0], 0x11, sizeof(g_given.px[0])); memset(g_given.px[1], 0x22, sizeof(g_given.px[1]));
         g_given.h = (struct bootvid_shm_hdr){.state = BOOTVID_STATE_PLAYING, .seq = 1, .tex_w = 64, .tex_h = 96, .slot_bytes = 64 * 96,
-                                             .slot0_off = sizeof(g_given.h), .slot1_off = sizeof(g_given.h) + 64 * 96, .reserved = {way == 2 ? 0 : 4711}};
+                                             .slot0_off = sizeof(g_given.h), .slot1_off = sizeof(g_given.h) + 64 * 96, .reserved = {way == 2 ? 0 : (uint32_t)(way == 3 ? gone : getpid())}};
         g_bv.hdr = &g_given.h;
         __atomic_store_n(&g_bv_active, 1, __ATOMIC_RELEASE);
         bootvid_on_bind_texture(BV_GL_TEXTURE_2D, 5);
@@ -295,13 +305,15 @@ static void test_start_film_is_asked_for_its_picture(void) {
         int late = 30000;
         if (way == 0) assert(pthread_create(&t, NULL, gives, &late) == 0);
         struct timespec a, b;
+        g_nap_late = way == 1 ? 18000000 : 0;
         clock_gettime(CLOCK_MONOTONIC, &a);
         bootvid_on_tex_image_2d(BV_GL_TEXTURE_2D, 0, 0x1908, (bv_glsizei_t)BOOTVID_SENTINEL_W, (bv_glsizei_t)BOOTVID_SENTINEL_H, 0, 0x1908, BV_GL_UNSIGNED_BYTE, sentinel);
         clock_gettime(CLOCK_MONOTONIC, &b);
         const double ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
         if (way == 0) pthread_join(t, NULL);
         assert(g_mock.tex_image_calls == 1 && g_mock.last_first_byte == (way ? 0x11 : 0x22));
-        assert(g_given.h.reserved[BOOTVID_ASKS] == (way != 2) && ms < 1500 && (way != 1 || ms > 100) && (way != 2 || ms < 100));
+        assert(g_given.h.reserved[BOOTVID_ASKS] == (way != 2) && (way || ms < 1500) && (way != 1 || (ms > 100 && ms < 400)) && (way < 2 || ms < 100));
+        g_nap_late = 0;
         __atomic_store_n(&g_bv_active, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_bv_tex_id, 0u, __ATOMIC_RELEASE);
     }

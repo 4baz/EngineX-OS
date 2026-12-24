@@ -700,6 +700,12 @@ static int bv_ensure_shm_mapped_locked(void) {
     return 1;
 }
 
+static uint64_t bv_now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
 static int bv_try_hijack_sentinel_upload(bv_glenum_t target, bv_glint_t level,
                                          bv_glsizei_t width, bv_glsizei_t height,
                                          const void *pixels) {
@@ -717,7 +723,11 @@ static int bv_try_hijack_sentinel_upload(bv_glenum_t target, bv_glint_t level,
     struct bootvid_shm_hdr *hdr = g_bv.hdr;
     if (hdr->reserved[0]) { /* the start film's player copies pictures for Engine only from now on (start_film.h): the first one takes it a moment */
         __atomic_store_n(&hdr->reserved[BOOTVID_ASKS], 1u, __ATOMIC_RELEASE);
-        for (int i = 0; i < 75 && !__atomic_load_n(&hdr->reserved[BOOTVID_FRESH], __ATOMIC_ACQUIRE); i++) nanosleep(&(struct timespec){0, 2000000L}, NULL);
+        /* 150 ms by the clock: a nap of 2 ms takes far longer while a unit loads Engine. A player that is gone gives nothing: what lies there is taken at once. */
+        const pid_t player = (pid_t)hdr->reserved[0];
+        const uint64_t until = bv_now_ms() + 150;
+        while (!__atomic_load_n(&hdr->reserved[BOOTVID_FRESH], __ATOMIC_ACQUIRE) && bv_now_ms() < until && (kill(player, 0) == 0 || errno == EPERM))
+            nanosleep(&(struct timespec){0, 2000000L}, NULL);
     }
     uint32_t seq = __atomic_load_n(&hdr->seq, __ATOMIC_ACQUIRE);
     if (seq == 0) {

@@ -189,6 +189,7 @@ static unsigned rt_dvs_at;
 static unsigned char rt_control[4][0x4200] __attribute__((aligned(16))), rt_owner[4][0x100] __attribute__((aligned(16))),
     rt_deck[4][0x100] __attribute__((aligned(16)));
 static void rt_scratch_stock(void *self, uint32_t frames) { (void)self; (void)frames; }
+static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
         *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
@@ -199,6 +200,33 @@ static void rt_scratch_decks(int frames) {
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
     }
+}
+
+/* The synced decks' beat clock (sync_phase.h): two decks ask for a reset, the clock is told both, one of them waits for the next step. */
+static _Alignas(16) char rt_sync_deck[2][256], rt_sync_stack[2][1024], rt_sync_source[2][256], rt_sync_clock[160], rt_sync_record[64];
+static void rt_sync_step(void *clock, void *record) { (void)record; ((char *)clock)[sp_at.clock_waits] = 0; }
+static void rt_sync_told(void *clock, const double *beats) { memcpy((char *)clock + sp_at.clock_place, beats, sizeof *beats); ((char *)clock)[sp_at.clock_waits] = 1; }
+static void rt_sync_phase(int frames) {
+    static double beat = 100;
+    const double tempo = 128, rate = 48000, length = frames;
+    const char *record = rt_sync_record;
+    memcpy(rt_sync_clock + sp_at.clock_record, &record, sizeof record);
+    memcpy(rt_sync_record + sp_at.record_tempo, &tempo, 8);
+    memcpy(rt_sync_clock + sp_at.clock_rate, &rate, 8);
+    memcpy(rt_sync_clock + sp_at.clock_frames, &length, 8);
+    sync_step_original = rt_sync_step; sync_reset_original = rt_sync_told; sync_ask_original = sync_ask_own_original = rt_control_event;
+    hook_sync_step(rt_sync_clock, NULL);
+    for (int d = 0; d < 2; d++) {
+        const char *stack = rt_sync_stack[d], *source = rt_sync_source[d];
+        memcpy(rt_sync_deck[d] + sp_at.deck_stack, &stack, sizeof stack);
+        memcpy(rt_sync_deck[d] + sp_at.deck_source, &source, sizeof source);
+        const double named = beat + d * 31;
+        memcpy(rt_sync_source[d] + sp_at.source_place, &named, 8);
+        memcpy(rt_sync_stack[d] + sp_at.stack_beats, &named, 8);
+        if (d) hook_sync_ask_own(rt_sync_deck[d], NULL); else hook_sync_ask(rt_sync_deck[d], NULL);
+        hook_sync_reset(rt_sync_clock, (const double *)(const void *)(rt_sync_source[d] + sp_at.source_place));
+    }
+    beat += tempo * length / (rate * 60);
 }
 
 /* PRIME 4 / PRIME 4+ (mixer_inputs.h): a captured block through the hook's snd_pcm_readi and Engine's through its snd_pcm_writei, in every state of the
@@ -298,6 +326,28 @@ static void rt_live_deck(int frames) {
         assert(hook_ls_single(at, ls_rt_sas, 2, two) == 1);
         at = at > LS_RT_MAX_FRAMES - 8 ? 0 : at + 1.0884;
     }
+}
+
+/* #541: the four gains of a deck whose EQ knobs are on its Stems, one past 12 o'clock, on their way to its render thread. */
+static unsigned rt_solo_events;
+static void rt_solo_engine(void *h, void *e) { (void)h; (void)e; rt_solo_events++; }
+static void rt_solo_init(void) {
+    solo_base = (uintptr_t)rt_solo_engine - build->solo_update_fn; /* where Engine's own handler is, for this build */
+    solo_on = 1;
+}
+static void rt_solo_block(void) {
+    static float turn;
+    static _Alignas(8) unsigned char solo_handler[0x40], solo_event[0x40];
+    const float db[SC_SOLO_PARTS] = {turn, -3.0f, 0.0f, 0.0f}, one = 1.0f;
+    const void *owner = ls_rt_sas;
+    float left[SC_SOLO_PARTS];
+    turn = turn >= SC_SOLO_TOP ? 0.0f : turn + 0.25f;
+    memcpy(ls_rt_sas + SFX_LEVELS, db, sizeof db);
+    memcpy(solo_handler + SOLO_OWNER, &owner, sizeof owner);
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) memcpy(solo_event + SOLO_AMOUNTS + 4 * k, &one, sizeof one);
+    hook_solo_update(solo_handler, solo_event);
+    memcpy(left, solo_event + SOLO_AMOUNTS, sizeof left);
+    assert(left[0] == 1.0f && left[2] == sc_solo_rest(db[0]) && left[3] == left[2]);
 }
 
 #if !defined(__aarch64__)
@@ -411,6 +461,7 @@ static void audio_block(int channels, int frames) {
     assert(sc_jog_wheel_eval_hook(180.0, 1.0) > 1.0);
     assert(sc_jog_motor_off_eval_hook(1.10) > 1.0);
 #endif
+    rt_solo_block();
     hook_ramp_time(handler, event); hook_motor_ramp_time(handler, event);
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
@@ -435,6 +486,7 @@ static void audio_block(int channels, int frames) {
     }
     rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
+    rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
@@ -523,6 +575,8 @@ int main(int argc, char **argv) {
     gain_enabled = lim_enabled = 1;
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
     for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
+    hp_pair = 2; /* #540 Headphone Gain on the third pair, +10 dB */
+    { const float loud = sc_oeq_db(10); memcpy(&hp_gain_bits, &loud, sizeof loud); }
     micfx_next = rt_mixer;
     mfx_memory = calloc(2, sc_mfx_bytes());
     assert(mfx_memory);
@@ -621,6 +675,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
     assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
+    rt_solo_init();
 #if !defined(__aarch64__)
     rt_sfx_init();
 #endif
@@ -710,6 +765,7 @@ int main(int argc, char **argv) {
     stem_fx_settings(0);
 #endif
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
+    assert(rt_solo_events == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {

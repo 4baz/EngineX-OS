@@ -210,6 +210,7 @@
         const q = shown(e) && word(e) ? lines(e) : [], b = e.closest(on).getBoundingClientRect();
         if (q.length && (Math.min(...q.map(x => x.left)) < b.left + b.width * from - 1 || Math.max(...q.map(x => x.right)) > b.left + b.width * to + 1)) add('over the edge of its shape', e);
       }
+    for (const e of all('.rg [data-val]')) if (shown(e) && new Set(lines(e).map(x => Math.round(x.top))).size > 1) add('a value in two lines', e);
     // A word of a button or a stripe that is broken in two, because it has no room.
     for (const e of all('.nav b,.onair button b,.onair button span,.btn,.hero b')) if (shown(e)) for (const n of [e, ...e.querySelectorAll('span')].flatMap(x => [...x.childNodes])) if (n.nodeType === 3)
       for (const m of n.data.matchAll(/[A-Za-z\u00c0-\u024f]{4,}/g)) { const w = document.createRange(); w.setStart(n, m.index); w.setEnd(n, m.index + m[0].length); if (new Set([...w.getClientRects()].map(x => Math.round(x.top))).size > 1) add('a broken word', e); }

@@ -107,6 +107,8 @@ type uiCapabilities struct {
 	MicFX         bool `json:"micFx"`
 	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
 	MicFX2 bool `json:"micFx2"`
+	// HeadphoneGain: EngineX's own Headphone Gain (#540, headphoneGainBoards), where Engine mixes the headphones itself.
+	HeadphoneGain bool `json:"headphoneGain"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
@@ -160,6 +162,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		MicFX2:           board == "SCLIVE4",
+		HeadphoneGain:    headphoneGainBoards[board],
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],
@@ -271,6 +274,7 @@ var (
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
 	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
+	uiStemsEqPasts        = []string{"louder", "only"} // #541
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
 	uiSrcModes            = []string{"sinc", "cubic", "direct"}
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
@@ -525,6 +529,9 @@ type uiSettings struct {
 	OutputEQLow   int  `json:"outputEqLow"`
 	OutputEQMid   int  `json:"outputEqMid"`
 	OutputEQHigh  int  `json:"outputEqHigh"`
+	// HeadphoneGain (#540): EngineX's own Headphone Gain in dB, -10 to +10 (headphone_gain=, engine_ui_hook.c), on the models whose headphones Engine
+	// mixes itself. The PRIME 4 and PRIME 4+ have the official setting. Not in Settings Copy: how loud a headphone socket is differs from model to model.
+	HeadphoneGain int `json:"headphoneGain"`
 	// Mic FX (#493): EngineX's own reverb or beat echo on the microphone, amount in percent, echo time in beats of the lead deck
 	// (mic_fx*=, engine_ui_hook.c). Off by default.
 	MicFX       string `json:"micFx"`
@@ -636,6 +643,7 @@ type uiSettings struct {
 	CueCountdown         bool     `json:"cueCountdown"`
 	DriveProtect         bool     `json:"driveProtect"`
 	BootFilm             bool     `json:"bootFilm"`        // #475: the start-up film, on unless boot_film=0; read at every Engine start (bootvid_hook.h)
+	TrackArrows          bool     `json:"trackArrows"`     // #542: the previous / next arrows beside the track name on units without such buttons, on unless track_arrows=0
 	LoudnessOnDrive      bool     `json:"loudnessOnDrive"` // #504: Track Gain readings also kept on the library's drive (track_gain_drive.go); on unless loudness_on_drive=0
 	// PauseHiddenWaveforms (perf wave 2, "Rest the screen while the deck view is hidden"): while the browser or the Control Center
 	// hides the main deck view, the waveforms of decks that stand still stop asking for a new frame every frame (the hook drops their
@@ -659,6 +667,7 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
+	StemsEqPast          string   `json:"stemsEqPast"`  // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
 	EqModeBadges         bool     `json:"eqModeBadges"` // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
@@ -856,10 +865,10 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder",
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -954,6 +963,10 @@ func (s *Server) loadUI() uiSettings {
 		case "output_eq_low", "output_eq_mid", "output_eq_high":
 			if n, err := strconv.Atoi(val); err == nil && validOutputEQ(n) {
 				*v.outputEQBand(key) = n
+			}
+		case "headphone_gain":
+			if n, err := strconv.Atoi(val); err == nil && validHeadphoneGain(n) {
+				v.HeadphoneGain = n
 			}
 		case "mic_fx":
 			if slices.Contains(uiMicFXTypes, val) {
@@ -1097,6 +1110,8 @@ func (s *Server) loadUI() uiSettings {
 			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
 		case "boot_film":
 			v.BootFilm = val != "0" && !strings.EqualFold(val, "false")
+		case "track_arrows":
+			v.TrackArrows = val != "0" && !strings.EqualFold(val, "false")
 		case "loudness_on_drive":
 			v.LoudnessOnDrive = val != "0" && !strings.EqualFold(val, "false")
 		case "pause_hidden_waveforms":
@@ -1155,6 +1170,10 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "stems_eq_past":
+			if slices.Contains(uiStemsEqPasts, val) {
+				v.StemsEqPast = val
+			}
 		case "eq_mode_badges":
 			v.EqModeBadges = val == "1" || strings.EqualFold(val, "true")
 		case "fx_off_on_load":
@@ -1550,6 +1569,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !v.BootFilm {
 		text += "boot_film=0\n"
 	}
+	if !v.TrackArrows {
+		text += "track_arrows=0\n"
+	}
 	if !v.LoudnessOnDrive {
 		text += "loudness_on_drive=0\n"
 	}
@@ -1604,6 +1626,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
+	}
+	if v.StemsEqPast != "louder" && slices.Contains(uiStemsEqPasts, v.StemsEqPast) {
+		text += "stems_eq_past=" + v.StemsEqPast + "\n"
 	}
 	if v.EqModeBadges {
 		text += "eq_mode_badges=1\n"
@@ -2541,6 +2566,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.BootFilm = b
 	}
+	if q.Has("trackArrows") {
+		b, ok := parseBoolParam(q.Get("trackArrows"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TrackArrows = b
+	}
 	if q.Has("loudnessOnDrive") {
 		b, ok := parseBoolParam(q.Get("loudnessOnDrive"))
 		if !ok {
@@ -2647,6 +2681,14 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.StemsEqMode = b
+	}
+	if q.Has("stemsEqPast") {
+		if !slices.Contains(uiStemsEqPasts, q.Get("stemsEqPast")) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StemsEqPast = q.Get("stemsEqPast")
 	}
 	if q.Has("fxOffOnLoad") {
 		b, ok := parseBoolParam(q.Get("fxOffOnLoad"))

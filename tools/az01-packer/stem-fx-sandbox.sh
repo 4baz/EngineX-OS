@@ -4,8 +4,8 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
-# Engine's own; and `slow`, `mutes`, `monkey`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
+# Boards: JP07 JP13 JP11 JC11 JC16 NH08 (first generation), JP20 JP21 JC11S JP11S NH08S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
+# Engine's own; and `slow`, `mutes`, `monkey`, `solo`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
 # with its Stems, is kept). RMZ2 plays with its platter motors off: with them on its decks wait for the platters, and there are none here.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
 # The work directory keeps the unpacked rootfs images, the programs, the pack and the rendered Stems, so a second run starts at once.
@@ -17,7 +17,11 @@
 #   SFX_REPO=<checkout>  take the hook, the pack and stream-sync from another checkout (fail-before runs)
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
 #   SFX_SLOW=<ms>        every read of a Stems file takes that long, while the case `slow` runs (stem-fx-slow.c)
-#   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks); SFX_SONGS=<folder>  its songs, put on the drive
+#   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks; sync-land-driver.py: two decks in Sync); SFX_SONGS=<folder>  its songs, put on the drive
+#   SFX_STICK=<dir>      the drive is a copy of this directory instead of the work directory's own; SFX_BEFORE='<command>' is run in the unit's root before
+#                        Engine starts (rb-bridge taking over a rekordbox stick: /mnt/ex/rb-bridge --mount-path /media/STICK)
+#   SFX_NETNS=<name>     run in this network namespace (ip netns) instead of an own, empty one: two units on one cable; SFX_UNIT=<digit> tells their
+#                        identities apart, SFX_PPM=<n> makes this unit's sound card run faster by so many millionths
 #   SFX_TAG=<text>       added to the name of a board's output directory, so that two runs can share one work directory
 #   SFX_STOCK=1          the official software: only the probe in the pack, and every hook feature but what the sandbox itself needs is off
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
@@ -34,12 +38,17 @@ PORT=9120
 board_spec() {
     case "$1" in
         JP07) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;;
+        JP13) echo 'gen1|fw-5.4.0/SC6000|JP07|4|2|1280x800' ;; # its Engine looks for the SC5000's sound card
         JP11) echo 'gen1|fw-5.4.0/PRIMEGO|JP11|8|2|1280x800' ;;
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|4|2|1280x800' ;; # its Engine writes four channels: with eight, half of every recorded block was not sound
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|JC11S|8|2|1280x800' ;;
         NH10) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROGO|NH10|8|2|1280x800' ;;
+        JC16) echo 'gen1|fw-5.4.0/PRIME2|JC16|8|2|1280x800' ;;
+        JP20) echo 'gen2|fw-5.4.0/SCLIVE2|JP20|8|2|1280x800' ;;
+        JP11S) echo 'gen2|fw-5.4.0-gen2/PRIMEGOPLUS|JP11|8|2|1280x800' ;;
+        NH08S) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROPLUS|NH08|4|2|1280x800' ;;
         JP24) echo 'az04|fw-5.4.0-gen2/PRIME4G2|JP24|8|8|1280x800' ;;
         RMZ2) echo 'az04|fw-5.4.0-gen2/SYSTEMONE|RMZ2|8|8|800x1280' ;;
         *) echo "unsupported board $1" >&2; return 1 ;;
@@ -112,7 +121,8 @@ PY
         o=$W/$b${SFX_TAG:-}
         rm -rf --one-file-system "$o"
         mkdir -p "$o/shots"
-        timeout --kill-after=10 "${SFX_SECONDS:-600}" unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$o/results.txt"; }
+        net=(unshare -n); [ -z "${SFX_NETNS:-}" ] || net=(ip netns exec "$SFX_NETNS")
+        timeout --kill-after=10 "${SFX_SECONDS:-600}" "${net[@]}" unshare -m -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$o/results.txt"; }
         rm -rf --one-file-system "$o/upper" "$o/work" "$o/root" "$o/lower"
         echo "==== $b${SFX_TAG:-}"
         cat "$o/results.txt" 2>/dev/null || true
@@ -123,7 +133,7 @@ fi
 # ---- one board, in private mount, network and PID namespaces ----
 b=${3:?board required}
 IFS='|' read -r kind _ card outs ins screen < <(board_spec "$b")
-clock=44100; [ "$b" != JP07 ] || clock=48000 # the rate Engine opens the board's sound card with
+clock=44100; case "$b" in JP07 | JP13) clock=48000 ;; esac # the rate Engine opens the board's sound card with
 O=$W/$b${SFX_TAG:-} L=$O/lower R=$O/root B=$W/bin
 [ "$kind" != az04 ] || { B=$W/bin64; clock=48000; }
 mount --make-rprivate /
@@ -135,7 +145,7 @@ for d in tmp run dev data sys var mnt; do mkdir -p "$R/$d"; mount -t tmpfs tmpfs
 mkdir -p "$R/var/volatile/tmp" "$R/var/volatile/log" "$R/var/volatile/cache" "$R/var/lib/dbus" "$R/run/dbus" "$R/run/enginex" "$R/tmp/home" "$R/tmp/shots" \
     "$R/dev/shm" "$R/dev/pts" "$R/dev/dri" "$R/sys/firmware/devicetree/base" "$R/sys/devices/system/cpu"
 ln -sf volatile/tmp "$R/var/tmp"; ln -sf volatile/log "$R/var/log"; ln -sf ../run "$R/var/run"; ln -sf ../run/lock "$R/var/lock"
-printf '1234567890abcdef1234567890abcdef\n' > "$R/var/lib/dbus/machine-id"
+printf '%s234567890abcdef1234567890abcdef\n' "${SFX_UNIT:-1}" > "$R/var/lib/dbus/machine-id"
 for n in null zero full random urandom; do touch "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
 mount --bind /dev/dri "$R/dev/dri"
 for d in class devices bus; do mkdir -p "$R/sys/$d"; mount --bind -o ro "/sys/$d" "$R/sys/$d"; done
@@ -186,7 +196,8 @@ if [ "$kind" != gen1 ]; then
 fi
 mkdir -p "$R/media/STICK/music"
 ln -s /media/STICK "$R/data/STICK" # Engine finds no drive name here, and calls the track's place "(Unknown)": that is /data for stream-sync
-if [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
+if [ -n "${SFX_STICK:-}" ]; then cp -a "$SFX_STICK/." "$R/media/STICK/"; mkdir -p "$R/media/STICK/music"
+elif [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
 else for n in $(seq 8); do cp "$W/parts.wav" "$R/media/STICK/music/parts-$n.wav"; done; fi
 cp "$W/other.wav" "$R/media/STICK/music/other.wav"
 [ -z "${SFX_SONGS:-}" ] || cp -n "$SFX_SONGS"/* "$R/media/STICK/music/"
@@ -207,8 +218,10 @@ chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
+ln -s enginex-suite "$R/mnt/ex/rb-bridge"
+[ -z "${SFX_BEFORE:-}" ] || chroot "$R" /bin/sh -c "$SFX_BEFORE" > "$O/before.log" 2>&1 || { echo "FAIL $b SFX_BEFORE" >> "$O/results.txt"; exit 1; }
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!
@@ -227,7 +240,7 @@ if [ "${SFX_HOLD:-0}" = 1 ] || [ "${SFX_HOLD:-0}" = after ] || { [ "${SFX_HOLD:-
 fi
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
 kill -TERM "$engine" 2>/dev/null || true; sleep 1; kill -KILL "$engine" 2>/dev/null || true
-if [ -f "$O/stick.ok" ] && [ ! -d "$W/stick" ]; then
+if [ -f "$O/stick.ok" ] && [ ! -d "$W/stick" ] && [ -z "${SFX_STICK:-}" ]; then
     rm -rf "$W/stick.part"; cp -a "$R/media/STICK" "$W/stick.part"; mv -T "$W/stick.part" "$W/stick" 2>/dev/null || true
 fi
 exit $rc

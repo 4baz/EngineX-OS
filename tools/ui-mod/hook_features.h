@@ -65,7 +65,8 @@
     X(LC6000_USB_HUB, "lc6000-usb-hub") \
     X(TRACK_GAIN, "track-gain") \
     X(DVS, "dvs") \
-    X(INPUT_WAIT, "input-wait")
+    X(INPUT_WAIT, "input-wait") \
+    X(SYNC_PHASE, "sync-phase")
 
 enum {
     HF_ALWAYS = 0,
