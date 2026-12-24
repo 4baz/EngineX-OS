@@ -155,6 +155,13 @@ func TestSongsWithoutStems_549(t *testing.T) {
 	put(g.ours, "4 "+smUSBUUID+".stems")
 	put(filepath.Join(g.lib, filepath.FromSlash(stemsOldDir)), "6 "+smUSBUUID+".stems"+stemsOldOurs)
 	same(t, "Stems meanwhile", g.none("").String(), "9 Nine audio_missing")
+	// A file in the place of our folders is no folder: Engine's own Stems still count.
+	if os.RemoveAll(filepath.Join(g.lib, ".enginex")) != nil || os.WriteFile(filepath.Join(g.lib, ".enginex"), []byte("x"), 0o644) != nil {
+		t.Fatal("setup")
+	}
+	if l := g.none(""); l.String() != "4 Four, 6 Six, 9 Nine audio_missing, 10 Ten" || len(l.Unread) != 0 {
+		t.Fatalf("a file in the place of our folder: %s, unread %v", l, l.Unread)
+	}
 }
 
 func TestSongsWithoutStemsReadOnlyTwinAndUnreadable_549(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // BlockedHasStems: the song was looked up as one without Stems and has them (#549).
@@ -168,12 +169,17 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 	return out, total, nil
 }
 
-// stemNames are the names, lower-cased, of a library's Stems files: Engine's, ours, and those that wait for new ones.
+// stemNames are the names, lower-cased, of a library's Stems files: Engine's, ours, and those that wait for new ones. Something else in
+// the place of our folders is the same as no folder. An empty file (a unit that went off while it wrote) counts as there: the Stems
+// Manager lists it with its size, and to ask a FAT drive for the size of every file takes seconds.
 func stemNames(libRoot string) (map[string]bool, error) {
 	out := map[string]bool{}
-	for _, dir := range []string{Dir(libRoot, false), Dir(libRoot, true), filepath.Join(libRoot, filepath.FromSlash(OldDir))} {
+	for i, dir := range []string{Dir(libRoot, false), Dir(libRoot, true), filepath.Join(libRoot, filepath.FromSlash(OldDir))} {
+		if i == 1 && errors.Is(VerifyStemsDir(libRoot, dir), fs.ErrNotExist) {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && (i == 0 || !errors.Is(err, syscall.ENOTDIR)) {
 			return nil, err
 		}
 		for _, e := range entries {
