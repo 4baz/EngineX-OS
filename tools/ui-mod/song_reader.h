@@ -316,12 +316,12 @@ static inline int sr_cover(struct sr_reader *r, int64_t lo, int64_t hi, int back
 /* The song at `at` (in its frames), one value per channel. 1: out is written. 0: the song is not there; out is as it was. */
 static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, double at, uint32_t channels, sr_fetch_fn fetch, void *from, float *out)
 {
-    if (!(at > -1e12 && at < 1e12) || !channels || channels > SR_CHANNELS) return 0;
+    if (!(at > -2e9 && at < 2e9) || !channels || channels > SR_CHANNELS) return 0;
     if (r->channels != channels) {
         r->channels = channels;
         r->have = 0;
     }
-    int64_t place = (int64_t)at;
+    int32_t place = (int32_t)at; /* 64 bits would be done by the C library on the 32-bit units, and longer than the filter */
     place -= at < (double)place;
     const float frac = (float)(at - (double)place);
 
@@ -365,7 +365,7 @@ static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, doubl
     r->set = k;
 
     const uint32_t n = t->set[k].taps;
-    const int64_t lo = place - (int64_t)(n / 2) + 1, hi = lo + n;
+    const int64_t lo = (int64_t)place - (int64_t)(n / 2) + 1, hi = lo + n;
     if (!r->have || lo < r->from || hi > r->from + SR_KEEP || r->age >= SR_OLD) {
         if (!sr_cover(r, lo, hi, r->back, fetch, from)) {
             r->wait = SR_AGAIN;
