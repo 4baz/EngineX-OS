@@ -4627,6 +4627,8 @@ struct engine_build {
     uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
     // Its reader, ElastiqueReader: the vtable, and what stands in slot 9, a start (keylock_grid.h).
     uint32_t keylock_reader_vtable, keylock_begin_fn;
+    // air::FFmpegResampler, which stands in front of it when the song has another sample rate than the unit: the vtable, and what stands in slot 11, begin anew.
+    uint32_t keylock_resampler_vtable, keylock_anew_fn;
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -9325,7 +9327,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
-     .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728,
+     .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9546,7 +9548,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
-     .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034,
+     .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
@@ -9621,7 +9623,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
-     .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c,
+     .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
@@ -10070,13 +10072,15 @@ static void install_sync_phase(uintptr_t base, size_t page) {
  * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
  * hook_song_frame, a second or two after the first deck with key lock was started. */
 enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
-enum { KEYLOCK_BEGIN = 9 }; // a slot of the reader
+enum { KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // a slot of the reader, and of its resampler
 #if defined(__aarch64__)
-enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_RESAMPLER = 288,
-       SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228 };
+enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
+       SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228,
+       SWR_CONTEXT = 40, SWR_OUT = 208, SWR_SILENCE = 256, SWR_LATE = 280 };
 #else
-enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_RESAMPLER = 232,
-       SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124 };
+enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_POSITION = 224, READER_RESAMPLER = 232,
+       SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124,
+       SWR_CONTEXT = 20, SWR_OUT = 108, SWR_SILENCE = 132, SWR_LATE = 144 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
 static uintptr_t keylock_cores[KEYLOCK_KINDS]; // the vtables of the objects that do the work
@@ -10085,11 +10089,14 @@ static int (*keylock_start)(void *self), (*keylock_front)(void *self, float *con
 static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync);
 static int64_t (*keylock_place)(void *self);
 static int (*keylock_give)(void *self, float *const *in, int n), (*keylock_first)(void *self);
-static void (*keylock_begin)(void *reader);
+static void (*keylock_begin)(void *reader), (*keylock_anew)(void *resampler);
+static int (*swr_give)(void *context, void *out, int most, const void *in, int frames); // libswresample's, which Engine has loaded
+static int64_t (*swr_late)(void *context, int64_t base);
 
 static void *keylock_core(void *self) { return SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), 2 * sizeof(void *), void *); }
 static struct sc_curve *keylock_of(const void *core) { return sc_curve_find(keylocks, core, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED)); }
 
+static void hook_keylock_anew(void *resampler);
 static int hook_keylock_curve(int kind, float step, void *core, float *const *in, int n, float *const *out) {
     struct sc_curve *k = keylock_of(core);
     if (!k || !k->known) return keylock_curve[kind](step, core, in, n, out);
@@ -10137,11 +10144,46 @@ static int hook_keylock_start(void *self) {
     return ret;
 }
 
+// The resampler of a reader, when it is the kind we know. NULL: none.
+static char *keylock_resampler(const void *reader) {
+    const char *holder = reader ? SONG_FIELD(reader, READER_RESAMPLER, const char *) : NULL;
+    char *r = holder ? SONG_FIELD(holder, sizeof(void *), char *) : NULL;
+    return r && swr_late && SONG_FIELD(r, 0, const uintptr_t *)[KEYLOCK_ANEW] == (uintptr_t)hook_keylock_anew ? r : NULL;
+}
+
+/* The resampler begins anew with silence, but keeps its place between two frames of the song, a different one at every start: the frames it makes for two
+ * decks then lie between different ones, and two decks with the same song are not the same in the treble. So it is moved on to a whole frame, by at most a period of
+ * silence. Only for the start of a deck that is on the grid. */
+static void hook_keylock_anew(void *resampler) {
+    keylock_anew(resampler);
+    for (int i = 0; i < SC_CURVE_STRETCHERS; i++) {
+        const struct sc_grid *g = &keylocks[i].grid;
+        if (!__atomic_load_n(&g->begins, __ATOMIC_ACQUIRE) || keylock_resampler(g->reader) != resampler) continue;
+        void *context = SONG_FIELD(resampler, SWR_CONTEXT, void *);
+        const int64_t late = swr_late(context, (int64_t)g->song * g->units * 64); // in parts of a frame, which have to be `units`-ths
+        int out = 0;
+        if (late % 64) return;
+        const int between = (int)((g->units - late / 64 % g->units) % g->units);
+        while (between && (between + (int64_t)g->whole * out) % g->units) out++;
+        if (out && swr_give(context, SONG_FIELD(resampler, SWR_OUT, void *), out, SONG_FIELD(resampler, SWR_SILENCE, const void *), (between + g->whole * out) / g->units) == out)
+            *(int *)((char *)resampler + SWR_LATE) = (int)swr_late(context, g->song);
+        return;
+    }
+}
+
 static int hook_keylock_front(void *self, float *const *in, int n, float *const *out, int how) {
     struct sc_curve *k = keylock_of(keylock_core(self));
     if (!k) return keylock_front(self, in, n, out, how);
     const int gap = k->grid.gap, before = sc_grid_gap(&k->grid, gap, k->stretch, in, out);
-    if (k->grid.reader) *(double *)(k->grid.reader + READER_START) = k->grid.start; // it names its first sample after this
+    if (k->grid.reader) {
+        *(double *)(k->grid.reader + READER_START) = k->grid.start; // it names its first sample after this
+        const char *resampler = k->grid.begins ? keylock_resampler(k->grid.reader) : NULL;
+        if (resampler) { // the exact frame it has begun at, from what it still holds
+            const int64_t late = swr_late(SONG_FIELD(resampler, SWR_CONTEXT, void *), (int64_t)k->grid.song * k->grid.units);
+            const double begun = (double)(SONG_FIELD(k->grid.reader, READER_POSITION, int64_t) * k->grid.units - late) / k->grid.whole - n + gap, off = begun - k->grid.begun;
+            if (off > -2 && off < 2) k->grid.begun = begun;
+        }
+    }
     k->grid.gap = 0;
     k->front = 1;
     const int ret = keylock_front(self, (float *const[2]){in[0] + gap, in[1] + gap}, n - gap, (float *const[2]){out[0] + before, out[1] + before}, how);
@@ -10202,6 +10244,10 @@ static void hook_keylock_begin(void *reader) {
         const double way = (double)(float)(song / unit), before = SONG_FIELD(reader, READER_BEFORE, int) * unit / song;
         int64_t frame = (int64_t)(start * way);
         const int whole = sc_grid_whole((int)song, (int)unit);
+        k->grid.song = (int)song;
+        k->grid.whole = whole;
+        k->grid.units = sc_grid_whole((int)unit, (int)song);
+        __atomic_store_n(&k->grid.begins, on && whole < 1024 && k->grid.units <= 1024, __ATOMIC_RELEASE);
         if (on && whole < 1024) {
             frame -= (frame % whole + whole) % whole;
             *from = ((double)frame + (frame < 0 ? -0.5 : 0.5)) / way;
@@ -10219,6 +10265,7 @@ static void hook_keylock_begin(void *reader) {
     k->grid.reader = reader;
     sc_grid_begin(&k->grid, begun + off, block, 3 * block + 1);
     keylock_begin(reader);
+    __atomic_store_n(&k->grid.begins, 0, __ATOMIC_RELEASE);
     if (!k->grid.block) k->grid.reader = NULL;
     else if (on) *from = begun; // the stretcher counts its place from there
 }
@@ -10271,6 +10318,14 @@ static void install_keylock(uintptr_t base, size_t page) {
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_FIRST, (uintptr_t)hook_keylock_first, page);
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_BEGIN, (uintptr_t)hook_keylock_begin, page);
     for (unsigned i = 0; i < KEYLOCK_KINDS; i++) patch_pointer(HF_SONG_SOUND, cores[i] + KEYLOCK_CURVE, (uintptr_t)ours[i], page);
+    uintptr_t *resampler = (uintptr_t *)(base + build->keylock_resampler_vtable);
+    swr_give = (int (*)(void *, void *, int, const void *, int))dlsym(RTLD_DEFAULT, "swr_convert");
+    swr_late = (int64_t (*)(void *, int64_t))dlsym(RTLD_DEFAULT, "swr_get_delay");
+    if (swr_give && swr_late && !strcmp(((const char *const *)resampler[-1])[1], "N3air15FFmpegResamplerE") && (resampler[KEYLOCK_ANEW] & ~(uintptr_t)1) == base + build->keylock_anew_fn) {
+        keylock_anew = (void (*)(void *))resampler[KEYLOCK_ANEW];
+        patch_pointer(HF_SONG_SOUND, resampler + KEYLOCK_ANEW, (uintptr_t)hook_keylock_anew, page);
+        fprintf(stderr, "engine-ui-hook: the resampler of a deck with key lock begins at a whole frame\n");
+    } else swr_late = NULL;
     fprintf(stderr, "engine-ui-hook: decks with key lock are read through hook_keylock_curve\n");
 }
 

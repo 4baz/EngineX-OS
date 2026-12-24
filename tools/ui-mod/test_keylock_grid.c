@@ -37,12 +37,68 @@ static double rate_of(void *self) { (void)self; return song_rate; }
 static uint32_t channels_of(void *self) { (void)self; return 2; }
 static uintptr_t source_slots[12];
 
-/* What stands between when the song has another sample rate than the unit: Engine's own needs a library this test does without. It begins at a whole
- * frame of the song; how it reads between two of them is no matter here. */
-struct between { uintptr_t *slots; struct between *self; double place, way; };
+/* What stands between when the song has another sample rate than the unit. With libswresample here: that one, begun anew as Engine's air::FFmpegResampler
+ * does it (what is in it is thrown away, silence, its own delay). Without: a curve that begins at a whole frame of the song. */
+struct between {
+    union {
+        struct { uintptr_t *slots; struct between *self; };
+        char is[320]; /* as Engine's object lies */
+    };
+    double place, way;
+    void *swr, *outs[2], *silent[2];
+    float out[2][4096], silence[2][1024], in[2][1024];
+};
+static void *(*swr_new)(void);
+static int (*swr_go)(void *), (*opt_int)(void *, const char *, int64_t, int), (*opt_text)(void *, const char *, const char *, int), (*opt_format)(void *, const char *, int, int);
+static int (*swr_in_out)(void *, void *, int, const void *, int);
+static int64_t (*swr_delay)(void *, int64_t);
+static void swr_find(void) {
+    void *u = NULL, *l = NULL;
+    static const char *const names[][2] = {{"libavutil.so.56", "libswresample.so.3"}, {"libavutil.so.59", "libswresample.so.5"}, {"libavutil.so.57", "libswresample.so.4"}};
+    for (int i = 0; i < 3 && !l; i++) u = dlopen(names[i][0], RTLD_NOW | RTLD_GLOBAL), l = u ? dlopen(names[i][1], RTLD_NOW | RTLD_GLOBAL) : NULL;
+    if (!l) return;
+    swr_new = (void *(*)(void))dlsym(l, "swr_alloc");
+    swr_go = (int (*)(void *))dlsym(l, "swr_init");
+    swr_in_out = (int (*)(void *, void *, int, const void *, int))dlsym(l, "swr_convert");
+    swr_delay = (int64_t (*)(void *, int64_t))dlsym(l, "swr_get_delay");
+    opt_int = (int (*)(void *, const char *, int64_t, int))dlsym(u, "av_opt_set_int");
+    opt_text = (int (*)(void *, const char *, const char *, int))dlsym(u, "av_opt_set");
+    opt_format = (int (*)(void *, const char *, int, int))dlsym(u, "av_opt_set_sample_fmt");
+}
 static float way_of(struct between *r) { return (float)r->way; }
-static void begin_of(struct between *r) { r->place = -1; }
+static void begin_of(struct between *r) {
+    r->place = -1;
+    if (!r->swr) return;
+    while (swr_in_out(r->swr, r->outs, 4096, NULL, 0) > 0);
+    for (int late = (int)swr_delay(r->swr, (int64_t)song_rate); late > 0; late -= 1024) swr_in_out(r->swr, r->outs, 4096, r->silent, late < 1024 ? late : 1024);
+    while (swr_in_out(r->swr, r->outs, 4096, NULL, 0) > 0);
+    *(int *)(r->is + SWR_LATE) = (int)swr_delay(r->swr, (int64_t)song_rate);
+}
 static uintptr_t between_slots[12] = {[10] = (uintptr_t)way_of, [11] = (uintptr_t)begin_of};
+static void between_make(struct between *r, double rate) {
+    if (!r->swr && swr_new) {
+        r->swr = swr_new();
+        for (int i = 0; i < 2; i++) {
+            const char *const side = i ? "out" : "in";
+            char name[32];
+            snprintf(name, sizeof name, "%s_chlayout", side);
+            if (opt_text(r->swr, name, "stereo", 0) < 0) snprintf(name, sizeof name, "%s_channel_layout", side), opt_int(r->swr, name, 3, 0);
+            snprintf(name, sizeof name, "%s_sample_rate", side);
+            opt_int(r->swr, name, i ? (int64_t)rate : (int64_t)song_rate, 0);
+            snprintf(name, sizeof name, "%s_sample_fmt", side);
+            opt_format(r->swr, name, 8, 0);
+        }
+        assert(swr_go(r->swr) >= 0);
+        for (int c = 0; c < 2; c++) r->outs[c] = r->out[c], r->silent[c] = r->silence[c];
+        *(void **)(r->is + SWR_CONTEXT) = r->swr;
+        *(void **)(r->is + SWR_OUT) = r->outs;
+        *(void **)(r->is + SWR_SILENCE) = r->silent;
+    }
+    r->slots = between_slots;
+    r->self = r;
+    r->place = -1;
+    r->way = song_rate / rate;
+}
 static void between_of(struct between *r, float *const *to, int n);
 
 /* Engine's reader, made of zeros and set up by its own functions. */
@@ -86,13 +142,28 @@ static void make(struct deck *d, double rate, float key) {
     ((void (*)(double, void *))slot(d->reader, 7))(rate, d->reader);
     song_rate = is;
     if (is == rate) return;
-    d->between_rates = (struct between){between_slots, &d->between_rates, -1, is / rate};
+    between_make(&d->between_rates, rate);
     SET(d->reader, READER_RESAMPLER, void *) = &d->between_rates;
     SET(d->reader, FETCH, uintptr_t) = fetch_between;
 }
 /* The next n frames of the unit's rate. The preroll is what the reader wants to have thrown away. */
 static void between_of(struct between *r, float *const *to, int n) {
     struct deck *d = (struct deck *)((char *)r - offsetof(struct deck, between_rates));
+    if (r->swr) {
+        int64_t *at = &SET(d->reader, POSITION, int64_t);
+        for (int done = 0; done < n;) {
+            const int late = *(int *)(r->is + SWR_LATE), m = late > 0 ? late : 512;
+            const void *in[2] = {r->in[0], r->in[1]};
+            block_of(NULL, (float *const[2]){r->in[0], r->in[1]}, 2, *at, (uint32_t)m);
+            *at += m;
+            void *out[2] = {late > 0 ? r->out[0] : to[0] + done, late > 0 ? r->out[1] : to[1] + done};
+            const int got = swr_in_out(r->swr, out, late > 0 ? 4096 : n - done, in, m);
+            assert(got >= 0);
+            if (late > 0) *(int *)(r->is + SWR_LATE) = 0;
+            else done += got;
+        }
+        return;
+    }
     if (r->place < 0) r->place = (double)SET(d->reader, POSITION, int64_t);
     for (int i = 0; i < n; i++, r->place += r->way) {
         float out[2];
@@ -284,6 +355,7 @@ static void check(const char *path) {
     keylock_gone = NULL;
     memset(keylocks, 0, sizeof keylocks);
     between_slots[5] = (uintptr_t)between_of;
+    between_slots[KEYLOCK_ANEW] = (uintptr_t)begin_of;
     source_slots[2] = (uintptr_t)block_of;
     source_slots[5] = (uintptr_t)rate_of;
     source_slots[8] = (uintptr_t)channels_of;
@@ -302,6 +374,11 @@ static void check(const char *path) {
         if (stage == 1) {
             install_keylock(base, page);
             assert(keylock_gone && slots[KEYLOCK_BEGIN] == (uintptr_t)hook_keylock_begin);
+            if (swr_new) {
+                assert(((uintptr_t *)(base + b->keylock_resampler_vtable))[KEYLOCK_ANEW] == (uintptr_t)hook_keylock_anew);
+                keylock_anew = (void (*)(void *))begin_of;
+                between_slots[KEYLOCK_ANEW] = (uintptr_t)hook_keylock_anew;
+            }
             song_asked = 1;
             song_sound_poll();
             assert(song_plays && keylock_rooms);
@@ -352,6 +429,8 @@ int main(int argc, char **argv) {
     assert(argc > 1);
     setvbuf(stdout, NULL, _IOLBF, 0);
     assert(dlopen("libgcc_s.so.1", RTLD_NOW | RTLD_GLOBAL) && dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL)); // what the stretcher takes from them
+    swr_find();
+    printf("the resampler of these runs: %s\n", swr_new ? "libswresample" : "a curve, no libswresample here");
     for (int i = 1; i < argc; i++) check(argv[i]);
     puts("keylock grid: OK");
     return 0;
