@@ -373,17 +373,17 @@ static void test_guard(void) {
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, i % 8 ? 3 * MS : 5 * MS, BLOCK, 0, 0);
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 0, 5 * MS, BLOCK, i / 100, 0);
     CHECK(!step, "steps down without a reason: %u", step);
-    for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, 4 * MS, BLOCK, 49, 0);
-    CHECK(!step, "85 %% of the time is Engine's own load with everything on: %u", step);
+    for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, BLOCK - MS / 10, BLOCK, 49, 0);
+    CHECK(!step, "a unit that is just in time is in time: %u", step);
     g = (struct song_guard){0};
-    /* over seven eighths, block after block: 1 with the fourth, 2 a third of a second later, and no further */
+    /* later than they last, block after block: 1 with the fourth, 2 a third of a second later, and no further */
     unsigned first = 0, second = 0;
     for (unsigned i = 1; i <= 1000; i++) {
-        step = song_guard_block(&g, 1, 4 * MS + MS / 4, BLOCK, 0, 0);
+        step = song_guard_block(&g, 1, 5 * MS, BLOCK, 0, 0);
         if (step == 1 && !first) first = i;
         if (step == 2 && !second) second = i;
     }
-    CHECK(first == 4 && second == 4 + SONG_GUARD_HOLD + 4 && step == 2 && g.why == SONG_GUARD_TIME && g.percent > 88 && g.percent < 92, "steps at %u and %u, now %u, %u %%", first, second, step, g.percent);
+    CHECK(first == 4 && second == 4 + SONG_GUARD_HOLD + 4 && step == 2 && g.why == SONG_GUARD_TIME && g.percent > 104 && g.percent < 108, "steps at %u and %u, now %u, %u %%", first, second, step, g.percent);
     for (unsigned i = 0; i < 100000; i++) step = song_guard_block(&g, 1, MS, BLOCK, 0, 0);
     CHECK(step == 2, "it comes back within the song");
     CHECK(song_guard_block(&g, 1, MS, BLOCK, 0, 1) == 0 && g.why == SONG_GUARD_NO_REASON, "the next load brings it back");
@@ -406,7 +406,7 @@ static void test_guard(void) {
     double most = 0;
     for (unsigned i = 0; i < 160; i++) {
         const double from = master_at;
-        master_spin = i < 20 ? 0 : 4300;
+        master_spin = i < 20 ? 0 : 4900;
         if (i < 20) song_guard.heat = 0; /* the host may be busy itself */
         hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
         if (i == 19) CHECK(!song_step, "a quiet block steps down");
