@@ -340,7 +340,22 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     return got;
 }
 
-/* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels). */
+/* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels).
+ * <file>.t gets one record per block, three 64-bit numbers: the block's first frame, its length, and the CLOCK_MONOTONIC ns at
+ * which its last frame has left the card. Two units on one host have that clock in common: check_link_phase.py. */
+static void record_time(snd_pcm_uframes_t frames) {
+    static int fd = -2;
+    static uint64_t first;
+    if (fd == -2) {
+        const char *path = getenv("SBX_PCM");
+        char name[512];
+        fd = path && *path && snprintf(name, sizeof name, "%s.t", path) < (int)sizeof name ? open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+    }
+    const uint64_t rec[3] = {first, frames, stream_next_ns[0]};
+    if (fd >= 0) (void)!write(fd, rec, sizeof rec);
+    first += frames;
+}
+
 static void record_pcm(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
     static int fd = -2;
     static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
@@ -362,6 +377,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     record_pcm(pcm, buf, frames);
     if (pcm == sound_pcm) sound_block(buf, frames, hw_rate_hz < clock_hz ? hw_rate_hz : clock_hz); /* 44.1 kHz on the all-in-ones */
     pace_stream(0, frames);
+    record_time(frames);
     if (++n == 1) {
         fprintf(stderr, "SBXA WRITEI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);
         fflush(stderr);
