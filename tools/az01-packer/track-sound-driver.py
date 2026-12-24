@@ -950,7 +950,10 @@ def case_doubles():
     cases = {"plain": None, "loop": loop(5), "slip": slip, "jumped": lambda d: tap("/Engine/Deck%d/Track/BeatJump/JumpForward" % d), "backwards": backwards, "paused": None}
     for src, dst in [tuple(int(v) for v in w.split(">")) for w in os.environ.get("TRACK_PAIRS", "1>2 2>1").split()]:
         route(src, dst)
-        js("(function(){for(const d of [1,2,3,4]){const t=tr('/Engine/Deck'+d+'/Play');if(t&&t.state!==undefined)t.state=false}return 1})()")  # a double takes the deck that plays
+        # the double may take any deck that has a song: only the one it is to come from keeps its own
+        js("(function(){for(const d of [1,2,3,4]){const t=tr('/Engine/Deck'+d+'/Play');if(t&&t.state!==undefined)t.state=false;const u=tr('/Engine/Deck'+d+'/Track/Unload');"
+           "if(d!==%d&&u&&u.state!==undefined){u.state=true;u.state=false}}return 1})()" % src)
+        time.sleep(1.5)
         for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0").split()]:
             for what in os.environ.get("TRACK_DOUBLES", " ".join(cases)).split():
                 for d in (src, dst):
