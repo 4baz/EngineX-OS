@@ -23,8 +23,8 @@ EngineX corrects it while that program runs. This page keeps those repairs in on
 | | |
 | --- | --- |
 | What the DJ hears | Two decks in SYNC are a few milliseconds apart: 9.4 ms on the players, 11.6 ms on the Mixstreams. With the same song on both decks it sounds hollow. It stays until SYNC is pressed again |
-| When | After a beat jump, a hot cue or a loop on the leading deck; about one press of SYNC in fifteen (14 of 204) |
-| Official versions | **5.4.0, all models** (measured on SC5000 and Mixstream Pro). The maintainer does not hear it with 5.0.3. 5.3.0 and 5.0.4: being checked |
+| When | After a beat jump, a hot cue or a loop on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms |
+| Official versions | **5.0.3, 5.0.4, 5.3.0 and 5.4.0**, each measured in the sound of the official SC5000 software on 2026-12-24 (5.4.0 also on Mixstream Pro). Late after jumps of the leading deck: 46 of 46 with 5.0.4, 9 of 9 with 5.3.0; with 5.0.3 a beat jump 9.3 ms and a hot cue 7.2 ms. The instructions at that place are the same in all of them, so older versions and all models should have it too. It was first noted here as a bug of 5.4.0 only; that was wrong |
 | Cause | All synced decks follow one beat clock. Engine sets that clock to the place the leading deck had one block of sound ago |
 | Our repair | Since 5.4.0.5 r2: the clock gets the place of the moment. `tools/ui-mod/sync_phase.h`, `install_sync_phase()` in `tools/ui-mod/engine_ui_hook.c`; checklist row 1143; switch `sync-phase` |
 | Is it still in a new version? | In the sound: `SFX_STOCK=1 SFX_DRIVER=$PWD/tools/az01-packer/sync-land-driver.py bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP07 NH08`. **FAIL** with jumps 9 to 12 ms late: still there. **PASS**: repaired officially. In the code: `tools/ui-mod/test_sync_phase.c` runs the clock of the official program itself and says whether it ends one block behind |
@@ -47,7 +47,13 @@ EngineX corrects it while that program runs. This page keeps those repairs in on
 ## 3. The sound of 5.4 is harsher than that of earlier versions (#544)
 
 Being measured: official 5.4.0 against 5.3.0 on every kind of model. The entry gets its cause, repair and check with the repair.
-What is known so far: the players' last conversion changed in 5.4.0 (`Output Resampler` chooses, #464, checklist rows 509 and 1035).
+What is known so far (2026-12-24, official software, songs of 44.1 kHz at normal speed):
+
+- **PRIME 4: 5.4.0 and 5.3.0 give the same samples**, with Key Lock on and off.
+- **With Key Lock off the song is read with a curve through four samples**, in 5.3.0 and in 5.4.0 alike, whenever it has to be converted: every 44.1 kHz song on the players,
+  48 kHz songs on the other models, and every song whose tempo is not at 0. On an SC5000 a tone of 15 kHz leaves a false one at 18.9 kHz only 14 dB below it, and 20 kHz is 4 dB too quiet.
+- **On the players 5.4.0 changed the last conversion**, 48 to 96 kHz (`Output Resampler` chooses, #464, checklist rows 509 and 1035): 5.3's own curve softened the treble once more, 5.4's
+  does not. That it is this which sounds harsher is likely, not proven yet.
 
 ## Older repairs
 
