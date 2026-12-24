@@ -31,9 +31,7 @@ func TestShadowStreamedTrackKeepsItsGenerationWhenACueIsSet(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
-	oldEvery := perfGenEvery
-	perfGenEvery = 0
-	defer func() { perfGenEvery = oldEvery }()
+	defer perfGenEveryNs.Store(perfGenEveryNs.Swap(0))
 	d := deckState{Deck: 1, Key: "k1", Path: audio, Title: streamRowTitle, streamURI: uri, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}
 	s.shadow.mu.Lock()
 	s.shadow.own = []deckState{d}

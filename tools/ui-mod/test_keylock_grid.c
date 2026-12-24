@@ -279,8 +279,9 @@ static void song_of_noise(void) {
     }
 }
 
-/* Clicks: how many samples from its place a deck lets them be heard, on the average of the first and of the second half. */
-static void place_of_clicks(const struct plan *p, double slower, double off[2]) {
+/* Clicks: how many samples from its place a deck lets them be heard, on the average of the first and of the second half; and the furthest of all. named: the
+ * tempo is named before every sample, as Engine does it, and comes there in three steps as SYNC does it, the last one too small for Engine's reader. */
+static double place_of_clicks(const struct plan *p, double slower, int named, double off[2]) {
     enum { GAP = 11025 };
     static struct deck d;
     unsigned seed = 7;
@@ -294,14 +295,17 @@ static void place_of_clicks(const struct plan *p, double slower, double off[2]) 
     make(&d, p->rate, 1);
     tempo(&d, p->tempo);
     begin(&d, p->begin);
-    d.speed *= 1 - slower;
+    if (!named) d.speed *= 1 - slower;
     static double places[SOUND];
     for (int i = 0; i < SOUND; i++) {
-        if (i == SOUND / 2) tempo(&d, p->to), d.speed *= 1 - slower;
+        if (i == SOUND / 2) tempo(&d, p->to), d.speed *= named ? 1 : 1 - slower;
+        const int since = i % (SOUND / 2);
+        if (named) ((void (*)(double, void *))slot(d.reader, 3))(d.speed * (1 + (since < 12000 ? 3 * slower : since < 24000 ? slower : 0)), d.reader);
         places[i] = d.at * p->song / p->rate;
         first[i] = next(&d);
     }
     int n[2] = {0, 0};
+    double far = 0;
     off[0] = off[1] = 0;
     for (int j = 1, i = 0; i < SOUND; j++) {
         while (i < SOUND && places[i] < (double)j * GAP) i++;
@@ -312,10 +316,12 @@ static void place_of_clicks(const struct plan *p, double slower, double off[2]) 
         for (int k = i - 60; k < i + 60; k++) all += first[k] * first[k], at += first[k] * first[k] * (k - exact);
         off[half] += at / all;
         n[half]++;
+        if (i % (SOUND / 2) > 24000 + 60000) far = fmax(far, fabs(at / all)); /* a second and a quarter after the step */
     }
     assert(n[0] > 5 && n[1] > 5);
     off[0] /= n[0];
     off[1] /= n[1];
+    return far;
 }
 
 /* One start on a low tone: the furthest it is from the song, and its sharpest corner over that of the tone. */
@@ -473,7 +479,7 @@ static void check(const char *path) {
             if (stage == 2) assert(was[i][0] == sum_of(first) && was[i][1] == sum_of(second));
             if (p->key == 1) {
                 double off[2];
-                place_of_clicks(p, 0, off);
+                place_of_clicks(p, 0, 0, off);
                 printf("; heard %+.2f and %+.2f samples beside the place", off[0], off[1]);
                 if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
             }
@@ -481,9 +487,20 @@ static void check(const char *path) {
         }
         for (int i = 0; stage && i < 2; i++) { /* a tempo so near the one the reader knows that it is not told: every few seconds a sample is left out or played twice */
             double off[2];
-            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i ? 0.000008 : -0.000008, off);
+            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i ? 0.000008 : -0.000008, 0, off);
             printf("%s, %s, a tempo 0.0008 %% beside: heard %+.2f and %+.2f samples beside the place\n", b->name, stage == 1 ? "clean" : "stock", off[0], off[1]);
             if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
+        }
+        for (int i = 0; i < 4; i++) { /* the last step of SYNC or of a tempo fader is as small as that, and then the deck plays on: it is held right on its place, not only on the average */
+            const struct plan p = {i < 2 ? 44100 : 48000, 44100, 1.5, 3, 5000, 0, 0, 1, 0};
+            static uint64_t was_step[4];
+            double off[2];
+            const double far = place_of_clicks(&p, i % 2 ? 0.0000085 : -0.0000085, 1, off);
+            printf("%s, %s, %.0f Hz, a last step of the tempo of %+.5f %%: a click is at most %.2f samples beside its place, %+.2f and %+.2f on the average\n", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", p.rate,
+                   i % 2 ? -0.00085 : 0.00085, far, off[0], off[1]);
+            if (!stage) was_step[i] = sum_of(first);
+            if (stage == 1) assert(far < 0.2);
+            if (stage == 2) assert(was_step[i] == sum_of(first));
         }
         for (int i = 0; stage == 1 && i < 4; i++) {
             const double by = (const double[]){0.02, 0.15, 1, 4}[i], with = tremble(15000, by, 1), without = tremble(15000, by, 0);

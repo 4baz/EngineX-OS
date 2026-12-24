@@ -8,8 +8,8 @@ EngineX corrects it while that program runs. This page keeps those repairs in on
 2. **If a repair of ours ever does harm, it can be taken back alone.** Every entry names its switch and its place in the code.
 
 **Contents:** [what happens with a new official version](#what-happens-with-a-new-official-version) · [to run first](#to-run-first-on-a-new-official-version) ·
-three entries in full: [synced decks](#1-synced-decks-land-one-sound-block-late-543), [the loudest hits](#2-the-loudest-hits-are-missing-in-the-large-waveform-from-the-second-load-on),
-[songs at a changed tempo](#3-songs-do-not-sound-clean-at-a-changed-tempo-544) · [all repairs](#all-repairs): sound, decks, waveforms, library and drives, streaming, start and network,
+four entries in full: [synced decks](#1-synced-decks-land-one-sound-block-late-543), [the loudest hits](#2-the-loudest-hits-are-missing-in-the-large-waveform-from-the-second-load-on),
+[songs at a changed tempo](#3-songs-do-not-sound-clean-at-a-changed-tempo-544), [the same song on two decks](#4-the-same-song-on-two-synced-decks-sounds-like-a-flanger-543-544) · [all repairs](#all-repairs): sound, decks, waveforms, library and drives, streaming, start and network,
 screen · [known, not repaired](#known-not-repaired) · [repairs without a check](#repairs-without-a-check-of-the-official-software)
 
 ## What happens with a new official version
@@ -28,14 +28,14 @@ screen · [known, not repaired](#known-not-repaired) · [repairs without a check
 In this order. `OLD` is the 5.4.0 program we know, `NEW` the new one, both the file `usr/Engine/Engine` out of the official images. There are three
 different programs: first generation, SC LIVE 4 and its family, and the 64-bit one of PRIME 4 G2 and SYSTEM ONE.
 
-1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 16 of the
+1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 19 of the
    bugs below ("Code check") and gives the new addresses.
 2. **Did the official screens change?** Build the UI pack (`tools/ui-mod/build_packs.py`) from the new files. It stops at every official screen file whose text at a
    repaired place is no longer the one we know ("Pack build"): read that file before the repair is made to fit again.
 3. **Start scripts:** `grep -nE "az01-ethernet-speed 100$|--erase-data|--file|shift1" usr/Engine/Scripts/*` in the official root file system. 5.3.0 and 5.4.0 have all of them: the
    slow cable, the erasing by itself (`encrypt-fs.sh`), the two calls of the updater in `engine` whose "no" nobody hears, and the missing space (`setup-usb-gadget.sh`).
 4. **Synced decks in the sound**: the command of entry 1. The one a dance floor hears.
-5. **The sound itself**: the comparison of entry 3, once it is there.
+5. **The sound itself**: the comparisons of entries 3 and 4.
 6. **Set recording and auto loops**: `s12-recorder-buffer`, `recording-usb-guard` and `s9-autoloop-sync` with the new program (their lines are in `tools/dev/c-tests.txt`).
    These tests, and the next, know a program by its row in the table: fill that in first, step 1 gives the addresses.
 7. **Two linked units, one drops from the network**: `link-clock-start` with the new program.
@@ -47,7 +47,7 @@ different programs: first generation, SC LIVE 4 and its family, and the 64-bit o
 | | |
 | --- | --- |
 | What the DJ hears | Two decks in SYNC, on one unit or on two linked players, are a few milliseconds apart: 9.4 ms on the players, 11.6 ms on the Mixstreams. With the same song on both decks it sounds hollow. It stays until SYNC is pressed again |
-| When | After a beat jump, a hot cue, a loop or a jump in slip mode on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms |
+| When | After a beat jump, a hot cue, a loop or a jump in slip mode on the leading deck. After a plain press of SYNC now and then: 14 of 204 with 5.4.0, 5 of 57 with 5.3.0, only 2 of 95 with 5.0.4, and those by less than 3 ms. After an Instant Double (LOAD pressed twice) with SYNC on: 3 of 12 with 5.4.0, none of 12 with 5.3.0 and 5.0.4 |
 | Official versions | **5.0.3, 5.0.4, 5.3.0 and 5.4.0**, each measured in the sound of the official SC5000 software on 2026-12-24 (5.4.0 also on Mixstream Pro). Late after jumps of the leading deck: 46 of 46 with 5.0.4, 19 of 19 with 5.3.0; with 5.0.3 a beat jump 9.3 ms and a hot cue 7.2 ms. The instructions at that place are the same in all of them, so older versions and all models should have it too. It was first noted here as a bug of 5.4.0 only; that was wrong |
 | Cause | All synced decks follow one beat clock. Engine sets that clock to the place the leading deck had one block of sound ago |
 | Our repair | Since 5.4.0.5 r2: the clock gets the place of the moment. `tools/ui-mod/sync_phase.h`, `install_sync_phase()` in `tools/ui-mod/engine_ui_hook.c`; checklist row 1143; switch `sync-phase` |
@@ -83,6 +83,19 @@ First noted as "the sound of 5.4 is harsher than that of earlier versions". Meas
 | To take ours out | Key Lock on alone: leave `keylock_vtable` at 0 for that build. Both: leave `song_frame_fn` at 0 |
 | Repaired officially in | - |
 
+## 4. The same song on two synced decks sounds like a flanger (#543, #544)
+
+| | |
+| --- | --- |
+| What the DJ hears | Two decks play the same song in SYNC, or LOAD is pressed twice (Instant Double). The beats are together, but the treble comes and goes, as with a flanger |
+| When | **Key Lock on:** at every tempo but 0, all the time. **Key Lock off:** a steady, slightly hollow sum, another one after every press of SYNC. The nearer the decks stand, the more it stands out: a delay of 10 ms is heard as an echo, one of a tenth of a millisecond as a flanger. So it was heard better once entry 1 was repaired |
+| Official versions | **5.4.0**, measured in the sound of the official Mixstream Pro software on 2026-12-24, the same song on two decks, +1.5 %. Key Lock on: at 8 and 12 kHz the two together are now 6 dB louder than one deck, now 4 to 6 dB quieter, and change by 4 dB from one fifth of a second to the next. Key Lock off: 3 samples apart, at -6 % 5 samples; steady, but at 8 kHz up to 7 dB quieter than one deck. The SC5000's software, Instant Double with Key Lock, +1.5 %, four times each: at its weakest 12 kHz is 4 dB quieter than one deck with 5.4.0, 13 dB with 5.3.0, 16 dB with 5.0.4. SYNC's number is the same, in the same code, in all three and on all models. From 5.3.0 on the players have one cause more, see below: a DJ with a real unit heard it with 5.3 and 5.4.0, not with 5.0.4 |
+| Cause | Five. **Key Lock:** the time stretcher works on blocks of 512 frames of the song (12 ms), and they lie wherever a deck was started. So two decks stretch the same song in two ways, alike in the bass, strangers from a few kHz on. **SYNC:** Engine leaves a deck alone as soon as it is within 0.0002 beats of the beat clock, 5 samples at 120 BPM; with Key Lock its reader leaves up to 5 more. **SC5000, SC5000M, SC6000, SC6000M from 5.3.0 on:** a resampler from 44.1 to 48 kHz stands in front of the stretcher and keeps its place between two frames when it is cleared, another one at every start. **The leader's tempo:** after it was moved nobody lays the beat clock on that deck again, up to 10 samples. **A small last step of the tempo:** with Key Lock Engine's reader does not listen to a change of the speed below a hundred-thousandth, so the time stretcher keeps the stretch of the step before, and a sample is left out or played twice every few seconds for as long as the deck plays. One step of a tempo fader can do that; the official SYNC ends with larger steps, ours, which goes on to the same sample, does not |
+| Our repair | Since 5.4.0.5 r3. Every start of a deck with Key Lock lies on one grid of the song (`tools/ui-mod/keylock_grid.h`, `hook_keylock_begin()` in `tools/ui-mod/engine_ui_hook.c`), so two decks make the same sound, and what is left between them is made good once the tempo stands: checklist row 1157, switch `song-sound`, only with `Track Sound: Clean`. The resampler is brought to one state with silence (`hook_keylock_anew()`): row 1162. SYNC holds a deck to 0.000002 beats, a twentieth of a sample (`install_sync_near()`): row 1158; the clock is laid on the leader again (`sp_lay()` in `tools/ui-mod/sync_phase.h`): row 1163; switch `sync-phase`. When a deck's speed has stood for a tenth of a second, its reader is told the exact one (`hook_keylock_tempo()`): row 1164, switch `song-sound` |
+| Is it still in a new version? | In the sound: the command of entry 3 with `SFX_CASES='same lead double'`, and `TRACK_WAYS=official` on software without ours: how loud the two decks are together against one of them, by band. **+6 dB in every band, and it does not move:** repaired officially. **Less than +5 dB from 3 kHz on:** still there. At a glance: rows 1157, 1158 and 1164 of the code check |
+| To take ours out | The grid goes with the rest of the Key Lock repair: leave `keylock_vtable` at 0 for that build; the resampler alone: `keylock_resampler_vtable`. SYNC: leave `sync_near_at` at 0; the leader's part goes with entry 1 |
+| Repaired officially in | - |
+
 ## All repairs
 
 Every repair whose bug is in the official software, the most serious first in each group. What each one does, and why, is in
@@ -108,6 +121,9 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | What the DJ notices | Seen in | Row, issue | Switch | What we change | How to see it in a new version | Repaired officially in |
 | --- | --- | --- | --- | --- | --- | --- |
 | Two synced decks are a few milliseconds apart after a jump | measured 5.0.3, 5.0.4, 5.3.0, 5.4.0 | 1143, #543 | `sync-phase` | entry 1 | entry 1; code check | - |
+| The same song on two synced decks sounds like a flanger with Key Lock on | measured 5.4.0 | 1157, #543, #544 | `song-sound` | entry 4 | entry 4; code check | - |
+| Two synced decks stay up to ten samples apart; with the same song the treble is hollow | measured 5.4.0; read 5.0.4, 5.3.0 (same code) | 1158, #543 | `sync-phase` | entry 4 | entry 4; code check | - |
+| With Key Lock on, a deck leaves out or repeats one sample every few seconds after a very small last change of its tempo | run 5.4.0; read 5.0.4, 5.3.0 (same code) | 1164, #544 | `song-sound` | entry 4 | entry 4; code check | - |
 | Songs do not sound clean as soon as their tempo is changed; on SC5000 and SC6000 every 44.1 kHz song | measured 5.0.4, 5.3.0, 5.4.0 | 1145, 1146, #544 | `song-sound` | entry 3 | entry 3; code check | - |
 | A loud pop, then the master stays silent until a restart | reported (2018 to 2026). Read: a broken number is passed on to the sound card, and a card that has stopped is not started again; same code 5.0.4, 5.3.0, 5.4.0 | 437, #336 | `dsp-guards` | the check in `hook_master_output()`, the new start in `snd_pcm_writei()` | no check yet | - |
 | A set recording to USB stops with "drive speed is too slow" after the drive paused for four seconds | reported; run 5.0.4, 5.3.0, 5.4.0 | 434, #336 | `dsp-guards` | `install_recorder_buffer_guard()`: 24 seconds instead of 4 | code check; `s12-recorder-buffer` | - |

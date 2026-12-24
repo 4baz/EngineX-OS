@@ -43,6 +43,8 @@ struct sc_curve {
     double at;                  /* the next place of the library, from the start of the next block; */
     double aside;               /* ours is so much behind it (keylock_grid.h) */
     float stretch;              /* what Engine asked for */
+    double speed;               /* the deck's, while the reader has another stretch than it asks for (hook_keylock_tempo), */
+    int stands;                 /* and for how long it has been that */
     uint32_t seen;              /* samples taken */
     uint32_t first, last;       /* the places that wait */
     uint32_t past;              /* samples of the past in room->song that are the song's, up to SC_CURVE_PAST */
@@ -166,6 +168,7 @@ static inline struct sc_curve *sc_curve_take(struct sc_curve *all, void *of, uns
         __atomic_store_n(&old->tick, tick, __ATOMIC_RELAXED);
         old->known = 0;
         old->stretch = 0;
+        old->stands = 0;
         old->grid.reader = NULL;
         return old;
     }

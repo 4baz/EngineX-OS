@@ -558,6 +558,11 @@ window.ENGINEX_INTRO = {
     "title": { "s": "{v} r3 的新内容", "t": "{v} r3 的新內容", "e": "New in {v} r3" },
     "items": [
       {
+        "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
+        "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
+        "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
+      },
+      {
         "s": "**变速时声音依然干净**：只要歌曲不按原速播放，官方 Engine 就会加入歌曲里没有的杂音，并削弱高音。现在所有机型都已修复，Key Lock 开或关都一样。",
         "t": "**變速時聲音依然乾淨**：只要歌曲不按原速播放，官方 Engine 就會加入歌曲裡沒有的雜音，並削弱高音。現在所有機型都已修正，Key Lock 開或關都一樣。",
         "e": "**Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off."
