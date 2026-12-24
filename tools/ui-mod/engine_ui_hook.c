@@ -7119,20 +7119,20 @@ static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_ch
 
 /* #464: a song that is played with Key Lock off, and its Stems, by song_reader.h in the place of Engine's curve through four frames.
  *
- * StemAccessSource, which mixes a deck's parts, reads the song and the Stems through one DirectAccessSource each: slot 4 for one frame at a place
- * between two frames, slot 2 for a block. Slot 4 is replaced, slot 2 brings what the longer filter needs. Both turn the place the deck asks for into
- * the place of the song with the same function first: in reverse the song's places go down while the deck's go up. The filter works with the song's
- * places, so it hears a change of direction, and what it kept of the song stays right.
+ * StemAccessSource, which mixes a deck's parts, reads the song and the Stems through one DirectAccessSource each: slot 4 gives one frame at a place
+ * between two frames. It is replaced, and brings what the longer filter needs itself (song_fetch). It turns the place the deck asks for into the place
+ * of the song first: in reverse the song's places go down while the deck's go up. The filter works with the song's places, so it hears a change of
+ * direction, and what it kept of the song stays right.
  *
  * track_sound= clean (the default) or stock: then nothing is replaced, or, once it was, Engine's own function plays. The memory (1.3 MB) is taken when a
  * deck is read without key lock for the first time; until the tables are there, a second or two later, Engine's curve plays, and the sound fades over.
  *
- * The source has a lock that nobody waits for: whoever finds it taken gives silence, slot 4 as well as slot 2. Slot 4 takes it for every frame, this two
- * to six times a block, for frames that are played a millisecond later; if it is taken then, there are several more tries before one is missed. */
+ * The source has a lock that nobody waits for: slot 4 takes it for every frame, and gives silence and says no when another thread has it. The filter asks
+ * for frames that are played a moment later; if the lock is taken then, there are several more tries before one is missed. */
 #if defined(__aarch64__)
-enum { SONG_SPOT = 8, SONG_SOURCE = 32, SONG_FRAMES = 48, SOURCE_START = 224, SOURCE_PROVIDER = 240, SPOT_FN = 24, SPOT_ADJUST = 32, SPOT_BACK = 40, SONG_PART_TAPS = 64 };
+enum { SONG_SPOT = 8, SONG_SOURCE = 32, SONG_FRAMES = 48, SOURCE_START = 224, SOURCE_PROVIDER = 240, SPOT_FN = 24, SPOT_ADJUST = 32, SONG_PART_TAPS = 64 };
 #else
-enum { SONG_SPOT = 4, SONG_SOURCE = 16, SONG_FRAMES = 32, SOURCE_START = 136, SOURCE_PROVIDER = 148, SPOT_FN = 12, SPOT_ADJUST = 16, SPOT_BACK = 20, SONG_PART_TAPS = 32 }; // a deck's parts are four times the work
+enum { SONG_SPOT = 4, SONG_SOURCE = 16, SONG_FRAMES = 32, SOURCE_START = 136, SOURCE_PROVIDER = 148, SPOT_FN = 12, SPOT_ADJUST = 16, SONG_PART_TAPS = 32 }; // a deck's parts are four times the work
 #endif
 #define SONG_FIELD(self, off, type) (*(type const *)((const char *)(self) + (off)))
 typedef uint32_t (*song_frame_fn)(double at, void *self, uint32_t channels, float *out);
@@ -7151,7 +7151,7 @@ enum {
     SONG_IDLE = 400    // output blocks, about two seconds, after which one that was not read is given to a reader that has none
 };
 static song_frame_fn song_frame_original; // NULL: not this Engine
-static ls_stem_read_fn song_read;
+static song_frame_fn song_ask; // the same function: what song_fetch reads the song with
 static uintptr_t *song_slots; // DirectAccessSource's
 static size_t song_page;
 static struct song_deck *song_decks;         // from here to song_on: written by the settings thread, in this order
@@ -7179,39 +7179,27 @@ static double song_spot(const void *self, double at) {
     return ((double (*)(const void *, double))fn)(spot, at);
 }
 
+/* Frames of the song by the same function that reads a deck without key lock anyway, each at a whole place, where it gives the frame as it is. Not
+ * by slot 2, the block read of a deck with key lock: that one says yes to a block that runs into a piece that is not loaded yet and leaves silence
+ * there, and it runs out of its memory behind the end of a piece that has less in it than it should. Here every frame has an answer of its own. It
+ * is one read for a frame of the song; the curve makes four for every frame that is heard. */
 struct song_from { void *self; double at; };
 static int song_fetch(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[]) {
     const struct song_from *f = from;
     const int64_t frames = SONG_FIELD(f->self, SONG_FRAMES, int64_t);
-    float *part[SR_CHANNELS];
-    uint32_t before = at >= 0 ? 0 : at > -(int64_t)n ? (uint32_t)-at : n, behind = at + n <= frames ? 0 : at < frames ? (uint32_t)(at + n - frames) : n;
-    if (before + behind >= n) before = n, behind = 0;
-    for (uint32_t c = 0; c < channels; c++) {
-        for (uint32_t i = 0; i < before; i++) to[c][i] = 0.0f;
-        for (uint32_t i = n - behind; i < n; i++) to[c][i] = 0.0f;
-        part[c] = to[c] + before;
-    }
-    n -= before + behind;
-    at += before;
-    if (!n) return 1;
-    // The deck's place whose block is these frames. Backwards the block begins at the last of them.
-    const char *spot = SONG_FIELD(f->self, SONG_SPOT, const char *);
-    const int back = SONG_FIELD(spot, SPOT_BACK, uint32_t) != 0;
-    const int64_t first = (back ? at + n - 1 : at) + (int32_t)SONG_FIELD(SONG_FIELD(f->self, SONG_SOURCE, const char *), SOURCE_START, double);
-    const double here = (double)(int32_t)f->at, away = back ? song_spot(f->self, here) - (double)first : (double)first - song_spot(f->self, here);
-    if (!(away > -1e9 && away < 1e9)) return 0;
-    int32_t steps = (int32_t)away;
-    if (back) steps -= away < (double)steps; // the place Engine cuts down to `first`: at most one above it
-    else steps += away > (double)steps;
-    const double start = here + (double)steps;
-    if ((int32_t)song_spot(f->self, start) != first) return 0; // not a place that goes one by one
-    if (!song_read(f->self, part, channels, (int64_t)start, n)) return 0;
-    for (uint32_t c = 0; back && c < channels; c++)
-        for (uint32_t i = 0; i < n / 2; i++) {
-            const float v = part[c][i];
-            part[c][i] = part[c][n - 1 - i];
-            part[c][n - 1 - i] = v;
+    const double start = SONG_FIELD(SONG_FIELD(f->self, SONG_SOURCE, const char *), SOURCE_START, double), here = (double)(int32_t)f->at;
+    const double place = song_spot(f->self, here) - start, way = song_spot(f->self, here + 1.0) - start - place; // in reverse the song goes back
+    const int back = way < 0.0;
+    if (!(back ? way > -1.001 && way < -0.999 : way > 0.999 && way < 1.001)) return 0; // not a place that goes one by one
+    for (uint32_t i = 0; i < n; i++) {
+        float frame[SR_CHANNELS] = {0.0f};
+        if (at + i >= 0 && at + i < frames) { // before and behind the song: silence
+            const double wanted = (double)(int32_t)(at + i);
+            // Where the song starts between two frames Engine wants the neighbours as well: at both ends of the song it says no, and the frame is right.
+            if (!song_ask(here + (back ? place - wanted : wanted - place), f->self, channels, frame) && at + i >= 2 && at + i < frames - 3) return 0;
         }
+        for (uint32_t c = 0; c < channels; c++) to[c][i] = frame[c];
+    }
     return 1;
 }
 
@@ -8311,13 +8299,10 @@ static void song_sound_settings(int clean) {
 static void install_song_sound(uintptr_t base, size_t page) {
     if (!hf_on(HF_SONG_SOUND) || !build || !build->song_frame_fn || !dsp_originals[DSP_MASTER]) return; // without the callback's time there is no guard
     uintptr_t *slots = (uintptr_t *)(base + build->sfx_reader_vtable);
-    if (slots[2] != base + build->sfx_reader_fn || slots[4] != base + build->song_frame_fn || slots[11] != base + build->sfx_attach_fn ||
-        build->ls_sas_direction_off != SPOT_BACK)
-        return;
+    if (slots[4] != base + build->song_frame_fn || slots[11] != base + build->sfx_attach_fn) return;
     song_slots = slots;
     song_page = page;
-    song_read = (ls_stem_read_fn)slots[2];
-    song_frame_original = (song_frame_fn)slots[4];
+    song_ask = song_frame_original = (song_frame_fn)slots[4];
 }
 
 static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
@@ -9355,7 +9340,7 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
      .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38,
-     .sfx_reader_vtable = 0x2e05f98, .sfx_reader_fn = 0xfc93ec, .sfx_attach_fn = 0xfc9240, .sfx_levels_fn = 0x10a2e8c,
+     .sfx_reader_vtable = 0x2e05f98, .sfx_attach_fn = 0xfc9240, .sfx_levels_fn = 0x10a2e8c,
      .solo_update = 0x2e36aa0, .solo_update_fn = 0x1096d70, .solo_deferred = 0x2e36ac8, .solo_deferred_fn = 0x1096d48, .solo_send_fn = 0x10a2a60,
      .solo_pads = 0x2ee0510, .solo_pad_fn = {0xf8a020, 0xf8a664, 0xf8aca8, 0xf8b2ec}, .solo_show = 0x2ee0568, .solo_show_fn = 0xf7cd40,
      // Track Gain on Load: Engine 5.4.0 AZ04 (PRIME 4 G2 JP24, SYSTEM ONE RMZ2; BuildID aa7f6cc4...).

@@ -64,8 +64,8 @@ def songs(folder):
         y = np.clip(drive * x[:20 * sr], -1, 1)
         low_, high_ = (drive, high_) if true_peak(y / np.abs(y).max()) < 3.6 else (low_, drive)
     y = np.clip(drive * x, -1, 1)
-    print("the loud song: drive %.2f, true peak %+.1f dB in its first 20 s" % (drive, true_peak(y[:20 * sr])))
-    write("loud", sr, y / np.abs(y).max())
+    print("the loud master: drive %.2f, true peak %+.1f dB in its first 20 s" % (drive, true_peak(y[:20 * sr])))
+    write("master", sr, y / np.abs(y).max())
     t = np.arange(n) / sr
     write("low", sr, 0.4 * np.sin(2 * np.pi * 420 * t))
     minutes = float(os.environ.get("TRACK_MINUTES", "6"))
@@ -205,7 +205,7 @@ def case_sound():
 
 
 def case_loud():
-    for song, pct in (("loud", 0), ("loud", 2), ("loud", 6), ("extreme", 0)):
+    for song, pct in (("master", 0), ("master", 2), ("master", 6), ("extreme", 0)):
         load_song(song + ".wav")
         for name, lock in (("stock", False), ("clean", False), ("stock", True)):  # with Key Lock on 5.4.0 converts the song's rate cleanly by itself
             sound(name)
@@ -277,7 +277,11 @@ def log_lines(text):
 
 def preview():
     """A second of the song under the cursor of the list, in the headphones. 1: it played."""
+    if not js("!!Config.audio.hasPreview"):  # the players have no headphones of their own
+        return 0
     browse()
+    js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = 1, 1)")
+    time.sleep(0.5)
     js("(Planck.librarianController.previewController.togglePreview(), 1)")
     ok = until(lambda: js("Planck.librarianController.previewController.isPlaying"), bool, 5)
     time.sleep(1)
