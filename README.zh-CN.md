@@ -598,9 +598,9 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 
 ## 帮助与支持
 
-遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。如果 EngineX 对你有用，也欢迎支持它的开发。
+遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。小问题和使用感受：每款机型在 Discussions 都有一个帖子，直接留言即可。如果 EngineX 对你有用，也欢迎支持它的开发。
 
-[报告问题](https://github.com/Cd1s/EngineX-OS/issues) · [在指南中查看](https://enginexdj.com/?lang=s#faq)
+[报告问题](https://github.com/Cd1s/EngineX-OS/issues) · [按机型交流](https://github.com/Cd1s/EngineX-OS/discussions) · [在指南中查看](https://enginexdj.com/?lang=s#faq)
 <!-- intro:end support -->
 
 <a id="sponsor"></a>

@@ -668,11 +668,12 @@ window.ENGINEX_INTRO = {
   "support": {
     "title": { "s": "帮助与支持", "t": "協助與支持", "e": "Help and support" },
     "text": {
-      "s": "遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。如果 EngineX 对你有用，也欢迎支持它的开发。",
-      "t": "遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。如果 EngineX 對你有用，也歡迎支持它的開發。",
-      "e": "If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. If EngineX is useful to you, you can support its development."
+      "s": "遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。小问题和使用感受：每款机型在 Discussions 都有一个帖子，直接留言即可。如果 EngineX 对你有用，也欢迎支持它的开发。",
+      "t": "遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。小問題和使用感受：每款機型在 Discussions 都有一個貼文，直接留言即可。如果 EngineX 對你有用，也歡迎支持它的開發。",
+      "e": "If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. For questions and small observations, every model has a thread of its own in Discussions: just write a comment. If EngineX is useful to you, you can support its development."
     },
     "issues": { "s": "报告问题", "t": "回報問題", "e": "Report a problem" },
+    "talk": { "s": "按机型交流", "t": "按機型交流", "e": "Talk about your model" },
     "sponsor": { "s": "支持开发", "t": "支持開發", "e": "Support EngineX" },
     "licence": {
       "s": "GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。",

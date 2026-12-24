@@ -137,7 +137,7 @@ class Intro:
     def support(self):
         i, s, t = self.d["install"], self.d["support"], self.t
         return "\n".join([f"### {t(i['back_title'])}", "", t(i["back"]), "", f"## {t(s['title'])}", "", t(s["text"]), "",
-                          f"[{t(s['issues'])}](https://github.com/Cd1s/EngineX-OS/issues) · [{t(self.d['guide_link'])}]({self.url('#faq')})"])
+                          f"[{t(s['issues'])}](https://github.com/Cd1s/EngineX-OS/issues) · [{t(s['talk'])}](https://github.com/Cd1s/EngineX-OS/discussions) · [{t(self.d['guide_link'])}]({self.url('#faq')})"])
 
     def licence(self):
         return f'<div align="center">\n<sub>{self.t(self.d["support"]["licence"])}</sub>\n</div>'

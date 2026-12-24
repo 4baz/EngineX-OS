@@ -598,9 +598,9 @@ r3 之後的小修正。已經是 5.4.0.5 的播放機也在 `設定 → 關於 
 
 ## 協助與支持
 
-遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。如果 EngineX 對你有用，也歡迎支持它的開發。
+遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。小問題和使用感受：每款機型在 Discussions 都有一個貼文，直接留言即可。如果 EngineX 對你有用，也歡迎支持它的開發。
 
-[回報問題](https://github.com/Cd1s/EngineX-OS/issues) · [在指南中查看](https://enginexdj.com/?lang=t#faq)
+[回報問題](https://github.com/Cd1s/EngineX-OS/issues) · [按機型交流](https://github.com/Cd1s/EngineX-OS/discussions) · [在指南中查看](https://enginexdj.com/?lang=t#faq)
 <!-- intro:end support -->
 
 <a id="sponsor"></a>

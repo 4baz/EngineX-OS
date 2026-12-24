@@ -598,9 +598,9 @@ Second generation: click **Revert to Stock** in the Web Console; music and setti
 
 ## Help and support
 
-If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. If EngineX is useful to you, you can support its development.
+If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. For questions and small observations, every model has a thread of its own in Discussions: just write a comment. If EngineX is useful to you, you can support its development.
 
-[Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Read the guide](https://enginexdj.com/?lang=e#faq)
+[Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Talk about your model](https://github.com/Cd1s/EngineX-OS/discussions) · [Read the guide](https://enginexdj.com/?lang=e#faq)
 <!-- intro:end support -->
 
 <a id="sponsor"></a>

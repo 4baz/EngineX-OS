@@ -120,7 +120,7 @@
         <ol class="three">${P.steps.map((x) => `<li><h3>${T(x.t)}</h3><p>${T(x.d)}</p></li>`).join("")}</ol>
         <div class="get${start ? " two" : ""}">${picker()}${start}</div>
         <div class="ends"><div><h3>${T(P.back_title)}</h3><p>${T(P.back)}</p><a class="more" href="#update-restore">${T(I.guide_link)}</a></div>
-          <div><h3>${T(S.title)}</h3><p>${T(S.text)}</p><a class="more" href="${GH}/issues" target="_blank" rel="noopener">${T(S.issues)}</a> <a class="more" href="${GH}#sponsor" target="_blank" rel="noopener">${T(S.sponsor)}</a></div></div>
+          <div><h3>${T(S.title)}</h3><p>${T(S.text)}</p><a class="more" href="${GH}/issues" target="_blank" rel="noopener">${T(S.issues)}</a> <a class="more" href="${GH}/discussions" target="_blank" rel="noopener">${T(S.talk)}</a> <a class="more" href="${GH}#sponsor" target="_blank" rel="noopener">${T(S.sponsor)}</a></div></div>
       </section>
       <footer class="h-foot"><p>${T(S.licence)}</p>
         <p><a href="#downloads">${u.dl}</a><a href="#install">${u.docs}</a><a href="#mods">${u.mods}</a><a href="${GH}/releases" target="_blank" rel="noopener">${u.rel}</a><a href="${GH}" target="_blank" rel="noopener">GitHub</a></p></footer>
