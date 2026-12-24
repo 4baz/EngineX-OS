@@ -1615,7 +1615,7 @@ def solo_wants(levels, stay=()):
 def second_song():
     """Another copy of the test track with its Stems: Engine does nothing when a deck is given the song it has. Made here once, on a 32-bit board;
     the drive the work directory keeps has both. Its name, or None. Leaves deck 1 with the first song, playing."""
-    have = [r for r in browse() if r[1] == 3]
+    have = [r for r in until(browse, bool, 20, 0.5) if r[1] == 3]  # the list may still be empty just after the start
     name = None
     for n in range(2, 9):
         js("(load('/media/STICK/music/parts-%d.wav', 1), 1)" % n)
@@ -1683,7 +1683,13 @@ def case_solo():
     def text(got):
         return ", ".join("%s %s" % (p, db(got[p]) if got[p] > 0.004 else "silent") for p in PARTS)
 
+    def near(part, got, want):
+        """The drums' hits are 20 ms long: one that is cut at the edge of what is measured makes them up to 1.5 dB quieter."""
+        return abs(got - want) < (0.004 if want == 0 else max(0.012, (0.16 if part == "drums" else 0.09) * want))
+
     def is_heard(what, want):
+        """`loudest` goes by the highest sample at one place of one song, and the parts meet otherwise elsewhere (up to 1.06 on a busy host with nothing
+        changed), so a little more than the whole track is allowed. A part that a knob makes louder is at 1.78."""
         got = heard()
         pads, lit = js("parts()"), [want[p] > 0 for p in PARTS]
         ran = "; the deck plays %s, went %.2f, at %d, motor %s" % (got["plays"], got["moved"], got["place"], got["motor"])
@@ -1692,7 +1698,7 @@ def case_solo():
         if NEVER:
             want = solo_wants(strip_levels(sas))
             lit = [bool(engine_part_state(sas)["on"][ENGINE_ORDER.index(p)]) for p in PARTS]
-        check(all(abs(got[p] - want[p]) < (0.004 if want[p] == 0 else max(0.012, 0.09 * want[p])) for p in PARTS) and (NEVER or got["peak"] <= 1.02 * peak) and pads == lit, what,
+        check(all(near(p, got[p], want[p]) for p in PARTS) and (NEVER or got["peak"] <= 1.12 * peak) and pads == lit, what,
               "%s; pads lit %s; loudest %.2f of the whole track; the knobs say %s%s" % (text(got), "".join("VMBD"[i] if x else "-" for i, x in enumerate(pads)), got["peak"] / peak,
                                                                                         {k: round(v, 1) for k, v in strip_levels(sas).items()}, ran))
 
@@ -1822,7 +1828,7 @@ def case_solo():
     # the setting, switched while the knob stands there
     solo(0)
     got = heard()
-    check(NEVER or got["vocal"] > 1.5 and all(abs(got[p] - 1) < 0.09 for p in PARTS[1:]) and js("parts()") == [True] * 4, "switched off: louder again at once, the rest is back", text(got))
+    check(NEVER or got["vocal"] > 1.5 and all(near(p, got[p], 1.0) for p in PARTS[1:]) and js("parts()") == [True] * 4, "switched off: louder again at once, the rest is back", text(got))
     solo(1)
     rule("switched on again with the knob at 127")
     # again and again, with one knob past 12 and one below: no click, and the last state counts
@@ -1896,6 +1902,75 @@ def case_solo():
 
 
 @case
+def case_soloslow():
+    """The song loaded next, played at once, with the choice on and a knob at the far right (#541): only that part is left within three seconds, and it
+    stays so, also when every read of its Stems takes SFX_SLOW ms (250), which is what a busy unit or a slow stick does. Engine asks for the piece
+    under the needle, once; a deck that has just been loaded stands, and a piece that comes too late leaves the whole song playing (#513)."""
+    slow, loads = int(os.environ.get("SFX_SLOW", "250")), int(os.environ.get("SFX_LOADS", "12"))
+    songs = second_song()
+    if not check(songs and songs[1], "two songs have their Stems", songs):
+        return
+    stems_eq(1), solo(0), strip_centre(), ready()
+    sas = own_sas()
+    solo(1)
+    for ms in (0, slow):
+        took, seen_ = [], []
+        for i in range(loads):
+            open(a.root + "/tmp/slow.txt", "w").write("0")
+            if i % 2 == 0:  # the knob goes there in the song before; every other time it stands there since the last load
+                strip_turn(HIGH, 127, 64)
+                time.sleep(0.5)
+                strip_turn(HIGH, 64, 127)
+            time.sleep(1)
+            open(a.root + "/tmp/slow.txt", "w").write(str(ms))
+            songs.reverse()
+            if i % 3 == 2:
+                play(False)
+            js("(load('/media/STICK/music/%s.wav', 1), %s1)" % (songs[0], "" if i % 3 == 2 else "tr('/Engine/Deck1/Play').state = true, "))
+            until(lambda: js("deck(1)"), lambda v: v["loaded"] and v["stemmed"] and v["playing"] == (i % 3 != 2), 10, 0.02)
+            if i % 3 == 2:  # and some are played three seconds after they were loaded
+                time.sleep(3)
+                say("INFO", "it stands: parts play, asked for", [engine_part_state(sas)["now"], engine_part_state(sas)["next"] != 0])
+                play()
+            t, whole, states = time.time(), 0, []
+            while time.time() - t < 7:
+                v, now = engine_part_state(sas), int(1000 * (time.time() - t))
+                brief = (v["now"], v["next"] != 0, v["stems"], v["ready"], v["silent"], tuple(v["gain"]))
+                if not states or states[-1][1] != brief:
+                    states.append((now, brief))
+                if v["now"] != 1 or v["gain"] != [1.0, 0.0, 0.0, 0.0]:
+                    whole = now + 1  # the last moment it was not so
+                time.sleep(0.02)
+            took.append(whole)
+            seen_.append(states[-8:])
+        open(a.root + "/tmp/slow.txt", "w").write("0")
+        late = [i for i, x in enumerate(took) if x > 3000]
+        check(took and not late, "%d ms a read, a song loaded with high at 127 and played at once: only the vocal after every one of %d loads" % (ms, len(took)),
+              "the last ms of 7 s at which it was not so: %s" % took)
+        for i in late:
+            say("INFO", "load %d: ms, parts play, asked for, stems, ready, silent, gains" % (i + 1), seen_[i])
+    # What such a load leaves when the gains came before the Stems were in place, which happens once in a dozen loads or never: the gains are right, the
+    # Stems are there, and Engine has not picked the parts. Made here by hand, so that it is there every time.
+    took = []
+    for _ in range(5):
+        until(lambda: engine_part_state(sas), lambda v: v["now"] == 1, 5, 0.02)
+        with open(a.root + "/proc/%d/mem" % a.engine, "r+b", 0) as f:
+            for k in ("next", "now"):
+                f.seek(sas + FIELD[k])
+                f.write(bytes(4))
+        t = time.time()
+        v = until(lambda: engine_part_state(sas), lambda v: v["now"] == 1, 4, 0.005)
+        took.append(int(1000 * (time.time() - t)) if v["now"] == 1 else 9999)
+        if v["now"] != 1:
+            say("INFO", "it stays so", v)
+            break
+        time.sleep(0.5)
+    check(max(took) < 1000, "the parts not picked, with the gains right and the Stems there: picked at once", "ms: %s (9999: not within 4 s)" % took)
+    strip_centre()
+    solo(0), stems_eq(0)
+
+
+@case
 def case_solobase():
     """The choice off, for a comparison with another build: the same place of the track with the same knobs, every sample kept (solo-*.npy)."""
     stems_eq(1)
@@ -1924,7 +1999,7 @@ def case_solobase():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "solobase")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
