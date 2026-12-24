@@ -105,6 +105,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stems_encode.h"
 #include "live_stems.h"
 #include "stem_fx.h"
+#include "stem_solo.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
 
@@ -2125,6 +2126,12 @@ static void stem_fx_settings(int on);
 static unsigned stems_wanted; // #513: decks (bits) where a pad or an EQ knob took a part out; the main thread sees to them (stems_ahead)
 static void stems_ahead(void);
 #endif
+// #541: past 12 o'clock an EQ knob on the Stems leaves only its own part (stems_eq_past=only), see stem_solo_settings.
+static void stem_solo_settings(int on);
+static unsigned solo_changed; // what the main thread does next (stem_solo_look): bit 0-3 a deck's gains and lights again, bit 16-19 its lights, SOLO_SWITCHED all of it
+static void stem_solo_look(void);
+static int solo_on; // it is on now
+static void solo_pads_shown(const void *pads);
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
 #define SC_MFX_SAME (-1) // mic_fx_2=same, and no mic_fx_2 line: Mic 2 plays what Mic 1 plays
 static int mfx_type[2]; // SC_MFX_* for Mic 1 and Mic 2; "same" is resolved by the settings thread
@@ -3520,6 +3527,7 @@ __attribute__((visibility("default"))) void _ZN10QQuickItem6updateEv(void *self)
 #else
     if (__atomic_load_n(&stems_wanted, __ATOMIC_RELAXED)) stems_ahead();
 #endif
+    if (__atomic_load_n(&solo_changed, __ATOMIC_RELAXED)) stem_solo_look();
     if (rest_hidden_drop(self)) return;
     if (real) real(self);
 }
@@ -3757,6 +3765,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50, mic2_type = SC_MFX_SAME, mic2_amount = 50;
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
+    int stems_solo = 0;
     float mic_beats = 0.5f;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
@@ -3778,6 +3787,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_mid=", 14)) eq_db[1] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
+            else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
             else if (!strncmp(line, "mic_fx_beats=", 13)) mic_beats = (float)atof(line + 13);
@@ -3855,6 +3865,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
 #endif
+        stem_solo_settings(stems_solo);
     }
     __atomic_store_n(&tg_level, hf_on(HF_TRACK_GAIN) ? track_gain : SC_TG_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
@@ -4583,6 +4594,10 @@ struct engine_build {
     uint32_t sfx_pad_vtable, sfx_pad_fn[7];
     uint32_t sfx_tempo_vtable; // PositionModifierStack, which a deck points to at +0x48; it has the track's tempo (sfx_bpm)
     uint32_t sfx_levels_fn; // StemAccessSource's slot 15: the levels of all four parts, in dB (hook_sfx_levels)
+    // #541 (stem_solo_settings): the handlers of the two events that take a deck's four gains to its render thread, StemAccessSource's function that
+    // sends them, StemsPadController's functions for a press of the four parts' pads (slots 2-5 of its second vtable, solo_pads) and the one that
+    // shows the parts' switches on the pads and the screen (slot 2 of its third, solo_show).
+    uint32_t solo_update, solo_update_fn, solo_deferred, solo_deferred_fn, solo_send_fn, solo_pads, solo_pad_fn[4], solo_show, solo_show_fn;
     uint32_t sfx_reader_vtable, sfx_reader_fn, sfx_attach_fn; // DirectAccessSource, what StemAccessSource reads the track and its Stems with; the functions are its slots 2 (read) and 11 (a load gives it its source)
     // HF_TRACK_GAIN (see the block before lim_poll_step). tg_bl_site: the BL in MixerChannelControl::initDsp that builds
     // the channel's TrimControl (tg_ctor_fn), with the instructions that must be around it: mov r3,#1 at -0x10
@@ -6891,6 +6906,7 @@ static void *hook_ls_deck_ctor(void *self, int deck_idx, uintptr_t a2, uintptr_t
 }
 
 static int hook_ls_can_use_stems(void *ctrl) {
+    if (__atomic_load_n(&solo_on, __ATOMIC_RELAXED)) solo_pads_shown(ctrl);
     int stock = ls_can_use_stems_original(ctrl);
     if (stock || !ctrl || !build) return stock;
     void *cb = *(void *const *)((const char *)ctrl + build->ls_can_use_stems_cb_off);
@@ -7098,6 +7114,8 @@ static int stems_output_runs(void) {
  * the same switch as the pad, and leaves the same echo: hook_sfx_levels. After a slow turn, a fade, there is none (SFX_QUICK).
  *
  * Until the setting is on for the first time, Engine's way to read a deck is not touched at all. */
+#define SFX_FIELD(self, off, type) (*(type const *)((const char *)(self) + (off)))
+static void *(*sfx_attach_original)(void *reader, void *source); // DirectAccessSource's slot 11: a load gives a deck's reader its source
 #if !defined(__aarch64__)
 struct sfx_source { /* where a deck's separated parts are */
     const void *track, *id;          /* what is loaded, and where its parts come from; NULL: it has none */
@@ -7147,12 +7165,9 @@ typedef uint32_t (*sfx_state_fn)(void *self); // four booleans, Vocal in the low
 static uintptr_t *sfx_sas_slots; // StemAccessSource's vtable, checked; NULL: not this Engine
 static uintptr_t sfx_reader_vtable; // DirectAccessSource's
 static uintptr_t sfx_tempo_vtable;  // PositionModifierStack's
-static void *(*sfx_attach_original)(void *reader, void *source);
 static size_t sfx_page;
 static sfx_pad_fn sfx_pad_original[6];
 static sfx_state_fn sfx_state;
-
-#define SFX_FIELD(self, off, type) (*(type const *)((const char *)(self) + (off)))
 
 // The deck this StemAccessSource belongs to. NULL until the setting has been on once.
 static struct sfx_deck *sfx_deck_of(const void *sas) {
@@ -7474,7 +7489,9 @@ static void sfx_count_load(const void *reader) {
 
 // Engine gives a reader its source: a load, or Stems that came later. Counted before, so that nothing old rings into the new source, and after,
 // so that nothing of the old one stays on the tape.
+static void solo_count_load(const void *reader);
 static void *hook_sfx_attach(void *reader, void *source) {
+    solo_count_load(reader);
     sfx_count_load(reader);
     void *ret = sfx_attach_original(reader, source);
     sfx_count_load(reader);
@@ -7552,16 +7569,41 @@ static void hook_sfx_end(void *pads, int with_fx) {
     else sfx_pad_original[5](pads, with_fx);
 }
 
+#endif
+
 /* A channel's EQ knobs on its Stems. Engine has a function for the level of each part, and all of them go on through the one for the four levels as
  * soon as slot 15 of StemAccessSource's vtable is not Engine's own. At SFX_KNOB_OUT it also turns off the part's switch, the one of its pad. The
  * levels before this call are still in the object. A pad, and a load, change them another way; after a load Engine sets a knob's level again where the
  * knob stands, and one that stands at its end takes the part out of the new track without having moved: no echo. */
+#if defined(__aarch64__)
+enum { SFX_LEVELS = 0x24 };
+#else
 enum { SFX_LEVELS = 0x18 };
+#endif
 typedef void (*sfx_levels_fn)(void *sas, float vocal, float bass, float drums, float melody);
 static sfx_levels_fn sfx_levels_original; // NULL: not this Engine
+static void stem_solo_knobs(const void *sas, const float to[SC_SOLO_PARTS]);
+static int stem_solo_lights(void *sas, int again);
+#if defined(__aarch64__)
+static void solo_count_load(const void *reader);
+static void *hook_sfx_attach(void *reader, void *source) {
+    solo_count_load(reader);
+    return sfx_attach_original(reader, source);
+}
+static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) { // #541 only: the 64-bit models have their own Stems FX
+    stem_solo_knobs(sas, (const float[SC_SOLO_PARTS]){vocal, bass, drums, melody});
+    sfx_levels_original(sas, vocal, bass, drums, melody);
+    stem_solo_lights(sas, 0);
+}
+#else
+static void stems_want_of(const void *sas) {
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++)
+        if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == sas) __atomic_fetch_or(&stems_wanted, 1u << i, __ATOMIC_RELEASE);
+}
 static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) {
     struct sfx_deck *d = __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) ? sfx_deck_of(sas) : NULL;
     const float to[SC_SFX_PARTS] = {vocal, bass, drums, melody};
+    stem_solo_knobs(sas, to);
     int out = 0;
     for (unsigned k = 0; d && k < SC_SFX_PARTS; k++) {
         const float was = SFX_FIELD(sas, SFX_LEVELS + 4 * k, float);
@@ -7576,7 +7618,8 @@ static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, flo
         }
     }
     sfx_levels_original(sas, vocal, bass, drums, melody);
-    if (out && stems_keep) __atomic_fetch_or(&stems_wanted, 1u << (d - sfx_decks), __ATOMIC_RELEASE); // as stems_want, for a pad
+    out |= stem_solo_lights(sas, 0);
+    if (out && stems_keep) stems_want_of(sas); // as stems_want, for a pad
 }
 
 // Settings thread. The tapes (2 MB a deck) and the two reads are there from the first time the setting is on, and stay: a render thread
@@ -7635,7 +7678,8 @@ static void install_stem_fx(uintptr_t base, size_t page) {
     sfx_sas_slots = sas; // the reads and the levels: stem_fx_settings
     fprintf(stderr, "engine-ui-hook: Stems FX pads installed\n");
 }
-#else
+#endif
+#if defined(__aarch64__)
 /* The same for the 64-bit models (#513, see stems_ahead). They have more pads that take parts out: Acapella, Instrumental, and Engine's own Stems FX.
  * So no pad is asked here. They all end in Engine's choice to play the parts, and the main thread sees in QQuickItem::update that this choice is
  * made and the whole track still plays. The place a second ahead is kept ready at once: what these places need is loaded one piece after the other,
@@ -7686,6 +7730,225 @@ static void install_stems_ahead(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: Stems are kept ready ahead of a pad\n");
 }
 #endif
+
+/* #541: Stems on the EQ knobs, "only this part" (stems_eq_past=only, off by default; the rule is in stem_solo.h).
+ *
+ * Engine's own levels stay as the knobs have them: its pads, its screen and its soft takeover go by them, and it writes them back into the knobs'
+ * properties. What changes is the event that takes a deck's four gains to its render thread, just before the deck reads it. So the setting is
+ * about the sound only, and with it off Engine has its own levels again at once.
+ *
+ * Pads. A pad's light says whether its part is heard: that of a part which the rule has silenced is out, as the one of a part whose own knob is
+ * at its bottom, and pressing it brings the part back (`stay`), until no knob is past 12 any more or the deck gets another track. Taking out the
+ * very part that is left keeps the others silent (`kept`): Engine forgets where a knob stands when a pad switches its part, and the rest of the
+ * track would come in instead. Engine also shows a deck's switches by itself, after a press of its other pads and after a load. It asks canUseStems first,
+ * which hook_ls_can_use_stems sees, and the main thread shows the lights once more when that is over.
+ *
+ * Loads. Engine sets a knob's level again for a new track, so that starts isolated. After a track without Stems, for which Engine has the channel on
+ * EQ, it starts the next one whole and lets every knob wait until it passes 12, in both ways of the setting.
+ *
+ * Nothing of Engine is touched until the setting is on for the first time. */
+#if defined(__aarch64__)
+enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x20, SOLO_LISTENERS = 0x38, SOLO_MUTEX = 0x50, SOLO_MIXER = 0x18, SOLO_AMOUNTS = 28, SOLO_OWNER = 0x18, SOLO_PADS_MIXER = 0x10, SOLO_SHOW_MIXER = 0x08 };
+#else
+enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x14, SOLO_LISTENERS = 0x28, SOLO_MUTEX = 0x34, SOLO_MIXER = 0x10, SOLO_AMOUNTS = 24, SOLO_OWNER = 0x0c, SOLO_PADS_MIXER = 0x08, SOLO_SHOW_MIXER = 0x04 };
+#endif
+enum { SOLO_SHOW = 0x10000, SOLO_SHOWN = 30 /* ms */, SOLO_PLAIN = SOLO_AMOUNTS - 8 }; // SOLO_PLAIN: the byte of an event that says every level is 0 dB, so Engine plays the track itself
+typedef void (*solo_event_fn)(void *handler, void *event);
+typedef void (*solo_pad_fn)(void *pads, int with_fx);
+typedef void (*solo_show_fn)(void *pads, uint32_t switches);
+static int solo_known, solo_patched; // solo_known: this Engine has every place
+static unsigned solo_shows;             // counts what sets a SOLO_SHOW bit
+static __thread int solo_showing;       // this thread shows the lights for us
+static struct solo_deck {
+    uint32_t kept[SC_SOLO_PARTS]; // the level (a float) of a part whose knob stands past 12, from before a pad switched it; 0: Engine has it
+    unsigned stay, dark;          // parts (bits) a pad brought back; parts whose light is out because the rule silences them
+} solo_decks[LS_INDEX_DECKS];
+static uintptr_t solo_base;
+static size_t solo_page;
+
+static struct solo_deck *solo_deck_of(const void *sas) {
+    for (unsigned i = 0; sas && i < LS_INDEX_DECKS; i++)
+        if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == sas) return &solo_decks[i];
+    return NULL;
+}
+// What the rule leaves of each part of a deck now. Any thread. Returns the parts whose knob is past 12.
+static unsigned solo_now(const struct solo_deck *d, const void *sas, float left[SC_SOLO_PARTS]) {
+    float db[SC_SOLO_PARTS];
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) {
+        const uint32_t kept = __atomic_load_n(&d->kept[k], __ATOMIC_RELAXED), own = __atomic_load_n(&SFX_FIELD(sas, SFX_LEVELS + 4 * k, uint32_t), __ATOMIC_RELAXED);
+        memcpy(&db[k], kept ? &kept : &own, sizeof db[k]);
+    }
+    return sc_solo_rule(db, __atomic_load_n(&d->stay, __ATOMIC_RELAXED), left);
+}
+static unsigned solo_silent(const struct solo_deck *d, const void *sas) { // the parts the rule has silenced
+    float left[SC_SOLO_PARTS];
+    unsigned silent = 0;
+    if (!__atomic_load_n(&solo_on, __ATOMIC_ACQUIRE) || !solo_now(d, sas, left)) return 0;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) silent |= (unsigned)(left[k] == 0.0f) << k;
+    return silent;
+}
+
+// Render thread: the gains of an event, before the deck takes them.
+static void solo_amounts(void *handler, void *event) {
+    const void *sas = SFX_FIELD(handler, SOLO_OWNER, const void *);
+    const struct solo_deck *d = __atomic_load_n(&solo_on, __ATOMIC_ACQUIRE) ? solo_deck_of(sas) : NULL;
+    float left[SC_SOLO_PARTS], *gain = (float *)((char *)event + SOLO_AMOUNTS);
+    if (!d || !solo_now(d, sas, left)) return;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) gain[k] = (gain[k] > 1.0f ? 1.0f : gain[k]) * left[k];
+    ((unsigned char *)event)[SOLO_PLAIN] = 0; // Engine's levels are all 0 dB too while `kept` has the knob
+}
+static void solo_show_soon(unsigned deck) {
+    __atomic_fetch_add(&solo_shows, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&solo_changed, SOLO_SHOW << deck, __ATOMIC_RELEASE);
+}
+// Engine is about to show a deck's switches (or only asks): the lights of the parts that are silent go on.
+static void solo_pads_shown(const void *pads) {
+    const void *qobj = pads && build && !solo_showing ? SFX_FIELD(pads, build->ls_can_use_stems_qobj_off, const void *) : NULL;
+    for (unsigned i = 0; qobj && i < LS_INDEX_DECKS; i++)
+        if (__atomic_load_n(&ls_hook_decks[i].stemmed_qobj, __ATOMIC_ACQUIRE) == qobj && __atomic_load_n(&solo_decks[i].dark, __ATOMIC_ACQUIRE)) solo_show_soon(i);
+}
+static void hook_solo_update(void *handler, void *event) {
+    solo_amounts(handler, event);
+    ((solo_event_fn)(solo_base + build->solo_update_fn))(handler, event);
+}
+static void hook_solo_deferred(void *handler, void *event) { // the same for a place further on in the track
+    solo_amounts(handler, event);
+    ((solo_event_fn)(solo_base + build->solo_deferred_fn))(handler, event);
+}
+
+// The four levels are about to be set. What differs from Engine's is a knob that moved: the deck has its place again.
+static void stem_solo_knobs(const void *sas, const float to[SC_SOLO_PARTS]) {
+    struct solo_deck *d = __atomic_load_n(&solo_on, __ATOMIC_ACQUIRE) ? solo_deck_of(sas) : NULL;
+    if (!d) return;
+    int past = 0;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) {
+        if (to[k] != SFX_FIELD(sas, SFX_LEVELS + 4 * k, float)) __atomic_store_n(&d->kept[k], 0, __ATOMIC_RELAXED);
+        past |= to[k] > 0.0f || __atomic_load_n(&d->kept[k], __ATOMIC_RELAXED);
+    }
+    if (!past) __atomic_store_n(&d->stay, 0, __ATOMIC_RELAXED);
+}
+
+// StemsPadController shows the parts' switches, one byte each: with those of the parts that are silent out.
+static void hook_solo_show(void *pads, uint32_t switches) {
+    const char *mixer = SFX_FIELD(pads, SOLO_SHOW_MIXER, const char *);
+    const void *sas = mixer ? mixer - SOLO_MIXER : NULL;
+    const struct solo_deck *d = solo_deck_of(sas);
+    const unsigned silent = d ? solo_silent(d, sas) : 0;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) if (silent >> k & 1u) switches &= ~(0xffu << (8 * k));
+    solo_showing++;
+    ((solo_show_fn)(solo_base + build->solo_show_fn))(pads, switches);
+    solo_showing--;
+}
+// A deck's track reader gets a source, on whatever thread that is: another track, so what a pad brought back in the last one is over.
+static void solo_count_load(const void *reader) {
+    if (!__atomic_load_n(&solo_on, __ATOMIC_ACQUIRE)) return;
+    for (unsigned i = 0; reader && i < LS_INDEX_DECKS; i++) {
+        const void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        if (sas && SFX_FIELD(sas, build->ls_sas_active_src_off + 2 * sizeof(void *), const void *) == reader && __atomic_exchange_n(&solo_decks[i].stay, 0, __ATOMIC_ACQ_REL))
+            __atomic_fetch_or(&solo_changed, 1u << i, __ATOMIC_RELEASE); // Engine may have nothing to send: the levels are the same
+    }
+}
+/* After a level changed: the lights, if other parts are silent now. As Engine tells a mixer's listeners, under the mixer's mutex, but only the pads.
+ * Never waits for that mutex: a listener that Engine tells of new levels writes them into the knobs' properties, which can set the same levels once
+ * more, so this may run inside Engine's own lock on the same thread. Then the main thread does it. again: also if the same parts are silent, because
+ * Engine has just shown its switches. 1: more parts are silent. */
+static int stem_solo_lights(void *sas, int again) {
+    struct solo_deck *d = solo_deck_of(sas);
+    if (!d || !__atomic_load_n(&solo_patched, __ATOMIC_ACQUIRE)) return 0;
+    const unsigned silent = solo_silent(d, sas), was = __atomic_load_n(&d->dark, __ATOMIC_ACQUIRE);
+    if (was == silent && !(again && silent)) return 0;
+    pthread_mutex_t *mutex = (pthread_mutex_t *)((char *)sas + SOLO_MUTEX);
+    if (pthread_mutex_trylock(mutex)) {
+        solo_show_soon((unsigned)(d - solo_decks));
+        return (silent & ~was) != 0;
+    }
+    __atomic_store_n(&d->dark, silent, __ATOMIC_RELEASE);
+    void **o = SFX_FIELD(sas, SOLO_LISTENERS, void **), **end = SFX_FIELD(sas, SOLO_LISTENERS + sizeof(void *), void **);
+    for (; o != end; o++)
+        if (*o && *(uintptr_t *)*o + 2 * sizeof(uintptr_t) == solo_base + build->solo_show) hook_solo_show(*o, SFX_FIELD(sas, SOLO_SWITCHES, uint32_t));
+    pthread_mutex_unlock(mutex);
+    return (silent & ~was) != 0;
+}
+static void solo_send(void *sas) { // the deck's four gains to its render thread, as they are now
+    ((void (*)(void *))(solo_base + build->solo_send_fn))(sas);
+    stem_solo_lights(sas, 0);
+}
+
+static void solo_pad(unsigned k, void *pads, int with_fx) {
+    char *mixer = SFX_FIELD(pads, SOLO_PADS_MIXER, char *);
+    void *sas = mixer ? mixer - SOLO_MIXER : NULL;
+    struct solo_deck *d = __atomic_load_n(&solo_on, __ATOMIC_ACQUIRE) ? solo_deck_of(sas) : NULL;
+    if (d) {
+        if (solo_silent(d, sas) >> k & SFX_FIELD(sas, SOLO_SWITCHES + k, unsigned char) & 1u) { // its light is out, and Engine has it on: back
+            __atomic_fetch_or(&d->stay, 1u << k, __ATOMIC_RELAXED);
+            solo_send(sas);
+            return;
+        }
+        if (SFX_FIELD(sas, SFX_LEVELS + 4 * k, float) > 0.0f) __atomic_store_n(&d->kept[k], SFX_FIELD(sas, SFX_LEVELS + 4 * k, uint32_t), __ATOMIC_RELAXED);
+    }
+    ((solo_pad_fn)(solo_base + build->solo_pad_fn[k]))(pads, with_fx);
+    if (d) stem_solo_lights(sas, 1);
+}
+static void hook_solo_vocal(void *pads, int with_fx) { solo_pad(0, pads, with_fx); }
+static void hook_solo_bass(void *pads, int with_fx) { solo_pad(1, pads, with_fx); }
+static void hook_solo_drums(void *pads, int with_fx) { solo_pad(2, pads, with_fx); }
+static void hook_solo_melody(void *pads, int with_fx) { solo_pad(3, pads, with_fx); }
+
+// Settings thread. The places stay patched from the first time the setting is on: another thread may be in them.
+static void stem_solo_settings(int on) {
+    if (!solo_known) return;
+    if (on && !solo_patched) {
+        static const solo_pad_fn pads[SC_SOLO_PARTS] = {hook_solo_vocal, hook_solo_bass, hook_solo_drums, hook_solo_melody};
+        patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->solo_update), (uintptr_t)hook_solo_update, solo_page);
+        patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->solo_deferred), (uintptr_t)hook_solo_deferred, solo_page);
+        patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->ls_stem_read_slot) + 13, (uintptr_t)hook_sfx_levels, solo_page); // slot 15; the read is slot 2
+        patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->solo_show), (uintptr_t)hook_solo_show, solo_page);
+        patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->sfx_reader_vtable) + 11, (uintptr_t)hook_sfx_attach, solo_page);
+        for (unsigned k = 0; k < SC_SOLO_PARTS; k++) patch_pointer(HF_STEMS, (uintptr_t *)(solo_base + build->solo_pads) + k, (uintptr_t)pads[k], solo_page);
+        __atomic_store_n(&solo_patched, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "engine-ui-hook: Stems EQ past 12 o'clock: only this part\n");
+    }
+    if (__atomic_exchange_n(&solo_on, on, __ATOMIC_ACQ_REL) != on) __atomic_fetch_or(&solo_changed, SOLO_SWITCHED, __ATOMIC_RELEASE);
+}
+// The setting was switched, and every deck plays by it at once, not only when a knob moves next; or one deck has something new to send.
+static void stem_solo_look(void) {
+    if (syscall(SYS_gettid) != getpid() || !stems_output_runs()) return; // not Engine's main thread, or not yet: at the next update
+    static uint64_t since, first; // when Engine last showed a deck's switches, and when the lights began to wait for that (0: they do not)
+    static unsigned shows;
+    const uint64_t now = STEMS_NOW;
+    const unsigned count = __atomic_load_n(&solo_shows, __ATOMIC_RELAXED), lights = SOLO_SHOW * ((1u << LS_INDEX_DECKS) - 1);
+    unsigned changed = __atomic_fetch_and(&solo_changed, lights, __ATOMIC_ACQ_REL);
+    if (count != shows) { shows = count; since = now; }
+    if (changed & lights && !first) first = now;
+    if (changed & lights && (now - since >= SOLO_SHOWN || now - first >= 10 * SOLO_SHOWN)) {
+        __atomic_fetch_and(&solo_changed, ~(changed & lights), __ATOMIC_ACQ_REL);
+        first = 0;
+    } else changed &= ~lights; // Engine may still be at it, on another thread
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        if (changed & SOLO_SWITCHED) {
+            for (unsigned k = 0; k < SC_SOLO_PARTS; k++) __atomic_store_n(&solo_decks[i].kept[k], 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&solo_decks[i].stay, 0, __ATOMIC_RELAXED);
+        }
+        if (sas && (changed >> i & 1u || changed & SOLO_SWITCHED)) solo_send(sas);
+        if (sas && changed & SOLO_SHOW << i) stem_solo_lights(sas, 1);
+    }
+}
+static void install_stem_solo(uintptr_t base, size_t page) {
+    if (!hf_on(HF_STEMS) || !build || !build->solo_update || !build->sfx_levels_fn || !ls_stem_read_original) return;
+    const uintptr_t *at = (const uintptr_t *)(base + build->ls_stem_read_slot);
+    if (at[13] != base + build->sfx_levels_fn || *(const uintptr_t *)(base + build->solo_update) != base + build->solo_update_fn ||
+        *(const uintptr_t *)(base + build->solo_deferred) != base + build->solo_deferred_fn || *(const uintptr_t *)(base + build->solo_show) != base + build->solo_show_fn)
+        return;
+    const uintptr_t attach = ((const uintptr_t *)(base + build->sfx_reader_vtable))[11]; // Stems FX Pads may have it already
+    if (attach != base + build->sfx_attach_fn && attach != (uintptr_t)hook_sfx_attach) return;
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) if (((const uintptr_t *)(base + build->solo_pads))[k] != base + build->solo_pad_fn[k]) return;
+    sfx_levels_original = (sfx_levels_fn)at[13];
+    sfx_attach_original = (void *(*)(void *, void *))(base + build->sfx_attach_fn);
+    solo_base = base;
+    solo_page = page;
+    solo_known = 1;
+}
 
 static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
     if (slot_id != 1 && slot_id != 2) return;
@@ -8720,7 +8983,9 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
      .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38,
-     .sfx_reader_vtable = 0x2e05f98,
+     .sfx_reader_vtable = 0x2e05f98, .sfx_attach_fn = 0xfc9240, .sfx_levels_fn = 0x10a2e8c,
+     .solo_update = 0x2e36aa0, .solo_update_fn = 0x1096d70, .solo_deferred = 0x2e36ac8, .solo_deferred_fn = 0x1096d48, .solo_send_fn = 0x10a2a60,
+     .solo_pads = 0x2ee0510, .solo_pad_fn = {0xf8a020, 0xf8a664, 0xf8aca8, 0xf8b2ec}, .solo_show = 0x2ee0568, .solo_show_fn = 0xf7cd40,
      // Track Gain on Load: Engine 5.4.0 AZ04 (PRIME 4 G2 JP24, SYSTEM ONE RMZ2; BuildID aa7f6cc4...).
      // Two BL callers to TrimControl::TrimControl (0xf0b240): 0xea5ed4 passes w3=1 (MixerChannelControl::initDsp,
      // where [x19+0x1bc] is checked < 4); 0xeb4674 passes w3=5 (sampler). Fader at TrimControl+0x90 has vtable
@@ -8941,6 +9206,8 @@ static const struct engine_build engine_builds[] = {
      .sfx_pad_vtable = 0x2ceb16c, .sfx_tempo_vtable = 0x2ca1d5c, .sfx_levels_fn = 0xfe7ce0,
      .sfx_reader_vtable = 0x2c7a4c0, .sfx_reader_fn = 0xf078cc, .sfx_attach_fn = 0xf076a0,
      .sfx_pad_fn = {0xec201c, 0xec27e0, 0xec2fa4, 0xec3768, 0xeb5760, 0xec3f2c, 0xeaba78},
+     .solo_update = 0x2c90528, .solo_update_fn = 0xfd216c, .solo_deferred = 0x2c9053c, .solo_deferred_fn = 0xfd2140, .solo_send_fn = 0xfe7848,
+     .solo_pads = 0x2ceb1d0, .solo_pad_fn = {0xec23e8, 0xec2bac, 0xec3370, 0xec3b34}, .solo_show = 0x2ceb1fc, .solo_show_fn = 0xeaf430,
      // Track Gain on Load: Engine 5.4.0 Gen-1 (sha256 a7f9b5ce..., Build ID cc223c87...). Found like the sclive4 sites below, by
      // matching the same code in this binary, NOT run on a deck: tg_bl_site is the one BL to tg_ctor_fn whose r3 is 1 (the other,
      // at 0x1c7affc, passes 5); the Fader<TrimCurveProvider> vtable (RTTI name checked) has setPosition in slot 0; setPosition
@@ -9011,6 +9278,8 @@ static const struct engine_build engine_builds[] = {
      .sfx_pad_vtable = 0x2d6d028, .sfx_tempo_vtable = 0x2d23440, .sfx_levels_fn = 0xff9584,
      .sfx_reader_vtable = 0x2cfbb04, .sfx_reader_fn = 0xf17b10, .sfx_attach_fn = 0xf178e4,
      .sfx_pad_fn = {0xecf914, 0xed00d8, 0xed089c, 0xed1060, 0xec4b30, 0xed1824, 0xebc668},
+     .solo_update = 0x2d11c80, .solo_update_fn = 0xfe55cc, .solo_deferred = 0x2d11c94, .solo_deferred_fn = 0xfe55a0, .solo_send_fn = 0xff90f0,
+     .solo_pads = 0x2d6d08c, .solo_pad_fn = {0xecfce0, 0xed04a4, 0xed0c68, 0xed142c}, .solo_show = 0x2d6d0b8, .solo_show_fn = 0xec0028,
      // Track Gain on Load: Engine 5.4.0 SC LIVE 4 (sha256 3e6342d9...), found by disassembly, not yet run on a deck.
      .tg_bl_site = 0xde6a8c, .tg_ctor_fn = 0x1cddaa8, .tg_setpos_fn = 0xe4a0ec, .tg_settarget_fn = 0x186043c,
      .tg_fader_vtable = 0x2d09620,
@@ -10079,6 +10348,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #else
     AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads") install_stem_fx(base, page);
 #endif
+    install_stem_solo(base, page);
     int library_analyze = install_library_analyze(base, page, "/run/enginex/library-analyze.sock");
     start_feature_workers(dsp_ready);
     if (library_analyze) start_thread(la_listener);
