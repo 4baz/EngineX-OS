@@ -62,7 +62,7 @@ func (st *stemsManagerState) beginAgain(q stemsRequest) {
 			st.waiting = append(st.waiting, stemsWaiting{id: q.ID, lib: q.Pin.LibraryRoot, name: q.outputName, removing: true, first: true})
 		}
 	}
-	st.nameAgain()
+	st.nameAgain(time.Now())
 }
 
 func stemsPlaceRoots(places []stemsPlace) (out []string) {
@@ -88,16 +88,16 @@ func (st *stemsManagerState) endAgain(id string, done bool, now time.Time) []ste
 			}
 		}
 	}
-	st.nameAgain()
+	st.nameAgain(now)
 	return back
 }
 
 // nameAgain writes the files that the hook keeps when Engine deletes them. Without the list Engine deletes them for good, as it
 // always did. The caller holds st.mu.
-func (st *stemsManagerState) nameAgain() {
+func (st *stemsManagerState) nameAgain(now time.Time) {
 	var b strings.Builder
 	for _, w := range st.waiting {
-		if w.removing || !w.until.IsZero() {
+		if w.removing || now.Before(w.until) {
 			for _, f := range w.paths {
 				b.WriteString(f + "\n")
 			}
@@ -128,7 +128,7 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	}
 	var over, keep []stemsWaiting
 	st.mu.Lock()
-	queued, late := 0, false
+	queued, late := 0, st.sweptMounts == nil // a list that an earlier run of the service left behind counts no more
 	for _, w := range st.waiting {
 		if !w.removing && w.until.IsZero() {
 			queued++
@@ -149,16 +149,18 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 			if left == 0 {
 				over = append(over, w)
 			}
+			// Too late for a removal to count as one of this Recalculate. While Engine has other tracks to make nobody has looked for
+			// one that came in time: it stays until the queue is empty.
 			if now.Before(w.until) {
 				keep = append(keep, w)
-			} else {
-				late = true
+			} else if late = true; left > 0 {
+				keep = append(keep, w)
 			}
 		}
 	}
 	st.waiting = keep
 	if late {
-		st.nameAgain()
+		st.nameAgain(now)
 	}
 	st.mu.Unlock()
 	for _, w := range over {
@@ -216,12 +218,19 @@ func (st *stemsManagerState) correct(id, status, why string) {
 // stemsThere reports whether a library has this Stems file, in either place.
 func stemsThere(lib, name string) bool {
 	for _, ours := range []bool{false, true} {
-		if _, err := os.Lstat(filepath.Join(stems.Dir(lib, ours), name)); err == nil {
+		dir := stems.Dir(lib, ours)
+		if stems.VerifyStemsDir(lib, dir) != nil {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && !emptyStems(fi) {
 			return true
 		}
 	}
 	return false
 }
+
+// emptyStems: an empty file is what a unit that was switched off while it wrote leaves on a FAT drive. It counts as none.
+func emptyStems(fi os.FileInfo) bool { return fi.Mode().IsRegular() && fi.Size() == 0 }
 
 // settleOldStems ends the wait of one file: gone when the new Stems are there, back in its place (true) when they are not.
 func settleOldStems(lib, name string) (back bool) {
@@ -230,6 +239,13 @@ func settleOldStems(lib, name string) (back bool) {
 		return false
 	}
 	made := stemsThere(lib, name)
+	for _, ours := range []bool{false, true} { // an empty one would stand in the way of the old
+		if p := filepath.Join(stems.Dir(lib, ours), name); stems.VerifyStemsDir(lib, filepath.Dir(p)) == nil {
+			if fi, err := os.Lstat(p); err == nil && emptyStems(fi) {
+				os.Remove(p)
+			}
+		}
+	}
 	for _, ours := range []bool{false, true} {
 		old := filepath.Join(dir, name)
 		if ours {
@@ -242,8 +258,13 @@ func settleOldStems(lib, name string) (back bool) {
 		if made {
 			os.Remove(old)
 		} else if err := os.MkdirAll(home, 0o755); err == nil && stems.VerifyStemsDir(lib, home) == nil {
-			made = os.Rename(old, filepath.Join(home, name)) == nil
+			// Engine may finish the new ones at this very moment: they are never replaced, and never hidden by old ones in the other folder.
+			made = renameDropNoReplace(old, filepath.Join(home, name)) == nil
 			back = made
+			if _, err := os.Lstat(filepath.Join(stems.Dir(lib, !ours), name)); made && err == nil {
+				os.Remove(filepath.Join(home, name))
+				back = false
+			}
 		}
 	}
 	return back

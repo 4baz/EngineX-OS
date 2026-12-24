@@ -5,7 +5,25 @@
 #define UI_ROOT "/tmp/enginex-test-stems-ui"
 #define SC_STEMS_AGAIN "/tmp/enginex-test-stems-ui/stems-again"
 int hook_test_engine;
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+static char order[64]; // what has gone to the drive (f: a file, d: a folder), in this order
+static int noted_fsync(int fd) {
+    struct stat s;
+    if (!fstat(fd, &s) && strlen(order) < sizeof order - 1) strcat(order, S_ISDIR(s.st_mode) ? "d" : "f");
+    return fsync(fd);
+}
+#define fsync noted_fsync
+static int asked; // how often the hook looks a name up in a folder
+static int counted_fstatat(int dir, const char *name, struct stat *s, int flags) { asked++; return fstatat(dir, name, s, flags); }
+#define fstatat counted_fstatat
 #include "engine_ui_hook.c"
+#undef fstatat
 #include <assert.h>
 
 #define DRIVE SC_STEMS_DRIVES "STICK"
@@ -168,6 +186,20 @@ static void test_listing(void) {
     CHECK(!strcmp(listed(as_engine(LIB "/Stems")), want), "ours follow, each name once, and only Stems");
     CHECK(!strcmp(listed(as_engine(LIB "/Stems/")), want) && !strcmp(listed(opendir(LIB "/Stems")), want), "every way a program lists a folder");
     CHECK(!strcmp(listed(as_engine(LIB)), "Stems|") && !strcmp(listed(as_engine(LIB "/.enginex/stems")), "2 a.stems|7 c.stems|9 d.stems|note.txt|"), "other folders as they are");
+    /* A drive that comes in is read once; each of ours must not read the library's folder once more (FAT has no index). */
+    for (int i = 100; i < 700; i++) {
+        char name[PATH_MAX];
+        snprintf(name, sizeof name, LIB "/%s/%d e.stems", i < 400 ? "Stems" : ".enginex/stems", i);
+        put(name, "x");
+        if (i < 110) { snprintf(name, sizeof name, LIB "/.enginex/stems/%d e.stems", i); put(name, "x"); }
+    }
+    asked = 0;
+    int all = 0;
+    DIR *big = as_engine(LIB "/Stems");
+    for (struct dirent64 *e; (e = readdir64(big));) all += e->d_name[0] != '.';
+    CHECK(all == 605 && !closedir(big), "300 of the library, 10 of them ours too, and 300 of ours alone: each once");
+    CHECK(!asked, "and the drive was not asked for one of them");
+    assert(!system("rm -f '" LIB "'/Stems/???\\ e.stems '" LIB "'/.enginex/stems/???\\ e.stems"));
     DIR *many[10];
     int right = 0;
     for (int i = 0; i < 10; i++) many[i] = as_engine(LIB "/Stems");
@@ -202,7 +234,11 @@ static void test_again(void) {
         CHECK(!(i < 2 ? way[i](LIB "/Stems/8 " UUID ".stems") : unlinkat(AT_FDCWD, LIB "/Stems/8 " UUID ".stems", 0)) && !raw(LIB "/Stems/8 " UUID ".stems") &&
               !raw(LIB "/.enginex/stems-old/8 " UUID ".stems"), "a song that is not named is deleted for good");
         put(TEMP, "new");
+        order[0] = 0;
         CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && is(ENGINES, "new") && !raw(OLD), "the new ones are there: the old ones go");
+        CHECK(!strcmp(order, "fd"), "and only when the drive has the new ones");
+        put(TEMP, "x");
+        CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && !strcmp(order, "fd"), "a song without old ones waits for no drive");
     }
     clean();
     setting("stems_home=library\n");
@@ -248,12 +284,16 @@ static void test_again(void) {
     assert(!system("mkdir -p '" LIB "/.enginex/stems-old' '" OWN "/Stems' '" OWN "/.enginex/stems-old'"));
     put(LIB "/.enginex/stems-old/5 a.stems", "old"); put(LIB "/.enginex/stems-old/6 b.stems.enginex", "old"); put(LIB "/.enginex/stems-old/7 c.stems", "old");
     put(LIB "/Stems/7 c.stems", "new"); put(LIB "/.enginex/stems-old/note.txt", "x"); put(OWN "/.enginex/stems-old/9 d.stems", "old");
-    CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "7 c.stems|") && raw(LIB "/.enginex/stems-old/5 a.stems"), "while Engine has songs in its queue a folder that is read brings nothing back");
-    stems_old_moved = 0; // a new start
+    put(LIB "/Stems/1 x.stems", "x"); put(SC_STEMS_AGAIN, LIB "/Stems/1 x.stems\n"); // songs of another drive are in Engine's queue when this one comes in
+    CHECK(!unlink(LIB "/Stems/1 x.stems") && !unlink(LIB "/.enginex/stems-old/1 x.stems"), "a song is made again");
     assert(!system("mkdir -p '" LIB "/.enginex/stems'"));
     CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "5 a.stems|6 b.stems|7 c.stems|"), "after a start every song has its Stems, and Engine's list too");
     CHECK(is(LIB "/Stems/5 a.stems", "old") && raw(LIB "/.enginex/stems/6 b.stems") && !raw(LIB "/Stems/6 b.stems") && is(LIB "/Stems/7 c.stems", "new"), "each where it was, the new ones untouched");
     CHECK(!strcmp(listed(as_engine(LIB "/.enginex/stems-old")), "note.txt|"), "nothing waits any more");
+    put(LIB "/.enginex/stems-old/5 a.stems", "old"); put(LIB "/.enginex/stems-old/6 b.stems.enginex", "old");
+    put(LIB "/Stems/5 a.stems", ""); put(LIB "/Stems/6 b.stems", ""); put(LIB "/.enginex/stems/6 b.stems", "");
+    CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "5 a.stems|6 b.stems|7 c.stems|") && is(LIB "/Stems/5 a.stems", "old") && is(LIB "/Stems/6 b.stems", "old") && !raw(LIB "/Stems/6 b.stems"),
+          "switched off while the new ones were written: an empty file does not take the old ones' place");
     CHECK(!strcmp(listed(opendir(OWN "/Stems")), "9 d.stems|"), "the unit's own library as well");
 }
 

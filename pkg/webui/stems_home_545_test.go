@@ -2,6 +2,8 @@ package webui
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,6 +166,40 @@ func TestStemsManagerRefusesALinkedFolder_545(t *testing.T) {
 	}
 	if err := stems.VerifyStemsDir(lib, stems.Dir(lib, true)); err == nil {
 		t.Fatal("a link passes for our folder")
+	}
+}
+
+// Something else in the place of our folder must not cost the DJ the library's own Stems: they are listed, and a Recalculate goes on
+// after the old ones are gone.
+func TestStemsManagerWithoutAFolderOfOurs_545(t *testing.T) {
+	for what, spoil := range map[string]func(lib string) error{
+		"a file for .enginex": func(lib string) error { return os.WriteFile(filepath.Join(lib, ".enginex"), []byte("x"), 0o644) },
+		"a file for .enginex/stems": func(lib string) error {
+			return errors.Join(os.Mkdir(filepath.Join(lib, ".enginex"), 0o755), os.WriteFile(stems.Dir(lib, true), []byte("x"), 0o644))
+		},
+		"a link for .enginex/stems": func(lib string) error {
+			return errors.Join(os.Mkdir(filepath.Join(lib, ".enginex"), 0o755), os.Symlink(t.TempDir(), stems.Dir(lib, true)))
+		},
+		"a link for .enginex": func(lib string) error {
+			other := t.TempDir()
+			return errors.Join(os.Mkdir(filepath.Join(other, "stems"), 0o755), os.Symlink(other, filepath.Join(lib, ".enginex")))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			g := newSMRig(t)
+			was := g.files(t, "")
+			if err := spoil(filepath.Dir(g.usb)); err != nil {
+				t.Fatal(err)
+			}
+			if now := g.files(t, ""); len(now) != len(was) {
+				t.Fatalf("%d files are listed instead of %d", len(now), len(was))
+			}
+			q := g.recalculateAndRemove(t, 1, smDeckStem)
+			w := g.do(smReq("POST", "/v1/enginex/stems/requests/verify", fmt.Sprintf(`{"id":%q,"requireRemoved":true}`, q.ID), ""))
+			if !strings.Contains(w.Body.String(), `"removed":true`) {
+				t.Fatalf("after the removal: %s", w.Body.String())
+			}
+		})
 	}
 }
 

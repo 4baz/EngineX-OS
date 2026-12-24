@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -887,13 +888,25 @@ func receiptTimeMatches(r RenderReceipt, mtimeUnix int64) bool {
 
 // VerifyStemsDir ensures stemsDir (a Dir of libRoot) exists as a real directory
 // (never a symlink) and that resolving it stays beneath EvalSymlinks(libRoot).
+// Something else in the place of our own folder (OursDir) is the same as no
+// folder (fs.ErrNotExist): the library's own Stems must not suffer from it.
 func VerifyStemsDir(libRoot, stemsDir string) error {
+	ours := stemsDir == Dir(libRoot, true)
+	refuse := func(why string) error {
+		if ours {
+			return fmt.Errorf("%s: %w", why, fs.ErrNotExist)
+		}
+		return errors.New(why)
+	}
 	fi, err := os.Lstat(stemsDir)
+	if ours && errors.Is(err, syscall.ENOTDIR) {
+		return refuse("no folder of ours")
+	}
 	if err != nil {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return errors.New("stems directory must not be a symlink")
+		return refuse("stems directory must not be a symlink")
 	}
 	evalLib, err := filepath.EvalSymlinks(libRoot)
 	if err != nil {
@@ -903,8 +916,8 @@ func VerifyStemsDir(libRoot, stemsDir string) error {
 	if err != nil {
 		return err
 	}
-	if evalStems != Dir(evalLib, stemsDir == Dir(libRoot, true)) {
-		return errors.New("stems directory escapes library root")
+	if evalStems != Dir(evalLib, ours) {
+		return refuse("stems directory escapes library root")
 	}
 	return nil
 }

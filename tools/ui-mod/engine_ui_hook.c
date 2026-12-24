@@ -17548,11 +17548,12 @@ __attribute__((noinline)) static int stems_home_place(int olddirfd, const char *
     *name = 0;
     (void)syscall(SYS_mkdirat, AT_FDCWD, ours, 0755);
     *name = '/';
-    return syscall(SYS_renameat2, olddirfd, oldpath, AT_FDCWD, ours, 0) == 0;
+    if (syscall(SYS_renameat2, olddirfd, oldpath, AT_FDCWD, ours, 0)) return 0;
+    if (raw_access(newpath, F_OK) == 0) (void)syscall(SYS_unlinkat, AT_FDCWD, newpath, 0); // old Stems that have come back this moment (#549) would hide them
+    return 1;
 }
 
 /* #549: Engine deletes the Stems of a song that is made again: they wait in stems-old until the new ones are there. 1: done, Engine may believe them gone. */
-static int stems_old_moved; // Engine has a song in its queue whose old Stems wait: no folder that is read brings them back now
 __attribute__((noinline)) static int stems_old_keep(const char *path) {
     char old[PATH_MAX], ours[PATH_MAX];
     if (!is_engine() || !hf_on(HF_STEMS) || !sc_stems_old(path, 0, old, sizeof old) || !sc_stems_again(path)) return 0;
@@ -17568,7 +17569,6 @@ __attribute__((noinline)) static int stems_old_keep(const char *path) {
     int moved = syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, old, 0) == 0; // the one that the song had; one of ours behind it goes for good, as always
     if (moved && second) (void)syscall(SYS_unlinkat, AT_FDCWD, ours, 0);
     if (!moved && errno == ENOENT && second && sc_stems_old(path, 1, old, sizeof old)) moved = syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, old, 0) == 0;
-    if (moved) __atomic_store_n(&stems_old_moved, 1, __ATOMIC_RELEASE);
     errno = why;
     return moved;
 }
@@ -17582,12 +17582,34 @@ static int stems_old_again(const char *from, const char *to) {
     return is_engine() && hf_on(HF_STEMS) && from && sc_stems_old(to, 0, old, sizeof old) && !strncmp(from, to, n) && !strcmp(from + n, "_temp");
 }
 
-/* The new Stems are there: the old ones go. */
+/* Are there Stems under this name? An empty file is what a unit that was switched off while it wrote leaves on a FAT drive. */
+static int stems_whole(const char *path) {
+    struct stat s;
+    const int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC | O_LARGEFILE);
+    const int whole = fd >= 0 && !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size > 0;
+    if (fd >= 0) (void)syscall(SYS_close, fd);
+    return whole;
+}
+static int stems_on_drive(const char *path, int flags) {
+    const int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC | O_LARGEFILE | flags);
+    const int there = fd >= 0 && !fsync(fd);
+    if (fd >= 0) (void)syscall(SYS_close, fd);
+    return there;
+}
+
+/* The new Stems are there: the old ones go, but not before the new ones are on the drive, their name too. Until then a unit that is switched off has the old
+ * ones. Engine's thread that wrote the file waits for it; only a song that is made again has old ones. */
 __attribute__((noinline)) static void stems_old_done(const char *path) {
-    char old[PATH_MAX];
+    char old[2][PATH_MAX], made[PATH_MAX];
+    if (!is_engine() || !sc_stems_old(path, 0, old[0], sizeof old[0]) || !sc_stems_old(path, 1, old[1], sizeof old[1])) return;
     const int why = errno;
-    for (int ours = 0; ours < 2; ours++)
-        if (is_engine() && sc_stems_old(path, ours, old, sizeof old)) (void)syscall(SYS_unlinkat, AT_FDCWD, old, 0);
+    if (raw_access(old[0], F_OK) == 0 || raw_access(old[1], F_OK) == 0) {
+        if (raw_access(path, F_OK) == 0 || !sc_stems_ours(path, made, sizeof made)) snprintf(made, sizeof made, "%s", path);
+        int safe = stems_whole(made) && stems_on_drive(made, 0);
+        *strrchr(made, '/') = 0;
+        safe = safe && stems_on_drive(made, O_DIRECTORY);
+        for (int ours = 0; safe && ours < 2; ours++) (void)syscall(SYS_unlinkat, AT_FDCWD, old[ours], 0);
+    }
     errno = why;
 }
 
@@ -17745,16 +17767,16 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
 }
 
 /* #545: Engine reads a library's Stems folder (a drive comes in): when that is at its end, the files of our folder follow, but for the names it has had. */
-static struct { DIR *engines, *ours; } stems_dirs[8]; // engines: NULL free, 1 being filled
+static struct { DIR *engines, *ours; uint64_t *had; int n, room, sorted; } stems_dirs[8]; // engines: NULL free, 1 being filled; had: the names of the first folder
 static int stems_dirs_open;                           // how many are in use; nothing is looked up at 0
 
-/* #549: a library's Stems folder is read (a drive has come in, the unit has started). Old Stems that still wait for new ones have none coming: nothing of
- * an earlier run is in Engine's queue. They go back to their place, before the first name is read. */
+/* #549: a library's Stems folder is read (a drive has come in, the unit has started). Old Stems that still wait for new ones go back to their place, before
+ * the first name is read: Engine shows Stems only of the names that it reads now. Should new ones come all the same, they replace them (stems_old_again). */
 __attribute__((noinline)) static void stems_old_back(const char *stems) {
     static const char library[] = "/Engine Library/Stems";
     char at[PATH_MAX], file[PATH_MAX], from[PATH_MAX];
     const size_t n = strlen(stems), tail = sizeof library - 1;
-    if (n <= tail || strcmp(stems + n - tail, library) || __atomic_load_n(&stems_old_moved, __ATOMIC_ACQUIRE)) return;
+    if (n <= tail || strcmp(stems + n - tail, library)) return;
     if (snprintf(at, sizeof at, "%.*s.enginex/stems-old", (int)(n - 5), stems) >= (int)sizeof at) return;
     static void *opens, *reads;
     DIR *(*open_folder)(const char *) = next_symbol(&opens, "opendir");
@@ -17767,8 +17789,14 @@ __attribute__((noinline)) static void stems_old_back(const char *stems) {
             !sc_stems_old(file, ours, from, sizeof from)) continue;
         char home[PATH_MAX];
         const int second = sc_stems_ours(file, home, sizeof home);
-        if (raw_access(file, F_OK) == 0 || (second && raw_access(home, F_OK) == 0)) (void)syscall(SYS_unlinkat, AT_FDCWD, from, 0); // the new ones are there
-        else (void)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, ours && second ? home : file, 0);
+        if (stems_whole(file) || (second && stems_whole(home))) { // the new ones are there
+            (void)syscall(SYS_unlinkat, AT_FDCWD, from, 0);
+            continue;
+        }
+        (void)syscall(SYS_unlinkat, AT_FDCWD, file, 0); // an empty one at most
+        if (second) (void)syscall(SYS_unlinkat, AT_FDCWD, home, 0);
+        if (!syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, ours && second ? home : file, 1) && second && raw_access(ours ? file : home, F_OK) == 0)
+            (void)syscall(SYS_unlinkat, AT_FDCWD, ours ? home : file, 0); // new ones have come this moment: not replaced, and not hidden
     }
     if (old) closedir(old);
 }
@@ -17790,6 +17818,7 @@ __attribute__((noinline)) static void stems_home_opened(DIR *dir) {
             DIR *none = NULL;
             if (!__atomic_compare_exchange_n(&stems_dirs[i].engines, &none, (DIR *)1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
             stems_dirs[i].ours = second;
+            stems_dirs[i].n = stems_dirs[i].sorted = 0;
             __atomic_store_n(&stems_dirs[i].engines, dir, __ATOMIC_RELEASE);
             __atomic_add_fetch(&stems_dirs_open, 1, __ATOMIC_RELEASE);
             second = NULL;
@@ -17843,15 +17872,50 @@ int closedir(DIR *dir) {
     return real(dir);
 }
 
+/* The names Engine has had from the first folder, kept as numbers: to ask the drive for each of ours reads the whole FAT folder every time (1000 files in
+ * each: 0.3 s on a computer, once for every drive that comes in). */
+static uint64_t stems_name(const char *name) { // 0: no Stems file
+    const size_t n = strlen(name);
+    if (n <= 6 || strcmp(name + n - 6, ".stems")) return 0;
+    uint64_t h = 0xcbf29ce484222325u;
+    for (; *name; name++) h = (h ^ (unsigned char)*name) * 0x100000001b3u;
+    return h ? h : 1;
+}
+static int stems_name_order(const void *a, const void *b) {
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+static void stems_home_had(int i, uint64_t name) {
+    if (!name || stems_dirs[i].n < 0) return;
+    if (stems_dirs[i].n == stems_dirs[i].room) {
+        const int room = stems_dirs[i].room ? 2 * stems_dirs[i].room : 256;
+        uint64_t *more = realloc(stems_dirs[i].had, (size_t)room * sizeof *more);
+        if (!more) { stems_dirs[i].n = -1; return; } // no memory: the drive is asked
+        stems_dirs[i].had = more;
+        stems_dirs[i].room = room;
+    }
+    stems_dirs[i].had[stems_dirs[i].n++] = name;
+}
+
 static struct dirent64 *stems_home_next(DIR *dir, struct dirent64 *(*real)(DIR *)) {
     struct dirent64 *e = real ? real(dir) : NULL;
-    const int i = e ? -1 : stems_home_dir(dir), why = errno;
-    while (i >= 0 && (e = real(stems_dirs[i].ours))) {
-        struct stat s;
-        const size_t n = strlen(e->d_name);
-        if (n > 6 && !strcmp(e->d_name + n - 6, ".stems") && fstatat(dirfd(dir), e->d_name, &s, 0) && errno == ENOENT) break; // only what the library has not
+    const int why = errno, i = stems_home_dir(dir);
+    if (i < 0) return e;
+    if (e) {
+        stems_home_had(i, stems_name(e->d_name));
+        errno = why;
+        return e;
     }
-    if (!e) errno = why;
+    if (!stems_dirs[i].sorted && stems_dirs[i].n > 1) qsort(stems_dirs[i].had, (size_t)stems_dirs[i].n, sizeof *stems_dirs[i].had, stems_name_order);
+    stems_dirs[i].sorted = 1;
+    while ((e = real(stems_dirs[i].ours))) { // only what the library has not
+        struct stat s;
+        const uint64_t name = stems_name(e->d_name);
+        if (!name) continue;
+        if (stems_dirs[i].n < 0 ? fstatat(dirfd(dir), e->d_name, &s, 0) && errno == ENOENT
+                                : !stems_dirs[i].n || !bsearch(&name, stems_dirs[i].had, (size_t)stems_dirs[i].n, sizeof name, stems_name_order)) break;
+    }
+    errno = why;
     return e;
 }
 struct dirent64 *hook_readdir64(DIR *) __asm__("readdir64");

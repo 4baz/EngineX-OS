@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/stems"
 )
 
 type oldRig struct {
@@ -252,4 +255,104 @@ func TestOldStemsOfAnEarlierRun_549(t *testing.T) {
 	g.stands("ours", "8 "+smUSBUUID+".stems", "old")
 	g.stands("library", smDeckStem, "stem-"+smDeckStem) // it has new ones
 	g.stands("waiting", smDeckStem, "")
+	// The unit was switched off while it wrote the new ones: a FAT drive has their name and nothing in it.
+	put(smDeckStem)
+	put("8 " + smUSBUUID + ".stems" + stemsOldOurs)
+	for _, p := range []string{filepath.Join(g.usb, smDeckStem), filepath.Join(g.ours, "8 "+smUSBUUID+".stems")} {
+		if os.Truncate(p, 0) != nil {
+			t.Fatal("setup")
+		}
+	}
+	g.s.stemsMgr.sweptMounts = nil
+	g.next("?left=0")
+	g.stands("library", smDeckStem, "old")
+	g.stands("ours", "8 "+smUSBUUID+".stems", "old")
+}
+
+// Engine deletes the file only after the deck has given up, and it has other tracks to make for longer than such a removal is waited
+// for: the old Stems come back all the same when its queue is empty.
+func TestOldStemsAfterALateRemovalInALongQueue_549(t *testing.T) {
+	g := newOldRig(t)
+	g.next("?left=0") // the libraries have been looked through
+	g.recalc("recalculate", 1)
+	a := g.next("?left=1")
+	g.report(a, "failed", "no_answer")
+	g.engineDeletes(smDeckStem)
+	g.stands("library", smDeckStem, "")
+	g.s.settleWaiting(1, time.Now().Add(stemsLateRemoval+time.Second))
+	if _, err := os.Stat(stemsAgainPath); err == nil {
+		t.Fatal("still named: a Delete of the DJ's would be undone")
+	}
+	g.next("?left=0")
+	g.stands("library", smDeckStem, "stem-"+smDeckStem)
+	if len(g.s.stemsMgr.waiting) > 1 {
+		t.Fatalf("waiting: %+v", g.s.stemsMgr.waiting)
+	}
+	g.s.settleWaiting(0, time.Now().Add(stemsLateRemoval+time.Second))
+	if len(g.s.stemsMgr.waiting) != 0 {
+		t.Fatalf("waiting for good: %+v", g.s.stemsMgr.waiting)
+	}
+}
+
+// The service was killed while a file was named; the next one does not keep what the DJ deletes.
+func TestNoListOfAnEarlierService_549(t *testing.T) {
+	g := newOldRig(t)
+	if os.MkdirAll(filepath.Dir(stemsAgainPath), 0o755) != nil || os.WriteFile(stemsAgainPath, []byte(filepath.Join(g.usb, smDeckStem)+"\n"), 0o644) != nil {
+		t.Fatal("setup")
+	}
+	g.next("?left=1")
+	if _, err := os.Stat(stemsAgainPath); err == nil {
+		t.Fatal("the list of the earlier run is still there")
+	}
+}
+
+// Engine finishes the new Stems at the very moment the old ones are put back: whichever comes first, the song has the new ones.
+func TestNewStemsWinAgainstOldOnes_549(t *testing.T) {
+	for _, ours := range []bool{false, true} {
+		lib := t.TempDir()
+		at, library, second := filepath.Join(lib, filepath.FromSlash(stemsOldDir)), stems.Dir(lib, false), stems.Dir(lib, true)
+		for _, d := range []string{at, library, second} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		temp := filepath.Join(library, smDeckStem+"_temp")
+		for i := range 4000 {
+			if os.WriteFile(filepath.Join(at, smDeckStem), []byte("old"), 0o644) != nil || os.WriteFile(temp, []byte("new"), 0o644) != nil {
+				t.Fatal("setup")
+			}
+			start, done := make(chan bool), make(chan error)
+			go func() { // as the hook does (stems_home_place, then Engine's own rename)
+				<-start
+				for range i % 200 {
+					runtime.Gosched()
+				}
+				to := filepath.Join(library, smDeckStem)
+				if _, err := os.Lstat(to); ours && err != nil {
+					err = os.Rename(temp, filepath.Join(second, smDeckStem))
+					if _, back := os.Lstat(to); back == nil {
+						os.Remove(to)
+					}
+					done <- err
+					return
+				}
+				done <- os.Rename(temp, to)
+			}()
+			close(start)
+			settleOldStems(lib, smDeckStem)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(library, smDeckStem)) // the library's own comes first
+			if err != nil {
+				b, _ = os.ReadFile(filepath.Join(second, smDeckStem))
+			}
+			if string(b) != "new" {
+				t.Fatalf("EngineX folder %v, round %d: the song has %q", ours, i, b)
+			}
+			os.Remove(filepath.Join(library, smDeckStem))
+			os.Remove(filepath.Join(second, smDeckStem))
+			os.Remove(filepath.Join(at, smDeckStem))
+		}
+	}
 }
