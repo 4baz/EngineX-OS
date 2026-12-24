@@ -43,19 +43,16 @@ enum {
     SR_OCTAVE = 32,                 /* corners from normal to double speed, */
     SR_SETS = SR_OCTAVE + 16 + 1,   /* and from there to eight times */
     SR_TAPS_MAX = 128,
-    SR_KEEP = 2 * SR_TAPS_MAX,      /* frames of the song that are kept; a multiple of 4 */
-    SR_BEHIND = 16,                 /* of them this many behind the deck, for a hand that changes its mind */
+    SR_KEEP = 384,                  /* frames of the song that are kept; a multiple of 4 */
+    SR_EARLY = 48,                  /* the next ones are fetched when this many are left: if the song cannot be read in that moment, there is time to try again */
+    SR_BEHIND = 64,                 /* of them this many behind the deck, more than SR_EARLY: a hand that trembles must not fetch at every turn */
     SR_CALM = 32,                   /* frames at a lower speed before the corner goes up again */
     SR_FADE = 64,                   /* frames from Engine's curve to this and back */
-    SR_AGAIN = 32,                  /* frames until a place that was not there is asked for again */
-    SR_OLD = 8192,                  /* frames after which what is kept is read anew: the song may still have been on its way */
+    SR_AGAIN = 32,                  /* frames until a place that was not there is asked for again, */
+    SR_SOON = 3,                    /* and while what is kept still lasts */
     SR_JUMP = 32,                   /* more than this from one frame to the next is a jump, not a speed */
     SR_FASTEST = 16,                /* above this speed Engine's curve does: there is nothing left to hear, and the song would be fetched for nothing */
 };
-
-/* What it sounds like. CLEAN: flat. WARM: the treble of Engine's curve (-1.7 dB at 15 kHz, -4.3 dB at 20 kHz), without its mirror images
- * and the same at every place, while Engine's own changes with the place between two frames. */
-enum sr_sound { SR_CLEAN, SR_WARM };
 
 struct sr_tables {
     unsigned taps;                  /* 32 or 64 */
@@ -74,9 +71,9 @@ typedef uint32_t (*sr_engine_fn)(double at, void *self, uint32_t channels, float
 
 struct sr_reader {
     _Alignas(16) float keep[SR_CHANNELS][SR_KEEP];
-    int64_t from;                   /* the place of keep[c][0], */
-    uint32_t have;                  /* and how many frames are there: 0 or SR_KEEP */
-    uint32_t channels, set, calm, age, wait;
+    int64_t from;                   /* the place of keep[c][0]; */
+    int64_t first, last;            /* the frames from first up to last are there */
+    uint32_t channels, set, calm, wait;
     int moves;                      /* the last frame was read: was and step are known */
     int back;                       /* which way */
     double was;
@@ -84,6 +81,8 @@ struct sr_reader {
     float wet;                      /* sr_play: 0 Engine's curve, 1 this */
     int64_t loop, loop_end;         /* sr_seam */
     int looped;
+    const struct sr_tables *tables, *old; /* what it sounds like, and what it sounded like until a moment ago: a change is faded, */
+    uint32_t cross;                 /* for so many more frames */
 };
 
 /* ---- the tables: any thread but the audio's ---- */
@@ -133,12 +132,10 @@ static inline size_t sr_tables_bytes(unsigned taps)
     return offsetof(struct sr_tables, coef) + n * sizeof(float);
 }
 /* t: sr_tables_bytes(taps) bytes on a 16-byte boundary. About 0.1 s on a deck. */
-static inline void sr_tables_make(struct sr_tables *t, unsigned taps, enum sr_sound sound)
+static inline void sr_tables_make(struct sr_tables *t, unsigned taps)
 {
     /* Mirror images: -90 dB with 64 taps, -65 dB with 32; what is audible of the song stays flat (song_reader's numbers in tools/src-lab). */
     const double beta = taps == 64 ? 9.0 : 6.5;
-    static const double flat[4] = {1.0, 0.0, 0.0, 0.0}, soft[4] = {0.86951, 0.18730, -0.07796, 0.02115};
-    const double *shape = sound == SR_WARM ? soft : flat;
     uint32_t at = 0;
     t->taps = taps;
     t->neon = SR_HAVE_NEON;
@@ -152,15 +149,12 @@ static inline void sr_tables_make(struct sr_tables *t, unsigned taps, enum sr_so
         for (int row = -1; row <= SR_PHASES + 1; row++, at += n) {
             double v[SR_TAPS_MAX], sum = 0.0;
             for (int i = 0; i < (int)n; i++) {
-                const double x = i - half + 1 - (double)row / SR_PHASES, y = x * corner;
-                v[i] = shape[0] * sr_sinc(y);
-                for (int m = 1; m < 4; m++)
-                    if (shape[m] != 0.0) v[i] += 0.5 * shape[m] * (sr_sinc(y - m) + sr_sinc(y + m));
-                v[i] *= sr_window(x / half, beta);
+                const double x = i - half + 1 - (double)row / SR_PHASES;
+                v[i] = sr_sinc(x * corner) * sr_window(x / half, beta);
                 sum += v[i];
             }
             for (int i = 0; i < (int)n; i++) t->coef[at + (uint32_t)i] = (float)(v[i] / sum);
-            if (k == 0 && sound == SR_CLEAN && (row == 0 || row == SR_PHASES)) /* on a frame: that frame, and not a trace of the others */
+            if (k == 0 && (row == 0 || row == SR_PHASES)) /* on a frame: that frame, and not a trace of the others */
                 for (int i = 0; i < (int)n; i++) t->coef[at + (uint32_t)i] = i == half - 1 + (row != 0) ? 1.0f : 0.0f;
         }
     }
@@ -171,7 +165,7 @@ static inline void sr_tables_make(struct sr_tables *t, unsigned taps, enum sr_so
 /* Another song, or what is kept is not the song any more. The way it sounds goes on. */
 static inline void sr_forget(struct sr_reader *r)
 {
-    r->have = 0;
+    r->first = r->last = 0;
     r->wait = 0;
     r->moves = 0;
     r->loop = r->loop_end = 0;
@@ -188,7 +182,7 @@ static inline void sr_seam(struct sr_reader *r, int64_t start, int64_t end)
     r->loop = start;
     r->loop_end = end;
     r->looped = 0;
-    r->have = 0;
+    r->first = r->last = 0;
 }
 
 /* out[c] = sum over i of x[c][i] * (the cubic through the four rows at i) */
@@ -289,28 +283,53 @@ static inline int sr_fetch(struct sr_reader *r, int64_t at, uint32_t n, uint32_t
     return 1;
 }
 
-/* What is kept covers [lo, hi) afterwards. */
-static inline int sr_cover(struct sr_reader *r, int64_t lo, int64_t hi, int back, sr_fetch_fn fetch, void *from)
+/* What is kept begins at `start` afterwards. 0: not all of it is there; what was kept of it before still is. */
+static inline int sr_cover(struct sr_reader *r, int64_t start, sr_fetch_fn fetch, void *from)
 {
-    const int64_t start = back ? hi + SR_BEHIND - SR_KEEP : lo - SR_BEHIND, move = start - r->from;
-    int ok;
-    if (r->have && r->age < SR_OLD && move > 0 && move < SR_KEEP) {
-        const uint32_t left = SR_KEEP - (uint32_t)move;
-        for (uint32_t c = 0; c < r->channels; c++)
-            for (uint32_t i = 0; i < left; i++) r->keep[c][i] = r->keep[c][i + (uint32_t)move];
-        ok = sr_fetch(r, start + left, (uint32_t)move, left, fetch, from);
-    } else if (r->have && r->age < SR_OLD && move < 0 && move > -SR_KEEP) {
-        const uint32_t more = (uint32_t)-move;
-        for (uint32_t c = 0; c < r->channels; c++)
-            for (uint32_t i = SR_KEEP; i-- > more;) r->keep[c][i] = r->keep[c][i - more];
-        ok = sr_fetch(r, start, more, 0, fetch, from);
-    } else {
-        ok = sr_fetch(r, start, SR_KEEP, 0, fetch, from);
-        r->age = 0;
+    const int64_t end = start + SR_KEEP;
+    int64_t first = r->first > start ? r->first : start, last = r->last < end ? r->last : end;
+    if (first >= last) first = last = start;
+    const uint32_t n = (uint32_t)(last - first), old = (uint32_t)(first - r->from), at = (uint32_t)(first - start);
+    for (uint32_t c = 0; n && old != at && c < r->channels; c++) {
+        if (old > at) for (uint32_t i = 0; i < n; i++) r->keep[c][at + i] = r->keep[c][old + i];
+        else for (uint32_t i = n; i-- > 0;) r->keep[c][at + i] = r->keep[c][old + i];
     }
     r->from = start;
-    r->have = ok ? SR_KEEP : 0;
-    return ok;
+    r->first = first;
+    r->last = last;
+    if (first > start) {
+        if (!sr_fetch(r, start, at, 0, fetch, from)) return 0;
+        r->first = start;
+    }
+    if (last < end) {
+        if (!sr_fetch(r, last, (uint32_t)(end - last), (uint32_t)(last - start), fetch, from)) return 0;
+        r->last = end;
+    }
+    return 1;
+}
+
+/* One frame, frac behind at[c][0], from one of the sets. */
+static inline void sr_give(const struct sr_tables *t, uint32_t k, float frac, const float *const at[], uint32_t channels, float *out)
+{
+    const uint32_t n = t->set[k].taps;
+    const float *x[SR_CHANNELS];
+    for (uint32_t c = 0; c < channels; c++) x[c] = at[c] - n / 2 + 1;
+    const float *coef = t->coef + t->set[k].at;
+    const float p = frac * SR_PHASES;
+    uint32_t row = (uint32_t)p; /* frac may have been rounded up to 1 */
+    if (row > SR_PHASES - 1) row = SR_PHASES - 1;
+    const float f = p - (float)row;
+    if (f == 0.0f && coef[n + n / 2 - 1] == 1.0f && row == 0) { /* on a frame, and the filter is that frame */
+        for (uint32_t c = 0; c < channels; c++) out[c] = at[c][0];
+        return;
+    }
+    const float a = f + 1.0f, b = f - 1.0f, d = f - 2.0f;
+    const float w[4] = {f * b * d * (-1.0f / 6.0f), a * b * d * 0.5f, a * f * d * -0.5f, a * f * b * (1.0f / 6.0f)};
+#if SR_HAVE_NEON
+    if (t->neon) sr_sum_neon(coef + row * n, n, w, x, channels, out);
+    else
+#endif
+        sr_sum_plain(coef + row * n, n, w, x, channels, out);
 }
 
 /* The song at `at` (in its frames), one value per channel. 1: out is written. 0: the song is not there; out is as it was. */
@@ -319,7 +338,7 @@ static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, doubl
     if (!(at > -2e9 && at < 2e9) || !channels || channels > SR_CHANNELS) return 0;
     if (r->channels != channels) {
         r->channels = channels;
-        r->have = 0;
+        r->first = r->last = 0;
     }
     int32_t place = (int32_t)at; /* 64 bits would be done by the C library on the 32-bit units, and longer than the filter */
     place -= at < (double)place;
@@ -334,7 +353,9 @@ static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, doubl
         const double rest = step - (double)len;
         if (rest > -SR_JUMP && rest < SR_JUMP) {
             r->from += way < 0.0 ? -len : len;
-            if (!r->looped && way > 0.0) r->have = 0; /* backwards over the start: what stood before it was the song, and now it has to be the loop's end */
+            r->first += way < 0.0 ? -len : len;
+            r->last += way < 0.0 ? -len : len;
+            if (!r->looped && way > 0.0) r->first = r->last; /* backwards over the start: what stood before it was the song, and now it has to be the loop's end */
             r->looped = 1;
             step = r->step;
         }
@@ -343,11 +364,6 @@ static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, doubl
     r->step = step;
     r->was = at;
     r->moves = 1;
-    r->age += r->age < SR_OLD;
-    if (r->wait) {
-        r->wait--;
-        return 0;
-    }
 
     /* The corner comes down at once and goes up when the speed stays lower. A speed over the last set's stays there. */
     if (speed > SR_FASTEST) return 0;
@@ -364,50 +380,45 @@ static inline int sr_frame(struct sr_reader *r, const struct sr_tables *t, doubl
     } else r->calm = 0;
     r->set = k;
 
-    const uint32_t n = t->set[k].taps;
+    if (r->tables != t) {
+        r->old = r->tables;
+        r->cross = r->tables && r->last > r->first ? SR_FADE : 0;
+        r->tables = t;
+    }
+    uint32_t n = t->set[k].taps; /* the set for a speed is the same one in all tables */
+    if (r->cross && r->old->set[k].taps > n) n = r->old->set[k].taps;
     const int64_t lo = (int64_t)place - (int64_t)(n / 2) + 1, hi = lo + n;
-    if (!r->have || lo < r->from || hi > r->from + SR_KEEP || r->age >= SR_OLD) {
-        if (!sr_cover(r, lo, hi, r->back, fetch, from)) {
-            r->wait = SR_AGAIN;
-            return 0;
-        }
+    if (r->wait) r->wait--;
+    else if (lo < r->first || hi > r->last || (r->back ? lo - r->first : r->last - hi) < SR_EARLY) {
+        if (!sr_cover(r, r->back ? hi + SR_BEHIND - SR_KEEP : lo - SR_BEHIND, fetch, from)) r->wait = lo < r->first || hi > r->last ? SR_AGAIN : SR_SOON;
     }
+    if (lo < r->first || hi > r->last) return 0;
     const float *x[SR_CHANNELS];
-    for (uint32_t c = 0; c < channels; c++) x[c] = r->keep[c] + (lo - r->from);
-
-    const float *coef = t->coef + t->set[k].at;
-    const float p = frac * SR_PHASES;
-    uint32_t row = (uint32_t)p; /* frac may have been rounded up to 1 */
-    if (row > SR_PHASES - 1) row = SR_PHASES - 1;
-    const float f = p - (float)row;
-    if (f == 0.0f && coef[n + n / 2 - 1] == 1.0f && row == 0) { /* on a frame, and the filter is that frame */
-        for (uint32_t c = 0; c < channels; c++) out[c] = x[c][n / 2 - 1];
-        return 1;
+    for (uint32_t c = 0; c < channels; c++) x[c] = r->keep[c] + ((int64_t)place - r->from);
+    sr_give(t, k, frac, x, channels, out);
+    if (r->cross) {
+        float was[SR_CHANNELS];
+        const float part = (float)r->cross-- * (1.0f / (SR_FADE + 1));
+        sr_give(r->old, k, frac, x, channels, was);
+        for (uint32_t c = 0; c < channels; c++) out[c] += (was[c] - out[c]) * part;
     }
-    const float a = f + 1.0f, b = f - 1.0f, d = f - 2.0f;
-    const float w[4] = {f * b * d * (-1.0f / 6.0f), a * b * d * 0.5f, a * f * d * -0.5f, a * f * b * (1.0f / 6.0f)};
-#if SR_HAVE_NEON
-    if (t->neon) sr_sum_neon(coef + row * n, n, w, x, channels, out);
-    else
-#endif
-        sr_sum_plain(coef + row * n, n, w, x, channels, out);
     return 1;
 }
-
 /* What stands in for Engine's function. on: this is wanted, 0: Engine's own curve; t NULL: there are no tables (yet). Where this cannot say what the
- * song is, Engine answers; between the two it fades. Engine's function is called only for frames in which it is heard. */
+ * song is, Engine answers; between the two it fades. Engine's function is called only for frames in which it is heard; engine_at is the place as it
+ * counts it. */
 static inline uint32_t sr_play(struct sr_reader *r, const struct sr_tables *t, int on, double at, uint32_t channels, sr_fetch_fn fetch, void *from,
-                               sr_engine_fn engine, void *self, float *out)
+                               sr_engine_fn engine, double engine_at, void *self, float *out)
 {
     float mine[SR_CHANNELS];
     if (!t || (!on && r->wet == 0.0f) || !sr_frame(r, t, at, channels, fetch, from, mine)) {
         r->wet = 0.0f;
-        return engine(at, self, channels, out);
+        return engine(engine_at, self, channels, out);
     }
     r->wet += on ? 1.0f / SR_FADE : -1.0f / SR_FADE;
     if (r->wet > 1.0f) r->wet = 1.0f;
     if (r->wet < 0.0f) r->wet = 0.0f;
-    if (r->wet == 1.0f || !engine(at, self, channels, out)) {
+    if (r->wet == 1.0f || !engine(engine_at, self, channels, out)) {
         for (uint32_t c = 0; c < channels; c++) out[c] = mine[c];
         return 1;
     }

@@ -21,7 +21,7 @@ struct song {
 };
 static struct song song;
 static struct sr_reader deck;
-static struct sr_tables *tables[2][2]; /* 32 or 64 taps, clean or warm */
+static struct sr_tables *tables[2]; /* 32 and 64 taps */
 
 static int fetch(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[])
 {
@@ -94,7 +94,7 @@ static void test_same_bits(void)
     song_noise();
     song.ch[0][5000] = -0.0f; song.ch[1][5001] = 1e-41f; song.ch[0][5002] = 1.9f;
     for (unsigned q = 0; q < 2; q++) {
-        const struct sr_tables *t = tables[q][SR_CLEAN];
+        const struct sr_tables *t = tables[q];
         static const double step[] = {1, -1, 0.5, -0.25, 0, 0.125};
         for (unsigned s = 0; s < sizeof step / sizeof *step; s++)
             for (unsigned ch = 1; ch <= SR_CHANNELS; ch++) {
@@ -141,7 +141,7 @@ static void test_tables(void)
     static const double step[] = {0.91875, 0.94, 1.0, 1.02, 1.06, 1.5, 2.1768707483, 5.3, 7.9, -0.97, -1.06, -3.1};
     song_noise();
     for (unsigned q = 0; q < 2; q++) {
-        const struct sr_tables *t = tables[q][SR_CLEAN];
+        const struct sr_tables *t = tables[q];
         double most = 0;
         for (unsigned s = 0; s < sizeof step / sizeof *step; s++) {
             fresh();
@@ -170,7 +170,7 @@ static void test_neon(void)
     for (unsigned q = 0; q < 2; q++)
         for (unsigned ch = 1; ch <= SR_CHANNELS; ch++) {
             static struct sr_reader other;
-            struct sr_tables *t = tables[q][SR_WARM];
+            struct sr_tables *t = tables[q];
             const unsigned neon = t->neon;
             fresh();
             memset(&other, 0, sizeof other);
@@ -188,7 +188,7 @@ static void test_neon(void)
             }
         }
     CHECK(most < 5e-7, "NEON differs by %g", most);
-    printf("NEON %s: %u of %u values the same to the last bit, at most %.1f dB apart\n", tables[0][0]->neon ? "on" : "not here", same, all, 20 * log10(most + 1e-30));
+    printf("NEON %s: %u of %u values the same to the last bit, at most %.1f dB apart\n", tables[0]->neon ? "on" : "not here", same, all, 20 * log10(most + 1e-30));
 }
 
 /* The level of frequency f (cycles per output frame) in y, in units of a full sine. */
@@ -251,7 +251,7 @@ static void test_sound(void)
             const double step = play[p].rate / play[p].unit * (1 + play[p].tempo / 100);
             for (double hz = 1000; hz <= 20000; hz += hz < 14000 ? 4333 : 500) {
                 const double heard = hz * (1 + play[p].tempo / 100);
-                double wrong, out = play_tone(tables[q][SR_CLEAN], hz, play[p].rate, step, &wrong);
+                double wrong, out = play_tone(tables[q], hz, play[p].rate, step, &wrong);
                 if (heard <= top && hz <= top) {
                     CHECK(fabs(db(out)) < 0.1, "%u taps, %g -> %g %+g %%: %g Hz comes out at %.2f dB", q ? 64 : 32, play[p].rate, play[p].unit, play[p].tempo, hz, db(out));
                     CHECK(db(wrong) < clean, "%u taps, %g -> %g %+g %%: %g Hz has something at %.1f dB beside it", q ? 64 : 32, play[p].rate, play[p].unit, play[p].tempo, hz, db(wrong));
@@ -260,16 +260,10 @@ static void test_sound(void)
         }
         /* What does not fit any more must not come back into the part one hears: 30 kHz of a 96 kHz song, 21 kHz at +50 % (31.5 kHz). */
         double wrong;
-        play_tone(tables[q][SR_CLEAN], 30000, 96000, 96.0 / 44.1, &wrong);
+        play_tone(tables[q], 30000, 96000, 96.0 / 44.1, &wrong);
         CHECK(db(wrong) < clean, "30 kHz folds back at %.1f dB", db(wrong));
-        play_tone(tables[q][SR_CLEAN], 21000, 44100, 1.5, &wrong);
+        play_tone(tables[q], 21000, 44100, 1.5, &wrong);
         CHECK(db(wrong) < clean, "21 kHz at +50 %% folds back at %.1f dB", db(wrong));
-        /* Warm: the treble of Engine's curve, no images. */
-        static const double soft[][3] = {{1000, 0.02, -0.02}, {10000, -0.2, -0.5}, {15000, -1.5, -1.9}, {18000, -2.9, -3.6}};
-        for (unsigned i = 0; i < 4; i++) {
-            double out = db(play_tone(tables[q][SR_WARM], soft[i][0], 44100, 44.1 / 48, &wrong));
-            CHECK(out < soft[i][1] && out > soft[i][2] && db(wrong) < clean, "warm, %g Hz: %.2f dB, beside it %.1f dB", soft[i][0], out, db(wrong));
-        }
     }
     /* The same measurement of Engine's curve: this is what the user of #464 saw. */
     double wrong, out = db(play_tone(NULL, 19000, 44100, 44.1 / 48, &wrong));
@@ -297,7 +291,7 @@ static void test_hands(void)
                 }
                 at += v;
                 float out[2];
-                CHECK(sr_frame(&deck, tables[q][SR_CLEAN], at, 2, fetch, &song, out), "no frame");
+                CHECK(sr_frame(&deck, tables[q], at, 2, fetch, &song, out), "no frame");
                 for (unsigned c = 0; c < 2; c++) most = fmax(most, fabs(out[c] - tone_at(at, c)));
             }
             CHECK(most < (q ? 2e-4 : 2e-3), "%s, %u taps: off by %.1f dB", what[w], q ? 64 : 32, db(most / 0.5));
@@ -322,7 +316,7 @@ static void test_seam(void)
                 for (unsigned i = 0; i < 100000 && rounds < 4; i++) {
                     float out[2];
                     if (known) sr_seam(&deck, start, end);
-                    CHECK(sr_frame(&deck, tables[1][SR_CLEAN], at, 2, fetch, &song, out), "no frame");
+                    CHECK(sr_frame(&deck, tables[1], at, 2, fetch, &song, out), "no frame");
                     const double off = fabs(out[0] - 0.5 * sin(2 * M_PI * f * (at - (double)start)));
                     if (rounds) most = fmax(most, off); /* the first time in, noise lies before the start */
                     if (rounds && at > (double)start + 40 && at < (double)end - 40) inside = fmax(inside, off);
@@ -350,7 +344,7 @@ static void test_jump(void)
             float out[2];
             if (i % 300 == 299) at += i % 600 == 299 ? 30000 : -20011.7;
             if (i % 300 == 150) at += 9.5; /* sync moves it a little */
-            CHECK(sr_frame(&deck, tables[1][SR_CLEAN], at, 2, fetch, &song, out), "no frame");
+            CHECK(sr_frame(&deck, tables[1], at, 2, fetch, &song, out), "no frame");
             const unsigned want = w ? 3 : 0;
             if (i > 2) CHECK(deck.set == want, "after a jump the filter is %u, not %u", deck.set, want);
         }
@@ -361,14 +355,14 @@ static void test_jump(void)
 /* A place that is not there: Engine's frame, no hammering, and a fade when it comes. The setting fades as well, and off is Engine alone. */
 static void test_engine_beside(void)
 {
-    const struct sr_tables *t = tables[1][SR_CLEAN];
+    const struct sr_tables *t = tables[1];
     float out[2], own[2];
     song_tone(18000 / 44100.0);
     fresh();
     song.gone = 1;
     double at = 70000.5;
     for (unsigned i = 0; i < 1000; i++, at++) {
-        CHECK(sr_play(&deck, t, 1, at, 2, fetch, &song, engine, &song, out) == 1, "no frame");
+        CHECK(sr_play(&deck, t, 1, at, 2, fetch, &song, engine, at, &song, out) == 1, "no frame");
         engine(at, &song, 2, own);
         CHECK(!memcmp(out, own, sizeof out), "not Engine's frame");
     }
@@ -377,7 +371,7 @@ static void test_engine_beside(void)
     for (unsigned i = 0; i < 2000; i++, at++) {
         const int on = i < 1000;
         engine_calls = 0;
-        CHECK(sr_play(&deck, t, on, at, 2, fetch, &song, engine, &song, out) == 1, "no frame");
+        CHECK(sr_play(&deck, t, on, at, 2, fetch, &song, engine, at, &song, out) == 1, "no frame");
         const unsigned own_calls = engine_calls;
         if (i == 900) CHECK(own_calls == 0 && fabs(out[0] - tone_at(at, 0)) < 1e-4, "still asks Engine, or it is not the clean song");
         engine(at, &song, 2, own);
@@ -388,37 +382,95 @@ static void test_engine_beside(void)
     CHECK(deck.wet == 0.0f, "faded out");
     /* no tables yet, or a place that is none */
     fresh();
-    CHECK(sr_play(&deck, NULL, 1, 70000.5, 2, fetch, &song, engine, &song, out) == 1 && engine_calls == 1 && !song.asks, "no tables: Engine");
+    CHECK(sr_play(&deck, NULL, 1, 70000.5, 2, fetch, &song, engine, 70000.5, &song, out) == 1 && engine_calls == 1 && !song.asks, "no tables: Engine");
     CHECK(!sr_frame(&deck, t, NAN, 2, fetch, &song, out) && !sr_frame(&deck, t, INFINITY, 2, fetch, &song, out) && !sr_frame(&deck, t, -1e300, 2, fetch, &song, out), "no place");
     CHECK(!sr_frame(&deck, t, 1, 0, fetch, &song, out) && !sr_frame(&deck, t, 1, SR_CHANNELS + 1, fetch, &song, out), "channels");
     /* search at a hundred times the speed: not fetched for nothing */
     fresh();
-    for (unsigned i = 0; i < 1000; i++) sr_play(&deck, t, 1, 1000 + i * 100.0, 2, fetch, &song, engine, &song, out);
+    for (unsigned i = 0; i < 1000; i++) sr_play(&deck, t, 1, 1000 + i * 100.0, 2, fetch, &song, engine, 1000 + i * 100.0, &song, out);
     CHECK(song.asks <= 4, "%u fetches at 100 times the speed", song.asks);
 }
 
-/* The start and the end of the song; and one whose data changes is read anew in time. */
+/* The song cannot be read in every fourth moment (its lock is taken): nobody hears that, because the next frames are fetched in time. */
+static int fetch_busy(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[])
+{
+    static unsigned tries;
+    if (++tries % 4 == 0 || (tries / 5) % 3 == 0) { /* and sometimes five in a row */
+        for (uint32_t c = 0; c < channels; c++) for (uint32_t i = 0; i < n; i++) to[c][i] = 9;
+        return 0;
+    }
+    return fetch(from, at, n, channels, to);
+}
+static void test_busy(void)
+{
+    static const double steps[] = {0.92, 1.0088, -0.92, 1.5};
+    for (unsigned s = 0; s < 4; s++) {
+        double at = 130000.3, most = 0;
+        unsigned lost = 0;
+        song_tone(4000 / 44100.0);
+        fresh();
+        for (unsigned i = 0; i < 40000; i++, at += steps[s]) {
+            float out[2];
+            if (!sr_frame(&deck, tables[1], at, 2, i < 200 ? fetch : fetch_busy, &song, out)) lost++;
+            else most = fmax(most, fabs(out[0] - tone_at(at, 0)));
+        }
+        CHECK(!lost && most < 1e-4, "speed %g: %u frames lost, off by %g", steps[s], lost, most);
+    }
+    /* a hand that holds the record and trembles: the song is not fetched at every turn */
+    fresh();
+    for (unsigned i = 0; i < 48000; i++) {
+        float out[2];
+        CHECK(sr_frame(&deck, tables[1], 70000 + 6 * sin(i * 0.05) + noise(), 2, fetch, &song, out), "no frame");
+    }
+    CHECK(song.asks < 10, "%u fetches while the record is held", song.asks);
+}
+
+/* From one filter to the other without a step. */
+static void test_change(void)
+{
+    static const double steps[] = {0.92, 1.3};
+    for (unsigned s = 0; s < 2; s++) {
+        double at = 50000.3, most = 0;
+        song_tone(15000 / 44100.0);
+        fresh();
+        for (unsigned i = 0; i < 3000; i++, at += steps[s]) {
+            float out[2], one[2], other[2];
+            static struct sr_reader r[2];
+            if (!i) memset(r, 0, sizeof r);
+            const struct sr_tables *now = i / 500 % 2 ? tables[0] : tables[1];
+            CHECK(sr_frame(&deck, now, at, 2, fetch, &song, out) && sr_frame(&r[0], tables[1], at, 2, fetch, &song, one) && sr_frame(&r[1], tables[0], at, 2, fetch, &song, other), "no frame");
+            const unsigned since = i % 500 + 1;
+            const double part = i < 500 || since > SR_FADE ? 1 : (double)since / (SR_FADE + 1);
+            for (unsigned c = 0; c < 2; c++) {
+                const double to = i / 500 % 2 ? other[c] : one[c], from = i / 500 % 2 ? one[c] : other[c];
+                most = fmax(most, fabs(out[c] - (from + (to - from) * part)));
+            }
+        }
+        CHECK(most < 1e-5, "a change at speed %g is off by %g", steps[s], most);
+    }
+}
+
+/* The start and the end of the song; and another song. */
 static void test_ends(void)
 {
     float out[2];
     song_tone(1000 / 44100.0);
     fresh();
     for (double at = -300; at < 300; at += 0.7) {
-        CHECK(sr_frame(&deck, tables[1][SR_CLEAN], at, 2, fetch, &song, out) && isfinite(out[0]), "no frame");
+        CHECK(sr_frame(&deck, tables[1], at, 2, fetch, &song, out) && isfinite(out[0]), "no frame");
         if (at < -33) CHECK(out[0] == 0.0f && out[1] == 0.0f, "something before the song");
     }
-    for (double at = SONG - 300; at < SONG + 300; at += 0.7) CHECK(sr_frame(&deck, tables[1][SR_CLEAN], at, 2, fetch, &song, out) && isfinite(out[0]), "no frame");
+    for (double at = SONG - 300; at < SONG + 300; at += 0.7) CHECK(sr_frame(&deck, tables[1], at, 2, fetch, &song, out) && isfinite(out[0]), "no frame");
     CHECK(out[0] == 0.0f, "something behind the song");
     fresh();
     for (unsigned c = 0; c < 2; c++) memset(song.ch[c], 0, SONG * sizeof(float));
-    CHECK(sr_frame(&deck, tables[1][SR_CLEAN], 500, 2, fetch, &song, out) && out[0] == 0.0f, "silence");
+    CHECK(sr_frame(&deck, tables[1], 500, 2, fetch, &song, out) && out[0] == 0.0f, "silence");
     song_tone(1000 / 44100.0);
-    unsigned i = 0;
-    while (i < 3 * SR_OLD && (sr_frame(&deck, tables[1][SR_CLEAN], 510, 2, fetch, &song, out), out[0] == 0.0f)) i++;
-    CHECK(i <= SR_OLD, "a deck that stands hears the song that came later after %u frames", i);
+    sr_forget(&deck);
+    CHECK(sr_frame(&deck, tables[1], 510, 2, fetch, &song, out) && out[0] != 0.0f, "sr_forget");
     memset(song.ch[0], 0, SONG * sizeof(float));
     sr_forget(&deck);
-    CHECK(sr_frame(&deck, tables[1][SR_CLEAN], 510, 2, fetch, &song, out) && out[0] == 0.0f, "sr_forget");
+    CHECK(sr_frame(&deck, tables[1], 510, 2, fetch, &song, out) && out[0] == 0.0f, "sr_forget");
 }
 
 /* Nothing is written past what was asked for. */
@@ -429,7 +481,7 @@ static void test_room(void)
         float out[SR_CHANNELS + 1];
         for (unsigned i = 0; i <= SR_CHANNELS; i++) out[i] = 7;
         fresh();
-        for (double at = 400; at < 900; at += 1.3) CHECK(sr_frame(&deck, tables[0][SR_CLEAN], at, ch, fetch, &song, out), "no frame");
+        for (double at = 400; at < 900; at += 1.3) CHECK(sr_frame(&deck, tables[0], at, ch, fetch, &song, out), "no frame");
         for (unsigned i = ch; i <= SR_CHANNELS; i++) CHECK(out[i] == 7, "channel %u of %u", i, ch);
     }
 }
@@ -438,11 +490,10 @@ int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (unsigned c = 0; c < SR_CHANNELS; c++) assert((song.ch[c] = malloc(SONG * sizeof(float))));
-    for (unsigned q = 0; q < 2; q++)
-        for (unsigned s = 0; s < 2; s++) {
-            assert(!posix_memalign((void **)&tables[q][s], 16, sr_tables_bytes(q ? 64 : 32)));
-            sr_tables_make(tables[q][s], q ? 64 : 32, (enum sr_sound)s);
-        }
+    for (unsigned q = 0; q < 2; q++) {
+        assert(!posix_memalign((void **)&tables[q], 16, sr_tables_bytes(q ? 64 : 32)));
+        sr_tables_make(tables[q], q ? 64 : 32);
+    }
     test_same_bits();
     test_tables();
     test_neon();
@@ -451,6 +502,8 @@ int main(void)
     test_seam();
     test_jump();
     test_engine_beside();
+    test_busy();
+    test_change();
     test_ends();
     test_room();
     printf("song reader: %u checks, %u failed\n", checks, fails);

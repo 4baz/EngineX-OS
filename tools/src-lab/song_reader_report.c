@@ -15,8 +15,8 @@
 #include "song_reader.h"
 #include "src_lab.h"
 
-enum { SONG = 1 << 18, LOOK = 1 << 15, WAYS = 5 };
-static const char *const names[WAYS] = {"Engine", "Clean 32", "Clean 64", "Warm 64", "src-lab 64"};
+enum { SONG = 1 << 18, LOOK = 1 << 15, WAYS = 4 };
+static const char *const names[WAYS] = {"Engine", "Clean 32", "Clean 64", "src-lab 64"};
 static float *song[SR_CHANNELS];
 static struct sr_tables *tables[WAYS];
 
@@ -78,7 +78,7 @@ static void play(unsigned way, double step, double unit, float *y)
 {
     static struct sr_reader r;
     memset(&r, 0, sizeof r);
-    if (way == 4) { /* only for one step: 44.1 kHz in, 48 kHz out */
+    if (way == 3) { /* only for one step: 44.1 kHz in, 48 kHz out */
         struct srcl s;
         struct srcl_config c = {.in_rate = 44100, .out_rate = 48000, .kind = SRCL_SINC, .taps = 64};
         assert(!srcl_init(&s, &c));
@@ -138,7 +138,7 @@ static void sound(void)
                 put_tones(hz[h] / on[o].rate, 0);
                 const double f = hz[h] / on[o].rate * step, at = fabs(f - round(f)) * on[o].unit;
                 for (unsigned w = 0; w < WAYS; w++) {
-                    if (w == 4 && (o || p)) continue;
+                    if (w == 3 && (o || p)) continue;
                     play(w, step, on[o].unit, y);
                     spectrum(y);
                     double low, high;
@@ -149,7 +149,7 @@ static void sound(void)
                 }
             }
             for (unsigned w = 0; w < WAYS; w++) {
-                if (w == 4 && (o || p)) continue;
+                if (w == 3 && (o || p)) continue;
                 printf("%-11s", names[w]);
                 for (unsigned h = 0; h < 6; h++) {
                     if (out[w][h][0] < -900) printf("|        gone, %6.1f %6.1f ", out[w][h][1], out[w][h][2]);
@@ -164,7 +164,7 @@ static void sound(void)
             const double step = on[o].rate / on[o].unit * (1 + tempo[p] / 100), k = 1 + tempo[p] / 100;
             put_tones(18000 / on[o].rate, 19000 / on[o].rate);
             printf("%2.0f kHz %+4g %%:", on[o].unit / 1000, tempo[p]);
-            for (unsigned w = 0; w < 4; w++) {
+            for (unsigned w = 0; w < 3; w++) {
                 double low, high;
                 play(w, step, on[o].unit, y);
                 spectrum(y);
@@ -184,7 +184,7 @@ static void sound(void)
         const double v = 4 * b;
         song[0][i] = song[1][i] = (float)(v > 1 ? 1 : v < -1 ? -1 : v);
     }
-    for (unsigned w = 0; w < 4; w++) {
+    for (unsigned w = 0; w < 3; w++) {
         double top = 0;
         play(w, 0.91875, 48000, y);
         for (unsigned i = 0; i < LOOK; i++) top = fmax(top, fabs(y[i]));
@@ -209,7 +209,7 @@ static void timing(double slower)
     struct sr_tables *made = NULL;
     assert(!posix_memalign((void **)&made, 16, sr_tables_bytes(64)));
     double t0 = now();
-    sr_tables_make(made, 64, SR_CLEAN);
+    sr_tables_make(made, 64);
     printf("tables of 64: %.0f ms, %zu KB; of 32: %zu KB; a reader %zu KB\n", (now() - t0) * slower / 1000, sr_tables_bytes(64) >> 10, sr_tables_bytes(32) >> 10, sizeof r[0][0] >> 10);
     printf("One block of FOUR decks, microseconds times %g: average, longest of 200 blocks (each the least of 5 runs), share of the block's time at 48 kHz\n", slower);
     for (unsigned stems = 0; stems < 2; stems++)
@@ -247,10 +247,10 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (unsigned c = 0; c < SR_CHANNELS; c++) assert((song[c] = (float *)calloc(SONG + 64, sizeof(float)) + 32));
-    for (unsigned w = 1; w < 4; w++) {
+    for (unsigned w = 1; w < 3; w++) {
         const unsigned taps = w == 1 ? 32 : 64;
         assert(!posix_memalign((void **)&tables[w], 16, sr_tables_bytes(taps)));
-        sr_tables_make(tables[w], taps, w == 3 ? SR_WARM : SR_CLEAN);
+        sr_tables_make(tables[w], taps);
     }
     if (argc > 1 && !strcmp(argv[1], "time")) timing(argc > 2 ? atof(argv[2]) : 1);
     else sound();
