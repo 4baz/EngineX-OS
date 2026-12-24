@@ -766,5 +766,87 @@ class StemsIconLabelPatchTest(unittest.TestCase):
         self.assertEqual(text.count("{"), text.count("}"))
 
 
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class StemsListSwitchTest(unittest.TestCase):
+    """Settings > Profile > Library > Stems List off: Engine takes its own Stems row away, and ours at the top of each rekordbox folder goes with it (maintainer, 2026-12-24)."""
+
+    def js(self, body):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"]
+        finally:
+            bp.ROOT = old_root
+        text = "\n".join(new for _old, new in edits)
+        parts = {}
+        for name, start in (("hidden", r"readonly property bool scNoStems: \{"), ("moved", r"function scRowMoved\(\) \{"), ("show", r"function scShowRow\(\) \{")):
+            m = re.search(start + r"\n(.*?)\n\t\t\t\}\n", text, re.S)
+            self.assertIsNotNone(m, "the playlist column has no " + name)
+            parts[name] = m.group(1)
+        self.assertIn("topMargin: scNoStems ? -rowHeight : 0", text)  # the list begins one row lower,
+        self.assertIn("onScNoStemsChanged: scShowRow()", text)  # and stands there at once
+        self.assertIn("readonly property bool scHidden: contentView.scNoStems && rowIndex === 0 ||", text)  # pulled down: the row does not show, and takes no touch
+        self.assertIn('scStemsSwitch: Planck.getProperty("/Client/Preferences/Profile/Application/ShowStemsList")', text)
+        self.assertIn("onCurrentRowIndexChanged: scRowMoved()", text)
+        self.assertIn("anchors.topMargin: contentView.scNoStems && ", text)  # the scroll bar starts at the top of what there is
+        script = """
+const assert = require('assert');
+const parts = %s;
+const S = 5, P = 0, ListsModel = {Stemslist: S}; // a Stems list, a playlist
+function column(types, on, more = {}) {
+    const v = {ListsModel, rowCount: types.length, rowHeight: 54, contentY: 0, movingVertically: false, scLastRow: -1, scModelRev: 0, children: 0, row: -1,
+               model: {roles: () => ({typeRole: 11}), index: r => r, data: (r, role) => role === 11 ? types[r] : null},
+               stackView: {scStemsSwitch: {translator: {state: on}}}, breadcrumbView: {isStreamingContent: false}, updateHasChildren: () => v.children++, ...more};
+    v.contentView = v;
+    const run = code => new Function('s', 'with (s) {' + code + '}')(v);
+    v.positionViewAtIndex = i => { if (i >= 0) v.contentY = Math.max(Math.min(v.contentY, i * 54), i * 54 + 54 - 540); };
+    Object.defineProperty(v, 'scNoStems', {get: () => run(parts.hidden)});
+    v.scShowRow = () => run(parts.show);
+    Object.defineProperty(v, 'currentRowIndex', {get: () => v.row, set(i) { if (i !== v.row) { v.row = i; run(parts.moved); } }});
+    v.scShowRow();
+    return v;
+}
+const folder = [S, P, P, P, P, P, P, P, P, P, P, P, P, P];
+""" % __import__("json").dumps(parts) + body
+        res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_the_row_is_out_of_sight_and_the_knob_goes_past_it(self):
+        self.js("""
+const c = column(folder, false);
+assert.equal(c.scNoStems, true);
+assert.equal(c.contentY, 54);                                       // the first playlist stands at the top as soon as the folder is open
+c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 1);          // from the folder's name down: the first playlist
+c.currentRowIndex = 2; c.currentRowIndex = 1; c.currentRowIndex = 0;
+assert.equal(c.currentRowIndex, -1);                                // and up again: the folder's name
+for (let i = 1; i < folder.length; i++) c.currentRowIndex = i;
+assert.ok(c.contentY > 54);
+for (let i = folder.length - 2; i >= 1; i--) { c.currentRowIndex = i; assert.ok(i * 54 >= c.contentY); } // the chosen row is never behind the edge
+assert.equal(c.contentY, 54);
+assert.ok(c.children > 20);
+""")
+
+    def test_with_the_switch_on_the_row_is_a_row(self):
+        self.js("""
+const c = column(folder, true);
+assert.equal(c.scNoStems, false);
+assert.equal(c.contentY, 0);
+c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 0);
+c.currentRowIndex = 1; c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 0);
+""")
+
+    def test_other_lists_are_left_alone(self):
+        self.js("""
+for (const c of [column([P, P, P], false), column([P, S, P], false), column([], false), column(folder, false, {breadcrumbView: {isStreamingContent: true}}),
+                 column(folder, false, {model: {index: r => r, data: () => S}}), column(folder, undefined, {stackView: {scStemsSwitch: null}})]) {
+    assert.equal(c.scNoStems, false);
+    assert.equal(c.contentY, 0);
+    c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 0);
+}
+const only = column([S], false);                                    // a folder with nothing but our row
+only.currentRowIndex = 0; assert.equal(only.currentRowIndex, -1);
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

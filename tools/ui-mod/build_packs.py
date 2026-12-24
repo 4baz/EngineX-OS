@@ -19505,14 +19505,50 @@ def edits(dev: bool):
              "				}\n"
              "				return n\n"
              "			}\n"
-             "			onScVisibleRowsChanged: if (scVisibleRows > 0 && currentRowIndex >= scVisibleRows) currentRowIndex = scVisibleRows - 1\n"),
+             "			onScVisibleRowsChanged: if (scVisibleRows > 0 && currentRowIndex >= scVisibleRows) currentRowIndex = scVisibleRows - 1\n"
+             # The Stems row at the top of each rekordbox folder is a list of ours (tools/ui-mod/stems_folder_row.h). With Settings > Profile > Library >
+             # Stems List off, Engine takes its own row at the root away; ours goes with it. It is always the first one, so the list begins one row
+             # lower, and the knob and the keys go past it. The drive is not written to: another player may have the switch on.
+             "			readonly property bool scNoStems: {\n"
+             "				void contentView.scModelRev\n"
+             "				const scSwitch = stackView.scStemsSwitch ? stackView.scStemsSwitch.translator : null\n"
+             "				if (!scSwitch || scSwitch.state || breadcrumbView.isStreamingContent || !contentView.model || contentView.rowCount < 1 || !contentView.model.roles) return false\n"
+             "				const roles = contentView.model.roles()\n"
+             "				return roles.typeRole !== undefined && contentView.model.data(contentView.model.index(0, 0), roles.typeRole) === ListsModel.Stemslist\n"
+             "			}\n"
+             "			topMargin: scNoStems ? -rowHeight : 0\n"
+             "			onScNoStemsChanged: scShowRow()\n"
+             "			property int scLastRow: -1\n"
+             "			function scRowMoved() {\n"
+             "				if (scNoStems && currentRowIndex === 0) {\n"
+             "					currentRowIndex = scLastRow < 0 && rowCount > 1 ? 1 : -1\n"
+             "					return\n"
+             "				}\n"
+             "				scLastRow = currentRowIndex\n"
+             "				scShowRow()\n"
+             "				updateHasChildren()\n"
+             "			}\n"
+             "			function scShowRow() {\n"
+             "				positionViewAtIndex(currentRowIndex)\n"
+             "				if (scNoStems && !movingVertically && contentY < rowHeight) contentY = rowHeight\n"
+             "			}\n"),
+            ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
+             "			onCurrentRowIndexChanged: scRowMoved()\n"),
+            ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",
+             "					heightInitialized = true\n					scShowRow()\n"),
+            ("				objectName: \"PlaylistsScrollBar\"\n				delegate: contentView\n				parent: contentView\n",
+             "				objectName: \"PlaylistsScrollBar\"\n				delegate: contentView\n				parent: contentView\n"
+             "				anchors.topMargin: contentView.scNoStems && contentView.contentHeight > 2 * contentView.rowHeight ? -contentView.rowHeight * contentView.height / (contentView.contentHeight - contentView.rowHeight) : 0 // nothing stands above the first row\n"),
+            ("	readonly property bool isSelectingDevice: pIsSelectingDevice && pIsSelectingDevice.translator\n",
+             "	readonly property QObjProperty scStemsSwitch: Planck.getProperty(\"/Client/Preferences/Profile/Application/ShowStemsList\")\n"
+             "	readonly property bool isSelectingDevice: pIsSelectingDevice && pIsSelectingDevice.translator\n"),
             ("					breadcrumbView.keyPressedForSelection()\n					currentRowIndex = rowCount\n",
              "					breadcrumbView.keyPressedForSelection()\n					currentRowIndex = Math.max(0, scVisibleRows - 1)\n"),
             ("					breadcrumbView.keyPressedForSelection()\n					currentRowIndex++\n",
              "					breadcrumbView.keyPressedForSelection()\n					if (currentRowIndex + 1 < scVisibleRows) currentRowIndex++\n"),
             ('				objectName: "Browser_Collection_StackView_ViewDelegate"\n',
              '				objectName: "Browser_Collection_StackView_ViewDelegate"\n'
-             '				readonly property bool scHidden: breadcrumbView.isStreamingContent && !!(Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController && String(Planck.librarianController.streamingInterfaceController.selectedProviderName || "").toLowerCase() === "tidal") && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "beatport" ? ["Moods", "TIDAL Rising", "Tidal Rising"] : (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"])).indexOf(modelData.display) >= 0\n'
+             '				readonly property bool scHidden: contentView.scNoStems && rowIndex === 0 || breadcrumbView.isStreamingContent && !!(Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController && String(Planck.librarianController.streamingInterfaceController.selectedProviderName || "").toLowerCase() === "tidal") && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "beatport" ? ["Moods", "TIDAL Rising", "Tidal Rising"] : (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"])).indexOf(modelData.display) >= 0\n'
              # The view assigns visible itself and would undo a binding. These rows
              # end the list, so what stays is blank space below My Playlists.
              '				opacity: scHidden ? 0 : 1\n'),
