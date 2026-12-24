@@ -9728,12 +9728,12 @@ static void hook_sync_reset(void *clock, const double *place) {
 }
 
 static void hook_sync_ask(void *deck, const void *event) {
-    sp_ask(&sp_at, &sync_phase, deck);
+    sp_ask(&sync_phase, deck);
     sync_ask_original(deck, event);
 }
 
 static void hook_sync_ask_own(void *deck, const void *event) {
-    sp_ask(&sp_at, &sync_phase, deck);
+    sp_ask(&sync_phase, deck);
     sync_ask_own_original(deck, event);
 }
 

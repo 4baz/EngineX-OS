@@ -65,9 +65,10 @@ static inline double sp_place(const struct sp_layout *at, const char *stack) {
     return beats;
 }
 
-/* The place of the deck of `stack` now, for the one it named when it asked. Since then it has gone on by one block or by none; anything else is
- * one more jump, and the named place stays. */
-static inline double sp_now(const struct sp_layout *at, const char *stack, const char *clock, double named) {
+/* The place of `deck` now, for the one it named when it asked. Since then it has gone on by one block or by none; anything else is one more
+ * jump, and the named place stays. */
+static inline double sp_now(const struct sp_layout *at, const char *deck, const char *clock, double named) {
+    const char *stack = deck ? sp_ptr(deck, at->deck_stack) : NULL;
     const double block = sp_block(at, clock);
     if (!stack || !(block > 0)) return named;
     const double now = sp_place(at, stack), on = now - named;
@@ -76,19 +77,17 @@ static inline double sp_now(const struct sp_layout *at, const char *stack, const
 
 enum { SP_DECKS = 8 }; /* more than any unit has */
 
+/* Decks live as long as Engine; what hangs on them (sync source, position stack) is looked up each time. */
 struct sync_phase {
-    struct { const char *place, *stack; } asked[SP_DECKS]; /* a deck's sync source names its place there; the deck's position stack */
-    const char *waits;                                     /* the stack behind the reset the clock was told last */
+    const char *asked[SP_DECKS]; /* the decks that have ever asked for a reset */
+    const char *waits;           /* the deck behind the reset the clock was told last */
 };
 
 /* A deck asks for a phase reset. */
-static inline void sp_ask(const struct sp_layout *at, struct sync_phase *s, const char *deck) {
-    const char *source = sp_ptr(deck, at->deck_source), *stack = sp_ptr(deck, at->deck_stack);
-    if (!source || !stack) return;
+static inline void sp_ask(struct sync_phase *s, const char *deck) {
     unsigned i = 0;
-    while (i < SP_DECKS - 1 && s->asked[i].stack && s->asked[i].stack != stack) i++;
-    s->asked[i].place = source + at->source_place;
-    __atomic_store_n(&s->asked[i].stack, stack, __ATOMIC_RELEASE);
+    while (i < SP_DECKS - 1 && s->asked[i] && s->asked[i] != deck) i++;
+    __atomic_store_n(&s->asked[i], deck, __ATOMIC_RELEASE);
 }
 
 /* The clock is told a reset (it may take it in this block, or in the next one): the place it is told instead. A deck's own request comes with
@@ -99,11 +98,13 @@ static inline double sp_told(const struct sp_layout *at, struct sync_phase *s, c
     double named, nearest = 1.5 * block;
     memcpy(&named, place, sizeof named);
     for (unsigned i = 0; i < SP_DECKS; i++) {
-        const char *stack = __atomic_load_n(&s->asked[i].stack, __ATOMIC_ACQUIRE);
-        if (!stack) break;
-        if (s->asked[i].place == place) { from = stack; break; }
+        const char *deck = __atomic_load_n(&s->asked[i], __ATOMIC_ACQUIRE);
+        if (!deck) break;
+        const char *source = sp_ptr(deck, at->deck_source), *stack = sp_ptr(deck, at->deck_stack);
+        if (source && source + at->source_place == place) { from = deck; break; }
+        if (!stack) continue;
         const double off = sp_place(at, stack) - named, far = off < 0 ? -off : off;
-        if (far < nearest) nearest = far, from = stack;
+        if (far < nearest) nearest = far, from = deck;
     }
     __atomic_store_n(&s->waits, from, __ATOMIC_RELEASE);
     return sp_now(at, from, clock, named);

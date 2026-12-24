@@ -262,6 +262,16 @@ static void check(const char *path) {
         play(block); step();
         if (!near(get(record, RECORD_BEATS), mine + block)) { fprintf(stderr, "FAIL %s: a new leader's place lands %.5f beats beside it\n", b->name, get(record, RECORD_BEATS) - mine - block); exit(1); }
     }
+    /* The deck has got another position object since it asked; the old one is gone. */
+    unit(128, 48000, 450);
+    at_beat(0, 60.0);
+    ask(0, 0, 60.0); tell(0); play(block);
+    static _Alignas(16) char fresh[sizeof decks[0].stack];
+    memcpy(fresh, decks[0].stack, sizeof fresh);
+    memset(decks[0].stack, 0x5a, sizeof decks[0].stack);
+    ptr(decks[0].deck, sp_at.deck_stack, fresh);
+    step();
+    assert(near(get(record, RECORD_BEATS), 60.0 + block));
     /* A reset from a source that is no deck of ours keeps its place. */
     unit(128, 48000, 450);
     at_beat(0, 7.0);
