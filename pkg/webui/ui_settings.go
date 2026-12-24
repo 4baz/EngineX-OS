@@ -277,6 +277,7 @@ var (
 	uiStemsEqPasts        = []string{"louder", "only"} // #541
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
 	uiSrcModes            = []string{"sinc", "cubic", "direct"}
+	uiTrackSounds         = []string{"clean", "stock"} // #464
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
@@ -717,6 +718,9 @@ type uiSettings struct {
 	// "direct" = none, the outputs run at Engine's own 48 kHz;
 	// read at Engine startup so changing requires an Engine restart).
 	SrcMode string `json:"srcMode"`
+	// TrackSound (#464): how a song sounds when its tempo or its sample rate is changed, on every model: "clean" (the default, by
+	// tools/ui-mod/song_reader.h) or "stock", as Engine makes it. The hook reads it while Engine runs.
+	TrackSound string `json:"trackSound"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -867,7 +871,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder",
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
@@ -1279,6 +1283,10 @@ func (s *Server) loadUI() uiSettings {
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiSrcModes, mode) {
 				v.SrcMode = mode
+			}
+		case "track_sound":
+			if slices.Contains(uiTrackSounds, val) {
+				v.TrackSound = val
 			}
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
@@ -1736,6 +1744,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.SrcMode != "" && v.SrcMode != "sinc" && slices.Contains(uiSrcModes, v.SrcMode) {
 		text += "src_mode=" + v.SrcMode + "\n"
+	}
+	if v.TrackSound != "clean" && slices.Contains(uiTrackSounds, v.TrackSound) {
+		text += "track_sound=" + v.TrackSound + "\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -3071,6 +3082,14 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.SrcMode = mode
+	}
+	if q.Has("trackSound") {
+		if !slices.Contains(uiTrackSounds, q.Get("trackSound")) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TrackSound = q.Get("trackSound")
 	}
 	var (
 		hasBroadcast bool

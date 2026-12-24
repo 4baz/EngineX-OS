@@ -29805,6 +29805,23 @@ console.log("OK_PENDING_BPM_460");
         for key in ("Output Resampler", "5.4 Sinc", "5.3 Cubic", "48 kHz Direct", note):
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
+    def test_track_sound_row(self):
+        # #464: on every model, beside the Output Resampler, heard at once (no restart), and read from every place the page gets settings from.
+        self.assertEqual(bp.PLAYBACK_ENTRIES.count('objectName: "EngineX_TrackSound"'), 1)
+        block = bp.PLAYBACK_ENTRIES.partition('objectName: "EngineX_TrackSound"')[2].partition("EntryBase.")[0]
+        for line in ('text: "Track Sound"', 'visible: !root.scOff("song-sound") && !root.scOff("dsp-guards")\n', 'ids: ["clean", "stock"]',
+                     'values: ["Clean", "Stock"]', 'currentValue: values[Math.max(0, ids.indexOf(root.scTrackSound))]',
+                     'root.scCall("trackSound=" + ids[index])'):
+            self.assertIn(line, block)
+        self.assertTrue(bp.PLAYBACK_ENTRIES.partition('objectName: "EngineX_TrackSound"')[2].partition("objectName: ")[2].startswith('"EngineX_OutputSrc"'))
+        self.assertEqual(bp.SERVICES_MAIN.count('property string scTrackSound: "clean"'), 1)
+        self.assertEqual(bp.SERVICES_MAIN.count('scTrackSound = v.trackSound'), 1)
+        self.assertEqual(bp.SERVICES_MAIN.count('else if (key === "trackSound")'), 1)
+        self.assertEqual(bp.SERVICES_MAIN.count('else if (key === "track_sound")'), 1)
+        d = bp.load_dict()
+        for key in ("Track Sound", "Clean", "Stock"):
+            self.assertIn(key, d, f"missing i18n.tsv row for {key}")
+
 
 class EngineXChoiceRowsTest(unittest.TestCase):
     """Maintainer 2026-12-22: "Language selection should no longer use plus/minus controls, and neither should ... some other options. It feels
