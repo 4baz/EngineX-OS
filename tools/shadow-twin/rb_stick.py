@@ -54,7 +54,7 @@ CODECS = {
 
 # rekordbox counts time from the first sample its decoder gives out, with the encoder's delay in front of the music;
 # Engine leaves the delay out (pkg/offsetengine). In samples, for what ffmpeg's encoders write.
-DELAY = {"mp3": 1105, "mp3-noinfo": 1105, "m4a": 2112}
+DELAY = {"mp3": 1105, "mp3-noinfo": 1105, "m4a": 1024}
 
 
 def synth(seconds: float, bpm: float, first_beat_ms: float, seed: int = 1) -> np.ndarray:
