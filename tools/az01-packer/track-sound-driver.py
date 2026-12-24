@@ -20,6 +20,8 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        kmoves  the moves of above, and the choice changed in the middle of the sound
        beat    two decks in SYNC on the same beat, one with Key Lock and one without, at tempos of 0.02 to 16 % and with two songs of 127.93 and 126.31
                BPM: how far apart their beats are heard, TRACK_BEAT seconds each way (default 40; 300 shows that nothing adds up); then the leader moves
+       same    two decks in SYNC at the same place of the same song, both with Key Lock, TRACK_SAME='1.5 -6' %: how loud the two are together, against one of them, by
+               band: +6 dB is the same sound twice, +3 dB two strangers; a minute after a start, then after jumps, a hot cue, and moves of the tempo
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
 import sys
@@ -28,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -86,6 +88,22 @@ def songs(folder):
             x[i:i + len(m)] += 0.4 * m
             x[i:i + len(bar)] += 0.08 * np.sin(2 * np.pi * rng.choice([110, 131, 147, 165, 196]) * bar) * np.exp(-5 * bar)
         write(name, sr, x[:n])
+    for sr in (44100, 48000):  # drums, hats, a voice of noise and chords, no two beats the same
+        n = 200 * sr
+        x, step, low_end = np.zeros(n + sr), 60 / 128 / 4 * sr, np.arange(int(0.25 * sr)) / sr
+        for k in range(int(n / step)):
+            i, noise = int(round(k * step)), rng.standard_normal(int(0.1 * sr))
+            t = np.arange(len(noise)) / sr
+            x[i:i + len(noise)] += (0.1 if k % 4 == 2 else 0.05) * np.diff(noise, prepend=0) * np.exp(-t * (30 if k % 4 == 2 else 80))
+            if k % 4 == 0:
+                x[i:i + len(low_end)] += 0.45 * np.sin(2 * np.pi * (52 * low_end + 60 / 28 * (1 - np.exp(-28 * low_end)))) * np.exp(-12 * low_end)
+            if k % 8 == 4:
+                x[i:i + len(noise)] += 0.12 * noise * np.exp(-t * 40)
+            if k % 16 == 0:
+                bar = np.arange(int(16 * step)) / sr
+                for hz in 110 * 2 ** (rng.choice(24, 4, replace=False) / 12):
+                    x[i:i + len(bar)] += sum(0.03 / h * np.sin(2 * np.pi * h * hz * bar[:len(x[i:i + len(bar)])] + rng.uniform(0, 6)) for h in range(1, 12)) * np.minimum(1, bar[:len(x[i:i + len(bar)])] * 50) * np.exp(-0.8 * bar[:len(x[i:i + len(bar)])])
+        write("same-%d" % sr, sr, 0.8 * x[:n])
 
 
 def chirp(sr):
@@ -521,6 +539,136 @@ def case_beat():
                     turns += [round(g[0], 3) for g in apart(1)]
                 say("INFO", name + ", Key Lock of deck 2 off, on, off, on", "%s ms" % turns)
                 say("INFO", name + ", the leader's tempo moves by +-3 %", "while it moves %s, after it %s (ms, and the furthest single beat)" % ([tuple(round(v, 3) for v in g) for g in moved], [tuple(round(v, 3) for v in g) for g in rest]))
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+    tempo(1, 0)
+
+
+SAME_BANDS = ((80, 250), (250, 1000), (1000, 3000), (3000, 8000), (8000, 16000))
+
+
+def together(one, two, late):
+    """The level of the two together over the level of one, for each half second and band; and how many samples more than `late` the second one is behind."""
+    n = len(one)
+    f, a_, b_ = np.fft.rfftfreq(n, 1 / RATE), np.fft.rfft(one), np.fft.rfft(two)
+    b_ = b_ * np.exp(2j * np.pi * f * late / RATE)
+    cross = np.conj(a_) * b_ * (f > 300) * (f < 12000)
+    c = np.fft.irfft(cross, 8 * n)
+    k = int(np.argmax(np.concatenate([c[-8000:], c[:8000]])))
+    rows = []
+    for lo, hi in SAME_BANDS:
+        band = (f >= lo) * (f < hi)
+        u, v = np.fft.irfft(a_ * band, n), np.fft.irfft(b_ * band, n)
+        v *= np.sqrt(np.mean(u ** 2) / max(np.mean(v ** 2), 1e-20))
+        half = RATE // 2
+        rows.append([10 * np.log10(2 * np.sum((u[i:i + half] + v[i:i + half]) ** 2) / max(np.sum(u[i:i + half] ** 2 + v[i:i + half] ** 2), 1e-20) + 1e-9) for i in range(0, n - half + 1, half)])
+    return np.array(rows), (k - 8000) / 8
+
+
+def case_same():
+    one_box = a.board not in ("JP07", "JP08", "JP13", "JP14")
+    if one_box:  # deck 1 in the main output, deck 2 in the headphones
+        for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
+                                   ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
+                                   ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)):
+            try:
+                put("/Engine/Mixer/" + path, field, value)
+            except RuntimeError as e:
+                say("INFO", "mixer", repr(e)[:120])
+    rate = 48000 if "48000" in os.environ.get("TRACK_SONG", "same-44100") else 44100
+
+    def tap_(path):
+        put(path, "state", True)
+        time.sleep(0.1)
+        put(path, "state", False)
+
+    def places():
+        return js("[1,2].map(d=>tr('/Engine/Deck'+d+'/Track/TrackPosition').unnormalized).join()")
+
+    def join():
+        """Deck 2 goes to where deck 1 is; SYNC puts it on the beat."""
+        for _ in range(8):
+            js("(function(){const p=tr('/Engine/Deck1/Track/TrackPosition').unnormalized+%d,l=tr('/Engine/Deck1/Track/TrackLength').unnormalized;tr('/Engine/Deck2/Track/SetSongPosition').value=p/l;return 1})()" % int(0.02 * rate))
+            time.sleep(2)
+            one, two = (float(v) for v in str(places()).split(","))
+            if abs(two - one) < 0.12 * rate:
+                return True
+        say("INFO", "same", "deck 2 is not beside deck 1: %.0f and %.0f" % (one, two))
+        return False
+
+    def record(seconds):
+        at, count = frames(), int(seconds * RATE)
+        until(frames, lambda n: n >= at + count, seconds * 20 + 20, 0.1)
+        with open(PCM, "rb") as f:
+            f.seek(at * 4 * a.channels)
+            x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
+        return x[:, 0].copy(), x[:, 2 * BEAT_PAIR].copy()
+
+    late, song = 0.0, os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+
+    def look(text, seconds, floor=None):
+        rows, more = together(*record(seconds), late)
+        detail = "; ".join("%d to %d Hz %+.2f dB, lowest half second %+.2f" % (lo, hi, 10 * np.log10(np.mean(10 ** (r / 10))), r.min()) for (lo, hi), r in zip(SAME_BANDS, rows)) + "; %+.2f samples apart" % more
+        if floor is None:
+            say("INFO", text, detail)
+        else:
+            check(min(10 * np.log10(np.mean(10 ** (r / 10))) for r in rows) > floor, text, detail)
+        return more
+
+    load_song(song, 1), load_song(song, 2)
+    cue = False
+    for name in ["reference"] + os.environ.get("TRACK_WAYS", "stock clean").split():
+        sound("clean" if name == "reference" else name)
+        for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()][:1 if name == "reference" else None]:
+            for d in (1, 2):
+                put("/Engine/Deck%d/Play" % d, "state", False)
+                put("/Engine/Deck%d/Track/KeyLock" % d, "state", name != "reference")
+                go_to(4, d)
+            tempo(1, pct)
+            time.sleep(0.5)
+            put("/Engine/Deck1/Play", "state", True)
+            tap_("/Engine/Deck1/RequestMaster")
+            put("/Engine/Deck2/Play", "state", True)
+            time.sleep(0.5)
+            tap_("/Engine/Deck2/Sync")
+            time.sleep(1)
+            join()
+            if name == "reference":  # without Key Lock both are the song itself: how much later the headphones are than the main output
+                n = 1 << 19
+                x, y = record(n / RATE)
+                c = np.fft.irfft(np.conj(np.fft.rfft(x)) * np.fft.rfft(y), n)
+                k = int(np.argmax(c))
+                late = float(k if k < n // 2 else k - n)
+                late += look("two decks without Key Lock, %+.1f %%" % pct, 10)
+                look("the same, laid on each other (%.2f samples)" % late, 10)
+                continue
+            floor, text = 5.5 if name == "clean" else None, "%s, two decks with Key Lock, %+.1f %%, " % (name, pct)
+            look(text + "a start", float(os.environ.get("TRACK_BEAT", "40")), floor)
+            for _ in range(2):
+                time.sleep(0.37)
+                join()
+                look(text + "deck 2 jumps away and back", 8, floor)
+            for path in ("QuickCue1", "BeatJump/JumpForward"):
+                full = "/Engine/Deck1/Track/" + path
+                if js("tr(%s)?1:0" % json.dumps(full)):
+                    if path == "QuickCue1" and not cue:  # the first time it is set
+                        cue = True
+                        tap_(full)
+                        time.sleep(3)
+                    tap_(full)
+                    time.sleep(1)
+                    join()
+                    look(text + "after " + path, 8, floor)
+            for i in range(60):
+                tempo(1, pct + 3 * np.sin(i / 5.0))
+                time.sleep(0.1)
+            tempo(1, pct)
+            time.sleep(1)
+            look(text + "after the tempo has moved by +-3 %", 10, floor)
+            if name == "clean":  # and the choice is made while they play
+                sound("stock"), sound("clean")
+                time.sleep(1)
+                look(text + "Track Sound to Stock and back", 8, floor)
     for d in (1, 2):
         put("/Engine/Deck%d/Play" % d, "state", False)
     tempo(1, 0)
