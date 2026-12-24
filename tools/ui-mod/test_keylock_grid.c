@@ -53,6 +53,7 @@ static void *(*swr_new)(void);
 static int (*swr_go)(void *), (*opt_int)(void *, const char *, int64_t, int), (*opt_text)(void *, const char *, const char *, int), (*opt_format)(void *, const char *, int, int);
 static int (*swr_in_out)(void *, void *, int, const void *, int);
 static int64_t (*swr_delay)(void *, int64_t);
+static void (*swr_end)(void **);
 static void swr_find(void) {
     void *u = NULL, *l = NULL;
     static const char *const names[][2] = {{"libavutil.so.56", "libswresample.so.3"}, {"libavutil.so.59", "libswresample.so.5"}, {"libavutil.so.57", "libswresample.so.4"}};
@@ -62,6 +63,7 @@ static void swr_find(void) {
     swr_go = (int (*)(void *))dlsym(l, "swr_init");
     swr_in_out = (int (*)(void *, void *, int, const void *, int))dlsym(l, "swr_convert");
     swr_delay = (int64_t (*)(void *, int64_t))dlsym(l, "swr_get_delay");
+    swr_end = (void (*)(void **))dlsym(l, "swr_free");
     opt_int = (int (*)(void *, const char *, int64_t, int))dlsym(u, "av_opt_set_int");
     opt_text = (int (*)(void *, const char *, const char *, int))dlsym(u, "av_opt_set");
     opt_format = (int (*)(void *, const char *, int, int))dlsym(u, "av_opt_set_sample_fmt");
@@ -118,9 +120,9 @@ static void between_of(struct between *r, float *const *to, int n);
 
 /* Engine's reader, made of zeros and set up by its own functions. */
 #if defined(__aarch64__)
-enum { CHANNELS = 40, IN = 64, PITCH = 140, BETWEEN = 152, MODE = 268, POSITION = 280, FETCH = 8, SOUND_ROOMS = 200, SOUND_OF = 240, WORDS = 48 };
+enum { CHANNELS = 40, IN = 64, PITCH = 140, BETWEEN = 152, MODE = 268, POSITION = 280, FETCH = 8, SOUND_CHANNELS = 8, SOUND_ROOMS = 200, SOUND_OF = 240, WORDS = 48 };
 #else
-enum { CHANNELS = 24, IN = 48, PITCH = 116, BETWEEN = 124, MODE = 212, POSITION = 224, FETCH = 4, SOUND_ROOMS = 100, SOUND_OF = 132, WORDS = 64 };
+enum { CHANNELS = 24, IN = 48, PITCH = 116, BETWEEN = 124, MODE = 212, POSITION = 224, FETCH = 4, SOUND_CHANNELS = 4, SOUND_ROOMS = 100, SOUND_OF = 132, WORDS = 64 };
 #endif
 struct deck {
     _Alignas(16) char reader[512], sound[3][256], source[64];
@@ -133,8 +135,23 @@ struct deck {
 static uintptr_t fetch_between; /* the reader's own function for that case */
 static uintptr_t slot(const void *o, unsigned n) { return (*(uintptr_t *const *)o)[n]; }
 
+static struct deck *alive[16];
+/* A deck's stretcher and buffers, ten megabytes and more. */
+static void give_back(struct deck *d) {
+    if (d->speed == 0) return;
+    d->speed = 0;
+    void *stretcher = SET(d->reader, READER_STRETCHER, void *);
+    ((void (*)(void *))slot(stretcher, KEYLOCK_GONE))(stretcher);
+    void (*const operator_delete)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "_ZdlPv");
+    for (int i = 0; i < 3; i++) for (int c = 0; c < 2; c++) operator_delete(SET(d->sound[i], SOUND_CHANNELS + 3 * c * (int)sizeof(void *), void *));
+    if (d->between_rates.swr) swr_end(&d->between_rates.swr);
+}
 static uintptr_t vtable;
 static void make(struct deck *d, double rate, float key) {
+    give_back(d);
+    unsigned i = 0;
+    while (alive[i] && alive[i] != d) i++;
+    alive[i] = d;
     memset(d, 0, sizeof *d);
     SET(d->reader, 0, uintptr_t) = vtable;
     SET(d->source, 0, uintptr_t *) = source_slots;
@@ -362,6 +379,7 @@ static void all_rates(const char *name) {
                 sfx_ticks += 1000;
                 song_rate = rates[r];
                 make(&d, units[u], 1);
+                starts = took = 0;
                 tempo(&d, 1.5);
                 for (int start = 0; start < 12; start++) {
                     seed = seed * 1103515245u + 12345u;
@@ -482,6 +500,7 @@ static void check(const char *path) {
             if (stage == 1) assert(corner < fmax(4, official[i] * 1.2));
         }
     }
+    for (unsigned i = 0; alive[i]; i++) give_back(alive[i]); /* while this program's functions are the ones that are called */
 }
 
 int main(int argc, char **argv) {
