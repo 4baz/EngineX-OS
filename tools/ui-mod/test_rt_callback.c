@@ -493,47 +493,62 @@ static void rt_song_decks(int frames) {
     assert(!rt_song_missed);
 }
 
-/* Four decks with key lock (keylock_exact.h): a stretcher each that answers as the library does, while the tempo moves, the song jumps, the key is
- * shifted and the choice is changed. */
-static struct rt_stretcher { int length; int64_t in; } rt_stretchers[4];
+/* Four decks with key lock (keylock_curve.h): a stretcher each that calls its curve as the library does, while the tempo moves, the song jumps, the key is
+ * shifted, the choice is changed, and with one that is made and deleted all the time. */
+static float rt_kl_block[2][2 * 1200];
+static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; } rt_stretchers[5];
+static uintptr_t rt_kl_table[17];
 static unsigned rt_keylock_blocks;
-static int rt_kl_need(void *self) { (void)self; return 512; }
-static int rt_kl_in(void *self, float *const *in, int n) { (void)in; ((struct rt_stretcher *)self)->in += n; return 0; }
-static int rt_kl_out(void *self, float *const *to) { (void)to; return ((struct rt_stretcher *)self)->length; }
-static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->in = 0; return 0; }
-static int64_t rt_kl_place(void *self) { const struct rt_stretcher *t = self; return t->in - 2048 - (t->length & 7); }
-static int rt_kl_pitch(float pitch, void *self, float *stretch, int sync) {
-    struct rt_stretcher *t = self;
-    (void)pitch, (void)sync;
-    t->length = (int)(*stretch * 512);
-    *stretch = (float)t->length / 512;
-    return 0;
+static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0; return 0; }
+static int rt_kl_front(void *self, float *const *in, int n, float *const *out, int how) {
+    (void)in, (void)n, (void)how;
+    return hook_keylock_curve_standard(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
 }
-static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) {
-    struct rt_stretcher *t = self;
-    (void)sync;
-    t->length = (int)(stretch * 512);
-    *pitch *= (float)t->length / (stretch * 512);
-    return 0;
+static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
+static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
+static void rt_kl_gone(void *self) { (void)self; }
+static int rt_kl_curve(float step, void *core, float *const *in, int n, float *const *out) {
+    double *at = &((struct { const void *vtable; double at; } *)core)->at;
+    int given = 0;
+    (void)in;
+    for (; (int)*at < n; *at += (double)step) out[0][given] = out[1][given] = 0.25f, given++;
+    *at -= n;
+    return given;
 }
 static void rt_keylock_init(void) {
-    keylock_need = rt_kl_need, keylock_in = rt_kl_in, keylock_out = rt_kl_out, keylock_start = rt_kl_start, keylock_place = rt_kl_place;
-    keylock_exact_pitch = rt_kl_pitch, keylock_exact_stretch = rt_kl_stretch;
+    keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
+    keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
+    keylock_cores[0] = (uintptr_t)rt_kl_table;
+    for (unsigned d = 0; d < 5; d++) {
+        rt_stretchers[d].inner = &rt_stretchers[d].within;
+        rt_stretchers[d].within.channels = 2;
+        rt_stretchers[d].within.core = &rt_stretchers[d].core;
+        rt_stretchers[d].core.vtable = rt_kl_table;
+    }
 }
 static void rt_keylock_decks(void) {
     const unsigned now = rt_keylock_blocks++;
     const int was = song_on;
+    float pitch = 1.0f, *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
     song_on = now % 97 < 80;
-    for (unsigned d = 0; d < 4; d++) {
+    for (unsigned d = 0; d < 5; d++) {
         struct rt_stretcher *t = &rt_stretchers[d];
-        float pitch = d == 3 && now % 64 < 16 ? 1.059463f : 1.0f;
-        if (now % (300 + d) == 0) hook_keylock_start(t);
-        const int64_t place = hook_keylock_place(t);
-        assert(hook_keylock_stretch(1.0f / (0.92f + 0.05f * (float)d + 0.0001f * (float)(now / 8 % 100)), t, &pitch, 1) == 0);
-        const int need = hook_keylock_need(t);
-        assert(need == 512 && place <= t->in && hook_keylock_in(t, NULL, need) == 0 && hook_keylock_out(t, NULL) == t->length);
-        const struct sc_keylock *k = keylock_of(t);
-        assert(!k || !k->on || (k->ahead < sc_keylock_far(k) + 1 && k->ahead > -sc_keylock_far(k) - 1));
+        const float stretch = 1.0f / (0.92f + 0.05f * (float)d + 0.0001f * (float)(now / 8 % 100));
+        const int whole = (int)(stretch * 512);
+        for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        if (d == 4 && now % 40 == 39) hook_keylock_gone(t);
+        if (now % (300 + d) == 0 || (d == 4 && now % 40 == 0)) {
+            hook_keylock_start(t);
+            hook_keylock_stretch(stretch, t, &pitch, 1);
+            assert(hook_keylock_front(t, out, 256, out, 0) > 200);
+        }
+        assert(hook_keylock_place(t) <= t->in);
+        hook_keylock_stretch(stretch, t, &pitch, 1);
+        const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
+        const int given = hook_keylock_curve_standard(step, &t->core, out, whole, out);
+        assert(given > 0 && given < 600);
+        for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
+        t->in += 512;
     }
     song_on = was;
 }
@@ -658,8 +673,8 @@ static void *rt_contended_controls(void *unused) {
 #endif
 
 int main(int argc, char **argv) {
-    rt_song_init();
     rt_keylock_init();
+    rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
     for (unsigned i = 0; i < MAX_FRAMES * 8u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;

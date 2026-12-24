@@ -108,7 +108,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
-#include "keylock_exact.h"
+#include "keylock_curve.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
 
@@ -4616,9 +4616,9 @@ struct engine_build {
     // reset, and its function), and TrackDeck's two handlers that ask for a reset: with a place in the event (a jump, SYNC, MASTER), and with
     // the deck's own (the end of a scratch, a jump off the beat). 0: not verified, not installed.
     uint32_t sync_step_slot, sync_step_fn, sync_reset_fn, sync_ask_fn, sync_ask_own_fn;
-    // Key Lock (keylock_exact.h): the vtables of the time stretcher Engine uses, CElastiqueProV3Direct, and of CElastiqueV3Direct behind it,
-    // whose slots 13 and 14 set stretch and pitch with one of the two exact. 0: not verified, not installed.
-    uint32_t keylock_vtable, keylock_inner_vtable;
+    // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for Engine's
+    // timeStretchAlgorithm `Efficient`, which every unit has, and `Pro`; and what stands in their slot 9, the curve. 0: not verified, not installed.
+    uint32_t keylock_vtable, keylock_core_vtable[2], keylock_curve_fn[2];
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -7161,6 +7161,8 @@ static int song_on;                          // the choice is clean
 static int song_asked;                       // a deck was read without key lock
 static unsigned song_loads;                  // songs and Stems that were given to a deck
 static unsigned song_step, song_used;        // song_guard.h: the step now, and whether a deck was read this way in this block
+static struct sc_curve_room *keylock_rooms;  // the same for decks with key lock (keylock_curve.h): the memory of hook_keylock_curve,
+static void (*keylock_gone)(void *self);     // when it is installed
 
 static int song_sound_of(const char *value) {
     const size_t n = strcspn(value, " \t\r\n");
@@ -8283,6 +8285,11 @@ static void song_sound_poll(void) {
         if (!block) return;
         song_decks = (struct song_deck *)(((uintptr_t)block + 15) & ~(uintptr_t)15);
     }
+    if (keylock_gone && !keylock_rooms) { // decks with key lock (keylock_curve.h)
+        struct sc_curve_room *rooms = (struct sc_curve_room *)sc_mem_take(SC_CURVE_STRETCHERS * sizeof *rooms, "the clean track sound", &said);
+        if (!rooms) return;
+        __atomic_store_n(&keylock_rooms, rooms, __ATOMIC_RELEASE);
+    }
     if (!t->song && !(t->song = song_table(64))) return;
     if (!t->less && !(t->less = song_table(32))) return;
     t->parts = SONG_PART_TAPS == 64 ? t->song : t->less;
@@ -9324,7 +9331,7 @@ static const struct engine_build engine_builds[] = {
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c,
-     .keylock_vtable = 0x2e73b50, .keylock_inner_vtable = 0x2e73d48,
+     .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18},
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9544,7 +9551,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8,
-     .keylock_vtable = 0x2cb25e8, .keylock_inner_vtable = 0x2cb26e4,
+     .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979},
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
@@ -9618,7 +9625,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88,
-     .keylock_vtable = 0x2d33ee8, .keylock_inner_vtable = 0x2d33fe4,
+     .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240}, .keylock_curve_fn = {0x202c1f5, 0x2024219},
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
@@ -10038,123 +10045,113 @@ static void install_sync_phase(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: synced decks land on the beat after a jump of the master\n");
 }
 
-/* keylock_exact.h in Engine. A deck with key lock drives its time stretcher in blocks, always in this order: where are you, (another stretch,) how much
- * do you need, here it is, (work,) give me what is ready. All of it goes through the stretcher's vtable, so seven slots of it are ours. While the choice
- * is `stock` they pass everything on; a change of the choice counts from the next block on, 12 ms later. */
-enum { KEYLOCK_GONE = 1, KEYLOCK_IN = 5, KEYLOCK_OUT = 7, KEYLOCK_NEED = 11, KEYLOCK_EXACT_PITCH = 13, KEYLOCK_EXACT_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
-static struct sc_keylock keylocks[SC_KEYLOCK_STRETCHERS];
-static int (*keylock_in)(void *self, float *const *in, int n), (*keylock_out)(void *self, float *const *out), (*keylock_need)(void *self), (*keylock_start)(void *self);
-static int (*keylock_exact_pitch)(float pitch, void *self, float *stretch, int sync), (*keylock_exact_stretch)(float stretch, void *self, float *pitch, int sync);
+/* keylock_curve.h in Engine. The stretcher a deck holds passes its calls on to an object that passes them on to the one that does the work, and that one
+ * calls its slot 9 for the curve: ours is there instead. Five slots of the outer one are watched: a start, its first samples, the stretch
+ * Engine asks for, the place it is told, and the end. While the choice is `stock` the library's curve plays, bit for bit, and ours only keeps up with it, so the choice counts at
+ * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
+ * hook_song_frame, a second or two after the first deck with key lock was started. */
+enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_CURVE = 9, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
+static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
+static uintptr_t keylock_cores[2]; // the vtables of the objects that do the work, `Efficient` and `Pro`
+static int (*keylock_curve[2])(float step, void *core, float *const *in, int n, float *const *out);
+static int (*keylock_start)(void *self), (*keylock_front)(void *self, float *const *in, int n, float *const *out, int how);
+static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync);
 static int64_t (*keylock_place)(void *self);
-static void (*keylock_gone)(void *self);
 
-static struct sc_keylock *keylock_of(const void *self) { return sc_keylock_find(keylocks, self, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED)); }
+static void *keylock_core(void *self) { return SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), 2 * sizeof(void *), void *); }
+static struct sc_curve *keylock_of(const void *core) { return sc_curve_find(keylocks, core, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED)); }
 
-// The length of the next block, with the pitch as it is. 0: the library did not take it.
-static int keylock_length(struct sc_keylock *k, int length) {
-    float stretch = sc_keylock_ask(k, length);
-    k->length = length;
-    k->on = !keylock_exact_pitch(1.0f, k->stretcher, &stretch, 1) && sc_keylock_took(k, length, stretch);
-    return k->on;
+static int hook_keylock_curve(int pro, float step, void *core, float *const *in, int n, float *const *out) {
+    struct sc_curve *k = keylock_of(core);
+    if (!k || !k->known) return keylock_curve[pro](step, core, in, n, out);
+    const int same = in[0] == out[0];
+    if (n <= 0 || !(step > 0.4f && step < 4.0f) || (same && n > SC_CURVE_BLOCK)) { // a song of 192 kHz far below its tempo
+        k->known = 0;
+        k->first = k->last;
+        return keylock_curve[pro](step, core, in, n, out);
+    }
+    const struct song_tables *t = __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE);
+    const unsigned guard = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
+    const int on = __atomic_load_n(&song_on, __ATOMIC_RELAXED);
+    struct sc_curve_room *rooms = __atomic_load_n(&keylock_rooms, __ATOMIC_ACQUIRE);
+    if (on && !t && !__atomic_load_n(&song_asked, __ATOMIC_RELAXED)) __atomic_store_n(&song_asked, 1, __ATOMIC_RELEASE);
+    if (rooms && !k->room) sc_curve_lodge(k, &rooms[k - keylocks]);
+    const float *from[2] = {in[0], in[1]};
+    if (k->room && same) // the library's curve writes over it
+        for (unsigned c = 0; c < 2; c++) from[c] = memcpy(k->room->block[c], in[c], (size_t)n * sizeof(float));
+    const int theirs = keylock_curve[pro](step, core, in, n, out);
+    if (on && t && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
+    return sc_curve_run(k, step, from, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL);
+}
+static int hook_keylock_curve_standard(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(0, step, core, in, n, out); }
+static int hook_keylock_curve_pro(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(1, step, core, in, n, out); }
+
+static int hook_keylock_start(void *self) {
+    const int ret = keylock_start(self);
+    void *core = keylock_core(self);
+    const uintptr_t kind = SONG_FIELD(core, 0, uintptr_t);
+    const int channels = SONG_FIELD(SONG_FIELD(self, sizeof(void *), const char *), sizeof(void *), int);
+    if (channels != 2 || (kind != keylock_cores[0] && kind != keylock_cores[1])) return ret;
+    struct sc_curve *k = sc_curve_take(keylocks, core, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED));
+    if (k) sc_curve_start(k);
+    return ret;
+}
+
+static int hook_keylock_front(void *self, float *const *in, int n, float *const *out, int how) {
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) k->front = 1;
+    const int ret = keylock_front(self, in, n, out, how);
+    if (k) k->front = 0;
+    return ret;
 }
 
 static int hook_keylock_stretch(float stretch, void *self, float *pitch, int sync) {
-    struct sc_keylock *k = NULL;
-    if (sc_keylock_can(stretch, *pitch)) k = sc_keylock_take(keylocks, self, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED));
-    else if ((k = keylock_of(self))) k->on = 0, k->want = 0, k = NULL; // a shifted key
-    if (k) {
-        sc_keylock_want(k, stretch);
-        if (__atomic_load_n(&song_on, __ATOMIC_RELAXED) && k->block && !k->refused && keylock_length(k, sc_keylock_next(k))) return 0;
-        k->on = 0;
-    }
-    return keylock_exact_stretch(stretch, self, pitch, sync);
-}
-
-static int hook_keylock_need(void *self) {
-    const int need = keylock_need(self);
-    struct sc_keylock *k = keylock_of(self);
-    if (!k || !(k->want > 0) || need <= 0) return need;
-    sc_keylock_block(k, need);
-    const int clean = __atomic_load_n(&song_on, __ATOMIC_RELAXED) && !k->refused, next = sc_keylock_next(k);
-    if (clean ? k->on && next == k->length : !k->on) return need;
-    if (clean && !keylock_length(k, next)) k->refused = 1;
-    if (!clean || k->refused) { // the choice was changed while the deck plays, or the library does not want to
-        float one = 1.0f;
-        k->on = 0;
-        keylock_exact_stretch((float)k->want, self, &one, 1);
-    }
-    return keylock_need(self);
-}
-
-static int hook_keylock_in(void *self, float *const *in, int n) {
-    struct sc_keylock *k = keylock_of(self);
-    if (k) k->in = n, k->total += n;
-    return keylock_in(self, in, n);
-}
-
-static int hook_keylock_out(void *self, float *const *out) {
-    const int n = keylock_out(self, out);
-    struct sc_keylock *k = keylock_of(self);
-    if (k && k->on) sc_keylock_out(k, n);
-    return n;
-}
-
-static int hook_keylock_start(void *self) {
-    struct sc_keylock *k = keylock_of(self);
-    if (k) sc_keylock_start(k);
-    return keylock_start(self);
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) k->stretch = stretch;
+    return keylock_stretch(stretch, self, pitch, sync);
 }
 
 static int64_t hook_keylock_place(void *self) {
     const int64_t says = keylock_place(self);
-    struct sc_keylock *k = keylock_of(self);
-    return k && k->on ? sc_keylock_place(k, says) : says;
+    const struct sc_curve *k = keylock_of(keylock_core(self));
+    return k ? sc_curve_place(k, says) : says;
 }
 
-// It is deleted: the next one at this address must not find the tempo of this one.
+// It is deleted: the next one at this address begins with a start of its own.
 static void hook_keylock_gone(void *self) {
-    struct sc_keylock *k = keylock_of(self);
-    if (k) __atomic_store_n(&k->stretcher, NULL, __ATOMIC_RELEASE);
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) {
+        k->known = 0;
+        k->first = k->last;
+        __atomic_store_n(&k->of, NULL, __ATOMIC_RELEASE);
+    }
     keylock_gone(self);
 }
 
 static void install_keylock(uintptr_t base, size_t page) {
-    if (!hf_on(HF_SONG_SOUND) || !build || !build->keylock_vtable) return;
-    uintptr_t *slots = (uintptr_t *)(base + build->keylock_vtable);
-    const uintptr_t *inner = (const uintptr_t *)(base + build->keylock_inner_vtable);
-    const char *const *class = (const char *const *)slots[-1], *const *inner_class = (const char *const *)inner[-1]; // the typeinfo; its second word is the name
-#if defined(__aarch64__)
-    // both: ldr x0, [x0, #8]; ldr x3, [x0]; ldr x3, [x3, #its own slot]; and the two behind them differ in where the pitch and the stretch go
-    static const uint32_t pitch[3] = {0xf9400400u, 0xf9400003u, 0xf9403463u}, stretch[3] = {0xf9400400u, 0xf9400003u, 0xf9403863u};
-    static const uint32_t in_pitch[8] = {0xa9be7bfdu, 0x910003fdu, 0x3944c003u, 0xbd001fe0u, 0x35000123u, 0xf9400800u, 0x12001c44u, 0x910073e2u};
-    static const uint32_t in_stretch[8] = {0xa9be7bfdu, 0x910003fdu, 0x3944c003u, 0xbd001fe0u, 0x35000163u, 0xf9400800u, 0x12001c44u, 0x52800023u};
-    const uintptr_t mask = ~(uintptr_t)0;
-#else
-    static const uint16_t pitch[4] = {0x6840u, 0x6803u, 0x6b5bu, 0x4718u}, stretch[4] = {0x6840u, 0x6803u, 0x6b9bu, 0x4718u}; // Thumb
-    static const uint16_t in_pitch[14] = {0xf890u, 0x30d0u, 0xb530u, 0xb085u, 0xed8du, 0x0a03u, 0xb943u, 0x6880u, 0x4614u, 0xaa03u, 0x6805u, 0x9400u, 0x6b6cu, 0x47a0u};
-    static const uint16_t in_stretch[14] = {0xf890u, 0x30d0u, 0xb530u, 0xb085u, 0xed8du, 0x0a03u, 0xb953u, 0x6880u, 0x4614u, 0x2301u, 0x460au, 0xa903u, 0x6805u, 0x9400u};
-    const uintptr_t mask = ~(uintptr_t)1;
-#endif
-    if (strcmp(class[1], "21CElastiqueProV3Direct") || strcmp(inner_class[1], "18CElastiqueV3Direct") ||
-        memcmp((const void *)(slots[KEYLOCK_EXACT_PITCH] & mask), pitch, sizeof pitch) || memcmp((const void *)(slots[KEYLOCK_EXACT_STRETCH] & mask), stretch, sizeof stretch) ||
-        memcmp((const void *)(inner[KEYLOCK_EXACT_PITCH] & mask), in_pitch, sizeof in_pitch) || memcmp((const void *)(inner[KEYLOCK_EXACT_STRETCH] & mask), in_stretch, sizeof in_stretch))
-        return;
-    keylock_in = (int (*)(void *, float *const *, int))slots[KEYLOCK_IN];
-    keylock_out = (int (*)(void *, float *const *))slots[KEYLOCK_OUT];
-    keylock_need = (int (*)(void *))slots[KEYLOCK_NEED];
-    keylock_exact_pitch = (int (*)(float, void *, float *, int))slots[KEYLOCK_EXACT_PITCH];
-    keylock_exact_stretch = (int (*)(float, void *, float *, int))slots[KEYLOCK_EXACT_STRETCH];
-    keylock_start = (int (*)(void *))slots[KEYLOCK_START];
-    keylock_place = (int64_t (*)(void *))slots[KEYLOCK_PLACE];
+    if (!hf_on(HF_SONG_SOUND) || !build || !build->keylock_vtable || !song_frame_original) return;
+    uintptr_t *slots = (uintptr_t *)(base + build->keylock_vtable), *cores[2];
+    static const char *const names[2] = {"19CElastiqueEffV3Core", "17CElastiqueProCore"};
+    if (strcmp(((const char *const *)slots[-1])[1], "21CElastiqueProV3Direct")) return; // the typeinfo; its second word is the name
+    for (unsigned i = 0; i < 2; i++) {
+        cores[i] = (uintptr_t *)(base + build->keylock_core_vtable[i]);
+        if (strcmp(((const char *const *)cores[i][-1])[1], names[i]) || cores[i][KEYLOCK_CURVE] != base + build->keylock_curve_fn[i]) return;
+        keylock_cores[i] = (uintptr_t)cores[i];
+        keylock_curve[i] = (int (*)(float, void *, float *const *, int, float *const *))cores[i][KEYLOCK_CURVE];
+    }
     keylock_gone = (void (*)(void *))slots[KEYLOCK_GONE];
+    keylock_start = (int (*)(void *))slots[KEYLOCK_START];
+    keylock_stretch = (int (*)(float, void *, float *, int))slots[KEYLOCK_STRETCH];
+    keylock_place = (int64_t (*)(void *))slots[KEYLOCK_PLACE];
+    keylock_front = (int (*)(void *, float *const *, int, float *const *, int))slots[KEYLOCK_FRONT];
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_GONE, (uintptr_t)hook_keylock_gone, page);
-    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_IN, (uintptr_t)hook_keylock_in, page);
-    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_OUT, (uintptr_t)hook_keylock_out, page);
-    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_NEED, (uintptr_t)hook_keylock_need, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_START, (uintptr_t)hook_keylock_start, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_FRONT, (uintptr_t)hook_keylock_front, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_STRETCH, (uintptr_t)hook_keylock_stretch, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_PLACE, (uintptr_t)hook_keylock_place, page);
-    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_EXACT_STRETCH, (uintptr_t)hook_keylock_stretch, page);
-    fprintf(stderr, "engine-ui-hook: key lock keeps the exact pitch\n");
+    patch_pointer(HF_SONG_SOUND, cores[0] + KEYLOCK_CURVE, (uintptr_t)hook_keylock_curve_standard, page);
+    patch_pointer(HF_SONG_SOUND, cores[1] + KEYLOCK_CURVE, (uintptr_t)hook_keylock_curve_pro, page);
+    fprintf(stderr, "engine-ui-hook: decks with key lock are read through hook_keylock_curve\n");
 }
 
 /* Streaming Stems import-only guard (non-RT, runs on EMain):
