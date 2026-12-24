@@ -112,6 +112,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r3: About and the Web Console show which re-release is installed** | `pkg/webui/update.go` (`installedReRelease`), `build_packs.py`, `index.html` | 1156 | `409f32fd3` | About / Update on a deck | |
 | **r3: #543/#544 The same song on two synced decks no longer sounds like a flanger** | `keylock_grid.h`, `keylock_curve.h`, `engine_ui_hook.c` (`hook_keylock_begin`, `install_sync_near`) | 1157, 1158 | `b7ffbb72f` | the same song on two decks, with and without Key Lock | |
 | **r3: #545/#549 What the second reading of both Stems changes found** | `engine_ui_hook.c`, `stems_old.go`, `internal/stems/catalog.go` | 1159, 1160 | `f472abe18`, `01834ec5a`, `7a9803071` | a power cut while a song is finished | |
+| **r3: #549 Songs without Stems are listed, and the deck makes them** | `internal/stems/missing.go`, `pkg/webui/stems_missing.go`, `stems_old.go` (`endFirst`), `build_packs.py` (`scMgrStart`) | 1161 | `58090fbc9`, `119c4f908`, `8a222efb3` | songs without Stems, one of them mono | |
 
 ## 1b. Deferred to the next update
 
