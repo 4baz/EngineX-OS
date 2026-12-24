@@ -17551,6 +17551,37 @@ __attribute__((noinline)) static int stems_home_place(int olddirfd, const char *
     return syscall(SYS_renameat2, olddirfd, oldpath, AT_FDCWD, ours, 0) == 0;
 }
 
+/* #549: Engine deletes the Stems of a song that is made again: they wait in stems-old until the new ones are there. 1: done, Engine may believe them gone. */
+static int stems_old_moved; // Engine has a song in its queue whose old Stems wait: no folder that is read brings them back now
+__attribute__((noinline)) static int stems_old_keep(const char *path) {
+    char old[PATH_MAX], ours[PATH_MAX];
+    if (!is_engine() || !hf_on(HF_STEMS) || !sc_stems_old(path, 0, old, sizeof old) || !sc_stems_again(path)) return 0;
+    const int why = errno, second = sc_stems_ours(path, ours, sizeof ours) && raw_access(ours, F_OK) == 0;
+    char *name = strrchr(old, '/'), *home = name;
+    while (home > old && *--home != '/') {}
+    *home = 0;
+    (void)syscall(SYS_mkdirat, AT_FDCWD, old, 0755);
+    *home = '/';
+    *name = 0;
+    (void)syscall(SYS_mkdirat, AT_FDCWD, old, 0755);
+    *name = '/';
+    int moved = syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, old, 0) == 0; // the one that the song had; one of ours behind it goes for good, as always
+    if (moved && second) (void)syscall(SYS_unlinkat, AT_FDCWD, ours, 0);
+    if (!moved && errno == ENOENT && second && sc_stems_old(path, 1, old, sizeof old)) moved = syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, old, 0) == 0;
+    if (moved) __atomic_store_n(&stems_old_moved, 1, __ATOMIC_RELEASE);
+    errno = why;
+    return moved;
+}
+
+/* The new Stems are there: the old ones go. */
+__attribute__((noinline)) static void stems_old_done(const char *path) {
+    char old[PATH_MAX];
+    const int why = errno;
+    for (int ours = 0; ours < 2; ours++)
+        if (is_engine() && sc_stems_old(path, ours, old, sizeof old)) (void)syscall(SYS_unlinkat, AT_FDCWD, old, 0);
+    errno = why;
+}
+
 /* What Engine deletes is gone from both places: the song has no Stems then. */
 __attribute__((noinline)) static int stems_home_gone(const char *path, int rc) {
     char ours[PATH_MAX];
@@ -17562,6 +17593,7 @@ __attribute__((noinline)) static int stems_home_gone(const char *path, int rc) {
 
 HF_INTERPOSE(HF_STEMS)
 int unlink(const char *path) {
+    if (stems_old_keep(path)) return 0;
     static void *cache;
     int (*real)(const char *) = next_symbol(&cache, "unlink");
     return stems_home_gone(path, real ? real(path) : (int)syscall(SYS_unlinkat, AT_FDCWD, path, 0));
@@ -17569,6 +17601,7 @@ int unlink(const char *path) {
 
 HF_INTERPOSE(HF_STEMS)
 int remove(const char *path) {
+    if (stems_old_keep(path)) return 0;
     static void *cache;
     int (*real)(const char *) = next_symbol(&cache, "remove");
     if (!real) { errno = ENOSYS; return -1; }
@@ -17577,16 +17610,23 @@ int remove(const char *path) {
 
 HF_INTERPOSE(HF_STEMS)
 int unlinkat(int dirfd, const char *path, int flags) {
+    if (!(flags & AT_REMOVEDIR) && stems_old_keep(path)) return 0;
     static void *cache;
     int (*real)(int, const char *, int) = next_symbol(&cache, "unlinkat");
     int rc = real ? real(dirfd, path, flags) : (int)syscall(SYS_unlinkat, dirfd, path, flags);
     return flags & AT_REMOVEDIR ? rc : stems_home_gone(path, rc);
 }
 
+/* A finished file has its name: the service hears of it, and the old one of a song that was made again goes. */
+static void stems_made(int dirfd, const char *path) {
+    record_rendered_stem_path(dirfd, path, 1);
+    stems_old_done(path);
+}
+
 HF_INTERPOSE(HF_STEMS)
 int rename(const char *oldpath, const char *newpath) {
     if (stems_home_place(AT_FDCWD, oldpath, newpath)) {
-        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        stems_made(AT_FDCWD, newpath);
         return 0;
     }
     static void *cache;
@@ -17596,14 +17636,14 @@ int rename(const char *oldpath, const char *newpath) {
 #else
     int rc = real ? real(oldpath, newpath) : (int)syscall(SYS_renameat2, AT_FDCWD, oldpath, AT_FDCWD, newpath, 0);
 #endif
-    if (rc == 0) record_rendered_stem_path(AT_FDCWD, newpath, 1);
+    if (rc == 0) stems_made(AT_FDCWD, newpath);
     return rc;
 }
 
 HF_INTERPOSE(HF_STEMS)
 int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
     if (stems_home_place(olddirfd, oldpath, newpath)) {
-        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        stems_made(AT_FDCWD, newpath);
         return 0;
     }
     static void *cache;
@@ -17613,14 +17653,14 @@ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpat
 #else
     int rc = real ? real(olddirfd, oldpath, newdirfd, newpath) : (int)syscall(SYS_renameat2, olddirfd, oldpath, newdirfd, newpath, 0);
 #endif
-    if (rc == 0) record_rendered_stem_path(newdirfd, newpath, 1);
+    if (rc == 0) stems_made(newdirfd, newpath);
     return rc;
 }
 
 HF_INTERPOSE(HF_STEMS)
 int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
     if (stems_home_place(olddirfd, oldpath, newpath)) {
-        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        stems_made(AT_FDCWD, newpath);
         return 0;
     }
     static void *cache;
@@ -17637,7 +17677,7 @@ int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpa
         rc = (errno = ENOSYS, -1);
 #endif
     }
-    if (rc == 0) record_rendered_stem_path(newdirfd, newpath, 1);
+    if (rc == 0) stems_made(newdirfd, newpath);
     return rc;
 }
 
@@ -17698,6 +17738,31 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
 static struct { DIR *engines, *ours; } stems_dirs[8]; // engines: NULL free, 1 being filled
 static int stems_dirs_open;                           // how many are in use; nothing is looked up at 0
 
+/* #549: a library's Stems folder is read (a drive has come in, the unit has started). Old Stems that still wait for new ones have none coming: nothing of
+ * an earlier run is in Engine's queue. They go back to their place, before the first name is read. */
+__attribute__((noinline)) static void stems_old_back(const char *stems) {
+    static const char library[] = "/Engine Library/Stems";
+    char at[PATH_MAX], file[PATH_MAX], from[PATH_MAX];
+    const size_t n = strlen(stems), tail = sizeof library - 1;
+    if (n <= tail || strcmp(stems + n - tail, library) || __atomic_load_n(&stems_old_moved, __ATOMIC_ACQUIRE)) return;
+    if (snprintf(at, sizeof at, "%.*s.enginex/stems-old", (int)(n - 5), stems) >= (int)sizeof at) return;
+    static void *opens, *reads;
+    DIR *(*open_folder)(const char *) = next_symbol(&opens, "opendir");
+    struct dirent64 *(*next)(DIR *) = next_symbol(&reads, "readdir64");
+    DIR *old = open_folder && next ? open_folder(at) : NULL;
+    for (struct dirent64 *e; old && (e = next(old));) {
+        const size_t len = strlen(e->d_name);
+        const int ours = len > 8 && !strcmp(e->d_name + len - 8, ".enginex");
+        if (e->d_name[0] < '1' || e->d_name[0] > '9' || snprintf(file, sizeof file, "%s/%.*s", stems, (int)(ours ? len - 8 : len), e->d_name) >= (int)sizeof file ||
+            !sc_stems_old(file, ours, from, sizeof from)) continue;
+        char home[PATH_MAX];
+        const int second = sc_stems_ours(file, home, sizeof home);
+        if (raw_access(file, F_OK) == 0 || (second && raw_access(home, F_OK) == 0)) (void)syscall(SYS_unlinkat, AT_FDCWD, from, 0); // the new ones are there
+        else (void)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, ours && second ? home : file, 0);
+    }
+    if (old) closedir(old);
+}
+
 __attribute__((noinline)) static void stems_home_opened(DIR *dir) {
     char link[40], path[PATH_MAX], ours[PATH_MAX];
     const int why = errno;
@@ -17705,6 +17770,7 @@ __attribute__((noinline)) static void stems_home_opened(DIR *dir) {
     const ssize_t n = readlink(link, path, sizeof path - 1);
     if (n > 0) {
         path[n] = 0;
+        stems_old_back(path);
         const int fd = sc_stems_ours_dir(path, ours, sizeof ours) ? (int)syscall(SYS_openat, AT_FDCWD, ours, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_LARGEFILE) : -1;
         static void *cache;
         DIR *(*real)(int) = next_symbol(&cache, "fdopendir");

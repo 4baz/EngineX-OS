@@ -11372,7 +11372,8 @@ SERVICES_MAIN = """
 		scMgrPolling = true
 		try {
 			const x = new XMLHttpRequest()
-			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/requests/next")
+			// How many tracks Engine still has to make: the next one loses its old Stems only when its turn has come (#549).
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/requests/next?left=" + (scStemTotal > 0 ? Math.max(1, scStemCount) : 0))
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
 				scMgrPolling = false

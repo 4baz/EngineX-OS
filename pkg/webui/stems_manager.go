@@ -117,6 +117,10 @@ type stemsManagerState struct {
 	epoch string
 	// deckPolled is when the deck UI last asked for a request (GET /v1/enginex/stems/requests/next); zero until it has.
 	deckPolled time.Time
+	// waiting are the Recalculates whose new Stems may still be in Engine's queue, the oldest first, and sweptMounts what was mounted
+	// when the libraries were last looked through for old Stems (stems_old.go).
+	waiting     []stemsWaiting
+	sweptMounts *string
 	// leftoverMu lets one delete of left-over files run at a time.
 	leftoverMu sync.Mutex
 
@@ -978,6 +982,7 @@ func (st *stemsManagerState) expireRunning(now time.Time) {
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" && now.Sub(time.Unix(st.reqs[i].At, 0)) > stemsRunningDeadline {
 			st.reqs[i].Status, st.reqs[i].Reason = "failed", "no_answer"
+			st.endAgain(st.reqs[i].ID, false, now) // nobody knows whether Engine has it: its old Stems come back when Engine's queue is empty
 		}
 	}
 }
@@ -1016,13 +1021,17 @@ func (st *stemsManagerState) epochLocked() string {
 // asks only while it is idle, so at most one request runs at a time.
 // Before it hands one over, it checks the request again against a fresh scan (stemsHandOffProblem); a request whose track
 // changed since it was made ends there with its reason, and the next waiting one is checked.
+// The deck says how many tracks Engine still has to make Stems of (?left=): while there are two or more, no Recalculate is handed
+// over, so that a track loses its old Stems only when its turn has come (#549, stems_old.go).
 func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
+	left := stemsLeft(r)
 	st.mu.Lock()
 	now := time.Now()
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
+	held := func(q stemsRequest) bool { return left > 1 && q.Action == stemsActionRecalc }
 	want := stemsWanted{}
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" {
@@ -1030,13 +1039,14 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 			respond(w, map[string]any{"request": nil})
 			return
 		}
-		if q := st.reqs[i]; q.Status == "pending" {
+		if q := st.reqs[i]; q.Status == "pending" && !held(q) {
 			waiting = true
 			want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
 		}
 	}
 	scanned := st.seq
 	st.mu.Unlock()
+	s.settleWaiting(left, now)
 	if !waiting {
 		respond(w, map[string]any{"request": nil})
 		return
@@ -1055,7 +1065,7 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range st.reqs {
 		// A request made while the scan ran waits for the next poll: its pin may be newer than the scan.
-		if st.reqs[i].Status != "pending" || st.reqs[i].seq > scanned {
+		if st.reqs[i].Status != "pending" || st.reqs[i].seq > scanned || held(st.reqs[i]) {
 			continue
 		}
 		if why := s.stemsHandOffProblem(st.reqs[i], sc); why != "" {
@@ -1063,6 +1073,7 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		st.reqs[i].Status, st.reqs[i].At = "running", now.Unix()
+		st.beginAgain(st.reqs[i])
 		respond(w, map[string]any{"request": st.reqs[i]})
 		return
 	}
@@ -1125,6 +1136,7 @@ func (s *Server) stemsDeckPlayer(w http.ResponseWriter, r *http.Request) {
 	q.OriginTrackID, q.OriginUUID = stemFileOrigin(f)
 	st.reqs = append(st.reqs, q)
 	st.trim()
+	st.beginAgain(q)
 	st.mu.Unlock()
 	respond(w, map[string]any{"request": q})
 }
@@ -1252,12 +1264,19 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := &s.stemsMgr
+	var back []stemsWaiting
+	defer func() { // without the lock
+		for _, w := range back {
+			settleOldStems(w.lib, w.name)
+		}
+	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for i := range st.reqs {
 		if st.reqs[i].ID == body.ID && st.reqs[i].Status == "running" {
 			st.reqs[i].Status = body.Status
 			st.reqs[i].Reason = stems.SanitizeProvenanceTag(body.Reason)
+			back = st.endAgain(body.ID, body.Status == "done", time.Now())
 			respond(w, map[string]any{"ok": true})
 			return
 		}

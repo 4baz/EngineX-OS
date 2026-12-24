@@ -3,6 +3,7 @@
 #define ENGINE_UI_HOOK_TEST
 #define SC_STEMS_DRIVES "/tmp/enginex-test-stems-home/"
 #define UI_ROOT "/tmp/enginex-test-stems-ui"
+#define SC_STEMS_AGAIN "/tmp/enginex-test-stems-ui/stems-again"
 int hook_test_engine;
 #include "engine_ui_hook.c"
 #include <assert.h>
@@ -182,6 +183,72 @@ static void test_listing(void) {
           "the computer has taken the folder away: ours in its place");
 }
 
+/* #549: Stems that are made again. The service has named the file; Engine deletes it, and the new one comes later or never. */
+#define OLD LIB "/.enginex/stems-old/7 " UUID ".stems"
+#define OWN STATE "/Engine Library" // the unit's own library
+static void test_again(void) {
+    static int (*const way[])(const char *) = {unlink, remove};
+    for (int i = 0; i < 3; i++) {
+        clean();
+        setting("stems_home=library\n");
+        put(SC_STEMS_AGAIN, "/media/OTHER/Engine Library/Stems/7 " UUID ".stems\n" ENGINES "\n");
+        put(ENGINES, "old");
+        put(LIB "/Stems/8 " UUID ".stems", "another song");
+        errno = 7;
+        CHECK(!(i < 2 ? way[i](ENGINES) : unlinkat(AT_FDCWD, ENGINES, 0)) && errno == 7 && there(ENGINES) == 0 && !get(ENGINES) && raw(OLD),
+              "a song that is made again: Engine finds no Stems, and the old ones wait");
+        errno = 0;
+        CHECK((i < 2 ? way[i](ENGINES) : unlinkat(AT_FDCWD, ENGINES, 0)) == -1 && errno == ENOENT && raw(OLD), "deleted a second time: Engine hears that there is nothing");
+        CHECK(!(i < 2 ? way[i](LIB "/Stems/8 " UUID ".stems") : unlinkat(AT_FDCWD, LIB "/Stems/8 " UUID ".stems", 0)) && !raw(LIB "/Stems/8 " UUID ".stems") &&
+              !raw(LIB "/.enginex/stems-old/8 " UUID ".stems"), "a song that is not named is deleted for good");
+        put(TEMP, "new");
+        CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && is(ENGINES, "new") && !raw(OLD), "the new ones are there: the old ones go");
+    }
+    clean();
+    setting("stems_home=enginex\n");
+    assert(!system("mkdir -p '" LIB "/.enginex/stems'"));
+    put(SC_STEMS_AGAIN, ENGINES "\n");
+    put(OURS, "old");
+    CHECK(!unlink(ENGINES) && !raw(OURS) && raw(OLD ".enginex") && !raw(OLD) && there(ENGINES) == 0, "one of our folder waits as one of our folder");
+    put(TEMP, "new");
+    CHECK(!renameat2(AT_FDCWD, TEMP, AT_FDCWD, ENGINES, 1) && is(ENGINES, "new") && raw(OURS) && !raw(OLD ".enginex"), "and goes when the new one lies there");
+    put(ENGINES, "computer's");
+    CHECK(!unlink(ENGINES) && !raw(ENGINES) && !raw(OURS) && there(ENGINES) == 0 && raw(OLD) && !raw(OLD ".enginex"), "both places had one: the one that the song had waits");
+    hook_test_engine = 0;
+    put(ENGINES, "x");
+    hook_test_engine = 0;
+    CHECK(!unlink(ENGINES) && !raw(ENGINES), "another program deletes what it names");
+    hook_test_engine = 1;
+    clean();
+    put(SC_STEMS_AGAIN, ENGINES "\n");
+    put(LIB "/.enginex", "a file where the folder should be");
+    put(ENGINES, "old");
+    CHECK(!unlink(ENGINES) && !raw(ENGINES), "nowhere to wait: deleted, as always");
+    clean();
+    put(SC_STEMS_AGAIN, OWN "/Stems/7 " UUID ".stems\n");
+    assert(!system("mkdir -p '" OWN "/Stems'"));
+    put(OWN "/Stems/7 " UUID ".stems", "old");
+    CHECK(!unlink(OWN "/Stems/7 " UUID ".stems") && raw(OWN "/.enginex/stems-old/7 " UUID ".stems"), "the unit's own library as well");
+    CHECK(!sc_stems_again("") && !sc_stems_again(OWN "/Stems/7 " UUID ".stem") && sc_stems_again(OWN "/Stems/7 " UUID ".stems"), "only the whole name counts");
+    char out[PATH_MAX];
+    CHECK(!sc_stems_old(NULL, 0, out, sizeof out) && !sc_stems_old("/x.stems", 0, out, sizeof out) && !sc_stems_old(TEMP, 0, out, sizeof out) &&
+          !sc_stems_old("Engine Library/Stems/7 a.stems", 0, out, sizeof out) && !sc_stems_old(LIB "/Stems/sub/7 a.stems", 0, out, sizeof out) && !sc_stems_old(ENGINES, 0, out, 40),
+          "nothing else has a place there");
+
+    /* the unit went off in the middle */
+    clean();
+    assert(!system("mkdir -p '" LIB "/.enginex/stems-old' '" OWN "/Stems' '" OWN "/.enginex/stems-old'"));
+    put(LIB "/.enginex/stems-old/5 a.stems", "old"); put(LIB "/.enginex/stems-old/6 b.stems.enginex", "old"); put(LIB "/.enginex/stems-old/7 c.stems", "old");
+    put(LIB "/Stems/7 c.stems", "new"); put(LIB "/.enginex/stems-old/note.txt", "x"); put(OWN "/.enginex/stems-old/9 d.stems", "old");
+    CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "7 c.stems|") && raw(LIB "/.enginex/stems-old/5 a.stems"), "while Engine has songs in its queue a folder that is read brings nothing back");
+    stems_old_moved = 0; // a new start
+    assert(!system("mkdir -p '" LIB "/.enginex/stems'"));
+    CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "5 a.stems|6 b.stems|7 c.stems|"), "after a start every song has its Stems, and Engine's list too");
+    CHECK(is(LIB "/Stems/5 a.stems", "old") && raw(LIB "/.enginex/stems/6 b.stems") && !raw(LIB "/Stems/6 b.stems") && is(LIB "/Stems/7 c.stems", "new"), "each where it was, the new ones untouched");
+    CHECK(!strcmp(listed(as_engine(LIB "/.enginex/stems-old")), "note.txt|"), "nothing waits any more");
+    CHECK(!strcmp(listed(opendir(OWN "/Stems")), "9 d.stems|"), "the unit's own library as well");
+}
+
 int main(void) {
     assert(!setenv("ENGINEX_STEMS_STATE_DIR", STATE, 1));
     clean();
@@ -192,6 +259,7 @@ int main(void) {
     test_finishing();
     test_deleting();
     test_listing();
+    test_again();
     assert(!system("rm -rf " SC_STEMS_DRIVES " " STATE " " UI_ROOT));
     printf("%s\n", failed ? "FAILED" : "stems home: ok");
     return failed != 0;
