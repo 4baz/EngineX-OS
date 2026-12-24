@@ -10050,8 +10050,7 @@ static struct sc_curve *keylock_of(const void *core) { return sc_curve_find(keyl
 static int hook_keylock_curve(int kind, float step, void *core, float *const *in, int n, float *const *out) {
     struct sc_curve *k = keylock_of(core);
     if (!k || !k->known) return keylock_curve[kind](step, core, in, n, out);
-    const int same = in[0] == out[0];
-    if (n <= 0 || !(step > 0.4f && step < 4.0f) || (same && n > SC_CURVE_BLOCK)) { // a song of 192 kHz far below its tempo
+    if (n <= 0 || !(step > 0.4f && step < 4.0f)) {
         k->known = 0;
         k->first = k->last;
         return keylock_curve[kind](step, core, in, n, out);
@@ -10062,12 +10061,10 @@ static int hook_keylock_curve(int kind, float step, void *core, float *const *in
     struct sc_curve_room *rooms = __atomic_load_n(&keylock_rooms, __ATOMIC_ACQUIRE);
     if (on && !t && !__atomic_load_n(&song_asked, __ATOMIC_RELAXED)) __atomic_store_n(&song_asked, 1, __ATOMIC_RELEASE);
     if (rooms && !k->room) sc_curve_lodge(k, &rooms[k - keylocks]);
-    const float *from[2] = {in[0], in[1]};
-    if (k->room && same) // the library's curve writes over it
-        for (unsigned c = 0; c < 2; c++) from[c] = memcpy(k->room->block[c], in[c], (size_t)n * sizeof(float));
+    if (k->room) sc_curve_take_in(k, (const float *const[2]){in[0], in[1]}, n); // the library's curve writes over it
     const int theirs = keylock_curve[kind](step, core, in, n, out);
     if (on && t && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
-    return sc_curve_run(k, step, from, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL);
+    return sc_curve_run(k, step, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL);
 }
 static int hook_keylock_curve_efficient(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_EFFICIENT, step, core, in, n, out); }
 static int hook_keylock_curve_pro(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_PRO, step, core, in, n, out); }

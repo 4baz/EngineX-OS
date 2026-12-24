@@ -608,7 +608,11 @@ static void audio_block(int channels, int frames) {
     rt_mixer_inputs(frames);
     rt_scratch_decks(frames);
     rt_song_decks(frames);
+    const size_t others = rt_copy_bytes; /* the key lock part has a limit of its own, so that the one for all the rest stays as it was */
+    rt_copy_bytes = 0;
     rt_keylock_decks();
+    assert(rt_copy_bytes <= 57344u); /* five stretchers at once: 6 KB for a block of each, and all of them just started */
+    rt_copy_bytes = others;
     rt_sync_phase(frames);
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
