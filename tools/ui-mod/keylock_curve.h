@@ -50,7 +50,7 @@ struct sc_curve {
 };
 
 /* The library begins anew: silence before, the first place on the first sample. */
-static void sc_curve_start(struct sc_curve *k) {
+static inline void sc_curve_start(struct sc_curve *k) {
     k->known = 1;
     k->front = 0;
     k->at = 0;
@@ -59,29 +59,29 @@ static void sc_curve_start(struct sc_curve *k) {
     if (k->room) memset(k->room->keep, 0, sizeof k->room->keep);
 }
 
-static uint32_t sc_curve_late(const struct sc_curve *k) { return k->last - k->first; }
+static inline uint32_t sc_curve_late(const struct sc_curve *k) { return k->last - k->first; }
 
 /* The library's place in the song, less those that are still to come. */
-static int64_t sc_curve_place(const struct sc_curve *k, int64_t says) {
+static inline int64_t sc_curve_place(const struct sc_curve *k, int64_t says) {
     const uint32_t late = sc_curve_late(k);
     return late && k->stretch > 0.01f ? says - (int64_t)((float)late / k->stretch + 0.5f) : says;
 }
 
 /* The memory comes in the middle of a song: a block or two must go by before there is a past. */
-static void sc_curve_lodge(struct sc_curve *k, struct sc_curve_room *room) {
+static inline void sc_curve_lodge(struct sc_curve *k, struct sc_curve_room *room) {
     k->room = room;
     k->past = 0;
 }
 
 /* Four samples and the library's curve between the two in the middle, for the few places that still wait when the choice goes back to `stock`. */
-static float sc_curve_four(const float *x, float f) {
+static inline float sc_curve_four(const float *x, float f) {
     const float c = 0.5f * (x[1] - x[-1]), b = x[-1] - 2.5f * x[0] + 2.0f * x[1] - 0.5f * x[2], a = 0.5f * (x[2] - x[-1]) + 1.5f * (x[0] - x[1]);
     return ((a * f + b) * f + c) * f + x[0];
 }
 
 /* One block of n samples from `in`, every `step` samples a value to `out`. theirs: the library's curve has just been there and has written so many.
  * t: the filter, NULL for the library's curve. How many there are now. */
-static int sc_curve_run(struct sc_curve *k, float step, const float *const in[2], int n, float *const out[2], int theirs, const struct sr_tables *t) {
+static inline int sc_curve_run(struct sc_curve *k, float step, const float *const in[2], int n, float *const out[2], int theirs, const struct sr_tables *t) {
     struct sc_curve_room *r = k->room;
     const uint32_t begin = k->seen;
     double at = k->at;
@@ -140,7 +140,7 @@ static int sc_curve_run(struct sc_curve *k, float step, const float *const in[2]
 }
 
 /* The state of a stretcher, NULL: not one of ours. */
-static struct sc_curve *sc_curve_find(struct sc_curve *all, const void *of, unsigned tick) {
+static inline struct sc_curve *sc_curve_find(struct sc_curve *all, const void *of, unsigned tick) {
     for (int i = 0; of && i < SC_CURVE_STRETCHERS; i++)
         if (__atomic_load_n(&all[i].of, __ATOMIC_ACQUIRE) == of) {
             __atomic_store_n(&all[i].tick, tick, __ATOMIC_RELAXED);
@@ -149,7 +149,7 @@ static struct sc_curve *sc_curve_find(struct sc_curve *all, const void *of, unsi
     return NULL;
 }
 /* The same, and a place for a new one: a free one, or that of the stretcher that was not used for longest. */
-static struct sc_curve *sc_curve_take(struct sc_curve *all, void *of, unsigned tick) {
+static inline struct sc_curve *sc_curve_take(struct sc_curve *all, void *of, unsigned tick) {
     for (int tries = 0; tries < 3; tries++) {
         struct sc_curve *k = sc_curve_find(all, of, tick), *old = &all[0];
         if (k) return k;
