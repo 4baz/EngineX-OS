@@ -2,7 +2,7 @@
  * two decks play the same song at the same place, begun at different moments, as SYNC has them.
  *   - the official way they are strangers to each other, and a deck stands wherever its last start or bend left it, a sample and more off;
  *   - with the hook they make the same sound, at the same moment, and it stays where the song is, whatever the tempo did;
- *   - the first sound after a start is the song itself; `stock` is the official sound to the last bit. */
+ *   - the first sound after a start is the song itself, without a click; `stock` is the official sound to the last bit. */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
@@ -16,7 +16,7 @@ double (*volatile engine_needs_fmod)(double, double) = fmod; /* keeps libm in th
 float (*volatile engine_needs_floorf)(float) = floorf;
 
 enum { FRAMES = 48000 * 24, SOUND = 48000 * 20 };
-static float song[2][FRAMES + 8], first[SOUND], second[SOUND], third[SOUND];
+static float song[2][FRAMES + 8], first[SOUND], second[SOUND];
 static double song_rate = 44100;
 
 /* The song as Engine's reader asks for it: a block, one frame at a place between two, its sample rate, its channels. */
@@ -61,7 +61,8 @@ struct deck {
 static uintptr_t fetch_between; /* the reader's own function for that case */
 static uintptr_t slot(const void *o, unsigned n) { return (*(uintptr_t *const *)o)[n]; }
 
-static void make(struct deck *d, uintptr_t vtable, double rate) {
+static uintptr_t vtable;
+static void make(struct deck *d, double rate, float key) {
     memset(d, 0, sizeof *d);
     SET(d->reader, 0, uintptr_t) = vtable;
     SET(d->source, 0, uintptr_t *) = source_slots;
@@ -69,7 +70,7 @@ static void make(struct deck *d, uintptr_t vtable, double rate) {
     SET(d->reader, CHANNELS, int) = 2;
     SET(d->reader, MODE, int) = 1; /* Efficient */
     SET(d->reader, READER_BEFORE, int) = 64;
-    SET(d->reader, PITCH, float) = 1;
+    SET(d->reader, PITCH, float) = key;
     SET(d->reader, READER_STRETCH, double) = SET(d->reader, READER_STRETCH + 8, double) = SET(d->reader, READER_STRETCH + 16, double) = 1;
     for (int i = 0; i < 3; i++) {
         SET(d->reader, IN + i * (int)sizeof(void *), void *) = d->sound[i];
@@ -114,7 +115,7 @@ static float next(struct deck *d) {
     return out[0];
 }
 
-/* What two sounds have not in common, in dB under what they are; ringing: 0 for all of it, else only the treble (the difference of neighbours). */
+/* What two sounds have not in common, in dB under what they are, by the differences of neighbours: so the treble counts most. */
 static double strange(const float *a, const float *b, int from, int to) {
     double apart = 0, all = 1e-12;
     for (int i = from + 1; i < to; i++) {
@@ -125,17 +126,21 @@ static double strange(const float *a, const float *b, int from, int to) {
     return 10 * log10(apart / all + 1e-12);
 }
 
-struct plan { double rate, song, tempo, to; double begin; int later; double off; };
+struct plan { double rate, song, tempo, to; double begin; int later; double off; float key; };
 
 /* The first deck plays from `begin` on, the second one joins it `later` samples after, `off` frames beside it. Half way both go to another tempo. */
-static void pair(uintptr_t vtable, const struct plan *p, float *a, float *b) {
+static void pair(const struct plan *p, float *a, float *b) {
     static struct deck one, two;
     sfx_ticks += 1000; /* the stretchers of the pair before are old */
     song_rate = p->song;
-    make(&one, vtable, p->rate);
-    make(&two, vtable, p->rate);
+    make(&one, p->rate, p->key);
+    make(&two, p->rate, p->key);
     tempo(&one, p->tempo);
     tempo(&two, p->tempo);
+    begin(&one, p->begin + 90001.3); /* both play already when they jump there */
+    for (int i = 0; i < 9001; i++) next(&one);
+    begin(&two, p->begin + 50001.7);
+    for (int i = 0; i < 1234; i++) next(&two);
     begin(&one, p->begin);
     for (int i = 0; i < SOUND; i++) {
         if (i == SOUND / 2) tempo(&one, p->to);
@@ -143,62 +148,160 @@ static void pair(uintptr_t vtable, const struct plan *p, float *a, float *b) {
         if (i == p->later) begin(&two, one.at + p->off);
         a[i] = next(&one);
         b[i] = i < p->later ? 0 : next(&two);
-        if (getenv("LOOK2") && song_on && i % 3000 == 10 && i < 90000) {
-            for (int d = 0; d < 2; d++) {
-                struct sc_curve *k = keylock_of(keylock_core(SONG_FIELD(d ? two.reader : one.reader, READER_STRETCHER, void *)));
-                if (k) printf("%d %d: aside %.3f known %d begun %.3f fed %.0f blocks %d block %d lengths %.2f %.2f %.2f past %u; ", i, d, k->aside, k->known, k->grid.begun, k->grid.fed, k->grid.blocks, k->grid.block, k->grid.length[0], k->grid.length[1], k->grid.length[2], k->past);
-            }
-            puts("");
-        }
+    }
+}
+static uint64_t sum_of(const float *a) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < SOUND; i++) {
+        uint32_t v;
+        memcpy(&v, a + i, 4);
+        h = (h ^ v) * 1099511628211ull;
+    }
+    return h;
+}
+
+/* A drum and a hat, each time a new noise, over a low tone. */
+static void song_of_noise(void) {
+    unsigned seed = 1;
+    double low = 0;
+    for (int i = 0; i < FRAMES; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const double noise = (double)(seed >> 16 & 0x7fff) / 16384 - 1, beat = exp(-(i % 10337) / 1500.0) + 0.4 * exp(-(i % 5168) / 400.0);
+        low += 0.3 * (noise - low);
+        song[0][i] = song[1][i] = (float)(beat * (0.3 * low + 0.1 * noise) + 0.02 * low + 0.1 * sin(i * 0.01));
+    }
+}
+
+/* Clicks: how many samples from its place a deck lets them be heard, on the average of the first and of the second half. */
+static void place_of_clicks(const struct plan *p, double off[2]) {
+    enum { GAP = 11025 };
+    static struct deck d;
+    unsigned seed = 7;
+    for (int i = 0; i < FRAMES; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const double from = (i + 200) % GAP - 200;
+        song[0][i] = song[1][i] = (float)((from < 200 ? 0.5 * exp(-0.35 * from * from) : 0) + 1e-5 * ((double)(seed >> 16 & 0x7fff) / 16384 - 1));
+    }
+    sfx_ticks += 1000;
+    song_rate = p->song;
+    make(&d, p->rate, 1);
+    tempo(&d, p->tempo);
+    begin(&d, p->begin);
+    static double places[SOUND];
+    for (int i = 0; i < SOUND; i++) {
+        if (i == SOUND / 2) tempo(&d, p->to);
+        places[i] = d.at * p->song / p->rate;
+        first[i] = next(&d);
+    }
+    int n[2] = {0, 0};
+    off[0] = off[1] = 0;
+    for (int j = 1, i = 0; i < SOUND; j++) {
+        while (i < SOUND && places[i] < (double)j * GAP) i++;
+        const int half = i > SOUND / 2;
+        if (i < SOUND * (half ? 11 : 1) / 20 || i > SOUND - 2000 || (!half && i > SOUND / 2 - 2000)) continue;
+        const double exact = i - (places[i] - (double)j * GAP) / (places[i] - places[i - 1]);
+        double all = 0, at = 0;
+        for (int k = i - 60; k < i + 60; k++) all += first[k] * first[k], at += first[k] * first[k] * (k - exact);
+        off[half] += at / all;
+        n[half]++;
+    }
+    assert(n[0] > 5 && n[1] > 5);
+    off[0] /= n[0];
+    off[1] /= n[1];
+}
+
+/* One start on a low tone: the furthest it is from the song, and its sharpest corner over that of the tone. */
+static void one_start(double begin_at, double percent, double rate, double *apart, double *corner) {
+    static struct deck d;
+    const double w = 2 * M_PI * 300 / 44100;
+    for (int i = 0; i < FRAMES; i++) song[0][i] = song[1][i] = (float)(0.3 * sin(i * w));
+    sfx_ticks += 1000;
+    song_rate = 44100;
+    make(&d, rate, 1);
+    tempo(&d, percent);
+    begin(&d, begin_at);
+    *apart = *corner = 0;
+    for (int i = 0; i < 900; i++) {
+        const double at = d.at * 44100 / rate, is = at > 0 ? 0.3 * sin(at * w) : 0;
+        first[i] = next(&d);
+        if (i > 1 && at > 4 && fabs(first[i] - is) > *apart) *apart = fabs(first[i] - is);
+        if (i > 3 && at > 8) *corner = fmax(*corner, fabs(first[i] - 2 * first[i - 1] + first[i - 2]) / (0.3 * w * w));
     }
 }
 
 static void check(const char *path) {
     static const uint32_t vtables[] = {0x2c8c75c, 0x2d0de48, 0x2e2fc38}, fetches[] = {0x184df08, 0x1899a20, 0x18c9228};
+    static const struct plan plans[] = {
+        {44100, 44100, 1.5, 1.5, 20000.25, 33333, 0, 1},
+        {44100, 44100, -6, -6, 70000.5, 40001, 0, 1},
+        {44100, 44100, 1.5, 4.2, 5000, 50000, 0, 1},
+        {44100, 44100, 7.9, 3, 300, 71234, 0, 1},
+        {44100, 44100, 1.5, 3, 5000, 33334, 0, 1.0594631f}, /* a shifted key */
+        {48000, 44100, 1.5, 1.5, 20000, 33333, 0, 1},       /* a player with a song of 44.1 kHz */
+        {44100, 48000, -6, -4, 20000, 33333, 0, 1},
+        {96000, 96000, 1.5, 1.5, 20000, 33333, 0, 1},
+    };
+    enum { PLANS = sizeof plans / sizeof *plans };
+    static uint64_t was[PLANS][2];
     const struct engine_build *b;
     const uintptr_t base = load_engine(path, &b);
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    uintptr_t vtable = 0;
     build = b;
+    vtable = 0;
     for (unsigned i = 0; i < 3; i++) if (vtables[i] == b->keylock_reader_vtable) vtable = base + vtables[i], fetch_between = base + fetches[i];
     assert(vtable);
     keylock_gone = NULL;
     memset(keylocks, 0, sizeof keylocks);
     between_slots[5] = (uintptr_t)between_of;
     source_slots[2] = (uintptr_t)block_of;
-    source_slots[4] = (uintptr_t)frame_of;
     source_slots[5] = (uintptr_t)rate_of;
     source_slots[8] = (uintptr_t)channels_of;
     song_frame_original = song_ask = frame_of;
-    song_slots = source_slots;
-    static const struct plan plans[] = {
-        {44100, 44100, 1.5, 1.5, 20000.25, 33333, 0},
-        {44100, 44100, -6, -6, 70000.5, 40001, 0},
-        {44100, 44100, 1.5, 4.2, 5000, 50000, 0},
-        {44100, 44100, 7.9, 3, 300, 71234, 0},
-        {48000, 44100, 1.5, 1.5, 20000, 33333, 0},
-        {44100, 48000, -6, -4, 20000, 33333, 0},
-        {96000, 96000, 1.5, 1.5, 20000, 33333, 0},
-    };
-    for (int stage = getenv("STAGE") ? atoi(getenv("STAGE")) : 0; stage < 3; stage++) {
+
+    // Something else where a start should be: hands off.
+    uintptr_t *slots = (uintptr_t *)vtable, *outer = (uintptr_t *)(base + b->keylock_vtable);
+    const uintptr_t start = slots[KEYLOCK_BEGIN];
+    slots[KEYLOCK_BEGIN] += 64;
+    install_keylock(base, page);
+    assert(!keylock_gone && outer[KEYLOCK_START] != (uintptr_t)hook_keylock_start);
+    slots[KEYLOCK_BEGIN] = start;
+
+    for (int stage = 0; stage < 3; stage++) { // the official program, the clean sound, and `stock` with the hook
         song_on = stage == 1;
-        if (!keylock_gone && stage) {
+        if (stage == 1) {
             install_keylock(base, page);
-            assert(keylock_gone);
+            assert(keylock_gone && slots[KEYLOCK_BEGIN] == (uintptr_t)hook_keylock_begin);
             song_asked = 1;
             song_sound_poll();
             assert(song_plays && keylock_rooms);
         }
-        for (unsigned i = 0; i < sizeof plans / sizeof *plans; i++) {
+        for (unsigned i = 0; i < PLANS; i++) {
             const struct plan *p = &plans[i];
-            pair(vtable, p, first, second);
-            if (getenv("LOOK")) for (int part = 1; part < 4; part++) {
-                double best = 9; int at = 0;
-                for (int lag = -1500; lag <= 1500; lag++) { const double v = strange(first + SOUND / 4 * part, second + SOUND / 4 * part + lag, 2000, 12000); if (v < best) best = v, at = lag; }
-                printf("part %d: most alike %d samples apart, %.1f dB\n", part, at, best);
+            song_of_noise();
+            pair(p, first, second);
+            const double before = strange(first, second, SOUND / 4, SOUND / 2), after = strange(first, second, SOUND * 3 / 4, SOUND);
+            printf("%s, %s, %.0f Hz (song %.0f), %+.1f then %+.1f %%%s: not in common %.1f dB, after the bend %.1f dB", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", p->rate, p->song, p->tempo, p->to,
+                   p->key != 1 ? ", shifted key" : "", before, after);
+            if (stage == 1) assert(before < -28 && after < -28);
+            else assert(before > -10 && after > -10);
+            if (!stage) was[i][0] = sum_of(first), was[i][1] = sum_of(second);
+            if (stage == 2) assert(was[i][0] == sum_of(first) && was[i][1] == sum_of(second));
+            if (p->key == 1) {
+                double off[2];
+                place_of_clicks(p, off);
+                printf("; heard %+.2f and %+.2f samples beside the place", off[0], off[1]);
+                if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
             }
-            printf("%s, %s, %.0f Hz (song %.0f), %+.1f then %+.1f %%: not in common %.1f dB, after the bend %.1f dB\n", b->name, song_on ? "clean" : "stock", p->rate, p->song, p->tempo, p->to,
-                   strange(first, second, SOUND / 4, SOUND / 2), strange(first, second, SOUND * 3 / 4, SOUND));
+            puts("");
+        }
+        static const struct { double begin, tempo, rate; } starts[] = {{20000.25, 2, 44100}, {20479.9, -6, 44100}, {20480.5, 7.9, 44100}, {0, 2, 44100}, {1.5, -50, 44100}, {30000.6, 2, 48000}, {2, 8, 48000}, {70000, 40, 44100}};
+        static double official[sizeof starts / sizeof *starts];
+        for (unsigned i = 0; i < sizeof starts / sizeof *starts; i++) {
+            double apart, corner;
+            one_start(starts[i].begin, starts[i].tempo, starts[i].rate, &apart, &corner);
+            printf("%s, %s, a start at %.2f, %+.1f %%, %.0f Hz: %.4f from the song, its sharpest corner %.1f times that of the tone\n", b->name, stage == 1 ? "clean" : "stock", starts[i].begin, starts[i].tempo, starts[i].rate, apart, corner);
+            if (!stage) official[i] = corner; /* a song that begins with a corner has it either way */
+            if (stage == 1) assert(corner < fmax(4, official[i] * 1.2));
         }
     }
 }
@@ -207,16 +310,6 @@ int main(int argc, char **argv) {
     assert(argc > 1);
     setvbuf(stdout, NULL, _IOLBF, 0);
     assert(dlopen("libgcc_s.so.1", RTLD_NOW | RTLD_GLOBAL) && dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL)); // what the stretcher takes from them
-    unsigned seed = 1;
-    double low = 0;
-    for (int i = 0; i < FRAMES; i++) {
-        seed = seed * 1103515245u + 12345u;
-        const double noise = ((double)(seed >> 16 & 0x7fff) / 16384 - 1);
-        low += 0.3 * (noise - low);
-        const double beat = exp(-(i % 10337) / 1500.0) + 0.4 * exp(-(i % 5168) / 400.0); /* a drum and a hat, each a new noise */
-        song[0][i] = song[1][i] = (float)(beat * (0.3 * low + 0.1 * noise) + 0.02 * low + 0.1 * sin(i * 0.01));
-    }
-    (void)third;
     for (int i = 1; i < argc; i++) check(argv[i]);
     puts("keylock grid: OK");
     return 0;

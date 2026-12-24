@@ -212,7 +212,7 @@ static unsigned keylock_blocks(void)
                     for (; (int)at[d] < 501; at[d] += (double)steps[s]) theirs++;
                     at[d] -= 501;
                     sc_curve_take_in(&curves[d], (const float *const[2]){dry[0], dry[1]}, 501);
-                    const int given = sc_curve_run(&curves[d], steps[s], 501, (float *const[2]){out[0], out[1]}, theirs, t);
+                    const int given = sc_curve_run(&curves[d], steps[s], 501, (float *const[2]){out[0], out[1]}, theirs, t, 0);
                     observed = out[0][given / 2];
                     assert(curves[d].known);
                 }

@@ -490,9 +490,11 @@ static void rt_song_decks(int frames) {
     assert(!rt_song_missed);
 }
 
-/* Four decks with key lock (keylock_curve.h): a stretcher each that calls its curve as the library does, while the tempo moves, the song jumps, the key is
- * shifted, the choice is changed, and with one that is made and deleted all the time. */
-static float rt_kl_block[2][2 * 1200];
+/* Four decks with key lock (keylock_curve.h, keylock_grid.h): a reader and a stretcher each that calls its curve as the library does, while the tempo moves,
+ * the song jumps, the key is shifted, the choice is changed, and with one that is made and deleted all the time. */
+static float rt_kl_block[2][2 * 1200], rt_kl_song[2][3000];
+static struct rt_reader { _Alignas(16) char is[512], sound[256]; const uintptr_t *source; } rt_readers[5];
+static uintptr_t rt_kl_source[6];
 static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; } rt_stretchers[5];
 static uintptr_t rt_kl_table[17];
 static unsigned rt_keylock_blocks;
@@ -500,6 +502,22 @@ static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0;
 static int rt_kl_front(void *self, float *const *in, int n, float *const *out, int how) {
     (void)in, (void)n, (void)how;
     return hook_keylock_curve_efficient(0.998f, &((struct rt_stretcher *)self)->core, out, 256, out);
+}
+static int rt_kl_first(void *self) { (void)self; return 2048; }
+static int rt_kl_give(void *self, float *const *in, int n) { (void)self, (void)in, (void)n; return 0; }
+static double rt_kl_rate(void *source) { (void)source; return 44100; }
+#define RT_READER(r, off, type) (*(type *)((r)->is + (off)))
+static void rt_kl_begin(void *reader) {
+    struct rt_reader *r = reader;
+    struct rt_stretcher *t = RT_READER(r, READER_STRETCHER, struct rt_stretcher *);
+    float pitch = 1.0f, *const in[2] = {rt_kl_song[0], rt_kl_song[1]}, *const to[2] = {rt_kl_block[0], rt_kl_block[1]};
+    hook_keylock_start(t);
+    hook_keylock_stretch((float)RT_READER(r, READER_STRETCH, double), t, &pitch, 1);
+    const int n = hook_keylock_first(t), given = hook_keylock_front(t, in, n, to, 0);
+    assert(n >= 2048 && n < 2048 + 512 + 161 && given > 200 && given < 1200);
+    for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > 0.2f && rt_kl_block[0][i] < 0.3f);
+    *(double *)(r->sound + SOUND_LABEL) = RT_READER(r, READER_START, double) * RT_READER(r, READER_STRETCH, double);
+    *(int *)(r->sound + SOUND_COUNT) = given;
 }
 static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
 static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
@@ -516,7 +534,19 @@ static void rt_keylock_init(void) {
     keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
     keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
     keylock_cores[0] = (uintptr_t)rt_kl_table;
+    keylock_first = rt_kl_first, keylock_give = rt_kl_give, keylock_begin = rt_kl_begin;
+    rt_kl_source[5] = (uintptr_t)rt_kl_rate;
+    for (unsigned c = 0; c < 2; c++) for (int i = 0; i < 3000; i++) rt_kl_song[c][i] = 0.25f;
     for (unsigned d = 0; d < 5; d++) {
+        struct rt_reader *r = &rt_readers[d];
+        r->source = rt_kl_source;
+        RT_READER(r, READER_STRETCHER, void *) = &rt_stretchers[d];
+        RT_READER(r, READER_SOURCE, void *) = &r->source;
+        RT_READER(r, READER_NOW, void *) = r->sound;
+        RT_READER(r, READER_ROOM, int) = 50000;
+        RT_READER(r, READER_RATE, double) = d & 1 ? 48000 : 44100;
+        RT_READER(r, READER_BEFORE, int) = 40;
+        RT_READER(r, READER_RESAMPLER, void *) = d & 1 ? r : NULL;
         rt_stretchers[d].inner = &rt_stretchers[d].within;
         rt_stretchers[d].within.channels = 2;
         rt_stretchers[d].within.core = &rt_stretchers[d].core;
@@ -535,12 +565,15 @@ static void rt_keylock_decks(void) {
         for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
         if (d == 4 && now % 40 == 39) hook_keylock_gone(t);
         if (now % (300 + d) == 0 || (d == 4 && now % 40 == 0)) {
-            hook_keylock_start(t);
-            hook_keylock_stretch(stretch, t, &pitch, 1);
-            assert(hook_keylock_front(t, out, 256, out, 0) > 200);
+            RT_READER(&rt_readers[d], READER_STRETCH, double) = RT_READER(&rt_readers[d], READER_STRETCH + 8, double) = (double)stretch;
+            RT_READER(&rt_readers[d], READER_START, double) = 777.7 * now - 2;
+            hook_keylock_begin(&rt_readers[d]);
+            for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
         }
         assert(hook_keylock_place(t) <= t->in);
         hook_keylock_stretch(stretch, t, &pitch, 1);
+        RT_READER(&rt_readers[d], READER_STRETCH, double) = (double)stretch;
+        hook_keylock_give(t, NULL, 512);
         const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
         const int given = hook_keylock_curve_efficient(step, &t->core, out, whole, out);
         assert(given > 0 && given < 600);

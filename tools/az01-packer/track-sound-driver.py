@@ -586,9 +586,13 @@ def case_same():
         return js("[1,2].map(d=>tr('/Engine/Deck'+d+'/Track/TrackPosition').unnormalized).join()")
 
     def join():
-        """Deck 2 goes to where deck 1 is; SYNC puts it on the beat."""
+        """Deck 2 goes to where deck 1 is, and SYNC, pressed anew, puts it on the beat."""
         for _ in range(8):
             js("(function(){const p=tr('/Engine/Deck1/Track/TrackPosition').unnormalized+%d,l=tr('/Engine/Deck1/Track/TrackLength').unnormalized;tr('/Engine/Deck2/Track/SetSongPosition').value=p/l;return 1})()" % int(0.02 * rate))
+            time.sleep(0.3)
+            tap_("/Engine/Deck2/UnSync")
+            time.sleep(0.2)
+            tap_("/Engine/Deck2/Sync")
             time.sleep(2)
             one, two = (float(v) for v in str(places()).split(","))
             if abs(two - one) < 0.12 * rate:
@@ -604,11 +608,19 @@ def case_same():
             x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
         return x[:, 0].copy(), x[:, 2 * BEAT_PAIR].copy()
 
-    late, song = 0.0, os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+    def both(path):
+        js("(function(){for(const d of [1,2]){const t=tr('/Engine/Deck'+d+'/Track/%s');t.state=true;later(80,\"tr('/Engine/Deck\"+d+\"/Track/%s').state=false\")}return 1})()" % (path, path))
+
+    js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
+       "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
+    song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
 
     def look(text, seconds, floor=None):
-        rows, more = together(*record(seconds), late)
-        detail = "; ".join("%d to %d Hz %+.2f dB, lowest half second %+.2f" % (lo, hi, 10 * np.log10(np.mean(10 ** (r / 10))), r.min()) for (lo, hi), r in zip(SAME_BANDS, rows)) + "; %+.2f samples apart" % more
+        one, two = record(seconds)
+        if os.environ.get("TRACK_KEEP"):
+            np.save("%s/keep-%02d.npy" % (os.environ["TRACK_KEEP"], len(os.listdir(os.environ["TRACK_KEEP"]))), np.array([one, two], dtype=np.float32))
+        rows, more = together(one, two, 0)
+        detail = "; ".join("%d to %d Hz %+.2f dB, lowest half second %+.2f" % (lo, hi, 10 * np.log10(np.mean(10 ** (r / 10))), r.min()) for (lo, hi), r in zip(SAME_BANDS, rows)) + "; %+.2f samples apart, laid on each other %s dB" % (more, " ".join("%+.2f" % (10 * np.log10(np.mean(10 ** (r / 10)))) for r in together(one, two, more)[0]))
         if floor is None:
             say("INFO", text, detail)
         else:
@@ -619,7 +631,7 @@ def case_same():
     cue = False
     for name in ["reference"] + os.environ.get("TRACK_WAYS", "stock clean").split():
         sound("clean" if name == "reference" else name)
-        for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()][:1 if name == "reference" else None]:
+        for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()]:
             for d in (1, 2):
                 put("/Engine/Deck%d/Play" % d, "state", False)
                 put("/Engine/Deck%d/Track/KeyLock" % d, "state", name != "reference")
@@ -630,34 +642,21 @@ def case_same():
             tap_("/Engine/Deck1/RequestMaster")
             put("/Engine/Deck2/Play", "state", True)
             time.sleep(0.5)
-            tap_("/Engine/Deck2/Sync")
-            time.sleep(1)
             join()
-            if name == "reference":  # without Key Lock both are the song itself: how much later the headphones are than the main output
-                n = 1 << 19
-                x, y = record(n / RATE)
-                c = np.fft.irfft(np.conj(np.fft.rfft(x)) * np.fft.rfft(y), n)
-                k = int(np.argmax(c))
-                late = float(k if k < n // 2 else k - n)
-                late += look("two decks without Key Lock, %+.1f %%" % pct, 10)
-                look("the same, laid on each other (%.2f samples)" % late, 10)
-                continue
-            floor, text = 5.5 if name == "clean" else None, "%s, two decks with Key Lock, %+.1f %%, " % (name, pct)
+            floor, text = 5.5 if name == "clean" else None, "%s, two decks %s Key Lock, %+.1f %%, " % (name, "without" if name == "reference" else "with", pct)
             look(text + "a start", float(os.environ.get("TRACK_BEAT", "40")), floor)
             for _ in range(2):
                 time.sleep(0.37)
                 join()
                 look(text + "deck 2 jumps away and back", 8, floor)
-            for path in ("QuickCue1", "BeatJump/JumpForward"):
-                full = "/Engine/Deck1/Track/" + path
-                if js("tr(%s)?1:0" % json.dumps(full)):
+            for path in ("QuickCue1", "BeatJump/JumpForward"):  # on both decks at once: Quantize lets them go at the same beat
+                if js("tr('/Engine/Deck1/Track/%s')?1:0" % path):
                     if path == "QuickCue1" and not cue:  # the first time it is set
                         cue = True
-                        tap_(full)
+                        both(path)
                         time.sleep(3)
-                    tap_(full)
-                    time.sleep(1)
-                    join()
+                    both(path)
+                    time.sleep(3)
                     look(text + "after " + path, 8, floor)
             for i in range(60):
                 tempo(1, pct + 3 * np.sin(i / 5.0))
@@ -784,7 +783,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

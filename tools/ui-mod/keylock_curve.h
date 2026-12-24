@@ -95,15 +95,17 @@ static inline double sc_curve_next(const struct sc_curve *k, int n) {
 static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *const out[2], int theirs, const struct sr_tables *t, double ahead) {
     struct sc_curve_room *r = k->room;
     const uint32_t begin = k->seen;
-    double at = k->at, aside = k->aside, most = step * (1.0f / 128.0f);
+    double at = k->at, aside = k->aside;
     int places = 0, given = 0;
     if (k->past < SC_CURVE_PAST) {
         k->past = r && n < SC_CURVE_PAST ? k->past + (uint32_t)n : r ? SC_CURVE_PAST : 0;
         t = NULL;
     }
     k->seen = begin + (uint32_t)n;
-    ahead = t ? aside + ahead : 0; /* where `aside` shall be */
-    if (ahead > 48 || ahead < -48) ahead = 0;
+    ahead = t ? aside + ahead : 0; /* where `aside` shall be, */
+    if (!(ahead < 48)) ahead = ahead >= 48 ? 48 : 0; /* not a number: 0 */
+    if (ahead < -48) ahead = -48;
+    const double far = ahead > aside ? ahead - aside : aside - ahead, most = (t ? far * (1.0 / 8192) + 1.0 / 16384 : 1.0 / 128) * (double)step; /* and how fast */
     if (!r || n > SC_CURVE_BLOCK || (!t && k->first == k->last && aside == 0)) { /* all theirs; only keep up with them */
         for (; (int)at < n; at += (double)step) places++;
         if (k->first != k->last || aside != 0) places = -1; /* a block that has no room, with places that wait */

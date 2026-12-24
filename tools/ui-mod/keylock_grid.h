@@ -8,8 +8,8 @@
  * Then both make the same sound, but not at the same time: Engine takes a deck's place in what was made as a whole sample, names what it has anew at every
  * step of SYNC, and lets the library be up to 5 samples off before it corrects anything. Every start and every bend leaves another rest, up to 0.2 ms. So the
  * place in the song of every sample that is given out is reckoned here: the library takes 512 frames and makes a whole number of samples of them, and
- * where those stand is known. What differs from the place Engine reads it at is made up for by the places of the curve (keylock_curve.h), 0.8 % faster or
- * slower until it is gone.
+ * where those stand is known. What differs from the place Engine reads it at is made up for by the places of the curve (keylock_curve.h). Slowly, and not
+ * while the tempo moves: Engine names what it has anew at every step of that, and to go after each of them would be heard as a trembling of high tones.
  *
  * All numbers: `frame` is one of the song as Engine's reader counts it, `sample` one of the output. No allocation, no lock, no library call. */
 #ifndef SC_KEYLOCK_GRID_H
@@ -17,7 +17,11 @@
 
 #include <stdint.h>
 
-enum { SC_GRID_LENGTHS = 8 };
+enum {
+    SC_GRID_LENGTHS = 8,
+    SC_GRID_FIRST = 6,  /* blocks after a start until all that is reckoned from is there */
+    SC_GRID_STOOD = 24, /* blocks for which a tempo has to stand still, a quarter of a second */
+};
 
 struct sc_grid {
     char *reader;                    /* Engine's; NULL: this one was begun the official way */
@@ -27,6 +31,8 @@ struct sc_grid {
     int gap;                         /* so many frames come before the grid, */
     float part;                      /* and the place itself lies so far behind the first of them */
     int block, tail, blocks;         /* frames in a block; from the newest frame it took to the one the newest sample is made for; blocks since the start */
+    int stood;                       /* blocks since the tempo has moved last */
+    double stretch;                  /* and what it was */
     float length[SC_GRID_LENGTHS];   /* samples made of the last blocks, the newest first, before the curve */
 };
 
@@ -62,6 +68,7 @@ static inline void sc_grid_begin(struct sc_grid *g, double begun, int block, int
     g->block = block;
     g->tail = tail;
     g->blocks = 0;
+    g->stretch = 0;
     for (int i = 0; i < SC_GRID_LENGTHS; i++) g->length[i] = 0;
 }
 
@@ -91,6 +98,16 @@ static inline int sc_grid_made(struct sc_grid *g, int n, float step, float stret
     }
     g->blocks += blocks;
     return blocks;
+}
+
+/* Can the place be reckoned, and is it time to do so? Every block the library took has to be one that it made. stretch: Engine's own. */
+static inline int sc_grid_rests(struct sc_grid *g, double stretch) {
+    if (stretch != g->stretch) {
+        g->stood = g->stretch != 0 ? 0 : SC_GRID_STOOD; /* a start: it has not moved */
+        g->stretch = stretch;
+    }
+    if (g->stood < SC_GRID_STOOD) g->stood++;
+    return g->stood >= SC_GRID_STOOD && g->blocks >= SC_GRID_FIRST && g->fed == (double)(g->blocks + 4) * g->block;
 }
 
 /* The frame that a sample stands for, `back` samples (before the curve) in front of the end of what was made. */

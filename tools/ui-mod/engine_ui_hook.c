@@ -10068,12 +10068,12 @@ static void install_sync_phase(uintptr_t base, size_t page) {
  * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
  * hook_song_frame, a second or two after the first deck with key lock was started. */
 enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
-enum { KEYLOCK_BEGIN = 9, KEYLOCK_STEADY = 12 }; // a slot of the reader; blocks after a start until all that is reckoned from is there
+enum { KEYLOCK_BEGIN = 9 }; // a slot of the reader
 #if defined(__aarch64__)
-enum { READER_STRETCHER = 24, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_RESAMPLER = 288,
+enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_RESAMPLER = 288,
        SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228 };
 #else
-enum { READER_STRETCHER = 12, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_RESAMPLER = 232,
+enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_RESAMPLER = 232,
        SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
@@ -10106,10 +10106,11 @@ static int hook_keylock_curve(int kind, float step, void *core, float *const *in
     const int theirs = keylock_curve[kind](step, core, in, n, out);
     if (on && t && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
     double ahead = 0;
-    if (k->grid.reader && sc_grid_made(&k->grid, n, step, k->stretch) == 1 && k->grid.blocks >= KEYLOCK_STEADY) { // the next sample: where Engine has it, and what it is
+    const double stretch = k->grid.reader ? SONG_FIELD(k->grid.reader, READER_STRETCH, double) : 0;
+    if (k->grid.reader && !k->front && sc_grid_made(&k->grid, n, step, k->stretch) == 1 && sc_grid_rests(&k->grid, stretch)) { // the next sample: where Engine has it, and what it is
         const char *sound = SONG_FIELD(k->grid.reader, READER_NOW, const char *);
         const double place = SONG_FIELD(sound, SOUND_LABEL, double) + SONG_FIELD(sound, SOUND_COUNT, int) - SONG_FIELD(sound, SOUND_SKIP, int);
-        ahead = (place - sc_grid_frame(&k->grid, -sc_curve_next(k, n)) * SONG_FIELD(k->grid.reader, READER_STRETCH, double)) * (double)step;
+        ahead = (place - sc_grid_frame(&k->grid, -sc_curve_next(k, n)) * stretch) * (double)step;
     }
     return sc_curve_run(k, step, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL, ahead);
 }
@@ -10135,7 +10136,7 @@ static int hook_keylock_start(void *self) {
 static int hook_keylock_front(void *self, float *const *in, int n, float *const *out, int how) {
     struct sc_curve *k = keylock_of(keylock_core(self));
     if (!k) return keylock_front(self, in, n, out, how);
-    const int gap = k->grid.gap < n ? k->grid.gap : 0, before = sc_grid_gap(&k->grid, gap, k->stretch, in, out);
+    const int gap = k->grid.gap, before = sc_grid_gap(&k->grid, gap, k->stretch, in, out);
     if (k->grid.reader) *(double *)(k->grid.reader + READER_START) = k->grid.start; // it names its first sample after this
     k->grid.gap = 0;
     k->front = 1;
@@ -10162,9 +10163,14 @@ static int hook_keylock_give(void *self, float *const *in, int n) {
     return keylock_give(self, in, n);
 }
 
+// How many frames a start needs: four blocks, and what lies before the grid.
 static int hook_keylock_first(void *self) {
-    const struct sc_curve *k = keylock_of(keylock_core(self));
-    return keylock_first(self) + (k ? k->grid.gap : 0);
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    const int first = keylock_first(self);
+    if (!k || !k->grid.reader) return first;
+    if (first != 4 * k->grid.block) k->grid.gap = 0, k->grid.block = 0; // not what we know: no grid
+    k->grid.fed = first;
+    return first + k->grid.gap;
 }
 
 /* A start of the reader at a place in the song: play, a jump, a hot cue, the end of a loop, key lock switched on. The stretcher begins on the grid, up to a
@@ -10176,26 +10182,27 @@ static void hook_keylock_begin(void *reader) {
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *), *source = SONG_FIELD(reader, READER_SOURCE, void *);
     const int efficient = SONG_FIELD(keylock_core(stretcher), 0, uintptr_t) == keylock_cores[KEYLOCK_EFFICIENT];
     double *const from = (double *)((char *)reader + READER_START);
-    const double start = *from;
-    const int first = keylock_first(stretcher), block = first / 4;
+    const double start = *from, unit = SONG_FIELD(reader, READER_RATE, double);
+    const int block = unit < 32000 ? 256 : unit < 64000 ? 512 : unit < 128000 ? 1024 : 2048;
     struct sc_curve *k = efficient ? keylock_take(stretcher) : keylock_of(keylock_core(stretcher));
     if (k) k->grid.reader = NULL, k->grid.gap = 0;
-    if (!k || !efficient || block < 64 || block > 4096 || !(start > -1e9 && start < 1e9)) {
+    const double stretch = SONG_FIELD(reader, READER_STRETCH + sizeof(double), double); // the one it begins with. A platter that nearly stands: the gap would not fit
+    if (!k || !efficient || !(unit > 8000 && unit < 400000) || !(start > -1e9 && start < 1e9) || !(stretch > 0.2 && stretch < 4) || SONG_FIELD(reader, READER_ROOM, int) < 8 * block) {
         keylock_begin(reader);
         return;
     }
     const int on = __atomic_load_n(&song_on, __ATOMIC_RELAXED);
     double begun = (double)(int64_t)start, off = 0; // the stretcher's first frame, and the part of one that a resampler is beside it
     if (SONG_FIELD(reader, READER_RESAMPLER, void *)) {
-        const double song = ((double (*)(void *))SONG_FIELD(source, 0, const uintptr_t *)[5])(source), rate = SONG_FIELD(reader, READER_RATE, double);
-        const double way = (double)(float)(song / rate), before = SONG_FIELD(reader, READER_BEFORE, int) * rate / song;
+        const double song = ((double (*)(void *))SONG_FIELD(source, 0, const uintptr_t *)[5])(source);
+        const double way = (double)(float)(song / unit), before = SONG_FIELD(reader, READER_BEFORE, int) * unit / song;
         int64_t frame = (int64_t)(start * way);
-        const int whole = sc_grid_whole((int)song, (int)rate);
+        const int whole = sc_grid_whole((int)song, (int)unit);
         if (on && whole < 1024) {
             frame -= (frame % whole + whole) % whole;
             *from = ((double)frame + (frame < 0 ? -0.5 : 0.5)) / way;
         }
-        begun = (double)frame * rate / song;
+        begun = (double)frame * unit / song;
         off = (double)(int)before - before;
     }
     if (on) {
@@ -10206,10 +10213,10 @@ static void hook_keylock_begin(void *reader) {
     }
     k->grid.start = start;
     k->grid.reader = reader;
-    keylock_begin(reader);
-    if (on) *from = begun; // the stretcher counts its place from there
     sc_grid_begin(&k->grid, begun + off, block, 3 * block + 1);
-    k->grid.fed = first;
+    keylock_begin(reader);
+    if (!k->grid.block) k->grid.reader = NULL;
+    else if (on) *from = begun; // the stretcher counts its place from there
 }
 
 // It is deleted: the next one at this address begins with a start of its own.
