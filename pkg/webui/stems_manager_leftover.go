@@ -106,12 +106,12 @@ func (s *Server) stemsLeftoverToken(lib stemsLibrary, f stems.StemFileInfo, moun
 		stamp = s.stemsMountStamp(drive)
 		mounts[drive] = stamp
 	}
-	fi, err := os.Lstat(filepath.Join(lib.LibRoot, "Stems", f.Filename))
+	fi, err := os.Lstat(filepath.Join(stems.Dir(lib.LibRoot, f.Ours), f.Filename))
 	if stamp == "" || err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
 	h := sha256.New()
-	for _, v := range []string{"stems-leftover-v1", stamp, filepath.Clean(lib.LibRoot), f.Filename, fmt.Sprint(fi.Size()),
+	for _, v := range []string{"stems-leftover-v1", stamp, stems.Dir(filepath.Clean(lib.LibRoot), f.Ours), f.Filename, fmt.Sprint(fi.Size()),
 		fmt.Sprint(fi.ModTime().UnixNano()), fmt.Sprint(stemsFileCTime(fi))} {
 		fmt.Fprintf(h, "%d:%s\x00", len(v), v)
 	}
@@ -155,7 +155,7 @@ func stemsFileInUse(path string) bool {
 // removeLeftover deletes the one file of a row stampLeftoverRows has just proven left over. "" when it is gone.
 func (s *Server) removeLeftover(f stems.StemFileInfo, libs []stemsLibrary) string {
 	lib, ok := stemsLibraryOf(libs, f.LibraryRoot)
-	dir := filepath.Join(lib.LibRoot, "Stems")
+	dir := stems.Dir(lib.LibRoot, f.Ours)
 	if !ok || !stems.IsSafeStemFilename(f.Filename) || stems.VerifyStemsDir(lib.LibRoot, dir) != nil {
 		return stemsWhyChanged
 	}

@@ -320,6 +320,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting" id="stemsEqPastRow"><div class="txt"><b data-i18n="tStemsEqPast"></b><span class="sub" data-i18n="sStemsEqPast"></span></div><select id="stemsEqPast" data-i18n-aria="tStemsEqPast"><option value="louder" data-i18n="stemsEqPastLouder"></option><option value="only" data-i18n="stemsEqPastOnly"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tStemsHome"></b><span class="sub" data-i18n="sStemsHome"></span></div><select id="stemsHome" data-i18n-aria="tStemsHome"><option value="library" data-i18n="stemsHomeLibrary"></option><option value="enginex" data-i18n="stemsHomeOurs"></option></select></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="dvs" data-t="nDvs"><h2 class="pt" data-i18n="nDvs"></h2><div class="set">
   <div class="setting"><div class="txt"><b id="dvsT1" data-i18n="tDvsDeck1"></b><span class="sub" data-i18n="sDvs"></span></div><select id="dvsDeck1" data-i18n-aria="tDvsDeck1"><option value="off" data-i18n="dvsOff"></option><option value="auto" data-i18n="dvsAuto"></option><option value="serato">Serato</option><option value="traktor">Traktor</option><option value="pioneer">Pioneer</option></select></div>
@@ -490,6 +491,10 @@ tStemsEqPast:['Stems EQ past 12 o\'clock','分轨 EQ 旋钮转过 12 点','分�
 sStemsEqPast:['For Stems EQ Mode. Louder: an EQ knob turned right makes its part louder. Only this part: its part stays as loud as it is, and the others fade out the further you turn. Two knobs turned right keep both parts.','用于分轨 EQ 模式。更响：EQ 旋钮向右转，对应的分轨变响。只留这一轨：对应的分轨音量不变，转得越多，其他分轨越弱。两个旋钮都向右转，两轨都保留。','用於分軌 EQ 模式。更響：EQ 旋鈕向右轉，對應的分軌變響。只留這一軌：對應的分軌音量不變，轉得越多，其他分軌越弱。兩個旋鈕都向右轉，兩軌都保留。','Para el Modo Stems EQ. Más fuerte: al girar un EQ a la derecha, su parte suena más fuerte. Solo esta parte: su parte se queda igual y las demás se apagan cuanto más giras. Con dos EQ a la derecha se quedan las dos partes.'],
 stemsEqPastLouder:['Louder','更响','更響','Más fuerte'],
 stemsEqPastOnly:['Only this part','只留这一轨','只留這一軌','Solo esta parte'],
+tStemsHome:['Keep new Stems in','新分轨保存到','新分軌儲存到','Guardar los Stems nuevos en'],
+sStemsHome:['For the Stems this deck makes for tracks on a drive. Engine Library: the official place, but a sync from Engine DJ on the computer with "Export Stems" on deletes them. EngineX folder: the sync leaves them alone, and only decks with EngineX play them.','用于本机为 U 盘或 SD 卡曲目制作的分轨。Engine Library：官方位置，但电脑上的 Engine DJ 开着“Export Stems”同步时会删除它们。EngineX 文件夹：同步不会动它们，只有装了 EngineX 的碟机能播放。','用於本機為隨身碟或 SD 卡曲目製作的分軌。Engine Library：官方位置，但電腦上的 Engine DJ 開著「Export Stems」同步時會刪除它們。EngineX 資料夾：同步不會動它們，只有裝了 EngineX 的碟機能播放。','Para los Stems que este deck hace de pistas de una unidad. Engine Library: el lugar oficial, pero una sincronización de Engine DJ en el ordenador con "Export Stems" activado los borra. Carpeta EngineX: la sincronización no los toca y solo los reproducen los decks con EngineX.'],
+stemsHomeLibrary:['Engine Library','Engine Library','Engine Library','Engine Library'],
+stemsHomeOurs:['EngineX folder','EngineX 文件夹','EngineX 資料夾','Carpeta EngineX'],
 tInstantStems:['Real-time Stems (Instant)','实时 Stems 分轨（滑块即听）','即時 Stems 分軌（滑桿即聽）','Stems en tiempo real (Instantáneo)'],
 sInstantStemsNeedExt:['Needs a computer on your network or a server that is switched on and makes Stems live. The deck never does this work itself.','需要一台已开机、能实时分离 Stems 的局域网电脑或服务器。碟机本身不做这项运算。','需要一台已開機、能即時分離 Stems 的區域網路電腦或伺服器。碟機本身不做這項運算。','Necesita un ordenador de tu red o un servidor encendido que haga Stems en tiempo real. El deck nunca hace este trabajo.'],
 sInstantStemsReady:['Ready: {0} ({1}). Switch it on to get Stems live, while the track is already playing.','已就绪：{0}（{1}）。开启后，播放中的曲目也能实时分离 Stems。','已就緒：{0}（{1}）。開啟後，播放中的曲目也能即時分離 Stems。','Listo: {0} ({1}). Actívalo para tener Stems en tiempo real, con la pista ya sonando.'],
@@ -1363,6 +1368,7 @@ async function tgBackfillRefresh(){const active=tgBackfillShow(await api('trackg
 $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').dataset.active==='1';tgBackfillShow(await api('trackgain/backfill',{method:active?'DELETE':'POST'}));await tgBackfillRefresh()});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('stemsEqPast').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsEqPast:$('stemsEqPast').value}),{method:'POST'}))});
+$('stemsHome').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsHome:$('stemsHome').value}),{method:'POST'}))});
 $('stemsQuality').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsQuality:$('stemsQuality').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
@@ -1555,6 +1561,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  setVal('stemsTarget',v.stemsTarget||'official');
  setVal('stemsQuality',v.stemsQuality==='high'?'high':'standard');
  setVal('stemsEqPast',v.stemsEqPast==='only'?'only':'louder');
+ setVal('stemsHome',v.stemsHome==='enginex'?'enginex':'library');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  setVal('performanceMode',v.performanceMode||'standard');
  {const lv={club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode];for(const e of document.querySelectorAll('[data-paused]')){e.hidden=!lv;e.textContent=lv?t('perfPaused',t(lv)):''}}
@@ -1566,6 +1573,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
+ $('stemsHome').closest('.setting').hidden=off.includes('stems');
  $('stemsEqPastRow').hidden=caps.stemsEq===false||off.includes('stems-eq')||off.includes('stems'); // #541: channels whose EQ knobs can be on the Stems
  if(!quiet)refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;
@@ -1805,7 +1813,7 @@ let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0;
 function fmtBytes(n){n=Number(n)||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GiB';if(n>=1048576)return (n/1048576).toFixed(1)+' MiB';if(n>=1024)return (n/1024).toFixed(1)+' KiB';return n+' B'}
 // What made a row's Stems, in the Console's language. The server's engineLabel is English; it is the fallback for a code this page
 // does not know. A model name and a host name are shown as they are.
-function stemsEngineText(f){const e=String(f.engine||'');const k='stemsMgrEng_'+e;if(!T[k])return f.engineLabel||e;let s=t(k);const m=String(f.model||'').trim();if(e==='htdemucs'&&m&&m.toLowerCase()!=='htdemucs')s+=' / '+m;const tg=String(f.target||'').toLowerCase(),h=String(f.host||'').trim();const loc=e==='stock'||e==='desktop'?'':tg==='lan'?t('stemsMgrEngLan'):tg==='server'?t('stemsMgrEngServer'):'';if(loc)s+=' ('+loc+(h&&h!=='deck'?': '+h:'')+')';if(f.fallback)s+=' · '+t('stemsMgrEngFallback');return s}
+function stemsEngineText(f){const e=String(f.engine||'');const k='stemsMgrEng_'+e;if(!T[k])return f.engineLabel||e;let s=t(k);const m=String(f.model||'').trim();if(e==='htdemucs'&&m&&m.toLowerCase()!=='htdemucs')s+=' / '+m;const tg=String(f.target||'').toLowerCase(),h=String(f.host||'').trim();const loc=e==='stock'||e==='desktop'?'':tg==='lan'?t('stemsMgrEngLan'):tg==='server'?t('stemsMgrEngServer'):'';if(loc)s+=' ('+loc+(h&&h!=='deck'?': '+h:'')+')';if(f.fallback)s+=' · '+t('stemsMgrEngFallback');if(f.ours)s+=' · '+t('stemsHomeOurs');return s}
 // A row is selected by its track and identity token: a refreshed list whose row now names another file or drive drops the check.
 function stemKey(f){return f.libraryUuid+'\0'+f.trackId+'\0'+(f.token||'')}
 // The server queues a request only while the track still yields the token of the row the DJ chose; any change ends it as "changed".

@@ -41,6 +41,19 @@ const (
 	dbQueryChunkSize      = 400
 )
 
+// OursDir is the second place of a drive library's Stems files, relative to the library's folder (#545): with stems_home=enginex the deck puts what it
+// makes there, out of reach of Engine DJ Desktop's "Export Stems", which empties the Stems folder (tools/ui-mod/stems_home.h). A file of the library's
+// own Stems folder comes first: it is the one the deck plays.
+const OursDir = ".enginex/stems"
+
+// Dir is the folder of a library's Stems files: Engine's own, or ours.
+func Dir(libraryRoot string, ours bool) string {
+	if ours {
+		return filepath.Join(libraryRoot, filepath.FromSlash(OursDir))
+	}
+	return filepath.Join(libraryRoot, "Stems")
+}
+
 // RenderReceipt records which actual separation engine produced a render.
 type RenderReceipt struct {
 	ID               string `json:"id,omitempty"`
@@ -71,12 +84,14 @@ type RenderedEvent struct {
 type StemFileInfo struct {
 	// A locally named output can still belong to an exported track. Keep the
 	// database origin distinct from the filename's origin for identity checks.
-	TrackOriginID      int64  `json:"-"`
-	TrackOriginUUID    string `json:"-"`
-	Drive              string `json:"drive"`
-	DriveKind          string `json:"driveKind,omitempty"`
-	LibraryRoot        string `json:"libraryRoot"`
-	Filename           string `json:"filename"`
+	TrackOriginID   int64  `json:"-"`
+	TrackOriginUUID string `json:"-"`
+	Drive           string `json:"drive"`
+	DriveKind       string `json:"driveKind,omitempty"`
+	LibraryRoot     string `json:"libraryRoot"`
+	Filename        string `json:"filename"`
+	// Ours marks a file in OursDir; the others lie in the library's Stems folder.
+	Ours               bool   `json:"ours,omitempty"`
 	OriginTrackID      int64  `json:"originTrackId,omitempty"`
 	OriginDatabaseUUID string `json:"originDatabaseUuid,omitempty"`
 	TrackID            int64  `json:"trackId,omitempty"`
@@ -594,7 +609,7 @@ func LoadRenderReceipts(stateDir string) []RenderReceipt {
 	return BindRenderedIdentifiers(loadRawRenderReceipts(stateDir), LoadRenderedEvents(stateDir))
 }
 
-// ScanLibrary scans <opts.LibraryRoot>/Stems/*.stems, resolves track metadata
+// ScanLibrary scans <opts.LibraryRoot>/Stems/*.stems and OursDir, resolves track metadata
 // read-only from Database2/m.db, reconciles provenance with
 // enginex-stems-index.json and recent render receipts, and optionally writes
 // enginex-stems-index.json + enginex-stems-map.txt when changed.
@@ -606,46 +621,45 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	stemsDir := filepath.Join(opts.LibraryRoot, "Stems")
-	if err := VerifyStemsDir(opts.LibraryRoot, stemsDir); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	dirEntries, err := os.ReadDir(stemsDir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
 	type diskStem struct {
 		name      string
-		fullPath  string
+		ours      bool
 		sizeBytes int64
 		mtimeUnix int64
 	}
 	var onDisk []diskStem
-	for _, de := range dirEntries {
-		name := de.Name()
-		if !IsSafeStemFilename(name) {
-			continue
+	listed, found := map[string]bool{}, false
+	for _, ours := range []bool{false, true} {
+		stemsDir := Dir(opts.LibraryRoot, ours)
+		err := VerifyStemsDir(opts.LibraryRoot, stemsDir)
+		var dirEntries []fs.DirEntry
+		if err == nil {
+			dirEntries, err = os.ReadDir(stemsDir)
 		}
-		if de.Type()&os.ModeSymlink != 0 || de.IsDir() {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		} else if err != nil {
+			return nil, err
 		}
-		fi, err := de.Info()
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
+		found = true
+		for _, de := range dirEntries {
+			name := de.Name()
+			if !IsSafeStemFilename(name) || listed[name] {
+				continue
+			}
+			if de.Type()&os.ModeSymlink != 0 || de.IsDir() {
+				continue
+			}
+			fi, err := de.Info()
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			listed[name] = true
+			onDisk = append(onDisk, diskStem{name, ours, fi.Size(), fi.ModTime().UTC().Unix()})
 		}
-		onDisk = append(onDisk, diskStem{
-			name:      name,
-			fullPath:  filepath.Join(stemsDir, name),
-			sizeBytes: fi.Size(),
-			mtimeUnix: fi.ModTime().UTC().Unix(),
-		})
+	}
+	if !found {
+		return nil, nil
 	}
 
 	linked := LibraryDatabaseLinked(opts.LibraryRoot)
@@ -685,6 +699,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			DriveKind:          opts.DriveKind,
 			LibraryRoot:        opts.LibraryRoot,
 			Filename:           d.name,
+			Ours:               d.ours,
 			OriginTrackID:      originID,
 			OriginDatabaseUUID: originUUID,
 			SizeBytes:          d.sizeBytes,
@@ -868,8 +883,8 @@ func receiptTimeMatches(r RenderReceipt, mtimeUnix int64) bool {
 	return mtimeUnix >= start-fatMTimeToleranceSec && mtimeUnix <= r.CompletedAt+receiptWindowSec
 }
 
-// VerifyStemsDir ensures <libRoot>/Stems exists as a real directory (never a
-// symlink) and that resolving it stays directly beneath EvalSymlinks(libRoot).
+// VerifyStemsDir ensures stemsDir (a Dir of libRoot) exists as a real directory
+// (never a symlink) and that resolving it stays beneath EvalSymlinks(libRoot).
 func VerifyStemsDir(libRoot, stemsDir string) error {
 	fi, err := os.Lstat(stemsDir)
 	if err != nil {
@@ -886,7 +901,7 @@ func VerifyStemsDir(libRoot, stemsDir string) error {
 	if err != nil {
 		return err
 	}
-	if evalStems != filepath.Join(evalLib, "Stems") {
+	if evalStems != Dir(evalLib, stemsDir == Dir(libRoot, true)) {
 		return errors.New("stems directory escapes library root")
 	}
 	return nil

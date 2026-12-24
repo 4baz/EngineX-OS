@@ -31,7 +31,7 @@ var copyUIEnums = map[string][]string{
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
-	"stemsEqPast": uiStemsEqPasts,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -117,6 +117,9 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	}
 	if v.StemsEqPast != "only" { // the same for #541
 		delete(all, "stemsEqPast")
+	}
+	if v.StemsHome != "enginex" { // and for #545
+		delete(all, "stemsHome")
 	}
 	return all
 }
@@ -222,6 +225,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	// Every version that has Stems EQ Mode sends it, so without this key the other deck's knobs make their part louder.
 	if _, ok := values["stemsEqPast"]; !ok && values["stemsEqMode"] != nil && copyUISupported("stemsEqPast", board) {
 		merged["stemsEqPast"] = json.RawMessage(`"louder"`)
+	}
+	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
+		merged["stemsHome"] = json.RawMessage(`"library"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings
