@@ -760,7 +760,7 @@ console.log(JSON.stringify(out));process.exit(0)""")
                 self.assertEqual(tags[0], t["stemsMgrEng_stock"][i], r)
                 self.assertEqual(tags[1], "HTDemucs / htdemucs_ft (" + t["stemsMgrEngLan"][i] + ": studio)", r)
                 self.assertEqual(tags[2], t["stemsMgrEng_hpss"][i] + " · " + t["stemsMgrEngFallback"][i], r)
-                self.assertEqual(r[l]["filter"], [["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
+                self.assertEqual(r[l]["filter"], [["better", t["stemsMgrBetter"][i]], ["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
         self.assertIn(1, r["search"], r)  # a search in the Console's language finds the translated maker
 
     def test_an_unknown_engine_keeps_the_server_label(self):
