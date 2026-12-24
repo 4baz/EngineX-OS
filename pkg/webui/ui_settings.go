@@ -107,6 +107,8 @@ type uiCapabilities struct {
 	MicFX         bool `json:"micFx"`
 	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
 	MicFX2 bool `json:"micFx2"`
+	// HeadphoneGain: EngineX's own Headphone Gain (#540, headphoneGainBoards), where Engine mixes the headphones itself.
+	HeadphoneGain bool `json:"headphoneGain"`
 	// StemsFX: EngineX's own Stems FX pads (#511). The 64-bit models have Engine's.
 	StemsFX bool `json:"stemsFx"`
 	// FaderFXKeys: the unit has its own Fader FX buttons (PRIME 4 G2, SYSTEM ONE), so there is no Fader Echo switch of ours.
@@ -160,6 +162,7 @@ func boardCapabilities(board string) uiCapabilities {
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		MicFX2:           board == "SCLIVE4",
+		HeadphoneGain:    headphoneGainBoards[board],
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],
@@ -525,6 +528,9 @@ type uiSettings struct {
 	OutputEQLow   int  `json:"outputEqLow"`
 	OutputEQMid   int  `json:"outputEqMid"`
 	OutputEQHigh  int  `json:"outputEqHigh"`
+	// HeadphoneGain (#540): EngineX's own Headphone Gain in dB, -10 to +10 (headphone_gain=, engine_ui_hook.c), on the models whose headphones Engine
+	// mixes itself. The PRIME 4 and PRIME 4+ have the official setting. Not in Settings Copy: how loud a headphone socket is differs from model to model.
+	HeadphoneGain int `json:"headphoneGain"`
 	// Mic FX (#493): EngineX's own reverb or beat echo on the microphone, amount in percent, echo time in beats of the lead deck
 	// (mic_fx*=, engine_ui_hook.c). Off by default.
 	MicFX       string `json:"micFx"`
@@ -955,6 +961,10 @@ func (s *Server) loadUI() uiSettings {
 		case "output_eq_low", "output_eq_mid", "output_eq_high":
 			if n, err := strconv.Atoi(val); err == nil && validOutputEQ(n) {
 				*v.outputEQBand(key) = n
+			}
+		case "headphone_gain":
+			if n, err := strconv.Atoi(val); err == nil && validHeadphoneGain(n) {
+				v.HeadphoneGain = n
 			}
 		case "mic_fx":
 			if slices.Contains(uiMicFXTypes, val) {

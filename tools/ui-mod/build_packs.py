@@ -1867,6 +1867,10 @@ SERVICES_MAIN = """
 	property int scOutputEqMid: 0
 	property int scOutputEqHigh: 0
 	readonly property bool scHasOutputEq: !scIsPlayerBoard && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	// #540: the official Headphone Gain serves the mixer chip of the PRIME 4 and PRIME 4+ only. Where Engine mixes the headphones itself, ours does it
+	// (engine_ui_hook.c, headphone_pair_of has the same models).
+	property int scHeadphoneGain: 0
+	readonly property bool scHasHeadphoneGain: ["JP11", "JP11S", "JC16", "NH08", "NH08S", "NH10", "JP20", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !Config.ui.preferences.hasHeadphoneGain
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"
@@ -1886,13 +1890,14 @@ SERVICES_MAIN = """
 		if (key === "outputEqLow") scOutputEqLow = value
 		else if (key === "outputEqMid") scOutputEqMid = value
 		else if (key === "outputEqHigh") scOutputEqHigh = value
+		else if (key === "headphoneGain") scHeadphoneGain = value
 		else if (key === "micFxAmount") scMicFxAmount = value
 		else if (key === "micFx2Amount") scMic2FxAmount = value
 		else return
 		scSlidePending[key] = value
 		scSlideSave.restart()
 	}
-	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
+	function scSlideValue(key) { return key === "outputEqLow" ? scOutputEqLow : key === "outputEqMid" ? scOutputEqMid : key === "outputEqHigh" ? scOutputEqHigh : key === "headphoneGain" ? scHeadphoneGain : key === "micFxAmount" ? scMicFxAmount : key === "micFx2Amount" ? scMic2FxAmount : undefined }
 	function scSlideFlush() {
 		const query = Object.keys(scSlidePending).map(k => k + "=" + scSlidePending[k]).join("&")
 		scSlidePending = ({})
@@ -8442,6 +8447,7 @@ SERVICES_MAIN = """
 			else if (key === "outputEqLow") scOutputEqLow = parseInt(val) || 0
 			else if (key === "outputEqMid") scOutputEqMid = parseInt(val) || 0
 			else if (key === "outputEqHigh") scOutputEqHigh = parseInt(val) || 0
+			else if (key === "headphoneGain") scHeadphoneGain = parseInt(val) || 0
 			else if (key === "micFx") scMicFx = ["reverb", "echo"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "micFxAmount") scMicFxAmount = parseInt(val) || 0
 			else if (key === "micFxBeats" && val) scMicFxBeats = val
@@ -9038,6 +9044,7 @@ SERVICES_MAIN = """
 			scOutputEqLow = v.outputEqLow || 0
 			scOutputEqMid = v.outputEqMid || 0
 			scOutputEqHigh = v.outputEqHigh || 0
+			scHeadphoneGain = v.headphoneGain || 0
 			scMicFxAmount = v.micFxAmount === undefined ? 50 : v.micFxAmount
 			scMic2FxAmount = v.micFx2Amount === undefined ? 50 : v.micFx2Amount
 		}
@@ -18985,6 +18992,7 @@ def edits(dev: bool):
         prefs + "MixerTabContent.qml": [
             ('import "Entries"\n',
              'import "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            ("HeadphoneGain {},", "HeadphoneGain {}," + slider_entry("Headphone Gain", "scHeadphoneGain", "headphoneGain", -10, 10, "root.scHasHeadphoneGain", "root.scDb(root.scHeadphoneGain)").rstrip()),
             ("OutputEQ {},", "OutputEQ {}," + OUTPUT_EQ_ENTRIES.rstrip()),
             *([("XFaderCutInLeft {},", """EntryBase.SwitchEntry {
             text: "Crossfader Reverse"

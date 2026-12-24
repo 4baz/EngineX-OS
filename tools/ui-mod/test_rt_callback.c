@@ -523,6 +523,8 @@ int main(int argc, char **argv) {
     gain_enabled = lim_enabled = 1;
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
     for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
+    hp_pair = 2; /* #540 Headphone Gain on the third pair, +10 dB */
+    { const float loud = sc_oeq_db(10); memcpy(&hp_gain_bits, &loud, sizeof loud); }
     micfx_next = rt_mixer;
     mfx_memory = calloc(2, sc_mfx_bytes());
     assert(mfx_memory);

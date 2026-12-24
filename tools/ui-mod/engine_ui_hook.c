@@ -2106,6 +2106,12 @@ static uint32_t oeq_gain_bits[SC_OEQ_BANDS] = {0x3f800000u, 0x3f800000u, 0x3f800
 static int oeq_pairs; // output pairs it plays on (0 = off, 1 = Main, 2 = Main and Booth)
 static struct sc_oeq master_oeq[2];
 static int oeq_limit[2]; // audio thread only: the limiter holds this pair for the EQ
+// #540 Headphone Gain: headphone_gain= in settings.conf, -10 to +10 dB. The official setting is a command to the mixer chip of the PRIME 4 and PRIME 4+
+// and does nothing on the other models: those mix the headphones in Engine, on an output pair of their own, so there the gain is ours.
+static uint32_t hp_gain_bits = 0x3f800000u; // 1.0
+static int hp_pair; // this board's headphone pair (headphone_pair_of); 0: it has none, or the official setting serves it
+static struct sc_tg_player_smoother hp_smooth; // audio thread only, as hp_limit: the limiter holds the pair for the gain
+static int hp_limit;
 static unsigned sfx_ticks; // output blocks so far; a deck that was not read for SFX_STOOD_STILL of them (about 0.2 s) stood still
 enum { SFX_STOOD_STILL = 40, STEMS_COMING = 1 };
 static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // #513, see stems_ahead and stems_look. NULL: not this Engine
@@ -3718,6 +3724,19 @@ static int lim_poll_timeout(int inotify_ok) {
     return timeout_ms;
 }
 
+/* #540: the output pair a model's headphones are on, by its board code. Measured in each model's real 5.4.0 Engine: the pair that follows the
+ * headphone level (/Engine/Mixer/Cue/Volume/Level, which the knob writes), and on the PRIME 2, whose knob does not go through Engine, the pair
+ * that is silent without a channel's CUE. 0 for the PRIME 4 and PRIME 4+ (their mixer chip makes the headphones and has the official setting) and
+ * for the players, which have no headphone socket. */
+enum { SC_HP_MAX_DB = 10 };
+static int headphone_pair_of(const char *code) {
+    static const struct { char code[6]; char pair; } boards[] = {
+        {"JP11", 1}, {"JP11S", 1}, {"JC16", 1}, {"NH08", 1}, {"NH08S", 1}, {"NH10", 1}, {"JP20", 2}, {"JP21", 2}, {"JP24", 1}, {"RMZ2", 1},
+    };
+    for (unsigned i = 0; i < sizeof boards / sizeof *boards; i++) if (!strcmp(code, boards[i].code)) return boards[i].pair;
+    return 0;
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -3754,6 +3773,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
+    int hp_db = 0;
     int eq_on = 0, eq_booth = 0, eq_db[SC_OEQ_BANDS] = {0}, mic_type = SC_MFX_OFF, mic_amount = 50, mic2_type = SC_MFX_SAME, mic2_amount = 50;
     int stems_fx = 0; // the AArch64 build has no use for it
     (void)stems_fx;
@@ -3777,6 +3797,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_low=", 14)) eq_db[0] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_mid=", 14)) eq_db[1] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
+            else if (!strncmp(line, "headphone_gain=", 15)) hp_db = atoi(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
             else if (!strncmp(line, "mic_fx=", 7)) mic_type = !strncmp(line + 7, "reverb", 6) ? SC_MFX_REVERB : !strncmp(line + 7, "echo", 4) ? SC_MFX_ECHO : SC_MFX_OFF;
             else if (!strncmp(line, "mic_fx_amount=", 14)) mic_amount = atoi(line + 14);
@@ -3851,6 +3872,12 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             __atomic_store_n(&oeq_gain_bits[b], bits, __ATOMIC_RELAXED);
         }
         __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
+        const int phones = hf_on(HF_DSP_GUARDS) && alsa_read_trimmed_line(product_code_path, code, sizeof code) ? headphone_pair_of(code) : 0;
+        const float loud = sc_oeq_db(hp_db > SC_HP_MAX_DB ? SC_HP_MAX_DB : hp_db < -SC_HP_MAX_DB ? -SC_HP_MAX_DB : hp_db);
+        uint32_t loud_bits;
+        memcpy(&loud_bits, &loud, sizeof loud_bits);
+        __atomic_store_n(&hp_gain_bits, loud_bits, __ATOMIC_RELAXED);
+        __atomic_store_n(&hp_pair, phones, __ATOMIC_RELEASE);
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
@@ -6286,6 +6313,18 @@ static void bt_capture(int channels, float *const *out, int frames, unsigned ren
     bt_resample(m, in, rate);
 }
 
+/* #540: the headphone pair of a block by its gain. 0 dB that has settled does not touch it. Returns 1 while the limiter has to hold the pair: as long
+ * as it is louder than Engine made it, and until the limiter's envelope has let go. */
+static int hp_gain_block(int pair, float *l, float *r, unsigned frames, unsigned rate) {
+    const uint32_t bits = __atomic_load_n(&hp_gain_bits, __ATOMIC_RELAXED);
+    float target;
+    memcpy(&target, &bits, sizeof target);
+    const int louder = hp_smooth.init && hp_smooth.cur > 1.0;
+    sc_tg_player_apply_planar(&hp_smooth, l, r, frames, target, rate);
+    hp_limit = louder || hp_smooth.cur > 1.0 || (hp_limit && master_lim[pair].env > 0.0f);
+    return hp_limit;
+}
+
 static uint32_t hook_master_output(void *host, void *context, int in_channels, const float *const *in,
                                    int out_channels, float *const *out, int frames) {
     audio_callback_fn orig = (audio_callback_fn)dsp_originals[DSP_MASTER];
@@ -6353,14 +6392,16 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
     // So does the Output EQ, on the pairs it plays on.
     int lim_all = gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
+    const int phones = __atomic_load_n(&hp_pair, __ATOMIC_ACQUIRE); // never the first pair, which is Main
     if (out && frames > 0)
         for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
-            if (!lim_all && !(ch < 4 && oeq_limit[ch / 2])) continue;
             float *r = ch + 1 < out_channels ? out[ch + 1] : NULL;
             if (gain) {
                 sc_gain_set_rate(&master_gain[ch / 2], rate);
                 sc_gain_planar(&master_gain[ch / 2], out[ch], r, (unsigned)frames);
             }
+            const int loud = phones && ch == phones * 2 && hp_gain_block(phones, out[ch], r, (unsigned)frames, rate);
+            if (!lim_all && !loud && !(ch < 4 && oeq_limit[ch / 2])) continue;
             sc_lim_set_rate(&master_lim[ch / 2], rate);
             sc_lim_planar(&master_lim[ch / 2], out[ch], r, (unsigned)frames);
         }
