@@ -2819,7 +2819,9 @@ SERVICES_MAIN = """
 		// Unchanged replies keep a sample alive: carry it on until 3 s after the last one.
 		const alive = Math.max(s.at, scShadowLive.seen) + scShadowExpiryMs
 		const elapsed = s.stale ? 0 : Math.max(0, Math.min(now, alive) - s.at)
-		const pos = Math.max(0, s.positionMs + (s.playing && !s.scratch ? elapsed * scShadowRate(s) : 0))
+		// An AAC file begins one coder frame before the music, and a deck at its start stands there: so does Engine's own waveform.
+		const start = s.meta && s.meta.waveformStartMs < 0 ? s.meta.waveformStartMs : 0
+		const pos = Math.max(start, s.positionMs + (s.playing && !s.scratch ? elapsed * scShadowRate(s) : 0))
 		return s.meta && s.meta.durationMs > 0 ? Math.min(s.meta.durationMs, pos) : pos
 	}
 	// Binary searches keep the source grid and #151 independent of Engine's empty slots.
@@ -4495,7 +4497,7 @@ SERVICES_MAIN = """
 			scShadowOwn.length = scShadowMine.length
 		}
 		const mine = scShadowMine
-		let edge = scShadowPostPending, busy = false, moving = false, anyScratch = false
+		let edge = scShadowPostPending, busy = false, moving = false, anyScratch = false, landing = false
 		for (let n = 0; n < mine.length; n++) {
 			const d = mine[n], g = scShadowProperties(d), p = scShadowPrev[d]
 			const s = scShadowSampleSpare[d] || {}
@@ -4677,6 +4679,10 @@ SERVICES_MAIN = """
 			}
 			s.wfLive = isFinite(drawMs)
 			s.lineMs = s.wfLive ? drawMs : (s.ps ? s.env + speed * now : s.posMs)
+			// A song put on its first beat or its cue while its position says the start (scShadowPost): told at once, not at the next heartbeat.
+			s.cueAt = !s.ps && s.net && s.posMs <= 0 ? g.cuePosition.value : undefined
+			s.landedAt = !p || p.net !== s.net || s.cueAt === undefined ? 0 : s.cueAt !== p.cueAt ? now : p.landedAt || 0
+			if (s.landedAt && now - s.landedAt < 1000) landing = busy = true // its line may come a little after the cue
 			// A jog nudge moves the line off the one the peer carries on: post it at once,
 			// not at the next heartbeat (25 Hz for 2 s, so the peer follows the nudge).
 			const sent = scShadowSent[n]
@@ -4714,7 +4720,7 @@ SERVICES_MAIN = """
 		// the peer's extrapolation, which runs on the exact pitch: 500 ms keeps 1.5 s of
 		// margin for a busy GUI thread. Each post and the peer's reply are JS strings
 		// that drive V4's GC trigger (250 ms here meant a GC every ~75-150 s of play).
-		if (edge || now - scShadowPostAt >= 500) scShadowPost(mine, now, edge)
+		if (edge || now - scShadowPostAt >= 500 || (landing && now - scShadowPostAt >= 100)) scShadowPost(mine, now, edge)
 		if (edge || busy || anyScratch) scShadowBusyAt = now
 		const rate = anyScratch ? 25 : now - scShadowBusyAt < 2000 ? 40 : moving ? 80 : 200
 		if (scShadowTickTimer.interval !== rate) scShadowTickTimer.interval = rate
@@ -4794,6 +4800,12 @@ SERVICES_MAIN = """
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
+			// Engine puts a song on its first beat when its analysis is done, or on its cue when it is loaded, and draws it there; the
+			// property goes on saying the start of the file until the deck is moved. The line on the cue point is the truth then.
+			if (!s.ps && !s.scratch && s.net && s.posMs <= 0 && o.sampleRate > 0) {
+				const cue = g.cuePosition.value, line = cue > 0 ? scWaveformPositionOf(d) : null, at = line ? line.currentPosition : NaN
+				if (at > 0 && Math.abs(at - cue) <= 1100) o.positionMs = at / o.sampleRate * 1000 // an AAC file's cue is one coder frame beside
+			}
 			// The phase meter as this deck's header shows it: the peer's shadow header turns green with it (its copy is out of Sync).
 			const pm = scPhaseMeterOf(d)
 			o.phaseMeter = !!pm && !!pm.enabled; o.phaseActive = !!pm && !!pm.active; o.aligned = !!pm && !!pm.isAligned
@@ -4934,6 +4946,41 @@ SERVICES_MAIN = """
 		if (scLink && typeof x.setRequestHeader === "function") x.setRequestHeader("X-EngineX-Link", scLink)
 		x.send()
 	}
+	// Engine holds the copy, but a new copy stands at its start until it is put where the source is: seen without the cover, the lane jumped
+	// from the source's place to the start of the song and back. True once its line has come; after 2.5 s in any case. The answers may have
+	// nothing new meanwhile, so a timer looks for it.
+	property var scShadowArrivals: ({})
+	function scShadowStands(d, at, e) {
+		if (at.stands) return true
+		const now = Date.now(), line = root.scWaveformPositionOf(d)
+		if (!line || typeof e.positionMs !== "number") { at.stands = true; return true } // no line to look at, or no place to compare it with
+		const sr = (root.scTr("/Engine/Deck" + d + "/Track/SampleRate") || scShadowEmptyObject).value
+		if (!at.readyAt) at.readyAt = now
+		const fresh = at.sourceTarget !== undefined && now - at.sourceAt < 1000
+		const want = fresh ? at.sourceTarget + (at.sourcePlaying ? (now - at.sourceAt) * (at.rate || 1) : 0)
+			: e.positionMs + (e.playing && !e.scratch && e.at ? Math.max(0, now - e.at) * scShadowRate(e) : 0)
+		at.stands = now - at.readyAt > 2500 || (sr > 0 && Math.abs(line.currentPosition / sr * 1000 - want) < (e.playing ? 60 : 5))
+		if (at.stands) delete scShadowArrivals[d]
+		else { scShadowArrivals[d] = {at: at, e: e}; scShadowArrivalTimer.start() }
+		return at.stands
+	}
+	Timer {
+		id: scShadowArrivalTimer; interval: 40; repeat: true
+		onTriggered: root.scShadowArrivalLook()
+	}
+	function scShadowArrivalLook() {
+		let waits = false
+		for (const d of [1, 2, 3, 4]) {
+			const l = scShadowArrivals[d]
+			if (!l) continue
+			if (scShadowAt[d] !== l.at || !l.at.ready || !scShadowDisplay[d] || !scShadowDisplay[d].engine) { delete scShadowArrivals[d]; continue }
+			if (!scShadowStands(d, l.at, l.e)) { waits = true; continue }
+			const next = Object.assign({}, scShadowDisplay)
+			delete next[d]; delete scShadowDisplayRequests[d]; delete scShadowGridCache[d]; delete scShadowLiveCueCache[d]
+			scShadowDisplay = next
+		}
+		if (!waits) scShadowArrivalTimer.stop()
+	}
 	// The Engine slots whose track is still on its way: stream-sync copies it, or
 	// Engine loads it. Until Engine holds it (at.ready) the display renderer covers
 	// the slot with the source's title, cover and the progress, as a stock deck
@@ -4945,7 +4992,7 @@ SERVICES_MAIN = """
 		for (const e of decks) {
 			const d = Number(e.deck), at = scShadowAt[d]
 			if (e.displayOnly === true || e.lineIn || scFourDeckRole.indexOf(String(d)) >= 0 || !(e.path || e.loading)) continue
-			if (e.path && at && at.ready && at.path === e.path) continue
+			if (e.path && at && at.ready && at.path === e.path && root.scShadowStands(d, at, e)) continue
 			out.push(Object.assign({}, e, {deck: d, key: e.key || "", loading: true, engine: true, placed: typeof e.positionMs === "number", copying: !e.path,
 				playing: !!e.playing && !e.stale, stale: false, metadataOnly: false}))
 		}
@@ -15302,6 +15349,7 @@ SHADOW_LAYER = r"""
         Timer { interval: 200; repeat: true; running: scDisplay.live && scDisplay.visible && scDisplay.sample !== null && scDisplay.sample.playing && !scDisplay.sample.stale; onTriggered: { scDisplay.refreshPosition(true); scDisplay.refreshDetails() } }
         readonly property real duration: metaDuration(meta)
         readonly property real waveformDuration: metaWaveDuration(meta)
+        readonly property real waveformStart: meta && meta.waveformStartMs || 0 // the source Engine's own begins one coder frame early in an AAC file
         readonly property real pitchRate: wave && sample ? Math.max(0.05, 1 + (Number(sample.pitch) || 0) / 100) : 1
         readonly property real span: overview ? duration : Math.max(1000, (root.scZoomProp && root.scZoomProp.translator ? root.scZoomProp.translator.unnormalized : 8) * 1000) * pitchRate
         // The lane keeps the stock playhead setting (WaveFormItem.zeroPosition, fed
@@ -15326,7 +15374,8 @@ SHADOW_LAYER = r"""
         property string pastPaletteQuery: ""
         function refreshPalette() {
             const suffix = "&saturation=" + saturation + "&brightAmp=" + brightAmp + "&brightGain=" + brightGain + "&brightFloor=" + brightFloor + (half ? "&half=1" : "")
-            paletteQuery = "rgb=" + (rgb ? "1" : "0") + "&low=" + String(lowColor).slice(1) + "&mid=" + String(midColor).slice(1) + "&high=" + String(highColor).slice(1) + suffix
+            const fade = wave ? "&lowFade=" + String(lowFade).slice(1) + "&midFade=" + String(midFade).slice(1) + "&highFade=" + String(highFade).slice(1) : ""
+            paletteQuery = "rgb=" + (rgb ? "1" : "0") + "&low=" + String(lowColor).slice(1) + "&mid=" + String(midColor).slice(1) + "&high=" + String(highColor).slice(1) + fade + suffix
             pastPaletteQuery = rgb ? paletteQuery + "&dim=0.6" : "rgb=0&low=" + String(pastLowColor).slice(1) + "&mid=" + String(pastMidColor).slice(1) + "&high=" + String(pastHighColor).slice(1) + suffix
         }
         onRgbChanged: paletteUpdate.restart()
@@ -15334,6 +15383,7 @@ SHADOW_LAYER = r"""
         onLowColorChanged: paletteUpdate.restart()
         onMidColorChanged: paletteUpdate.restart()
         onHighColorChanged: paletteUpdate.restart()
+        @ONFADE@
         onPastLowColorChanged: paletteUpdate.restart()
         onPastMidColorChanged: paletteUpdate.restart()
         onPastHighColorChanged: paletteUpdate.restart()
@@ -15441,20 +15491,34 @@ SHADOW_LAYER = r"""
             opacity: scDisplay.stale ? 0.55 : 1
             // Palette comes from the local stock waveform/theme, never the peer.
         }
+        // Every picture of the song is kept, a hot cue may go anywhere: but the lane's own come first, the others when those are there.
         Repeater {
+            id: scTiles
+            property string restOf: "-" // the first address of the song whose other pictures may come too
+            function landed() {
+                const first = String(scDisplay.tiles[0])
+                if (restOf === first) return
+                for (let i = Math.max(0, scDisplay.tileLo); i <= scDisplay.tileHi && i < count; i++) {
+                    const tile = itemAt(i)
+                    if (!tile || tile.status === Image.Loading) return
+                }
+                restOf = first
+            }
             model: scDisplay.tiled ? Math.min(32, scDisplay.tiles.length) : 0
             delegate: Image {
                 required property int index
                 readonly property int pixels: Math.max(0, Math.min(scDisplay.tilePixels, scDisplay.totalPixels - index * scDisplay.tilePixels))
                 readonly property real startMs: index * scDisplay.tilePixels / scDisplay.totalPixels * scDisplay.waveformDuration
                 readonly property real endMs: (index * scDisplay.tilePixels + pixels) / scDisplay.totalPixels * scDisplay.waveformDuration
-                source: scDisplay.waveAsset(scDisplay.tiles[index])
+                readonly property bool near: index >= scDisplay.tileLo && index <= scDisplay.tileHi // also while the lane is hidden
+                source: near || scTiles.restOf === String(scDisplay.tiles[0]) ? scDisplay.waveAsset(scDisplay.tiles[index]) : ""
+                onStatusChanged: if (status !== Image.Loading && near) scTiles.landed()
                 visible: index >= scDisplay.tileLo && index <= scDisplay.tileHi
                 sourceSize.width: Math.min(2048, pixels)
                 sourceSize.height: 128
                 asynchronous: true; cache: false; smooth: true
                 fillMode: Image.Stretch
-                x: scDisplay.screenX(startMs)
+                x: scDisplay.screenX(startMs + scDisplay.waveformStart)
                 y: 0
                 width: (endMs - startMs) / scDisplay.span * scDisplay.width
                 height: scDisplay.height
@@ -16676,6 +16740,10 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         if kind not in ("waveform", "overview"):
             value = '"#000000"'
         palette.append(f"readonly property color {prop}: {value}")
+        if kind == "waveform":
+            # Engine's own waveform (the source's, handed on by its hook) is drawn as Engine draws it: from the faded colour of a band to
+            # its full one by the strength in each block. In the RGB style both are the band's one colour.
+            palette.append(f"readonly property color {prop[:-5]}Fade: !rgb && !owner.isRemoteDeck && typeof owner.height{band}Color !== \"undefined\" ? owner.height{band}Color : {prop}")
         past = three_band(f"waveform{band}PastColor", band, BAND_PAST) if kind in ("waveform", "overview") else '"#000000"'
         palette.append(f"readonly property color past{band}Color: {past}")
     # The stock overview RGB QSB hardcodes these same WaveFormItem defaults.
@@ -16704,6 +16772,7 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         raw_layer = raw_layer[:pal_start] + raw_layer[pal_end:]
     for mark, ident, ind in (("@TGBADGE_G@", "ShadowG", " " * 32), ("@TGBADGE_P@", "ShadowP", " " * 24)):
         raw_layer = raw_layer.replace(mark, track_gain_badge(ind, "scDisplay.deck", "parent.width", "left", play_expr="scHeader.playing", ident=ident, cue_expr="scDisplay.cueInfo !== null && root.scCueCountdown"))
+    raw_layer = raw_layer.replace("        @ONFADE@\n", "".join(f"        on{b}FadeChanged: paletteUpdate.restart()\n" for b in ("Low", "Mid", "High")) if kind == "waveform" else "")
     layer = raw_layer.replace("@BUSY@", busy).replace("@KIND@", kind).replace("@OWNER@", owner_id).replace("@PALETTE@", "\n        ".join(palette)).replace("@ICONS@", icons).replace("@RGB_SCALE@", str(OVERVIEW_Y_SCALE_RGB)).replace("@BANDS_SCALE@", str(OVERVIEW_Y_SCALE_BANDS))
     if kind == "waveform":
         layer += PAIRED_EMPTY_LABEL
