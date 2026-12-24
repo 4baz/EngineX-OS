@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "song_reader.h"
+#include "keylock_grid.h"
 
 enum {
     SC_CURVE_STRETCHERS = 12, /* decks, previews: a handful is alive, and those that do not play do not matter */
@@ -39,19 +40,21 @@ struct sc_curve {
     unsigned tick;              /* the output block it was used in last */
     int known;                  /* where it is in its places, since its start */
     int front;                  /* the library makes the first 25 ms after a start, not stretched yet, and fades from them: it needs all of them at once */
-    double at;                  /* the next place, from the start of the next block */
+    double at;                  /* the next place of the library, from the start of the next block; */
+    double aside;               /* ours is so much behind it (keylock_grid.h) */
     float stretch;              /* what Engine asked for */
     uint32_t seen;              /* samples taken */
     uint32_t first, last;       /* the places that wait */
     uint32_t past;              /* samples of the past in room->song that are the song's, up to SC_CURVE_PAST */
     struct sc_curve_room *room; /* NULL: no memory yet, the library's curve */
+    struct sc_grid grid;
 };
 
 /* The library begins anew: silence before, the first place on the first sample. */
 static inline void sc_curve_start(struct sc_curve *k) {
     k->known = 1;
     k->front = 0;
-    k->at = 0;
+    k->at = k->aside = 0;
     k->seen = k->first = k->last = 0;
     k->past = SC_CURVE_PAST;
     for (unsigned c = 0; k->room && c < 2; c++) memset(k->room->song[c], 0, SC_CURVE_PAST * sizeof(float));
@@ -71,12 +74,6 @@ static inline void sc_curve_lodge(struct sc_curve *k, struct sc_curve_room *room
     k->past = 0;
 }
 
-/* Four samples and the library's curve between the two in the middle, for the few places that still wait when the choice goes back to `stock`. */
-static inline float sc_curve_four(const float *x, float f) {
-    const float c = 0.5f * (x[1] - x[-1]), b = x[-1] - 2.5f * x[0] + 2.0f * x[1] - 0.5f * x[2], a = 0.5f * (x[2] - x[-1]) + 1.5f * (x[0] - x[1]);
-    return ((a * f + b) * f + c) * f + x[0];
-}
-
 /* The next n samples, before the library's curve writes over them. One that is longer than the room only leaves its end: the past of the next. */
 static inline void sc_curve_take_in(struct sc_curve *k, const float *const in[2], int n) {
     for (unsigned c = 0; c < 2; c++) {
@@ -85,21 +82,33 @@ static inline void sc_curve_take_in(struct sc_curve *k, const float *const in[2]
     }
 }
 
+/* The place of the next sample that will be given out, from the end of a block of n samples that comes now (below 0: in front of it). */
+static inline double sc_curve_next(const struct sc_curve *k, int n) {
+    if (k->first == k->last || !k->room) return k->at + k->aside - n;
+    const uint32_t w = k->first & (SC_CURVE_WAITS - 1);
+    return (double)(int32_t)(k->room->waits[w].at + 2 - k->seen) + (double)k->room->waits[w].frac - n;
+}
+
 /* The block of n samples that was taken in, every `step` samples a value to `out`. theirs: the library's curve has just been there and has written so many.
- * t: the filter, NULL for the library's curve. How many there are now. */
-static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *const out[2], int theirs, const struct sr_tables *t) {
+ * t: the filter, NULL for the library's curve. ahead: so many samples of the block's end the sound shall stand further on (or back) than it does.
+ * How many there are now. */
+static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *const out[2], int theirs, const struct sr_tables *t, double ahead) {
     struct sc_curve_room *r = k->room;
     const uint32_t begin = k->seen;
-    double at = k->at;
+    double at = k->at, aside = k->aside;
     int places = 0, given = 0;
     if (k->past < SC_CURVE_PAST) {
         k->past = r && n < SC_CURVE_PAST ? k->past + (uint32_t)n : r ? SC_CURVE_PAST : 0;
         t = NULL;
     }
     k->seen = begin + (uint32_t)n;
-    if (!r || n > SC_CURVE_BLOCK || (!t && k->first == k->last)) { /* all theirs; only keep up with them */
+    ahead = t ? aside + ahead : 0; /* where `aside` shall be, */
+    if (!(ahead < 48)) ahead = ahead >= 48 ? 48 : 0; /* not a number: 0 */
+    if (ahead < -48) ahead = -48;
+    const double far = ahead > aside ? ahead - aside : aside - ahead, most = (t ? far * (1.0 / 8192) + 1.0 / 16384 : 1.0 / 128) * (double)step; /* and how fast */
+    if (!r || n > SC_CURVE_BLOCK || (!t && k->first == k->last && aside == 0)) { /* all theirs; only keep up with them */
         for (; (int)at < n; at += (double)step) places++;
-        if (k->first != k->last) places = -1; /* a block that has no room, with places that wait */
+        if (k->first != k->last || aside != 0) places = -1; /* a block that has no room, with places that wait */
         given = theirs;
     } else {
         uint32_t set = 0;
@@ -117,17 +126,20 @@ static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *con
                 out[1][given++] = v[1];
                 k->first++;
             }
-            const int whole = (int)at;
-            if (whole >= n || sc_curve_late(k) == SC_CURVE_WAITS) break;
+            if ((int)at >= n || sc_curve_late(k) == SC_CURVE_WAITS) break;
+            aside = ahead > aside + most ? aside + most : ahead < aside - most ? aside - most : ahead;
+            const double place = at + aside;
+            const int whole = (int)(place + 64) - 64;
             r->waits[k->last & (SC_CURVE_WAITS - 1)].at = begin + (uint32_t)whole - 2; /* the library's curve lies between the third and the second last of its four */
-            r->waits[k->last & (SC_CURVE_WAITS - 1)].frac = (float)(at - whole);
+            r->waits[k->last & (SC_CURVE_WAITS - 1)].frac = (float)(place - whole);
             k->last++;
             at += (double)step;
             places++;
         }
     }
     k->at = at - n;
-    if (places != theirs) k->known = 0, k->first = k->last; /* not the places we know: the library's curve until the next start */
+    k->aside = aside;
+    if (places != theirs) k->known = 0, k->aside = 0, k->first = k->last; /* not the places we know: the library's curve until the next start */
     for (unsigned c = 0; r && n <= SC_CURVE_BLOCK && c < 2; c++) memmove(r->song[c], r->song[c] + n, SC_CURVE_PAST * sizeof(float));
     return given;
 }
@@ -154,6 +166,7 @@ static inline struct sc_curve *sc_curve_take(struct sc_curve *all, void *of, uns
         __atomic_store_n(&old->tick, tick, __ATOMIC_RELAXED);
         old->known = 0;
         old->stretch = 0;
+        old->grid.reader = NULL;
         return old;
     }
     return NULL;

@@ -7,7 +7,8 @@
 
 cases: sound   four tones at 0, +2 and -6 %: the level of each, and the strongest thing under 20 kHz that is not the tone
        loud    a hard-limited song: the highest sample, and how much of the sound stands at the limit
-       moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click
+       moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click.
+               Where a move cuts the tone is chance: TRACK_MOVES=key-lock,jump hears only those, TRACK_ROUNDS times each way in turns, and the medians count
        loads   a hundred loads on every deck (TRACK_LOADS), song after song, with previews: how many places the hook has in use (its log)
        four    four decks with their Stems, Key Lock off, effects on, one deck scratched, TRACK_SECONDS each way: for a hook built with a trace
        ends    the last second of a song, one of a second and one of a twentieth, a stop and a start again: heard as long as with Stock, and the deck stops as it does
@@ -20,6 +21,9 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        kmoves  the moves of above, and the choice changed in the middle of the sound
        beat    two decks in SYNC on the same beat, one with Key Lock and one without, at tempos of 0.02 to 16 % and with two songs of 127.93 and 126.31
                BPM: how far apart their beats are heard, TRACK_BEAT seconds each way (default 40; 300 shows that nothing adds up); then the leader moves
+       same    two decks in SYNC at the same place of the same song, TRACK_SAME='1.5 -6' %, TRACK_LOCKS='0 1': how loud the two are together, against one of them, by
+               band: +6 dB is the same sound twice, +3 dB two strangers; a minute after SYNC, then after a hot cue, a beat jump, and moves of the tempo;
+               and how far deck 2 is behind for every second of it. TRACK_WAYS=official for a software without Track Sound; same.jsonl has all of it
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
 import sys
@@ -28,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -86,6 +90,22 @@ def songs(folder):
             x[i:i + len(m)] += 0.4 * m
             x[i:i + len(bar)] += 0.08 * np.sin(2 * np.pi * rng.choice([110, 131, 147, 165, 196]) * bar) * np.exp(-5 * bar)
         write(name, sr, x[:n])
+    for sr in (44100, 48000):  # drums, hats, a voice of noise and chords, no two beats the same
+        n = 200 * sr
+        x, step, low_end = np.zeros(n + sr), 60 / 128 / 4 * sr, np.arange(int(0.25 * sr)) / sr
+        for k in range(int(n / step)):
+            i, noise = int(round(k * step)), rng.standard_normal(int(0.1 * sr))
+            t = np.arange(len(noise)) / sr
+            x[i:i + len(noise)] += (0.1 if k % 4 == 2 else 0.05) * np.diff(noise, prepend=0) * np.exp(-t * (30 if k % 4 == 2 else 80))
+            if k % 4 == 0:
+                x[i:i + len(low_end)] += 0.45 * np.sin(2 * np.pi * (52 * low_end + 60 / 28 * (1 - np.exp(-28 * low_end)))) * np.exp(-12 * low_end)
+            if k % 8 == 4:
+                x[i:i + len(noise)] += 0.12 * noise * np.exp(-t * 40)
+            if k % 16 == 0:
+                bar = np.arange(int(16 * step)) / sr
+                for hz in 110 * 2 ** (rng.choice(24, 4, replace=False) / 12):
+                    x[i:i + len(bar)] += sum(0.03 / h * np.sin(2 * np.pi * h * hz * bar[:len(x[i:i + len(bar)])] + rng.uniform(0, 6)) for h in range(1, 12)) * np.minimum(1, bar[:len(x[i:i + len(bar)])] * 50) * np.exp(-0.8 * bar[:len(x[i:i + len(bar)])])
+        write("same-%d" % sr, sr, 0.8 * x[:n])
 
 
 def chirp(sr):
@@ -263,11 +283,13 @@ def case_moves(key_lock=False):
         "reverse": lambda: [(put("/Engine/Deck1/Track/Bleep", "state", v), time.sleep(0.2)) for v in (True, False) * 8],
         "stop and start": lambda: [(put("/Engine/Deck1/Play", "state", v), time.sleep(0.2)) for v in (False, True) * 10],  # where the tone is cut is chance: often
         "jump": lambda: [(go_to(10 + 0.7301 * i), time.sleep(0.3)) for i in range(12)],
-        "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False, True, False)],
+        "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False) * 5],  # as above: often
     }
     if key_lock:
         moves["Track Sound"] = lambda: [(ui("trackSound=" + n), time.sleep(0.9)) for n in ("stock" if js("root.scTrackSound") == "clean" else "clean", js("root.scTrackSound"))]
-    for name in ("stock", "clean"):
+    only = os.environ.get("TRACK_MOVES")
+    moves = {m: do for m, do in moves.items() if not only or m.replace(" ", "-") in only.split(",")}
+    for name in ("stock", "clean") * int(os.environ.get("TRACK_ROUNDS", 1)):
         sound(name)
         for move, do in moves.items():
             put("/Engine/Deck1/Track/KeyLock", "state", key_lock)
@@ -285,10 +307,12 @@ def case_moves(key_lock=False):
             s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) * 2 / len(x)
             high = float(np.sqrt((s[int(6000 * len(x) / RATE):] ** 2).sum()))
             silent = int((np.abs(x) < 1e-7).sum())
-            got[name, move] = high
+            got.setdefault((name, move), []).append(high)
             say("INFO", "%s, %s" % (move, name), "above 6 kHz %.1f dB, highest sample %.3f, silent samples %d" % (20 * np.log10(high + 1e-12), np.abs(x).max(), silent))
     for move in moves:
-        check(got["clean", move] <= max(2 * got["stock", move], 1e-5), "%s: no clicks of its own" % move, "clean %.1f dB, stock %.1f dB" % tuple(20 * np.log10(got[n, move] + 1e-12) for n in ("clean", "stock")))
+        heard = {n: np.sort(got[n, move]) for n in ("clean", "stock")}
+        check(np.median(heard["clean"]) <= max(2 * np.median(heard["stock"]), 1e-5), "%s: no clicks of its own" % move,
+              ", ".join("%s %.1f dB (%.1f to %.1f)" % ((n,) + tuple(20 * np.log10(v + 1e-12) for v in (np.median(h), h[0], h[-1]))) for n, h in heard.items()))
     play(False)
 
 
@@ -526,6 +550,141 @@ def case_beat():
     tempo(1, 0)
 
 
+SAME_BANDS = ((85, 120), (900, 1100), (2700, 3300), (7200, 8800), (11000, 13000))
+
+
+def together(one, two):
+    """Two decks with the same song: how loud they are together, over one of them, by band and for every 0.2 s; the same when the second is laid on the first,
+    in dB for each band; and the place of the second for every second, in samples behind the first."""
+    n, look = len(one) // RATE * RATE, RATE // 5
+    one, two = one[:n], two[:n]
+    f, a_, b_ = np.fft.rfftfreq(n, 1 / RATE), np.fft.rfft(one), np.fft.rfft(two)
+
+    def behind(x, y, reach):
+        size = 2 * len(x)
+        g = np.fft.rfftfreq(size, 1 / RATE)
+        c = np.fft.irfft(np.conj(np.fft.rfft(x, size)) * np.fft.rfft(y, size) * (g > 300) * (g < 12000), 8 * size)
+        c = np.concatenate([c[-8 * reach:], c[:8 * reach + 1]])
+        return (int(np.argmax(c)) - 8 * reach) / 8
+
+    more = behind(one[:10 * RATE], two[:10 * RATE], 2400)
+    near = int(round(more))
+    track = [near + behind(one[i:i + RATE], two[i + near:i + near + RATE], 200) for i in range(max(0, -near), n - RATE - abs(near), RATE)]
+
+    def levels(b2):
+        rows = []
+        for lo, hi in SAME_BANDS:
+            band = (f >= lo) * (f < hi)
+            u, v = np.fft.irfft(a_ * band, n), np.fft.irfft(b2 * band, n)
+            v *= np.sqrt(np.mean(u ** 2) / max(np.mean(v ** 2), 1e-20))
+            rows.append([10 * np.log10(2 * np.sum((u[i:i + look] + v[i:i + look]) ** 2) / max(np.sum(u[i:i + look] ** 2 + v[i:i + look] ** 2), 1e-20) + 1e-9) for i in range(0, n - look + 1, look)])
+        return np.array(rows)
+    return levels(b_), [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in levels(b_ * np.exp(2j * np.pi * f * more / RATE))], track
+
+
+def case_same():
+    if a.board not in ("JP07", "JP08", "JP13", "JP14"):  # deck 1 in the main output, deck 2 in the headphones: both go through the same mixer
+        for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
+                                   ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
+                                   ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)):
+            try:
+                put("/Engine/Mixer/" + path, field, value)
+            except RuntimeError as e:
+                say("INFO", "mixer", repr(e)[:120])
+    song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+    rate, long_ = 48000 if "48000" in song else 44100, float(os.environ.get("TRACK_BEAT", "60"))
+
+    def tap_(path):
+        put(path, "state", True)
+        time.sleep(0.1)
+        put(path, "state", False)
+
+    def both(path):  # on both decks in one moment: Quantize lets them go at the same beat
+        js("(function(){for(const d of [1,2]){const t=tr('/Engine/Deck'+d+'/Track/%s');t.state=true;later(80,\"tr('/Engine/Deck\"+d+\"/Track/%s').state=false\")}return 1})()" % (path, path))
+
+    def join():
+        """Deck 2 goes to where deck 1 is, and SYNC, pressed anew, puts it on the beat."""
+        for _ in range(8):
+            js("(function(){const p=tr('/Engine/Deck1/Track/TrackPosition').unnormalized+%d,l=tr('/Engine/Deck1/Track/TrackLength').unnormalized;tr('/Engine/Deck2/Track/SetSongPosition').value=p/l;return 1})()" % int(0.02 * rate))
+            time.sleep(0.3)
+            tap_("/Engine/Deck2/UnSync")
+            time.sleep(0.2)
+            tap_("/Engine/Deck2/Sync")
+            time.sleep(2)
+            one, two = (float(v) for v in str(js("[1,2].map(d=>tr('/Engine/Deck'+d+'/Track/TrackPosition').unnormalized).join()")).split(","))
+            if abs(two - one) < 0.12 * rate:
+                return
+        say("INFO", "same", "deck 2 is not beside deck 1: %.0f and %.0f" % (one, two))
+
+    def look(text, seconds, floor=None):
+        at, count = frames(), int(seconds * RATE)
+        until(frames, lambda n: n >= at + count, seconds * 20 + 20, 0.1)
+        with open(PCM, "rb") as f:
+            f.seek(at * 4 * a.channels)
+            x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
+        rows, laid, track = together(x[:, 0].copy(), x[:, 2 * BEAT_PAIR].copy())
+        mean = [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in rows]
+        low, moves = [float(np.percentile(r, 5)) for r in rows], [float(np.sqrt(np.mean(np.diff(r) ** 2))) for r in rows]
+        with open(os.path.join(a.out, "same.jsonl"), "a") as f:
+            f.write(json.dumps({"what": text, "mean": mean, "low": low, "moves": moves, "laid": laid, "track": track}) + "\n")
+        detail = "together over one, at 100 Hz, 1, 3, 8, 12 kHz: mean %s, lowest 5 %% %s, from look to look %s dB; deck 2 %+.2f samples behind, %.2f to and fro in a minute; laid on deck 1 %s dB" % (
+            *[" ".join("%+.1f" % v for v in w) for w in (mean, low, moves)], np.median(track), np.ptp(track), " ".join("%+.2f" % v for v in laid))
+        if floor is None:
+            say("INFO", text, detail)
+        else:
+            check(min(mean) > floor, text, detail)
+
+    js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
+       "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
+    load_song(song, 1), load_song(song, 2)
+    cue = False
+    for name in os.environ.get("TRACK_WAYS", "stock clean").split():  # `official`: a software that has no Track Sound
+        if name != "official":
+            sound(name)
+        for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0 1").split()]:
+            for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()]:
+                for d in (1, 2):
+                    put("/Engine/Deck%d/Play" % d, "state", False)
+                    put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
+                    go_to(4, d)
+                tempo(1, pct)
+                time.sleep(0.5)
+                put("/Engine/Deck1/Play", "state", True)
+                tap_("/Engine/Deck1/RequestMaster")
+                put("/Engine/Deck2/Play", "state", True)
+                time.sleep(0.5)
+                join()
+                floor, text = 5.5 if name == "clean" else None, "%s, two decks %s Key Lock, %+.1f %%, " % (name, "with" if lock else "without", pct)
+                look(text + "SYNC pressed", long_, floor)
+                if js("tr('/Engine/Deck1/Track/QuickCue1')?1:0"):
+                    if not cue:  # the first time it is set
+                        cue = True
+                        both("QuickCue1")
+                        time.sleep(3)
+                    both("QuickCue1")
+                    time.sleep(4)
+                    look(text + "after a hot cue", 12, floor)
+                if js("tr('/Engine/Deck1/Track/BeatJump/JumpForward')?1:0"):
+                    tap_("/Engine/Deck1/Track/BeatJump/JumpForward")
+                    time.sleep(1.5)
+                    tap_("/Engine/Deck2/Track/BeatJump/JumpForward")
+                    time.sleep(2.5)
+                    look(text + "after a beat jump of the leader, then deck 2", 12, floor)
+                for i in range(60):
+                    tempo(1, pct + 3 * np.sin(i / 5.0))
+                    time.sleep(0.1)
+                tempo(1, pct)
+                time.sleep(2.5)
+                look(text + "after the tempo has moved by +-3 %", 12, floor)
+        if name == "clean" and lock:  # and the choice is made while they play
+            sound("stock"), sound("clean")
+            time.sleep(1)
+            look(text + "Track Sound to Stock and back", 8, floor)
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+    tempo(1, 0)
+
+
 def case_odd():
     """Engine reads such a song in single frames, and there it answers with silence behind the real end. Whatever reads it in blocks has to hold there as well."""
     alive = lambda: os.path.exists(a.root + "/proc/%d" % a.engine)
@@ -636,7 +795,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

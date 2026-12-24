@@ -102,11 +102,28 @@ static double land(int own, double named, double on) {
 
 static int near(double a, double v) { return fabs(a - v) < 1e-9; }
 
+/* What Engine's code reads as the distance from the clock, in beats, below which a synced deck is left where it is. */
+static double held_within(void) {
+    const uintptr_t at = base + b->sync_near_at;
+    double v;
+#if defined(__aarch64__)
+    const uint32_t adrp = ((const uint32_t *)at)[-2], ldr = *(const uint32_t *)at;
+    int64_t pages = (int64_t)((((adrp >> 5) & 0x7ffffu) << 2) | ((adrp >> 29) & 3u));
+    if (pages & (1LL << 20)) pages -= 1LL << 21;
+    assert((adrp & 0x9f00001fu) == 0x90000000u && (ldr & 0xffc003ffu) == 0xfd400001u);
+    memcpy(&v, (const char *)((at - 8) & ~(uintptr_t)0xfff) + pages * 4096 + ((ldr >> 10) & 0xfffu) * 8u, sizeof v);
+#else
+    memcpy(&v, (const void *)at, sizeof v);
+#endif
+    return v;
+}
+
 static void check(const char *path) {
     base = load_engine(path, &b);
     const size_t page = (size_t)getpagesize();
     const double block = 128.0 * 450 / (48000 * 60), jumped = 214.53869; /* beats a block has at 128 BPM on a player: the traced jump */
     assert(b->sync_step_slot && b->sync_ask_fn && b->sync_ask_own_fn);
+    assert(held_within() == 0.0002); /* five samples at 120 BPM: two decks with the same song are up to ten apart */
 
     /* As shipped: the master has jumped and played one block more, the clock gets the place from before that block. */
     unit(128, 48000, 450);
@@ -128,13 +145,14 @@ static void check(const char *path) {
     hf_path = conf; hf_reload();
     const uintptr_t slot = *(uintptr_t *)(base + b->sync_step_slot);
     install_sync_phase(base, page);
-    assert(*(uintptr_t *)(base + b->sync_step_slot) == slot);
+    assert(*(uintptr_t *)(base + b->sync_step_slot) == slot && held_within() == 0.0002);
     at_beat(0, jumped);
     assert(near(land(0, jumped, block), jumped));
 
     unlink(conf); hf_reload();
     install_sync_phase(base, page);
     if (*(uintptr_t *)(base + b->sync_step_slot) == slot) { fprintf(stderr, "FAIL %s: not installed\n", b->name); exit(1); }
+    if (held_within() != 0.000002) { fprintf(stderr, "FAIL %s: a synced deck is left %g beats beside the clock\n", b->name, held_within()); exit(1); }
 
     /* A jump: asked before the block's step. Both handlers. */
     at_beat(0, jumped);
