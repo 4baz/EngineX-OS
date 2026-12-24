@@ -373,8 +373,8 @@ def case_four():
 
 
 def case_keylock():
-    """A tone at a changed tempo with Key Lock on. Engine asks its time stretcher for a rounded pitch and takes the rest out with a short curve: a second
-    tone 84 Hz beside the real one (keylock_exact.h)."""
+    """A tone at a changed tempo with Key Lock on. The official time stretcher ends in a curve through four samples: a second tone 84 Hz beside the real
+    one (keylock_curve.h)."""
     for song in ("tones-44100", "tones-48000"):
         load_song(song + ".wav")
         put("/Engine/Deck1/Track/KeyLock", "state", True)
@@ -406,7 +406,7 @@ def case_keylock():
                         worst_clean = max(worst_clean, beside)
                     line.append("%s %d Hz: %.1f Hz, %.2f dB, beside it %.1f dB at %d Hz" % (name, hz, tone * bin_, 20 * np.log10(s[tone] / 0.4), beside, worst * bin_))
             text = "%s, Key Lock on, %+.1f %%%s" % (song, pct, ", backwards" if back else "")
-            check(worst_clean < -70 or song != "tones-44100", text + ": one tone, not two", "; ".join(line))
+            check(worst_clean < -70, text + ": one tone, not two", "; ".join(line))
         play(False)
     tempo(1, 0)
 
@@ -486,6 +486,12 @@ def case_beat():
                 time.sleep(1)
                 moved = apart(1, begin)
                 rest = apart(2)
+                turns = []
+                for lock in (False, True, False, True):  # and Key Lock is switched while it plays
+                    put("/Engine/Deck2/Track/KeyLock", "state", lock)
+                    time.sleep(2.5)
+                    turns += [round(g[0], 3) for g in apart(1)]
+                say("INFO", name + ", Key Lock of deck 2 off, on, off, on", "%s ms" % turns)
                 say("INFO", name + ", the leader's tempo moves by +-3 %", "while it moves %s, after it %s (ms, and the furthest single beat)" % ([tuple(round(v, 3) for v in g) for g in moved], [tuple(round(v, 3) for v in g) for g in rest]))
     for d in (1, 2):
         put("/Engine/Deck%d/Play" % d, "state", False)
