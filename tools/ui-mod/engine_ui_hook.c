@@ -7148,6 +7148,7 @@ enum {
 };
 static song_frame_fn song_frame_original; // NULL: not this Engine
 static ls_stem_read_fn song_read;
+static song_frame_fn song_ask; // Engine's own frame as well, only to hear whether it is there (song_fetch)
 static uintptr_t *song_slots; // DirectAccessSource's
 static size_t song_page;
 static struct song_deck *song_decks;         // from here to song_on: written by the settings thread, in this order
@@ -7176,7 +7177,7 @@ static double song_spot(const void *self, double at) {
 struct song_from { void *self; double at; };
 static int song_fetch(void *from, int64_t at, uint32_t n, uint32_t channels, float *const to[]) {
     const struct song_from *f = from;
-    const int64_t frames = SONG_FIELD(f->self, SONG_FRAMES, int64_t);
+    const int64_t frames = SONG_FIELD(f->self, SONG_FRAMES, int64_t) - 3; // so that the frame that is asked for below has its neighbours
     float *part[SR_CHANNELS];
     uint32_t before = at >= 0 ? 0 : at > -(int64_t)n ? (uint32_t)-at : n, behind = at + n <= frames ? 0 : at < frames ? (uint32_t)(at + n - frames) : n;
     if (before + behind >= n) before = n, behind = 0;
@@ -7199,7 +7200,15 @@ static int song_fetch(void *from, int64_t at, uint32_t n, uint32_t channels, flo
     else steps += away > (double)steps;
     const double start = here + (double)steps;
     if ((int32_t)song_spot(f->self, start) != first) return 0; // not a place that goes one by one
+    // Engine's block answers for its first piece of the song alone. Where the next piece is not loaded yet it puts silence and says yes, and behind the last
+    // frame of a file that ends earlier than it says it runs out of its memory. So its ends are asked for one by one before: that answer is right.
+    float end[SR_CHANNELS] = {0.0f};
+    if (back && !song_ask(start, f->self, channels, end)) return 0;
+    if (!song_ask(start + (double)(n - 1 - (back && !at && n > 1)), f->self, channels, end)) return 0;
     if (!song_read(f->self, part, channels, (int64_t)start, n)) return 0;
+    int heard = 0, silent = 1;
+    for (uint32_t c = 0; c < channels; c++) heard |= end[c] != 0.0f, silent &= part[c][n - 1] == 0.0f;
+    if (silent && heard) return 0; // the piece was being filled in this moment
     for (uint32_t c = 0; back && c < channels; c++)
         for (uint32_t i = 0; i < n / 2; i++) {
             const float v = part[c][i];
@@ -8306,7 +8315,7 @@ static void install_song_sound(uintptr_t base, size_t page) {
     song_slots = slots;
     song_page = page;
     song_read = (ls_stem_read_fn)slots[2];
-    song_frame_original = (song_frame_fn)slots[4];
+    song_ask = song_frame_original = (song_frame_fn)slots[4];
 }
 
 static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
