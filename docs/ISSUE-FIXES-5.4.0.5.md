@@ -121,6 +121,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r4: #544 A song played from its very first sample with Key Lock does not tick** | `engine_ui_hook.c` (`hook_keylock_begin`) | 1168 | `804f43840` | a quiet long note at the start of a song, +2 % | |
 | **r4: With Stems List off our Stems row at the top of the rekordbox folders goes, too** | `build_packs.py` (`BreadcrumbStackView.qml`) | 1169 | `e1d9d7f95` | a rekordbox drive with Three Folders | |
 | **r4: #544 A tempo that goes to and fro is not taken for one that stands (found by the second reading of row 1164)** | `engine_ui_hook.c` (`hook_keylock_tempo`), `keylock_curve.h` | 1164 | `a27891113` | none | |
+| **r4: #517 Automix DJ 3.0.2 for the PRIME GO in the Mod Hub, a community Mod by Loris Linic** | `docs/mods/registry.json`, `docs/mods/packages`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1170 | `d1bc51d8f` | a PRIME GO, MIX NOW | |
 
 ## 1b. Deferred to the next update
 
