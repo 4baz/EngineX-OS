@@ -1391,3 +1391,79 @@ Regression checklist walk: every row with an automated test is covered by the su
 ### 7.6 Issues
 
 At the release nothing was closed. `#543` (SYNC) and `#544` (the sound at a changed tempo) are our own records of official bugs, opened on 2026-12-24 with the label `official-bug`; the lasting record is `docs/OFFICIAL-BUGS.md`. `#543` was closed at 09:00 UTC with a link to this release; `#544` stays open until its repair is out. The answers to the reporters of `#333`, `#457`, `#466`, `#470`, `#475`, `#493`, `#506`, `#534`, `#537`, `#538`, `#540`, `#541` and `#542` are written and wait for the maintainer's word.
+
+## 8. Re-release `v5.4.0.5-r3`
+
+- **Published**: 2026-12-24 14:19 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r3>, titled "EngineX OS 5.4.0.5 r3", Latest; tag `v5.4.0.5-r3` = commit `2cffaae451284ae8cd10ae28c4f7f4355ca2f6f8`. All 23 files downloaded again or compared by their digests, the signature verified with the built-in key, a wrong tag refused. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` keeps its own files.
+- **Why**: the sound. The maintainer heard that 5.4 sounds harsher than what came before it; measured with the official software of three versions, songs are not clean as soon as they do not play at their own speed, and never were (`#544`, `docs/OFFICIAL-BUGS.md` entry 3). And they tried 5.4.0.5 on a real unit: the same song on two decks, most of all after an Instant Double, sounded like a flanger turned all the way up, also with the official 5.3, not with 5.0.4 (`#543`, `#544`, entry 4). The maintainer's word: repair all of it, on every model, with a setting to compare. With it go the picture of a new song on a linked player, two wishes about Stems (`#545`, `#546`), and a fault of ours that cost a DJ the Stems of 235 songs (`#549`).
+- **Release tag**: `v5.4.0.5-r3` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `v5.4.0.5-r2` sees `v5.4.0.5-r3` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `2cffaae451284ae8cd10ae28c4f7f4355ca2f6f8`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r3` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r2`, tag commit `8e67e66246e5ca03af59c3e5dea978d7dcbd18d6` and its images as published on 2026-12-24.
+- **Not in r3**: `#539` the players as a sound card of a computer (dropped by the maintainer: too complicated), `#547` microphone effects on PRIME 4 G2 and SYSTEM ONE, `#548` several computers that make Stems at once, `#517` Automix (its author sent the new version while r3 was being tested), key lock and slip while a record drives a deck (`#506`).
+
+### 8.1 Scope
+
+Rows marked "r3:" in section 1, checklist rows 1145 to 1164.
+
+### 8.2 Verification
+
+- **Every repair has been read by a second reader** who had not written it, with a bench of their own; what they found went in with a test that fails without it. Sound: Engine's block read says "yes" to a piece of a song that is not there, and reads behind a short one (now one frame at a time, as Engine does); a first repair for Key Lock that chose the block lengths itself made two decks with the same song wander against each other (thrown away; the present one leaves the lengths to Engine); the audio test found a copy that was too large; the guard never stepped down when only decks with Key Lock played. The same song on two decks: only the very first start after a load was on the grid (the stretcher was asked for its first length before it had begun anew, and answers 0 then), high notes trembled while the tempo moved, and the players' resampler was brought to its place with buffers of Engine that hold 32 samples, 157 were written: Engine crashed at the third start, in the real Engine only, because the test had given it larger ones. The first candidate (`89f5e661b`, images built, four gates run) was given up for one more: +6.0 dB on the average, but on SC5000 and SC6000 the second deck went one sample beside the first every 2.46 s and came back within 0.2 s (row 1164); an average hides that, the recording second by second showed it. Linked players: a song whose length changed with its analysis had no lane at all, and a song replaced on the drive under the same name showed the old picture. Stems: a unit switched off at the very moment a song was finished had neither the new nor the old file (FAT32), and a removal that came late in a long queue was forgotten.
+- **The sound, real official software with our hook, one steady tone, strongest false tone in dB, Stock / Clean**: Key Lock off, 15 kHz: PRIME 4 +2 % -13.8 / -101.5, SC5000 0 % -13.8 / -106.8, Mixstream Pro +2 % -13.8 / -101.4, SC LIVE 4 +2 % -13.8 / -101.3, PRIME 4 G2 +2 % -13.8 / -101.7; the tone itself -1.65 / 0.00. Key Lock on, 15 kHz at three tempos: Mixstream Pro -13.5 / -106.2, SC5000 -16.7 / -95.4.
+- **Moves** (scratch, reverse, tempo, stop and start, jumps, loops down to 30 ms, Key Lock and Track Sound switched while a song plays): no click that Stock does not have. The end of a song: 1250.31 ms with both. SYNC between a deck with and one without Key Lock stands to 0.001 ms with both.
+- **Cost**: four decks with their Stems and both effect units on PRIME 4, blocks of 2,666 us on the test host: Stock 738 to 745 us, Clean 742 to 780 with Key Lock off, 767 to 784 and 724 to 886 with it on; the filter for four stretched decks alone 0.12 ms. `rt-callback` and `rt-budget` alone on the host: no miss, no forbidden call, 32 and 64 bit.
+- **The same song on two decks**, each recorded on its own output, how loud the two are together over one of them at 100 Hz, 1, 3, 8, 12 kHz (+6.0 is one sound twice, +3 two strangers). Official 5.4.0, Mixstream Pro, Key Lock on, +1.5 %, a minute: +6.0 +4.5 +4.2 +0.3 -0.5, at its weakest +5.9 +0.7 +0.1 -4.1 -5.7, from one fifth of a second to the next up to 4.4 dB; `v5.4.0.5-r2` +6.0 +4.7 +3.5 0.0 +5.1, at its weakest -3.1 at 8 kHz, up to 2.7 dB. With r3 +6.0 in every band at every moment: Mixstream Pro, SC5000 and SC LIVE 4, +1.5 and -6 %, and PRIME 4 G2 (64 bit), +1.5 %, after SYNC, a hot cue, a beat jump, moves of the leader's tempo; on that PRIME 4 G2 `Stock` gives +6.0 +4.5 +4.5 +5.3 +5.1, at its weakest -1.7 at 1 kHz. Key Lock off: official 3 to 5 samples apart, r3 0.00.
+- **Instant Double**, SC5000 software, Key Lock and SYNC on, 0, +1.5 and -3 %, four times each: official 5.0.4 and 5.3.0 0 to 2 samples behind (one of 24 by 63), official 5.4.0 one whole sound block late in 3 of 12; at +1.5 % the treble at its weakest 16, 13 and 4 dB below one deck. r3 at +1.5 %: 4 of 4 on the same sample, +6.0 in every band; on the release commit the same with and without Key Lock, 4 of 4 each on SC5000, SC6000, PRIME 4, SC LIVE 4, PRIME 4 G2 and SYSTEM ONE; and a whole minute after a double at +1.5, +0.7, +4.1 and -3.3 % on SC5000 and PRIME 4: no sample apart in any twentieth of a second. With SYNC off a double is exactly one sample behind, official and ours.
+- **A deck in SYNC does not hunt** with the nearer limit: no change of its speed in 15 seconds; two linked players, one sound card 40 millionths faster: still for ten seconds and more, then one correction of the clock, as officially. `rt-callback` with all of it, alone on the host: no miss in 8,400 blocks, slowest 0.39 of 0.67 ms (64 bit) and 0.47 ms (32 bit).
+- **Linked players**, two real SC5000 Engines at a unit's speed, both screens dot by dot (`check_shadow_cover.py`): WAV, MP3, M4A and two real songs, 3-Band and RGB: 0 failures; the picture of the source 1.4 to 4 s after its load, nothing goes blank at the hand-over. The same check on r2: the lane empty for 11 s.
+- **Stems and "Export Stems"** (`#545`), the real Engine from end to end on PRIME 4, SC LIVE 4 and PRIME 4 G2: made on the deck, listed, Engine's folder emptied as the computer does it, started again, listed, played, made again. The computer's sync was imitated; Engine DJ Desktop itself was not run. Our loudness data, in the folder beside it, comes through the reporter's syncs.
+- GitHub's machines (x86): the complete Go, Python, C and page tests, all six parts green on this commit. An ARM machine: 193 more C programs, run with the three official Engine programs, and every Python test, on the commit right before it (this one only makes a value atomic for a test and corrects a count in a document); the two tests that were red there, that count and one that measures time on a busy machine, pass on this commit. The test of the sound thread, alone on the machine and with this commit's code, four decks, Key Lock and Stems: no block late, no forbidden call.
+
+### 8.3 Upgrade gates (`v5.4.0.5-r2` images -> `v5.4.0.5-r3`)
+
+All seven on one machine, one after the other. Old images: `v5.4.0.5-r2`; `GATE_RELEASE_TAG=v5.4.0.5-r3`, `GATE_DEEMIXD_LAZY=1`. New images: the published set. Engine edits per model as in r2; the sound's changes are entries of tables, not counted edits.
+
+The gate scripts are newer than the images by one repair (`0b55f78f4`): with the first candidate two checks of JP07 failed, because Engine's screen saved the playhead in the same twentieth of a second in which the gate took its mock repository out of `settings.conf`; the save brought the line back. The gate looks again now until the line stays as it wants it.
+
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 371 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 363 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 412 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 429 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 431 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 446 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 374 s |
+
+### 8.4 Artifacts SHA-256 (`v5.4.0.5-r3`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `445ed28ff26bd62bdf8625dfa8eaca5d3cb3305d6f1b0d4d40073d58988ba02f` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `bac4eb322bb17dc33872edf2fd3f8ba8828a471265a2de0ac3c4d0b235f8bc00` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `007064fb9be6325f04e113e4fcfb50be4a9cf6ae2f884f39324ca78d76d411f3` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `445ed28ff26bd62bdf8625dfa8eaca5d3cb3305d6f1b0d4d40073d58988ba02f` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `445ed28ff26bd62bdf8625dfa8eaca5d3cb3305d6f1b0d4d40073d58988ba02f` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `41c46fa17a7fbe1910b68bebb381ab64fb0e07fa3bfa834ea90e2ff702bcc67b` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `fefe8b6c85027ff216e132113da4a2b1403dd7bec0cec7ebec18cde05a696e4a` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `2339e8276dc319b9c4565b6a0159d4a77a51d8381511d11aaa0c4927208820c7` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `7d3f89dc2aca848bff2a088d8a3dbf126a49a7567154cdf19d13eb9309a9776b` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `2339e8276dc319b9c4565b6a0159d4a77a51d8381511d11aaa0c4927208820c7` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `2339e8276dc319b9c4565b6a0159d4a77a51d8381511d11aaa0c4927208820c7` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `9ed9ea166298e830fd8c72ef585ef0210caa301e2840024e408b17e48c6f92cc` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `9ed9ea166298e830fd8c72ef585ef0210caa301e2840024e408b17e48c6f92cc` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `2318f2e82d7837ffed763d8c8e28dc874b408b6df148639d8e82813bac284fc2` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `03dca686caff74292b86a12191fd068062a23cedbf104db3fcdbba489444405d` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `9bf0c9f6bc07c57f8f63daee125ec8871aac7705e92cf6c975f573e91ed8fdf2` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `b657c2871392228d6018c72e82e3a0667beb96325526f305985557dff446eba0` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `73f5207ddc3e6b8bddb50fe9fb542e16ba46aba6ecba240df80f44528f024ed5` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `9de65a57098a21ce01f98e921983e58f28cf55d4c398a4567cd66099f45359fe` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `2c65050b580923ddb025ad0709a5aa7b46a872ccff3a3fe335e4793d58fb8bac` |
+| `RELEASE-TAG.txt` | `fd4ff65949ba9db9ce14abf971d5be55f74f25f4da88b672dc53a30d68439cca` |
+
+### 8.5 Real-deck impact and regression checklist walk
+
+No real unit has run r3 before its release. What only one can tell: how the clean sound is heard in a room, and what the filter costs the oldest processor (calculated: at most four points of a block more; the guard steps back by itself, with one line in the log). Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: rows 1157, 1162 and 1164 (Instant Double with Key Lock at +1.5 %: no flanger), then 1145 and 1146 (a song with cymbals at +2 %, Track Sound between Clean and Stock).
+
+### 8.6 Issues
+
+- `#544` closed with a link to r3 (records of official bugs are closed when our repair is out); `#543` had been closed with r2.
+- `#545`, `#546`, `#549`: answers written, not posted yet.
+- New since r2, repaired for the version after r3: `#550` (the EQ of a song without Stems stayed cut under the next one with Stems), `#551` (`Only this part` with two knobs).

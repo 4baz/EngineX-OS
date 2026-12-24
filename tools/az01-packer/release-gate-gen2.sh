@@ -186,13 +186,27 @@ PY
     chmod 755 "$suite.swap" && mv -f "$suite.swap" "$suite"
 }
 
+# Which mock repository the deck asks: the named one, or without a name its own again. The deck saves its settings by itself while we write the
+# same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
+# or brings it back. So look again until it stays as we want it.
+ask_repo() { # <settings.conf> [suffix of the mock repository]
+    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    for n in 1 2 3 4 5 6; do
+        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        [ -z "$want" ] || echo "$want" >> "$1"
+        sleep 0.5
+        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+    done
+    return 1
+}
+
 # A deck refuses an update that does not verify: say why, install nothing (#239). Gen-2 installs the bundle
 # itself, so "the installer never ran" is: no systemd-run / az01-update / reboot recorded, the bundle on /data
 # unchanged, and no staged image or scratch directory left.
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$W/datamnt/enginex/ui/settings.conf before after
     before=$(sha256sum < "$W/datamnt/enginex/bundle/SHA256SUMS")
-    echo "github_repo=Cd1s/EngineX-OS-$sfx" >> "$ui"
+    ask_repo "$ui" "$sfx" || :
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080/v1/enginex/update > "$W/$PHASE-$sfx-offer.json" || :
     check "$PHASE: the $sfx release is offered, so the refusal is the signature's" json "$W/$PHASE-$sfx-offer.json" \
@@ -206,7 +220,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
         bash -c "! grep -qE 'systemd-run|az01-update|reboot|systemctl' '$R/tmp/gate-shim.log' && [ '$before' = '$after' ] &&
                  test ! -e '$W/datamnt/az01-update.img' && test ! -e '$W/datamnt/az01-update.img.part' &&
                  test -z \"\$(find '$W/datamnt/enginex' -maxdepth 1 \\( -name '.ota-bundle-*' -o -name '.install-*' \\) | head -1)\""
-    sed -i "\#^github_repo=Cd1s/EngineX-OS-$sfx\$#d" "$ui"
+    ask_repo "$ui" || :
 }
 
 # One unit of the generated set (and its drop-ins), as systemd would run it.
@@ -505,9 +519,9 @@ SH
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version re-release has the tag
         # v<version>-rN, newer than <version> alone).
-        echo 'github_repo=Cd1s/EngineX-OS-installed' >> "$D/ui/settings.conf"
+        ask_repo "$D/ui/settings.conf" installed || :
         curl -sf http://127.0.0.1:8080/v1/enginex/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=Cd1s\/EngineX-OS-installed$/d' "$D/ui/settings.conf"
+        ask_repo "$D/ui/settings.conf" || :
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi

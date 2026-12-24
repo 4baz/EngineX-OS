@@ -193,23 +193,39 @@ def started():
     time.sleep(float(os.environ.get("TRACK_WAIT", "20")))
 
 
+def in_library(name):
+    """Whether the stick's library has the file, and whether it has its analysis."""
+    import sqlite3
+    try:
+        c = sqlite3.connect("file:%s/media/STICK/Engine%%20Library/Database2/m.db?mode=ro" % a.root, uri=True, timeout=5)
+        row = c.execute("SELECT isAnalyzed FROM Track WHERE path LIKE ?", ("%/" + name,)).fetchone()
+        c.close()
+    except sqlite3.Error:
+        row = None
+    return bool(row), bool(row and row[0])
+
+
 def load_known(name, d=1):
     """The song with its name and beat grid: from the library's list, as a DJ takes it. By its path, which is all the probe's load() has, a file comes without both and goes by
     120 BPM while its drive is the one that is browsed (EngineX browses the only drive by itself), and its double, a load from the library, by the real tempo."""
+    there = lambda: js("tr('/Engine/Deck%d/Track/FileName').string" % d)
     known = lambda: (lambda v: v[0] == name and v[2] and abs((v[1] or 120) - 120) > 0.01)(
         js("[tr('/Engine/Deck%d/Track/FileName').string,+tr('/Engine/Deck%d/OriginalBPM').unnormalized,tr('/Engine/Deck%d/Track/SongAnalyzed').state]" % (d, d, d)))
-    js("(load(%s, %d), 1)" % (json.dumps("/media/STICK/music/" + name), d))  # the library gets it
-    if until(known, bool, 12, 0.3):
-        return
+    if not in_library(name)[1]:  # the library gets it with the other deck; while that has it, this one has the analysis at once
+        load_any(name, 3 - d)
+        until(lambda: in_library(name)[0], bool, 12, 0.3)
+        time.sleep(4)
+    if not there() and js("tr('/Engine/Deck%d/Track/SongLoaded').state" % d):
+        load_any(os.environ.get("TRACK_OTHER", "low") + ".wav", d)  # a PRIME 4 G2 leaves a deck as it is when the list's song is the file it has already
     for n in range(8):
         have = browse()
         js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % (n % max(1, len(have))))
         time.sleep(0.4)
         js("(tr('/Client/Librarian/LoadToDeck%d').state = true, 1)" % d)
-        if until(known, bool, 8, 0.3):
+        if until(there, lambda v: v == name, 6, 0.3) == name and until(known, bool, 40, 0.3):
             js("(tr('/GUI/ShowBrowseView').state = false, 1)")
             return
-    raise RuntimeError("%s has no beat grid on deck %d" % (name, d))
+    raise RuntimeError("%s has no beat grid on deck %d: %s" % (name, d, library_rows(name)))
 
 
 def load_any(name, d):
