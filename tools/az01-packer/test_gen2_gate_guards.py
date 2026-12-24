@@ -600,5 +600,41 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
         self.assertEqual(survivors, [], 'mutants the fixture tests do not notice')
 
 
+@unittest.skipUnless(platform.system() == 'Linux', 'GNU sed, as on the build host')
+class AskRepoTests(unittest.TestCase):
+    """2026-12-24, JP07: Engine's screen saved the playhead in the same twentieth of a second in which the gate took its mock repository out of
+    settings.conf again. The save had read the file before, so the line came back and the next checks asked the wrong repository."""
+
+    # stream-sync saves like this: it reads the file, changes something, and puts a new one in its place
+    SAVE = 'late_save() { local old; old=$(cat "$1"); sleep 0.2; printf \'%s\\nplayhead=0.33\\n\' "$old" > "$1.new"; mv "$1.new" "$1"; }\n'
+    START = 'printf \'lang=en\\nquality=flac\\n\' > conf\n'
+    BACK = START + 'echo github_repo=Cd1s/EngineX-OS-installed >> conf\nlate_save conf & sleep 0.05\nask_repo conf; echo "rc=$?" > rc; wait\n'
+    AWAY = START + 'late_save conf & sleep 0.05\nask_repo conf unsigned; echo "rc=$?" > rc; wait\n'
+
+    def outcome(self, function, steps):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(['bash', '-c', 'set -u\n' + self.SAVE + function + '\n' + steps], cwd=d, check=True, timeout=30)
+            return Path(d, 'rc').read_text().strip(), Path(d, 'conf').read_text().split()
+
+    def test_a_save_in_between_neither_brings_the_line_back_nor_takes_it_away(self):
+        for script in (SCRIPT_GEN1, SCRIPT):
+            function = shell_function(script, 'ask_repo')
+            self.assertEqual(self.outcome(function, self.BACK), ('rc=0', ['lang=en', 'quality=flac', 'playhead=0.33']))
+            rc, conf = self.outcome(function, self.AWAY)
+            self.assertEqual((rc, sorted(conf)), ('rc=0', ['github_repo=Cd1s/EngineX-OS-unsigned', 'lang=en', 'playhead=0.33', 'quality=flac']))
+
+    def test_looking_once_is_not_enough(self):
+        once = mutate(shell_function(SCRIPT_GEN1, 'ask_repo'), 'for n in 1 2 3 4 5 6; do', 'for n in 1; do')
+        self.assertIn('github_repo=Cd1s/EngineX-OS-installed', self.outcome(once, self.BACK)[1])
+        self.assertNotIn('github_repo=Cd1s/EngineX-OS-unsigned', self.outcome(once, self.AWAY)[1])
+
+    def test_both_gates_change_the_repository_in_no_other_way(self):
+        self.assertEqual(shell_function(SCRIPT_GEN1, 'ask_repo'), shell_function(SCRIPT, 'ask_repo'))
+        for script in (SCRIPT_GEN1, SCRIPT):
+            rest = [l for l in code_lines(script.replace(shell_function(script, 'ask_repo'), '')) if 'github_repo=' in l]
+            self.assertEqual(rest, [])
+            self.assertEqual(len(re.findall(r'^ +ask_repo ', script, re.M)), 4)
+
+
 if __name__ == '__main__':
     unittest.main()
