@@ -332,7 +332,7 @@ static void test_waveform_keeps_its_loudest_hit(void) {
 // What the linked players get of this player's own waveforms (wave_share.h). wsh_run stands for Engine's job: it looks at what is on the disk
 // while it works, fills the blocks, and is broken off where the test wants it.
 static char wsh_dir[PATH_MAX];
-static int wsh_leave, wsh_saw_job, wsh_saw_wave; // wsh_leave: so many blocks at the end stay untouched
+static int wsh_leave, wsh_state = 2, wsh_saw_job, wsh_saw_wave; // wsh_leave: so many blocks at the end stay untouched
 static int wsh_count(const char *end) {
     int n = 0;
     DIR *d = opendir(wsh_dir);
@@ -351,7 +351,7 @@ static void wsh_run(void *job) {
     for (int i = 0; i < count - wsh_leave; i++)
         for (int c = 0; c < 6; c++) rbw_blocks[i][c] = (uint16_t)(257 * ((i + 40 * c) % 200));
     rbw_put(rbw_builder, WF_B_PEAKS, (const float[3]){0.5f, 0.25f, 0.125f}, 12); // learnt by the first load
-    rbw_put_i32(rbw_builder, WF_BUILDER_STATE_OFF, 1); // Engine's own does, whether it came to the end or not
+    rbw_put_i32(rbw_builder, WF_BUILDER_STATE_OFF, wsh_state); // Engine's own leaves 2 at its end, and 3 where somebody has broken it off
     rbw_stock_runs++;
 }
 static size_t wsh_read(const char *path, unsigned char *out, size_t cap) {
@@ -404,6 +404,12 @@ static void test_wave_share(void) {
     rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
     waveform_job_run(rbw_job);
     assert(!wsh_read("/nowhere/other.mp3", b, sizeof b) && wsh_count(".wave") == 1);
+    // Broken off just before its end (of an hour's mix the last fiftieth is more than a minute): no silence in the place of the music.
+    wsh_leave = 60, wsh_state = 3;
+    rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
+    waveform_job_run(rbw_job);
+    assert(!wsh_read("/nowhere/other.mp3", b, sizeof b) && !wsh_count(".job") && wsh_count(".wave") == 1);
+    wsh_state = 2;
     // A song on another player: no file to look at here. A file a little shorter than its header says: silence at the end. A job that could fill nothing has no picture.
     wsh_leave = 120;
     rbw_new_builder(6300, 1, "PLAIN/Music/a.mp3"), rbw_job_file("/nowhere/other.mp3");
