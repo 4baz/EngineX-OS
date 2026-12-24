@@ -229,6 +229,19 @@ static void test_parts(void) {
     unsigned kept = 0, once = 0;
     for (unsigned i = 0; i < SONG_DECKS; i++) kept += song_decks[i].self == &readers[0], once += song_decks[i].self == &more[SONG_DECKS + 2];
     CHECK(kept == 1 && once == 1, "the wrong place was given away: %u %u", kept, once);
+    /* and nothing of what the one before had played is heard: the same length, the same provider, silence */
+    static float silence[SONG][SR_CHANNELS];
+    static struct source quiet;
+    quiet = sources[0];
+    quiet.song = silence;
+    static struct access newer;
+    newer = readers[0];
+    PUT(&newer, SONG_SOURCE, void *, &quiet);
+    for (unsigned i = 0; i < SONG_DECKS; i++) if (song_decks[i].self == &more[SONG_DECKS + 2]) hook_song_frame(7100.5, &more[SONG_DECKS + 2], 2, out);
+    sfx_ticks += SONG_IDLE + 5;
+    for (unsigned i = 0; i < SONG_DECKS; i++) if (song_decks[i].self != &more[SONG_DECKS + 2]) song_decks[i].tick = sfx_ticks; /* that one is the oldest */
+    hook_song_frame(7100.5, &newer, 2, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f, "a new reader hears the one before it: %g", out[0]);
     for (unsigned i = 0; i < SONG_DECKS; i++) if (song_decks[i].self == &readers[0]) song_decks[i].busy = 1;
     frame(0, 7099.5, 2, out);
     CHECK(!memcmp(out, own, sizeof out), "two threads in one place");
@@ -328,17 +341,20 @@ static void test_guard(void) {
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, i % 8 ? 3 * MS : 5 * MS, BLOCK, 0, 0);
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 0, 5 * MS, BLOCK, i / 100, 0);
     CHECK(!step, "steps down without a reason: %u", step);
-    /* over three quarters, block after block: 1 with the fourth, 2 a third of a second later, and no further */
+    for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, 4 * MS, BLOCK, 49, 0);
+    CHECK(!step, "85 %% of the time is Engine's own load with everything on: %u", step);
+    g = (struct song_guard){0};
+    /* over seven eighths, block after block: 1 with the fourth, 2 a third of a second later, and no further */
     unsigned first = 0, second = 0;
     for (unsigned i = 1; i <= 1000; i++) {
-        step = song_guard_block(&g, 1, 4 * MS, BLOCK, 49, 0);
+        step = song_guard_block(&g, 1, 4 * MS + MS / 4, BLOCK, 0, 0);
         if (step == 1 && !first) first = i;
         if (step == 2 && !second) second = i;
     }
-    CHECK(first == 4 && second == 4 + SONG_GUARD_HOLD + 4 && step == 2 && g.why == SONG_GUARD_TIME && g.percent > 80 && g.percent < 90, "steps at %u and %u, now %u, %u %%", first, second, step, g.percent);
-    for (unsigned i = 0; i < 100000; i++) step = song_guard_block(&g, 1, MS, BLOCK, 49, 0);
+    CHECK(first == 4 && second == 4 + SONG_GUARD_HOLD + 4 && step == 2 && g.why == SONG_GUARD_TIME && g.percent > 88 && g.percent < 92, "steps at %u and %u, now %u, %u %%", first, second, step, g.percent);
+    for (unsigned i = 0; i < 100000; i++) step = song_guard_block(&g, 1, MS, BLOCK, 0, 0);
     CHECK(step == 2, "it comes back within the song");
-    CHECK(song_guard_block(&g, 1, MS, BLOCK, 49, 1) == 0 && g.why == SONG_GUARD_NO_REASON, "the next load brings it back");
+    CHECK(song_guard_block(&g, 1, MS, BLOCK, 0, 1) == 0 && g.why == SONG_GUARD_NO_REASON, "the next load brings it back");
     CHECK(song_guard_block(&g, 1, MS, BLOCK, 50, 1) == 1 && g.why == SONG_GUARD_GAP, "a gap");
     CHECK(song_guard_block(&g, 1, MS, BLOCK, 51, 1) == 1, "the second gap comes too soon to say anything");
     for (unsigned i = 0; i < SONG_GUARD_HOLD; i++) song_guard_block(&g, 1, MS, BLOCK, 51, 1);
@@ -358,7 +374,7 @@ static void test_guard(void) {
     double most = 0;
     for (unsigned i = 0; i < 160; i++) {
         const double from = master_at;
-        master_spin = i < 20 ? 0 : 3700;
+        master_spin = i < 20 ? 0 : 4300;
         if (i < 20) song_guard.heat = 0; /* the host may be busy itself */
         hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
         if (i == 19) CHECK(!song_step, "a quiet block steps down");

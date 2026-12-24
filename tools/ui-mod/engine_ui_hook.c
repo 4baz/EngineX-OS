@@ -7234,7 +7234,7 @@ static struct song_deck *song_hold(const void *self, struct song_deck *decks) {
         return NULL;
     }
     __atomic_store_n(&pick->self, self, __ATOMIC_RELEASE);
-    pick->source = NULL;
+    pick->frames = -1; // whatever it kept is not this reader's
     pick->reader.wet = 0.0f;
     return pick;
 }
