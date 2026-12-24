@@ -18,6 +18,10 @@
 #   SFX_PRELOAD=<so>     one more library for Engine, for a trace; SFX_SETTINGS='key=value\n...' extra settings.conf lines
 #   SFX_SLOW=<ms>        every read of a Stems file takes that long, while the case `slow` runs (stem-fx-slow.c)
 #   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks); SFX_SONGS=<folder>  its songs, put on the drive
+#   SFX_STICK=<dir>      the drive is a copy of this directory instead of the work directory's own; SFX_BEFORE='<command>' is run in the unit's root before
+#                        Engine starts (rb-bridge taking over a rekordbox stick: /mnt/ex/rb-bridge --mount-path /media/STICK)
+#   SFX_NETNS=<name>     run in this network namespace (ip netns) instead of an own, empty one: two units on one cable; SFX_UNIT=<digit> tells their
+#                        identities apart, SFX_PPM=<n> makes this unit's sound card run faster by so many millionths
 #   SFX_TAG=<text>       added to the name of a board's output directory, so that two runs can share one work directory
 #   SFX_STOCK=1          the official software: only the probe in the pack, and every hook feature but what the sandbox itself needs is off
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
@@ -116,7 +120,8 @@ PY
         o=$W/$b${SFX_TAG:-}
         rm -rf --one-file-system "$o"
         mkdir -p "$o/shots"
-        timeout --kill-after=10 "${SFX_SECONDS:-600}" unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$o/results.txt"; }
+        net=(unshare -n); [ -z "${SFX_NETNS:-}" ] || net=(ip netns exec "$SFX_NETNS")
+        timeout --kill-after=10 "${SFX_SECONDS:-600}" "${net[@]}" unshare -m -p -f --kill-child bash "$0" "$W" --inner "$b" || { rc=1; echo "FAIL $b" >> "$o/results.txt"; }
         rm -rf --one-file-system "$o/upper" "$o/work" "$o/root" "$o/lower"
         echo "==== $b${SFX_TAG:-}"
         cat "$o/results.txt" 2>/dev/null || true
@@ -139,7 +144,7 @@ for d in tmp run dev data sys var mnt; do mkdir -p "$R/$d"; mount -t tmpfs tmpfs
 mkdir -p "$R/var/volatile/tmp" "$R/var/volatile/log" "$R/var/volatile/cache" "$R/var/lib/dbus" "$R/run/dbus" "$R/run/enginex" "$R/tmp/home" "$R/tmp/shots" \
     "$R/dev/shm" "$R/dev/pts" "$R/dev/dri" "$R/sys/firmware/devicetree/base" "$R/sys/devices/system/cpu"
 ln -sf volatile/tmp "$R/var/tmp"; ln -sf volatile/log "$R/var/log"; ln -sf ../run "$R/var/run"; ln -sf ../run/lock "$R/var/lock"
-printf '1234567890abcdef1234567890abcdef\n' > "$R/var/lib/dbus/machine-id"
+printf '%s234567890abcdef1234567890abcdef\n' "${SFX_UNIT:-1}" > "$R/var/lib/dbus/machine-id"
 for n in null zero full random urandom; do touch "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
 mount --bind /dev/dri "$R/dev/dri"
 for d in class devices bus; do mkdir -p "$R/sys/$d"; mount --bind -o ro "/sys/$d" "$R/sys/$d"; done
@@ -190,7 +195,8 @@ if [ "$kind" != gen1 ]; then
 fi
 mkdir -p "$R/media/STICK/music"
 ln -s /media/STICK "$R/data/STICK" # Engine finds no drive name here, and calls the track's place "(Unknown)": that is /data for stream-sync
-if [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
+if [ -n "${SFX_STICK:-}" ]; then cp -a "$SFX_STICK/." "$R/media/STICK/"; mkdir -p "$R/media/STICK/music"
+elif [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
 else for n in $(seq 8); do cp "$W/parts.wav" "$R/media/STICK/music/parts-$n.wav"; done; fi
 cp "$W/other.wav" "$R/media/STICK/music/other.wav"
 [ -z "${SFX_SONGS:-}" ] || cp -n "$SFX_SONGS"/* "$R/media/STICK/music/"
@@ -211,8 +217,10 @@ chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home /mnt/ex/enginex-suite stream-sync --listen :8080 --https-listen "" \
     --state-dir /data/enginex/state --downloads /data/enginex/Stream --cpu 3 --disable-guard --embed-prolink=false --relay-url "" > "$O/stream-sync.log" 2>&1 &
 for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui || break; sleep 0.2; done
+ln -s enginex-suite "$R/mnt/ex/rb-bridge"
+[ -z "${SFX_BEFORE:-}" ] || chroot "$R" /bin/sh -c "$SFX_BEFORE" > "$O/before.log" 2>&1 || { echo "FAIL $b SFX_BEFORE" >> "$O/results.txt"; exit 1; }
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!
@@ -231,7 +239,7 @@ if [ "${SFX_HOLD:-0}" = 1 ] || [ "${SFX_HOLD:-0}" = after ] || { [ "${SFX_HOLD:-
 fi
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
 kill -TERM "$engine" 2>/dev/null || true; sleep 1; kill -KILL "$engine" 2>/dev/null || true
-if [ -f "$O/stick.ok" ] && [ ! -d "$W/stick" ]; then
+if [ -f "$O/stick.ok" ] && [ ! -d "$W/stick" ] && [ -z "${SFX_STICK:-}" ]; then
     rm -rf "$W/stick.part"; cp -a "$R/media/STICK" "$W/stick.part"; mv -T "$W/stick.part" "$W/stick" 2>/dev/null || true
 fi
 exit $rc
