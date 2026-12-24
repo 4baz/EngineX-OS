@@ -119,7 +119,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r4: #550 A song with Stems does not keep the EQ of the one before it in Stems EQ Mode** | `build_packs.py` (`scStemsEqNew`) | 1166 | `f631106ff`, `1cd742d6c` | a song without Stems with its treble cut, then one with Stems | |
 | **r4: #544 An Instant Double lands on the very sample without SYNC, too** | `sync_phase.h` (`sp_double`), `engine_ui_hook.c` (`install_double`) | 1167 | `9d6d5d1a5` | LOAD pressed twice with SYNC off | |
 | **r4: #544 A song played from its very first sample with Key Lock does not tick** | `engine_ui_hook.c` (`hook_keylock_begin`) | 1168 | `804f43840`, `18ea685b6` | a quiet long note at the start of a song, +2 % | |
-| **r4: With Stems List off our Stems row at the top of the rekordbox folders goes, too** | `build_packs.py` (`BreadcrumbStackView.qml`) | 1169 | `e1d9d7f95` | a rekordbox drive with Three Folders | |
+| **r4: With Stems List off our Stems row at the top of the rekordbox folders goes, too** | `build_packs.py` (`BreadcrumbStackView.qml`) | 1169 | `e1d9d7f95`, `7a58bcac0`, `db233bc5d`, `11280e52e` | a rekordbox drive with Three Folders | |
 | **r4: #544 A tempo that goes to and fro is not taken for one that stands (found by the second reading of row 1164)** | `engine_ui_hook.c` (`hook_keylock_tempo`), `keylock_curve.h` | 1164 | `a27891113` | none | |
 | **r4: #517 Automix DJ 3.0.2 for the PRIME GO in the Mod Hub, a community Mod by Loris Linic** | `docs/mods/registry.json`, `docs/mods/packages`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1170 | `d1bc51d8f` | a PRIME GO, MIX NOW | |
 
