@@ -392,6 +392,25 @@ static void test_guard(void) {
     for (unsigned i = 0; i < SONG_GUARD_HOLD; i++) song_guard_block(&g, 1, MS, BLOCK, 51, 1);
     CHECK(song_guard_block(&g, 1, MS, BLOCK, 52, 1) == 2, "another gap later");
 
+    /* A deck with key lock has its turn in every fifth block. The unit is late all the time, or in those: it steps down as well. Late in the others only: that is
+     * not the filter. And a gap is told in whatever block it comes. */
+    for (unsigned all = 0; all < 3; all++) {
+        g = (struct song_guard){0};
+        for (unsigned i = first = second = 0; i <= 1000; i++) {
+            step = song_guard_block(&g, i % 5 == 0, (all == 2 ? i % 5 != 0 : all || i % 5 == 0) ? 5 * MS : MS, BLOCK, 0, 0);
+            if (step == 1 && !first) first = i;
+            if (step == 2 && !second) second = i;
+        }
+        CHECK(all == 2 ? !step : first == 15 && second == 15 + 5 * (SONG_GUARD_HOLD + 4) && step == 2, "key lock, case %u: steps at %u and %u, now %u", all, first, second, step);
+    }
+    g = (struct song_guard){0};
+    for (unsigned i = 0; i < 10; i++) step = song_guard_block(&g, i % 5 == 0, MS, BLOCK, i >= 7, 0);
+    CHECK(!step && song_guard_block(&g, 1, MS, BLOCK, 1, 0) == 1 && g.why == SONG_GUARD_GAP, "a gap between two turns of a deck with key lock");
+    g = (struct song_guard){0};
+    song_guard_block(&g, 1, MS, BLOCK, 0, 0);
+    for (unsigned i = 0; i < 100; i++) song_guard_block(&g, 0, 5 * MS, BLOCK, i > 50, 0);
+    CHECK(!song_guard_block(&g, 1, MS, BLOCK, 1, 0), "a gap long after the last deck that was read this way");
+
     /* The same in the hook, and what is heard. */
     static float side[2][225];
     float *out[2] = {side[0], side[1]};
