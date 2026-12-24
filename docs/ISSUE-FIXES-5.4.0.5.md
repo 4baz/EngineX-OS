@@ -102,6 +102,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #540 Headphone Gain on every unit whose headphones Engine mixes itself** | `engine_ui_hook.c` (`headphone_pair_of`, `hp_gain_block`), `build_packs.py`, `pkg/webui` | 1137 | `b77b82255`, `d6cbf8912`, `74f3e49b2`, `26cc3939f`, `2231fee68`, `bc0363a6e` | SC LIVE 4, PRIME GO, a Mixstream, PRIME 4 G2 | |
 | **r2: a slider of the Web Console kept its old place when the unit changed the value (found by the second reading of #540)** | `pkg/webui/index.html` | 1138 | `bc0363a6e` | none | |
 | **r2: #541 Stems on the EQ knobs: past 12 o'clock only this part, if you choose it** | `stem_solo.h`, `engine_ui_hook.c` (`stem_solo_settings`, `solo_amounts`, `solo_see_to`), `pkg/webui` (`stemsEqPast`) | 1139, 1140, 1141, 1142 | `fba39e514`, `a6088426d`, `36f72d19e`, `883d3000b` | a mixer with Stems EQ Mode on | |
+| **r2: two synced decks a few milliseconds apart after a jump of the leading deck, or after SYNC** | `engine_ui_hook.c` (`install_sync_phase`), `sync_phase.h` | 1143 | `e45acd8bf`, `1e98f20c2`, `5e42683cf`, `b1cc829d3`, `6e1327a6a` | five models in the sound; a real unit still to hear | |
+| **r2: one song, two different large waveforms: the loudest hits were missing from the second load on** | `engine_ui_hook.c` (`wf_keep_loudest`) | 1144 | `1f8930734`, `ddf5b47dd` | two linked SC5000 in the sandbox | |
 
 ## 1b. Deferred to the next update
 
