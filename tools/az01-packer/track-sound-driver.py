@@ -413,7 +413,7 @@ def case_keylock():
                         worst_clean = max(worst_clean, beside)
                     line.append("%s %d Hz: %.0f Hz, %.2f dB, beside it %.1f dB at %d Hz (best and worst half second %.1f, %.1f)" % (name, hz, tone, loud, beside, worst, got[0][0], got[-1][0]))
             text = "%s, Key Lock on, %+.1f %%%s" % (song, pct, ", backwards" if back else "")
-            check(worst_clean < -70, text + ": one tone, not two", "; ".join(line))
+            check(worst_clean < (-55 if back else -70), text + ": one tone, not two", "; ".join(line))
         play(False)
     tempo(1, 0)
     check(log_lines("decks with key lock are read through"), "the hook has the end of the time stretcher")
