@@ -300,7 +300,7 @@ func (s *Server) sourceDisplayEngine(ctx context.Context, d deckState, key, grid
 		if w != nil && !w.valid(a.SampleRate, a.DurationMS) {
 			w, state = nil, engineWaveNone // not this audio's: another length
 		}
-		w, state = s.shadow.sourceDisplay.engineSaid(stableTrackKey(key), w, state, d.loadedAt)
+		w, state = s.shadow.sourceDisplay.engineSaid(stableTrackKey(key), a, w, state, d.loadedAt)
 		if state == engineWaveNone {
 			now, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 			defer cancel()
@@ -323,8 +323,9 @@ func (s *Server) sourceDisplayEngine(ctx context.Context, d deckState, key, grid
 }
 
 // engineSaid takes what lookEngineWave found for the song key into its entry, and says what a receiver is to be told: the waveform (also when
-// its file has made room for newer songs), that it is coming, or that none comes. loadedAt: the song's load, if known.
-func (c *shadowSourceCache) engineSaid(key string, w *engineWave, state engineWaveState, loadedAt time.Time) (*engineWave, engineWaveState) {
+// its file has made room for newer songs), that it is coming, or that none comes. a: the song as it is known now, whose analysis may have
+// another length than the deck said before. loadedAt: the song's load, if known.
+func (c *shadowSourceCache) engineSaid(key string, a *shadowDisplayAsset, w *engineWave, state engineWaveState, loadedAt time.Time) (*engineWave, engineWaveState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[key]
@@ -337,7 +338,7 @@ func (c *shadowSourceCache) engineSaid(key string, w *engineWave, state engineWa
 	switch {
 	case w != nil:
 		e.engine = w
-	case e.engine != nil:
+	case e.engine != nil && e.engine.valid(a.SampleRate, a.DurationMS):
 		w, state = e.engine, engineWaveThere
 	case state == engineWaveAtWork:
 		e.engineAt = time.Now()

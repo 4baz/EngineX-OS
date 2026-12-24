@@ -68,7 +68,8 @@ type shadowDisplayEntry struct {
 	busy           bool
 	at             time.Time
 	retry          time.Time
-	fails          int // fetches without an answer in a row
+	fails          int  // fetches without an answer in a row
+	notPlayers     bool // the playing player's Engine has a waveform of another length than the drive's owner knows: not asked again
 	tileMu         sync.Mutex
 	tiles          [][]byte // detailed images are generated once, on first visible use
 	tilesReady     int      // of these, how many the source has finished; all of them once the detail is not pending
@@ -600,7 +601,7 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	hold := slot.asset != nil && slot.asset.DetailPending && slot.asset.DetailSource == "engine"
 	var played *engineWave
 	coming := false
-	if !p.head && p.ip != "" && p.Net != "" && (p.local != "" || p.netHostIP != "") {
+	if !p.head && !slot.notPlayers && p.ip != "" && p.Net != "" && (p.local != "" || p.netHostIP != "") {
 		played, coming = s.playerWave(p, port, hold)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -679,6 +680,7 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			a.DetailPending, a.DetailSource = played == nil, "engine"
 		}
 	}
+	refused := err == nil && played != nil && !played.valid(a.SampleRate, a.DurationMS) // the next fetch gets what the drive's owner has
 	if err == nil {
 		err = validateDisplayAsset(a, p.Key)
 	}
@@ -732,7 +734,7 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	changed := false
 	// Replacing the whole entry makes values returned to HTTP readers immutable.
 	if c.entries[id] == slot {
-		e := &shadowDisplayEntry{at: time.Now(), retry: time.Now().Add(2 * time.Second), fails: slot.fails}
+		e := &shadowDisplayEntry{at: time.Now(), retry: time.Now().Add(2 * time.Second), fails: slot.fails, notPlayers: slot.notPlayers || refused}
 		if err == nil {
 			e.fails = 0
 			e.asset, e.wave, e.overview = a, wave, overview
