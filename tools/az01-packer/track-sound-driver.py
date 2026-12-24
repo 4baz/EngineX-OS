@@ -164,6 +164,12 @@ def load_song(name, d=1):
     return ok
 
 
+def seconds_of(d=1):
+    """How long the song on deck d is."""
+    length, sr = js("[tr('/Engine/Deck%d/Track/TrackLength').unnormalized, tr('/Engine/Deck%d/Track/SampleRate').unnormalized || tr('/Engine/Deck%d/Track/SampleRate').value]" % (d, d, d))
+    return float(length) / float(sr if (sr or 0) > 8000 else 44100)
+
+
 def go_to(second, d=1):
     length, sr = js("[tr('/Engine/Deck%d/Track/TrackLength').unnormalized, tr('/Engine/Deck%d/Track/SampleRate').unnormalized || tr('/Engine/Deck%d/Track/SampleRate').value]" % (d, d, d))
     put("/Engine/Deck%d/Track/SetSongPosition" % d, "value", second * float(sr if (sr or 0) > 8000 else 44100) / float(length))
@@ -540,7 +546,7 @@ def case_odd():
                 load_song(name)
                 put("/Engine/Deck1/Track/KeyLock", "state", lock)
                 tempo(1, 1.7)
-                length = js("tr('/Engine/Deck1/Track/TrackLength').unnormalized / (tr('/Engine/Deck1/Track/SampleRate').unnormalized || 44100)")
+                length = seconds_of()
                 spots = {"at 10 s": 10, "over the real end": 22.5, "behind it": 40, "the last second": max(length - 1.5, 0)} if length > 5 else {"all": 0}
                 for what, second in spots.items():
                     if second < length:
@@ -617,7 +623,7 @@ def case_ends():
                     load_song(name)
                     put(path + "Track/KeyLock", "state", lock)
                     tempo(1, pct)
-                    length = js("tr('%sTrack/TrackLength').unnormalized / (tr('%sTrack/SampleRate').unnormalized || 44100)" % (path, path))
+                    length = seconds_of()
                     if length > 5:
                         go_to(length - 1.2)
                     time.sleep(0.3)
@@ -631,7 +637,7 @@ def case_ends():
                     got[how].append((round(long, 2), round(level, 2), js("tr('%sPlay').state" % path), round(js("tr('%sTrack/PlayPosition').value" % path) or 0, 5)))
                     play(False)
                 a_, b_ = ([sorted(v)[1] for v in zip(*[(x[0], x[1]) for x in got[n]])] for n in ("stock", "clean"))
-                check(abs(a_[0] - b_[0]) < 6 and abs(a_[1] - b_[1]) < 0.5 and {x[2:] for x in got["stock"]} == {x[2:] for x in got["clean"]},
+                check(a_[0] > 30 and abs(a_[0] - b_[0]) < 6 and abs(a_[1] - b_[1]) < 0.5 and {x[2:] for x in got["stock"]} == {x[2:] for x in got["clean"]},
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
