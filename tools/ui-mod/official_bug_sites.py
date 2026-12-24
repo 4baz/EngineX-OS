@@ -24,6 +24,7 @@ PLACES = [
     (1145, "songs not clean without Key Lock: the curve through 4 samples", "song_frame_fn", 0, 100),
     (1157, "same song on two decks like a flanger: a start with Key Lock", "keylock_begin_fn", 0, 100),
     (1158, "same song on two decks like a flanger: near enough for SYNC", "sync_near_at", 160, 40),
+    (1164, "a deck with Key Lock skips a sample: a small change of its speed", "keylock_tempo_fn", 0, 60),
     (1144, "loudest hits missing in the large waveform", "wf_run_fn", 0, 400),
     (435, "auto loop leaves the beat: is the loop whole beats", "loop_mult_div_site", 64, 40),
     (435, "auto loop leaves the beat: the jump back", "sync_on_jump_site", 0, 24),
