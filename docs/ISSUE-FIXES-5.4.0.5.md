@@ -110,9 +110,10 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r3: The shadow of a new song shows the source's own waveform within seconds** | `wave_share.h`, `engine_ui_hook.c`, `pkg/webui` (`shadow_engine_wave.go`, `shadow_engine_wave_draw.go`), `build_packs.py` | 1152, 1153, 1154 | `7f0661034`, `c591fb2b5` | two real linked players, a song in no library | |
 | **r3: #549 Recalculating many songs no longer costs the old Stems** | `stems_old.go`, `stems_manager.go`, `stems_home.h`, `engine_ui_hook.c`, `build_packs.py` (`scMgrPoll`) | 1155 | `5981fc86b` | a big recalculation with a restart in the middle | |
 | **r3: About and the Web Console show which re-release is installed** | `pkg/webui/update.go` (`installedReRelease`), `build_packs.py`, `index.html` | 1156 | `409f32fd3` | About / Update on a deck | |
-| **r3: #543/#544 The same song on two synced decks no longer sounds like a flanger** | `keylock_grid.h`, `keylock_curve.h`, `sync_phase.h` (`sp_lay`), `engine_ui_hook.c` (`hook_keylock_begin`, `hook_keylock_anew`, `install_sync_near`) | 1157, 1158 | `b7ffbb72f`, `2f3a9dbcd`, `66fd2715a`, `eb13212ed` | the same song on two decks, with and without Key Lock | |
+| **r3: #543/#544 The same song on two synced decks no longer sounds like a flanger** | `keylock_grid.h`, `keylock_curve.h`, `engine_ui_hook.c` (`hook_keylock_begin`, `install_sync_near`) | 1157, 1158 | `b7ffbb72f` | the same song on two decks, with and without Key Lock | |
 | **r3: #545/#549 What the second reading of both Stems changes found** | `engine_ui_hook.c`, `stems_old.go`, `internal/stems/catalog.go` | 1159, 1160 | `f472abe18`, `01834ec5a`, `7a9803071` | a power cut while a song is finished | |
 | **r3: #549 Songs without Stems are listed, and the deck makes them** | `internal/stems/missing.go`, `pkg/webui/stems_missing.go`, `stems_old.go` (`endFirst`), `build_packs.py` (`scMgrStart`) | 1161 | `58090fbc9`, `119c4f908`, `8a222efb3` | songs without Stems, one of them mono | |
+| **r3: #544 The same song on two decks: the players' resampler, and the leader's tempo moved by hand** | `engine_ui_hook.c` (`hook_keylock_anew`), `sync_phase.h` (`sp_lay`) | 1162, 1163 | `2f3a9dbcd`, `66fd2715a`, `eb13212ed` | an SC5000 with a 44.1 kHz song, Instant Double | |
 
 ## 1b. Deferred to the next update
 
