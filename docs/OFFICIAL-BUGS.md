@@ -44,16 +44,18 @@ EngineX corrects it while that program runs. This page keeps those repairs in on
 | To take ours out | Remove the call in `waveform_job_run()` for that build |
 | Repaired officially in | - |
 
-## 3. The sound of 5.4 is harsher than that of earlier versions (#544)
+## 3. Songs do not sound clean at a changed tempo (#544)
 
-Being measured: official 5.4.0 against 5.3.0 on every kind of model. The entry gets its cause, repair and check with the repair.
-What is known so far (2026-12-24, official software, songs of 44.1 kHz at normal speed):
+First noted as "the sound of 5.4 is harsher than that of earlier versions". Measured on 2026-12-24 with the official software of three versions; the repair is being tested.
 
-- **PRIME 4: 5.4.0 and 5.3.0 give the same samples**, with Key Lock on and off.
-- **With Key Lock off the song is read with a curve through four samples**, in 5.3.0 and in 5.4.0 alike, whenever it has to be converted: every 44.1 kHz song on the players,
-  48 kHz songs on the other models, and every song whose tempo is not at 0. On an SC5000 a tone of 15 kHz leaves a false one at 18.9 kHz only 14 dB below it, and 20 kHz is 4 dB too quiet.
-- **On the players 5.4.0 changed the last conversion**, 48 to 96 kHz (`Output Resampler` chooses, #464, checklist rows 509 and 1035): 5.3's own curve softened the treble once more, 5.4's
-  does not. That it is this which sounds harsher is likely, not proven yet.
+| | |
+| --- | --- |
+| What the DJ hears | High notes sound slightly harsh, not clean |
+| When | **Key Lock on:** as soon as the tempo is not at 0. **Key Lock off:** whenever the song has to be converted: every tempo but 0; 44.1 kHz songs on SC5000 and SC6000 and 48 kHz songs on the other models even at 0 |
+| Official versions | 5.0.4, 5.3.0 and 5.4.0 alike (SC5000, PRIME 4 and Mixstream Pro software). New in 5.4.0 is only the last conversion of the players, 48 to 96 kHz (`Output Resampler` chooses, #464, rows 509 and 1035), and a clean converter for 48 kHz songs with Key Lock on |
+| Cause | **Key Lock on:** Engine asks its time stretcher for an exact length and gets a rounded pitch (at +2 % 14,971 Hz instead of 15,000), which the stretcher takes back with a short curve: a second tone 84 Hz beside each high one, 14 dB below it at 15 kHz, so that its level goes up and down. **Key Lock off:** the song is read with a curve through four samples: 15 kHz comes out 1.7 dB too quiet with a false tone 14 dB below it |
+| Our repair | Being tested, not in a release yet |
+| Repaired officially in | - |
 
 ## Older repairs
 
