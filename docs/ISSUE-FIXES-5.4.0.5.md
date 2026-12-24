@@ -1301,3 +1301,82 @@ Removed by name after publishing, on all three hosts: the second and the third b
 | 1069 | PASS | go:pkg/webui, test_ui_mod.py | - |
 | 1070 | PASS | go:pkg/webui | - |
 | 1071 | PASS | test_ui_mod.py | - |
+
+## 7. Re-release `v5.4.0.5-r2`
+
+- **Published**: 2026-12-24 08:08 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r2>, titled "EngineX OS 5.4.0.5 r2", Latest; tag `v5.4.0.5-r2` = commit `8e67e66246e5ca03af59c3e5dea978d7dcbd18d6`. All 23 files match the signed list by their digests; the list and its signature, downloaded again, equal the built ones; the signature verifies for the tag `v5.4.0.5-r2` and is refused for another one. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest.
+- **Why**: what users reported in the first hours of 5.4.0.5 (2026-12-23, 14:03 UTC on), what we found ourselves while it was new, and the maintainer's word: all open reports that can be fixed and proven go in, the start gets faster on every model, and the start-up screen of the second generation starts with our first moment of control. DVS as three owners described it (`#333`, `#506`, `#537`), USB drives that came ten seconds late because of a question outside the screen (`#466`), Track Gain on Load that did nothing for streamed tracks (`#470`), the Stems Manager (`#538`), tiles of Mods (`#534`), a new Web Console. On 2026-12-24 the maintainer reported two synced decks a few milliseconds apart: an old bug of the official software (5.0.3, 5.0.4, 5.3.0 and 5.4.0 have it, measured), repaired for all models before the final build (`#543`, row 1143, `docs/OFFICIAL-BUGS.md`), and the loudest hits missing in the large waveform (row 1144).
+- **Release tag**: `v5.4.0.5-r2` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` sees `v5.4.0.5-r2` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `8e67e66246e5ca03af59c3e5dea978d7dcbd18d6`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r2` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5`, tag commit and images as published on 2026-12-23 (the lab keeps them under `release-5.4.0.5/`; the public files of `v5.4.0.5` are the r2 set since the clobber).
+- **Not in r2**: `#544` the sound of the official 5.4.0 (being measured for all models), the shadow of a song that nobody has analysed yet (15 to 30 s of "Waiting for source analysis"), `#539` the players as a sound card of a computer (looked at after this release), `#517` Automix (waits for its author), key lock and slip while a record drives a deck (`#506`: measured, not yet proven under a hand).
+
+### 7.1 Scope
+
+Rows marked "r2:" in section 1, checklist rows 1073 to 1144.
+
+### 7.2 Verification
+
+- **Every part has been read by a second person** who had not written it, with a bench of their own; what they found went in with a test that fails without it: DVS (a deck that stayed dead after a layer change with a hand on the platter; a skip between two scratches), the read-only question (its label read a file a real unit does not let it read; two drives at once; one plug asked twice), the new Web Console, Track Gain on streamed tracks, the steady tempo, the analysed mark, the start-up screen (a crash loop with a Mod that ended in a dark unit; a false "Last crash"), the microphones, the quicker start.
+- **A real unit before the release**: an SC LIVE 4, two test builds (`test-475-1`, `test-475-2`, handed out on 2026-12-23 at 23:22 UTC, no answer yet), see 7.5.
+- **Complete x86 suites** on GitHub for every state that was pushed (six parts); ARM, stock Engine and page suites on two ARM hosts: x86 (GitHub, `366c2f142`, the build commit plus documents): 317 units, 6,739 tests, no new failure (one timing test of `pkg/bridge` failed beside others and passed by itself). ARM (the build commit): 310 units, 2,446 tests; three timing tests (`test_clip_clock`, `test_console_parity`, `test_twin_scoped_kill`) failed beside others on a busy host and passed by themselves; `test_checklist_citations` found a wrong file name in row 1143, corrected in the documents' commit. Stems, EQ knobs, Headphone Gain and Stems FX together in the real SC LIVE 4 and PRIME 4 G2 software: 291 checks passed; two that count untouched places in Engine expected nine and found seven, because Stems FX pads keep two of them by design (the bench's fault, corrected for the next version).
+- **DVS**: the real PRIME 4, PRIME 4+, PRIME 4 G2 and SC LIVE 4 software with computed records on their own inputs. A record at 0, +4 and -2.5 % reads +0.01 to +0.02, +4.01 and -2.50 %; no stop of the waveforms in 60 s on PRIME 4+ (four before).
+- **Read-only question**: two linked real SC5000 Engines on panels that stand on their side, a finger on the screen: 11 faults before, none now; not one byte of a drive used read-only changed.
+- **Start speed**, real Engines, seconds until Engine takes a command, official / 5.4.0.5 r2 without / with it: SC5000 3.46 / 4.04 / 3.40, PRIME 4 8.99 / 9.83 / 3.83, SC LIVE 4 4.01 / 4.80 / 3.89, PRIME 4 G2 4.17 / 4.53 / 3.76. The recorder's sound input still starts 5.01 s after the output.
+- **Buttons and settings**: every control of the panel and every setting, one after the other, through the models' own controller files in the real software of 15 models: nothing reached a panel that the official software does not send.
+- **Layer switch** on SC5000, processor time per switch, ours / official: 26 and 17 / 62 and 44 thousandths of a second with two decks shown, 9 to 13 / 41 to 89 with four.
+- **Headphone Gain** (`#540`): measured at the sound card of all ten models: the headphones follow the setting to 0.12 dB, the other outputs stay within 0.11 dB. A second person compared 6,000 random scenes with the setting off bit by bit, and 6,072 settings lines between the sound part and the service.
+- **Stems on the EQ knobs, "Only this part"** (`#541`): 80 of 80 turns on each of PRIME 4, SC LIVE 4, PRIME 4 G2 and SYSTEM ONE; 96 of 96 with a song loaded from a slow drive while a knob stood past 12 o'clock.
+- **SYNC** (`#543`): the same song on both decks, cross-correlation of the recorded outputs. Repaired: 569 of 569 moves of the leading deck and 704 of 704 presses of SYNC within 0.5 ms on SC5000, SC6000, Mixstream Pro, SC LIVE 4 and PRIME 4 G2; official: 83 of 112 and 190 of 204. Two linked SC5000 (`8e67e6624` on both, 1:53 of play, 18 moves of the leading player): all 28 readings within 0.19 ms; official software on both: 9.1 to 9.4 ms late after each of six beat jumps, 7.4 after each of three hot cues, up to 7.4 in a loop. Different versions on the two: the leading player decides (r2 leads: all within 0.34 ms; the official software leads: 8.9 to 9.3 ms after each beat jump), so a mixed pair is never worse than the official one. In plain play two linked players stay within half a millisecond in the official software and in ours, also with one sound card 50 ppm fast.
+- **Waveforms and grids of two linked players**: 14 kinds of songs, new and loaded again, block by block the same; both grids on the kicks as they are drawn (`check_shadow_waves.py`).
+- **Start-up screen**: 113 starts in a row under the units' own systemd on a real display device, 30 of them right after a pulled plug, and 28 with a systemd frozen for up to 3 s: every one ended with a picture from our Engine, none powered the unit off.
+
+### 7.3 Upgrade gates (`v5.4.0.5` images -> `v5.4.0.5-r2`)
+
+Old images: the public `v5.4.0.5` assets of 2026-12-23; `GATE_RELEASE_TAG=v5.4.0.5-r2`, `GATE_DEEMIXD_LAZY=1`. New images: the published set. Engine edits per model as in 5.4.0.5: 24 on the players, 34 on PRIME 4, 36 on SC LIVE 4 and PRIME 4+, 28 on PRIME 4 G2 and SYSTEM ONE, sound guards 21 (read from the gates below); the sync repair is not one of the counted edits.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 340 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 355 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 400 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 421 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 410 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 421 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 368 s |
+
+### 7.4 Artifacts SHA-256 (`v5.4.0.5-r2`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `a262db6ebc56f440aa0db8a2359fdf410d3f046c8e697cb2e305853f4f039b55` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `be116f044e9bc315c0ad819ecaa1b36a6d9bd3ed25fb7dbd2a7a323ed28b0abf` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `f6846cd7c8a3f6b0211a8cf3da99b3d497ad3ce210870f211231dc4e0d008f28` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `a262db6ebc56f440aa0db8a2359fdf410d3f046c8e697cb2e305853f4f039b55` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `a262db6ebc56f440aa0db8a2359fdf410d3f046c8e697cb2e305853f4f039b55` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `9dfec58c29a36b46085d6d1c1f231a08d1ef80a64214456d6f038e00fdb4b527` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `6e587a5975ea24beaa790d2afa76827c828691b720bda6d771877828eb27f0a1` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `6197edc5e14b65d224f7a6f5e007951ad2c816523cce6af73276a43f5df4c762` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `9ba979ade8ff905ea467d5537dc59e6791ef96e7272896ea2d54c101a83a9dad` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `6197edc5e14b65d224f7a6f5e007951ad2c816523cce6af73276a43f5df4c762` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `6197edc5e14b65d224f7a6f5e007951ad2c816523cce6af73276a43f5df4c762` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `3f2a02550895b614cbdf0549b15fa114b208a1c1ea786f50686909b5953b0c05` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `3f2a02550895b614cbdf0549b15fa114b208a1c1ea786f50686909b5953b0c05` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `f4d9d8ef46363638a07a3d14870b743b2e54b20364c55f819c0302ed31a8fc79` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `24efa0c3726ac1da62884750c9252ea9696a97ebf4219819f4459101deca562e` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `3f60b6e12497c405883b140cf6b9db079a3f0c4a6d0340dfbacc09462a97f7a5` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `b2c524a04296adc7abcaa9f863c3cf19d401d8e152bef6b74204bfd9963f090a` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `934fb339a2626b1b348dc86d3117e2ddf465cdb3d1ad01cef2e92baf5c20c434` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `1113e99aa54d483a20abb5abae69c50b1fef3175872da31861373edff228fc9f` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `a01dd59b33f64c1b66d7476edd4a56a4f6306a389d87868004ddee36d4d59c6c` |
+| `RELEASE-TAG.txt` | `595eb95f8c0ccff96db5879d3b66e192d28576d0386708dd03066f67a2dc4f23` |
+
+### 7.5 Real-deck impact and regression checklist walk
+
+One real unit has run a state of r2 before its release: an SC LIVE 4 with the test build `test-475-1` (`#475`, commit `92166c958`: r2 as of 2026-12-23 20:51 UTC with the quicker start and the new start-up screen). From the power button, read from its owner's films: the official logo at 2.3 s, our picture at 14.5 s, the first page at 34.1 s with the film off and at 38.3 s with it on (5.4.0.5, film off: 36.5 and 40.8 s); upright, no black moment. The film cost 3.4 to 3.9 s there. Since then it writes only what changes on the panel and fewer pictures (195 whole pictures instead of 461 until the decks are ready); `test-475-2` has it, and its owner had not answered when r2 was published, so what it still costs on a unit is not measured. Everything else of r2 has not been on a unit, and the release notes say so. Owed, each row's own deck step: rows 1073 to 1144; first of all the question of row 1119 on any unit whose panel stands on its side, the waveforms with DVS on a real PRIME 4+ or PRIME 4 (row 1114), and the start of a second-generation unit (rows 1122 to 1129 and 1132 to 1135). Reports on 5.4.0.5 so far: a PRIME 4 G2 (`#536`), two SC5000M (`#466`), one of them with 48 kHz Direct (`#464`: S/PDIF locks at 48 kHz, no glitch; row 1035 confirmed), DVS on a PRIME 4+ with one and two decks (`#333`).
+
+Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above. The deck's own steps are owed, there is no unit to run them on; the release notes say what no real unit has shown. First on the list: row 1143 (the same song on both decks, SYNC, jumps on the leading deck: never hollow).
+
+### 7.6 Issues
+
+Nothing was closed with this release. `#543` (SYNC) and `#544` (the sound at a changed tempo) are our own records of official bugs, opened on 2026-12-24 with the label `official-bug`; both stay open until the official software has repaired them. `#543` got a comment with the release. The answers to the reporters of `#333`, `#457`, `#466`, `#470`, `#475`, `#493`, `#506`, `#534`, `#537`, `#538`, `#540`, `#541` and `#542` are written and wait for the maintainer's word.
