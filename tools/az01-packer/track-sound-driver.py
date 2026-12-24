@@ -201,6 +201,7 @@ def load_known(name, d=1):
     js("(load(%s, %d), 1)" % (json.dumps("/media/STICK/music/" + name), d))  # the library gets it
     if until(known, bool, 12, 0.3):
         return
+    load_any(os.environ.get("TRACK_OTHER", "low") + ".wav", d)  # a PRIME 4 G2 leaves the deck as it is when the list's song is the file it has already
     for n in range(8):
         have = browse()
         js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % (n % max(1, len(have))))
