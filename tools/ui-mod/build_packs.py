@@ -19535,8 +19535,13 @@ def edits(dev: bool):
              "			}\n"
              "			function scShowRow() {\n"
              "				positionViewAtIndex(currentRowIndex)\n"
-             "				if (scNoStems && !movingVertically && contentY < rowHeight) contentY = rowHeight\n"
+             "				scStay()\n"
              "			}\n"
+             # Engine's own scrolling (a playlist held at the top edge in Edit mode, the scroll bar) goes to 0 whatever the margin says.
+             "			function scStay() {\n"
+             "				if (scNoStems && (!movingVertically || breadcrumbView.containsDrag) && contentY < rowHeight) contentY = rowHeight\n"
+             "			}\n"
+             "			onMovingVerticallyChanged: scStay()\n"
              # Shift + knob: a page up ends at the first playlist, as it does at the first row with the switch on.
              "			function scScrollPage(up) {\n"
              "				scPaging = true\n"
@@ -19546,6 +19551,8 @@ def edits(dev: bool):
              "			}\n"),
             ("						contentView.scrollPage(contentView.pScrollPage.translator.value < 0, true)\n",
              "						contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)\n"),
+            ("			onContentYChanged: {\n				checkLazyLoad()\n",
+             "			onContentYChanged: {\n				scStay()\n				checkLazyLoad()\n"),
             ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
              "			onCurrentRowIndexChanged: scRowMoved()\n"),
             ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",

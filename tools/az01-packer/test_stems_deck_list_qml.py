@@ -780,7 +780,7 @@ class StemsListSwitchTest(unittest.TestCase):
         text = "\n".join(new for _old, new in edits)
         parts = {}
         for name, start in (("hidden", r"readonly property bool scNoStems: \{"), ("moved", r"function scRowMoved\(\) \{"), ("show", r"function scShowRow\(\) \{"),
-                            ("page", r"function scScrollPage\(up\) \{")):
+                            ("page", r"function scScrollPage\(up\) \{"), ("stay", r"function scStay\(\) \{")):
             m = re.search(start + r"\n(.*?)\n\t\t\t\}\n", text, re.S)
             self.assertIsNotNone(m, "the playlist column has no " + name)
             parts[name] = m.group(1)
@@ -791,18 +791,22 @@ class StemsListSwitchTest(unittest.TestCase):
         self.assertIn("onCurrentRowIndexChanged: scRowMoved()", text)
         self.assertIn("anchors.topMargin: contentView.scNoStems && ", text)  # the scroll bar starts at the top of what there is
         self.assertIn("contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)", text)  # Shift + knob
+        self.assertIn("onContentYChanged: {\n\t\t\t\tscStay()\n", text)
+        self.assertIn("onMovingVerticallyChanged: scStay()", text)
         script = """
 const assert = require('assert');
 const parts = %s;
 const S = 5, P = 0, ListsModel = {Stemslist: S}; // a Stems list, a playlist
 function column(types, on, more = {}) {
-    const v = {ListsModel, rowCount: types.length, rowHeight: 54, contentY: 0, movingVertically: false, scLastRow: -1, scPaging: false, scModelRev: 0, children: 0, row: -1,
+    const v = {ListsModel, rowCount: types.length, rowHeight: 54, y: 0, movingVertically: false, scLastRow: -1, scPaging: false, scModelRev: 0, children: 0, row: -1,
                model: {roles: () => ({typeRole: 11}), index: r => r, data: (r, role) => role === 11 ? types[r] : null},
                stackView: {scStemsSwitch: {translator: {state: on}}}, breadcrumbView: {isStreamingContent: false}, updateHasChildren: () => v.children++, ...more};
     v.contentView = v;
     const run = code => new Function('s', 'with (s) {' + code + '}')(v);
     v.positionViewAtIndex = i => { if (i >= 0) v.contentY = Math.max(Math.min(v.contentY, i * 54), i * 54 + 54 - 540); };
     Object.defineProperty(v, 'scNoStems', {get: () => run(parts.hidden)});
+    v.scStay = () => run(parts.stay);
+    Object.defineProperty(v, 'contentY', {get: () => v.y, set(to) { if (to !== v.y) { v.y = to; v.scStay(); } }});
     v.scShowRow = () => run(parts.show);
     v.scrollPage = up => { v.currentRowIndex = Math.max(0, Math.min(types.length - 1, v.currentRowIndex + (up ? -9 : 9))); if (up) v.contentY = Math.max(0, v.contentY - 9 * 54); }; // Engine's
     v.page = up => { v.up = up; run(parts.page); };
@@ -842,6 +846,18 @@ c.currentRowIndex = 0; assert.equal(c.currentRowIndex, -1);         // the knob 
 c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 1);
 const on = column(folder, true);
 on.currentRowIndex = 5; on.page(true); on.page(true); assert.deepEqual([on.currentRowIndex, on.contentY], [0, 0]);
+""")
+
+    def test_no_scrolling_of_engines_own_shows_the_place_of_the_row(self):
+        """Edit mode, a playlist held at the top edge: Engine scrolls to 0. An empty row stood there from then on, and the playlist lay over the row nobody sees."""
+        self.js("""
+const c = column(folder, false);
+c.contentY = 200; c.contentY = 0; assert.equal(c.contentY, 54);
+c.movingVertically = true; c.contentY = 20; assert.equal(c.contentY, 20); // a finger may pull it down, Engine takes it back when it lets go
+c.breadcrumbView.containsDrag = true; c.contentY = 0; assert.equal(c.contentY, 54); // a playlist is held there: Engine says that the list moves
+c.breadcrumbView.containsDrag = false; c.contentY = 0; c.movingVertically = false; c.scStay(); assert.equal(c.contentY, 54); // let go while it moves
+const on = column(folder, true);
+on.contentY = 200; on.contentY = 0; assert.equal(on.contentY, 0);
 """)
 
     def test_with_the_switch_on_the_row_is_a_row(self):
