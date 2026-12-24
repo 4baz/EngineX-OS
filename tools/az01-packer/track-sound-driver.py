@@ -25,6 +25,8 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
                band: +6 dB is the same sound twice, +3 dB two strangers; a minute after SYNC, then after a hot cue, a beat jump, and moves of the tempo;
                and how far deck 2 is behind for every second of it. TRACK_WAYS=official for a software without Track Sound; same.jsonl has all of it
        lead    the same two, the master's tempo moved by hand; then how evenly deck 2 plays while the master is paused, scratched, looped, in slip, or no longer the master
+       double  LOAD pressed twice on deck 2 while a song plays on deck 1 (Instant Double), TRACK_ROUNDS times each: TRACK_LOCKS, TRACK_HELD='0 1' SYNC off or on before, TRACK_SAME
+       look    only says, step by step, which song, tempo and grid the decks have while one is loaded and doubled, and what the libraries hold
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
 import sys
@@ -33,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "odd", "loops", "ends")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat", "same", "lead", "double", "look", "odd", "loops", "ends")
 
 
 def songs(folder):
@@ -183,6 +185,27 @@ def load_song(name, d=1):
     ok = until(lambda: js("[tr('%sTrack/FileName').string,tr('%sTrack/SongAnalyzed').state].join()" % (path, path)), lambda v: name.rsplit(".", 1)[0] in v and v.endswith("true"), 40, 0.3)
     put(path + "Track/KeyLock", "state", False)
     return ok
+
+
+def started():
+    """Engine has opened the drive's library and its jobs of the start are through: a load in that rush can lose the song's analysis."""
+    until(lambda: open(os.path.join(a.out, "engine.log"), errors="replace").read().count("MigrationFinished"), lambda n: n >= 2, 90, 0.5)
+    time.sleep(float(os.environ.get("TRACK_WAIT", "20")))
+
+
+def load_known(name, d=1):
+    """The song with its name and beat grid, as a DJ has it who loads from the list. By its path, which is all this driver has, a file comes without both (120 BPM) while its
+    drive is the one that is browsed, and EngineX browses the only drive by itself. So it is doubled to the other deck and back: a double loads the library's row."""
+    what = lambda x: str(js("[tr('/Engine/Deck%d/Track/FileName').string,+tr('/Engine/Deck%d/OriginalBPM').unnormalized,tr('/Engine/Deck%d/Track/SongAnalyzed').state].join()" % (x, x, x)))
+    known = lambda v: v.startswith(name + ",") and v.endswith("true") and not v.startswith(name + ",120,")
+    load_song(name, d)
+    if not known(what(d)):
+        for to in (3 - d, d):
+            time.sleep(1.2)
+            tap("/Engine/Deck%d/InstantDouble/Sync" % to)
+            if not until(lambda: what(to), known, 30, 0.3):
+                raise RuntimeError("no grid for %s on deck %d: %s" % (name, to, what(to)))
+    return what(d)
 
 
 def seconds_of(d=1):
@@ -596,9 +619,10 @@ def same_begin(both=True):
     js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
        "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
     song = os.environ.get("TRACK_SONG", "same-44100")
-    load_song(song + ".wav", 1)
+    started()
+    load_known(song + ".wav", 1)
     if both:
-        load_song(song + ".wav", 2)
+        load_known(song + ".wav", 2)
 
 
 def tap(path):
@@ -862,6 +886,47 @@ def case_double():
     tempo(1, 0)
 
 
+def library_rows(name):
+    """What the libraries on the drive and in the unit have about a file."""
+    import glob
+    import sqlite3
+    out = []
+    for db in glob.glob(a.root + "/media/STICK/**/m.db", recursive=True) + glob.glob(a.root + "/data/**/m.db", recursive=True):
+        try:
+            c = sqlite3.connect("file:%s?mode=ro" % db.replace(" ", "%20"), uri=True, timeout=5)
+            rows = c.execute("SELECT id, path, filename, title, bpm, bpmAnalyzed, isAnalyzed, length FROM Track WHERE path LIKE ?", ("%" + name,)).fetchall()
+            n = c.execute("SELECT COUNT(*) FROM Track").fetchone()[0]
+            c.close()
+        except Exception as e:
+            rows, n = repr(e)[:120], -1
+        out.append("%s has %s tracks: %s" % (db[len(a.root):].replace("/Engine Library/Database2/m.db", ""), n, rows))
+    return " || ".join(out)
+
+
+def case_look():
+    """Which song, tempo and grid the decks have, step by step, while one is loaded, another beside it and then doubled. Only looks."""
+    def show(what):
+        say("INFO", what, js("[1,2].map(d=>{const g=(p,k)=>{const t=tr('/Engine/Deck'+d+'/'+p);return t?t[k]:null};return ['deck '+d,g('Track/FileName','string'),g('Track/SongName','string'),'loaded '+g('Track/SongLoaded','state'),"
+                             "'analysed '+g('Track/SongAnalyzed','state'),'original '+(+g('OriginalBPM','unnormalized')).toFixed(3),'now '+(+g('CurrentBPM','unnormalized')).toFixed(3),'speed '+(+g('Speed','value')).toFixed(5),"
+                             "'range '+g('SpeedRange','string'),'sync '+g('SyncMode','string'),'master '+g('DeckIsMaster','state'),'plays '+g('Play','state')].join(' ')}).concat(['master tempo '+(+(tr('/Engine/Master/MasterTempo')||{}).unnormalized).toFixed(3)]).join(' | ')"))
+    song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+    show("before")
+    time.sleep(float(os.environ.get("TRACK_WAIT", "0")))
+    say("INFO", "library before", library_rows(song))
+    say("INFO", "load on deck 1", load_song(song, 1)); show("deck 1 has the song")
+    say("INFO", "library", library_rows(song))
+    time.sleep(4); show("four seconds later"); say("INFO", "library", library_rows(song))
+    say("INFO", "load on deck 2", load_song(os.environ.get("TRACK_OTHER", "low") + ".wav", 2)); show("deck 2 has another song")
+    put("/Engine/Deck1/Play", "state", True); time.sleep(1); show("deck 1 plays")
+    tap("/Engine/Deck1/RequestMaster"), tap("/Engine/Deck1/Sync"), tap("/Engine/Deck2/Sync"); time.sleep(0.7); show("SYNC on both")
+    tap("/Engine/Deck2/InstantDouble/Sync")
+    for i in range(10):
+        time.sleep(0.4); show("double +%.1f s" % (0.4 * (i + 1)))
+    say("INFO", "beside", beside(3, 0.5))
+    for d in (1, 2):
+        put("/Engine/Deck%d/Play" % d, "state", False)
+
+
 def case_odd():
     """Engine reads such a song in single frames, and there it answers with silence behind the real end. Whatever reads it in blocks has to hold there as well."""
     alive = lambda: os.path.exists(a.root + "/proc/%d" % a.engine)
@@ -972,7 +1037,7 @@ def case_ends():
                       "the end of %s, Key Lock %s, %+d %%" % (name, "on" if lock else "off", pct), "ms heard, dB, plays on, place: stock %s, clean %s" % (got["stock"], got["clean"]))
 
 
-ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
+ORDER = {"ends": case_ends, "odd": case_odd, "loops": case_loops, "keylock": case_keylock, "kmoves": lambda: case_moves(True), "beat": case_beat, "same": case_same, "lead": case_lead, "double": case_double, "look": case_look, "sound": case_sound, "loud": case_loud, "moves": case_moves, "loads": case_loads, "four": case_four}
 if not until(lambda: seen[0], bool, 200, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
