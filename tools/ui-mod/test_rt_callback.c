@@ -300,6 +300,28 @@ static void rt_live_deck(int frames) {
     }
 }
 
+/* #541: the four gains of a deck whose EQ knobs are on its Stems, one past 12 o'clock, on their way to its render thread. */
+static unsigned rt_solo_events;
+static void rt_solo_engine(void *h, void *e) { (void)h; (void)e; rt_solo_events++; }
+static void rt_solo_init(void) {
+    solo_base = (uintptr_t)rt_solo_engine - build->solo_update_fn; /* where Engine's own handler is, for this build */
+    solo_on = 1;
+}
+static void rt_solo_block(void) {
+    static float turn;
+    static _Alignas(8) unsigned char solo_handler[0x40], solo_event[0x40];
+    const float db[SC_SOLO_PARTS] = {turn, -3.0f, 0.0f, 0.0f}, one = 1.0f;
+    const void *owner = ls_rt_sas;
+    float left[SC_SOLO_PARTS];
+    turn = turn >= SC_SOLO_TOP ? 0.0f : turn + 0.25f;
+    memcpy(ls_rt_sas + SFX_LEVELS, db, sizeof db);
+    memcpy(solo_handler + SOLO_OWNER, &owner, sizeof owner);
+    for (unsigned k = 0; k < SC_SOLO_PARTS; k++) memcpy(solo_event + SOLO_AMOUNTS + 4 * k, &one, sizeof one);
+    hook_solo_update(solo_handler, solo_event);
+    memcpy(left, solo_event + SOLO_AMOUNTS, sizeof left);
+    assert(left[0] == 1.0f && left[2] == sc_solo_rest(db[0]) && left[3] == left[2]);
+}
+
 #if !defined(__aarch64__)
 /* #511 Stems FX: four decks, every part of each taken out in the same block again and again, so 16 echoes start, ring and end; one deck
  * reads its Stems in short stretches (a tiny loop). The stand-in for Engine's Stems reader hands over eight channels, as the real one does. */
@@ -411,6 +433,7 @@ static void audio_block(int channels, int frames) {
     assert(sc_jog_wheel_eval_hook(180.0, 1.0) > 1.0);
     assert(sc_jog_motor_off_eval_hook(1.10) > 1.0);
 #endif
+    rt_solo_block();
     hook_ramp_time(handler, event); hook_motor_ramp_time(handler, event);
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
@@ -623,6 +646,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
     assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
+    rt_solo_init();
 #if !defined(__aarch64__)
     rt_sfx_init();
 #endif
@@ -712,6 +736,7 @@ int main(int argc, char **argv) {
     stem_fx_settings(0);
 #endif
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
+    assert(rt_solo_events == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {

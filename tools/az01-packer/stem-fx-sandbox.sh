@@ -5,7 +5,7 @@
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
 # Boards: JP07 JP11 JC11 JC16 NH08 (first generation), JP20 JP21 JC11S JP11S NH08S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
-# Engine's own; and `slow`, `mutes`, `monkey`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
+# Engine's own; and `slow`, `mutes`, `monkey`, `solo`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
 # with its Stems, is kept). RMZ2 plays with its platter motors off: with them on its decks wait for the platters, and there are none here.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
 # The work directory keeps the unpacked rootfs images, the programs, the pack and the rendered Stems, so a second run starts at once.

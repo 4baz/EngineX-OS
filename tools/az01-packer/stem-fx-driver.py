@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import random
+import re
 import shutil
 import sys
 import threading
@@ -1516,8 +1517,414 @@ def case_probe():
     mark("pad 1", "parts()", 1)
 
 
+# ---- #541: Stems on the EQ knobs, past 12 o'clock ----
+STRIP = "/Engine/Mixer/Channel1/ChannelStrip/"
+HIGH, MID, LOW = 4, 6, 8
+ENGINE_ORDER = ["vocal", "bass", "drums", "melody"]  # StemAccessSource's, not the pads'
+
+
+def strip_knob(which, v):
+    """A knob's step 0-127: from the panel, or where no panel plays here (64-bit) as the controller file writes it."""
+    if a.board in KNOBS:
+        return knob(which, v)
+    x = 0.5 if v == 64 else 0.5 + (v - 64) / 126 if v > 64 else 0.0 if v == 0 else max(0.0, min(0.499, 0.5 * (1 + np.log10(0.01 + 0.99 * (v / 63.5) ** 1.163) / 2)))
+    js("(tr('%sLevel%d').value = %.6f, 1)" % (STRIP, (which - 4) // 2, x))
+
+
+def strip_turn(which, a_, b_, seconds=0.3):
+    at, n = frames(), max(1, int(seconds / 0.02))
+    for i in range(1, n + 1):
+        strip_knob(which, round(a_ + (b_ - a_) * i / n))
+        time.sleep(0.02)
+    return at
+
+
+def strip_centre():
+    stems_pads()
+    for which in (HIGH, MID, LOW):
+        for v in (0, 30, 64, 80, 64):
+            strip_knob(which, v)
+            time.sleep(0.03)
+
+
+def solo_places():
+    """The places stem_solo_settings changes in this Engine, from the hook's own table: [(address, what Engine has there)]."""
+    source = os.environ.get("SFX_HOOK_SOURCE") or os.path.dirname(os.path.abspath(__file__)) + "/../ui-mod/engine_ui_hook.c"
+    with open(source) as f:
+        text = f.read()
+    word = 8 if WIDE else 4
+    b = text[text.index(".ls_stem_read_slot = 0x%x," % (SAS["az04" if WIDE else "gen2" if a.board in ("JP21", "JC11S", "NH10") else "gen1"] + 2 * word)):]
+
+    def one(k):
+        return [int(x, 16) for x in re.search(r"\.%s = \{?([0-9a-fx, ]+)" % k, b).group(1).split(",") if x.strip()]
+    return [(one(k)[0], one(k + "_fn")[0]) for k in ("solo_update", "solo_deferred", "solo_show")] + [(one("ls_stem_read_slot")[0] + 13 * word, one("sfx_levels_fn")[0])] + \
+        [(one("solo_pads")[0] + i * word, f) for i, f in enumerate(one("solo_pad_fn"))] + [(one("sfx_reader_vtable")[0] + 11 * word, one("sfx_attach_fn")[0])]
+
+
+def engine_memory(at, n):
+    with open(a.root + "/proc/%d/mem" % a.engine, "rb", 0) as f:
+        f.seek(at)
+        return f.read(n)
+
+
+def solo_untouched():
+    """How many of the places are Engine's own."""
+    with open(a.root + "/proc/%d/maps" % a.engine) as f:
+        base = min(int(line.split("-")[0], 16) for line in f if line.rstrip().endswith("/usr/Engine/Engine"))
+    return sum(int.from_bytes(engine_memory(base + at, 8 if WIDE else 4), "little") == base + own for at, own in solo_places())
+
+
+def own_sas():
+    all_on()
+    press(1)
+    mine = until(lambda: [x for x in engine_parts() if engine_part_state(x)["on"] != [True] * 4 and engine_part_state(x)["readers"][0]], bool, 5)
+    press(1)
+    until(lambda: js("parts()"), all, 3)
+    return mine[0]
+
+
+def strip_levels(sas):
+    """Engine's own levels of the parts, in dB."""
+    return dict(zip(ENGINE_ORDER, (float(x) for x in np.frombuffer(engine_memory(sas + (0x24 if WIDE else 0x18), 16), dtype="<f4"))))
+
+
+def strip_state(sas):
+    return [{k: round(v, 2) for k, v in strip_levels(sas).items()}, engine_part_state(sas)["on"], "pads %s" % js("parts()"),
+            js("['Level0','Level1','Level2'].map(n => Math.round(1000 * tr('%s' + n).value) / 1000)" % STRIP), "waits %s" % js("!!(tr('%sInSoftTakeOver') || {}).state" % STRIP)]
+
+
+NEVER = os.environ.get("SFX_SOLO") == "never"  # the steps of case_solo with the choice never switched on: what the bench and Engine do by themselves
+
+
+def solo(on):
+    if NEVER:
+        return
+    ui("stemsEqPast=" + ("only" if on else "louder"))
+    time.sleep(2.5)  # the hook reads settings.conf at its own pace
+
+
+def solo_wants(levels, stay=()):
+    """What the rule makes of Engine's levels (stem_solo.h), as gains."""
+    if NEVER:  # Engine's own way
+        return {p: 0.0 if v <= -40 else 10 ** (v / 20) for p, v in levels.items()}
+    top = max(list(levels.values()) + [0.0]) / 10.0
+    rest = 0.0 if top >= 1 else 0.01 + 0.99 * (1 - top) ** 1.163 if top > 0 else 1.0
+    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if v > 0 or p in stay else rest) for p, v in levels.items()}
+
+
+def second_song():
+    """Another copy of the test track with its Stems: Engine does nothing when a deck is given the song it has. Made here once, on a 32-bit board;
+    the drive the work directory keeps has both. Its name, or None. Leaves deck 1 with the first song, playing."""
+    have = [r for r in browse() if r[1] == 3]
+    name = None
+    for n in range(2, 9):
+        js("(load('/media/STICK/music/parts-%d.wav', 1), 1)" % n)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and abs((v["bpm"] or 0) - 126.85) < 0.1, 30, 0.5)
+        if len(have) > 1 and v["stemmed"]:
+            name = "parts-%d" % n
+            break
+        if len(have) > 1 or WIDE or abs((v["bpm"] or 0) - 126.85) >= 0.1:
+            continue
+        track = max(browse(), key=lambda r: int(r[0]))[0]
+        js("render(%s)" % json.dumps(track))
+        if any(x[0] == track and x[1] == 3 for x in until(rows, lambda r: any(x[0] == track and x[1] == 3 for x in r), 120, 0.5)):
+            name = "parts-%d" % n
+        break
+    for n in range(1, 9):
+        js("(load('/media/STICK/music/parts-%d.wav', 1), 1)" % n)
+        time.sleep(1)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"], 10)
+        if v["stemmed"] and "parts-%d" % n != name:
+            play()
+            return ["parts-%d" % n, name]
+    return None
+
+
+@case
+def case_solo():
+    """Stems EQ Mode, a knob past 12 o'clock leaves only its own part (#541): each part is measured in the sound for each knob, two knobs, one right and
+    one left, a load, the pads, the setting switched while a knob stands past 12, and in EQ mode; and with the choice off Engine is untouched."""
+    songs = second_song()
+    if not check(songs and songs[1], "two songs have their Stems", songs):
+        return
+    stems_eq(1)
+    strip_centre()
+    ready()
+    n = len(solo_places())
+    check(solo_untouched() == n, "the choice is off, as it is by default: Engine's %d places are its own" % n, solo_untouched())
+    sas = own_sas()
+    whole, ref = dict.fromkeys(PARTS, 1.0), {}
+    length = 48000 * int(os.environ.get("SFX_TRACK_SECONDS", "120"))
+
+    def where():
+        """Whether the deck plays, the frame it is at, and whether its platter's motor runs."""
+        return js("[deck(1).playing, tr('/Engine/Deck1/Track/TrackPosition').unnormalized, !!(tr('/Engine/Deck1/ExternalPlatterMotorOn') || {}).state]")
+
+    def heard(beats=4):
+        """The parts over some beats in which the deck really ran: `moved` is how much of that time the song went on. Silence of a deck that stands
+        is the bench's, so it is tried again, and said when it does not come to run."""
+        time.sleep(0.35)
+        for tries in range(6):
+            if where()[1] > 0.7 * length:
+                seek(0.05)
+                time.sleep(1)
+            began, at = where(), frames()
+            wait(beats)
+            ended, n = where(), frames() - at
+            x = pcm(at, beats * BEAT)
+            moved = (ended[1] - began[1]) / rate_track / (n / rate)
+            if 0.85 < moved < 1.15 and began[0] and ended[0]:
+                break
+            say("INFO", "bench: the deck did not run through, once more", {"plays": [began[0], ended[0]], "from": began[1], "to": ended[1], "went": round(moved, 2), "motor": ended[2]})
+            play()
+            time.sleep(1)
+        return dict({p: loud(x[:, 0], HZ[p]) / ref.get(p, 1.0) for p in PARTS}, peak=float(np.abs(x).max()), moved=moved, plays=ended[0], place=ended[1], motor=ended[2])
+
+    def text(got):
+        return ", ".join("%s %s" % (p, db(got[p]) if got[p] > 0.004 else "silent") for p in PARTS)
+
+    def is_heard(what, want):
+        got = heard()
+        pads, lit = js("parts()"), [want[p] > 0 for p in PARTS]
+        ran = "; the deck plays %s, went %.2f, at %d, motor %s" % (got["plays"], got["moved"], got["place"], got["motor"])
+        if not 0.85 < got["moved"] < 1.15:
+            return check(False, what, "NOT MEASURED, the deck of the bench does not run" + ran)
+        if NEVER:
+            want = solo_wants(strip_levels(sas))
+            lit = [bool(engine_part_state(sas)["on"][ENGINE_ORDER.index(p)]) for p in PARTS]
+        check(all(abs(got[p] - want[p]) < (0.004 if want[p] == 0 else max(0.012, 0.09 * want[p])) for p in PARTS) and (NEVER or got["peak"] <= 1.02 * peak) and pads == lit, what,
+              "%s; pads lit %s; loudest %.2f of the whole track; the knobs say %s%s" % (text(got), "".join("VMBD"[i] if x else "-" for i, x in enumerate(pads)), got["peak"] / peak,
+                                                                                        {k: round(v, 1) for k, v in strip_levels(sas).items()}, ran))
+
+    def rule(what, **k):
+        is_heard(what, solo_wants(strip_levels(sas), **k))
+
+    first = heard()
+    peak = first["peak"]
+    ref.update({p: first[p] for p in PARTS})
+    # as it is today, for the numbers before and after
+    for name, which in (("high", HIGH), ("mid", MID), ("low", LOW)):
+        for v in (96, 127):
+            strip_turn(which, 64, v)
+            got = heard(3)
+            say("INFO", "off, %s knob at %d" % (name, v), "%s; loudest %.2f of the whole track" % (text(got), got["peak"] / peak))
+            strip_turn(which, v, 64)
+    at = strip_turn(HIGH, 64, 127, 0.5)
+    strip_turn(HIGH, 127, 64, 0.5)
+    wait(1)
+    quiet = clicks(pcm(at, frames() - at)[:, 0])
+    check(solo_untouched() == n, "still untouched after the knobs moved", solo_untouched())
+    at = press(1)
+    time.sleep(1)
+    press(1)
+    wait(1)
+    switch = clicks(pcm(at, frames() - at)[:, 0])
+
+    solo(1)
+    check(solo_untouched() == (n if NEVER else 0), "the choice is never on: still untouched" if NEVER else "the choice is on: every place is taken", solo_untouched())
+    is_heard("on, every knob at 12: the whole track", whole)
+    check(engine_part_state(sas)["now"] == 0, "and it is the track itself, not its parts", engine_part_state(sas)["now"])
+    for name, which in (("high", HIGH), ("mid", MID), ("low", LOW)):
+        for v in (72, 80, 96, 112, 120, 127):
+            strip_turn(which, 64, v)
+            rule("%s knob at %d" % (name, v))
+            strip_turn(which, v, 64, 0.2)
+    is_heard("back at 12: everything is there again", whole)
+    strip_turn(HIGH, 64, 127)
+    strip_turn(LOW, 64, 90)
+    rule("high at 127 and low at 90: vocal and drums stay")
+    strip_turn(LOW, 90, 127)
+    rule("high and low at 127")
+    strip_turn(HIGH, 127, 64)
+    rule("high back at 12: only the drums")
+    strip_turn(LOW, 127, 96)
+    strip_turn(HIGH, 64, 40)
+    rule("low at 96, high at 40: one right, one left")
+    strip_turn(HIGH, 40, 0)
+    rule("low at 96, high at its bottom")
+    strip_turn(LOW, 96, 64)
+    rule("low back at 12: only the one left of 12 is out")
+    strip_turn(HIGH, 0, 64)
+    is_heard("all at 12", whole)
+    for lock in (True, False):  # no clicks, in either way of reading
+        key_lock(lock)
+        if not lock:
+            wait(4)
+            quiet = max(quiet, clicks(pcm(frames() - 3 * BEAT, 2 * BEAT)[:, 0]))
+        at = strip_turn(HIGH, 64, 127, 0.5)
+        strip_turn(HIGH, 127, 64, 0.5)
+        strip_turn(LOW, 64, 127, 0.1)
+        strip_turn(LOW, 127, 64, 0.1)
+        wait(1)
+        now = clicks(pcm(at, frames() - at)[:, 0])
+        check(now < 1.6 * quiet + 2e-6, "key lock %s: no clicks while the knobs turn" % ("on" if lock else "off"), "%.2e above 9 kHz, %.2e with the choice off" % (now, quiet))
+        strip_turn(HIGH, 64, 127)
+        rule("key lock %s, high at 127" % ("on" if lock else "off"))
+        strip_turn(HIGH, 127, 64)
+    key_lock(True)
+    # the pads
+    none = dict.fromkeys(PARTS, 0.0)
+    strip_turn(HIGH, 64, 127)
+    press(4)
+    is_heard("high at 127, the pad of the silent drums: they are back", dict(none, vocal=1.0, drums=1.0))
+    strip_turn(HIGH, 127, 100)
+    rule("and stay while the knob moves", stay=("drums",))
+    press(4)
+    rule("pressed again: out")
+    press(4)
+    strip_turn(HIGH, 100, 127)
+    press(1)
+    is_heard("the vocal's own pad: only the drums, which their pad brought back", dict(none, drums=1.0))
+    press(1)
+    is_heard("and back", dict(none, vocal=1.0, drums=1.0))
+    strip_turn(HIGH, 127, 40)  # after a pad Engine lets its part's knob wait until it passes the level the part has, 0 dB
+    strip_turn(HIGH, 40, 64)
+    is_heard("at 12 everything is there", whole)
+    # songs loaded while the knob stands at the far right: as it is, with a part that a pad brought back, and with the vocal out by its own pad
+    def next_song(name, stems):
+        js("(load('/media/STICK/music/%s.wav', 1), tr('/Engine/Deck1/Play').state = true, 1)" % name)
+        time.sleep(1)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and bool(v["stemmed"]) == stems, 10, 0.05)
+        play()
+        stems_pads()
+        time.sleep(2.5)  # EngineX looks at the channel again after a load
+        return bool(v["stemmed"]) == stems
+    for how, pad in (("nothing", None), ("the drums brought back by their pad", 4), ("the vocal out by its own pad", 1)):
+        strip_turn(HIGH, 64, 127)
+        if pad:
+            press(pad)
+            time.sleep(0.5)
+        songs.reverse()
+        check(next_song(songs[0], True), "another song with Stems is loaded", songs[0])
+        is_heard("a song loaded with high at 127, before it %s: only the vocal" % how, dict(none, vocal=1.0))
+        say("INFO", "after that load", strip_state(sas))
+        strip_turn(HIGH, 127, 40)
+        strip_turn(HIGH, 40, 64)
+        is_heard("back at 12 after it", whole)
+    strip_turn(HIGH, 64, 127)
+    check(next_song("other", False), "a song without Stems is loaded")
+    say("INFO", "a song without Stems, high at 127", ["loudest %.2f" % (np.abs(pcm(frames() - 2 * BEAT, 2 * BEAT)).max() / peak)] + strip_state(sas))
+    check(next_song(songs[0], True), "and one with Stems again")
+    state = engine_part_state(sas)
+    check(state["gain"] == [1.0] * 4 and state["now"] == 0 and js("parts()") == [True] * 4 and js("!!(tr('%sInSoftTakeOver') || {}).state" % STRIP),
+          "a song with Stems after one without: Engine starts it whole and lets every knob wait, as with the choice off; the pads say so", strip_state(sas))
+    stems_eq(0)  # the knob was an EQ for that song and stands at its end: the channel keeps that, with the choice off too
+    strip_turn(HIGH, 127, 64)
+    stems_eq(1)
+    time.sleep(1)
+    strip_turn(HIGH, 64, 40)
+    strip_turn(HIGH, 40, 127)
+    is_heard("once past 12 the knob counts again", dict(none, vocal=1.0))
+    # the layer: another deck on the screen changes nothing
+    say("INFO", "layer", js("['3'].map(function (d) { const t = tr('/GUI/Decks/DeckLeft/ActiveDeck'); if (t) t.string = d; return t ? t.string : null })"))
+    rule("another layer on the screen")
+    js("['1'].map(function (d) { const t = tr('/GUI/Decks/DeckLeft/ActiveDeck'); if (t) t.string = d; return 1 })")
+    # the setting, switched while the knob stands there
+    solo(0)
+    got = heard()
+    check(NEVER or got["vocal"] > 1.5 and all(abs(got[p] - 1) < 0.09 for p in PARTS[1:]) and js("parts()") == [True] * 4, "switched off: louder again at once, the rest is back", text(got))
+    solo(1)
+    rule("switched on again with the knob at 127")
+    # again and again, with one knob past 12 and one below: no click, and the last state counts
+    strip_turn(LOW, 64, 40)
+    at, r = frames(), random.Random(541)
+    for i in range(10):
+        if not NEVER:
+            ui("stemsEqPast=" + ("louder" if i % 2 == 0 else "only"))
+        time.sleep(r.choice((0.2, 0.9, 1.6)))
+    time.sleep(2.5)
+    now = clicks(pcm(at, frames() - at)[:, 0])
+    check(now < 1.6 * max(quiet, switch) + 2e-6, "the choice switched ten times: no click", "%.2e above 9 kHz, %.2e for a pad" % (now, switch))
+    rule("the last state counts: on")
+    ui("stemsEqPast=louder")
+    time.sleep(3)
+    got = heard()
+    check(NEVER or got["vocal"] > 1.5 and abs(got["melody"] - 1) < 0.09 and 0.1 < got["drums"] < 0.9, "and off", text(got))
+    solo(1)
+    strip_turn(LOW, 40, 64)
+    # two decks: the rule of one never lands on the other
+    js("(load('/media/STICK/music/%s.wav', 2), 1)" % songs[1])
+    v = until(lambda: js("deck(2)"), lambda v: v["loaded"] and v["stemmed"], 10, 0.05)
+    time.sleep(1.5)
+    js("(tr('/Engine/Deck2/Play').state = true, tr('/Engine/Mixer/Channel2/Volume/Level').value = 0, 1)")
+    time.sleep(1)
+    second = [x for x in engine_parts() if x != sas and engine_part_state(x)["readers"] == [True, True]]
+    if NEVER:
+        second = []
+    elif check(v["stemmed"] and len(second) == 1, "deck 2 has the song with its Stems too", [v["stemmed"], [engine_part_state(x)["readers"] for x in second]]):
+        def both(what):
+            time.sleep(0.6)
+            got = [dict(zip(ENGINE_ORDER, engine_part_state(x)["gain"])) for x in (sas, second[0])]
+            want = [solo_wants(strip_levels(x)) for x in (sas, second[0])]
+            check(all(abs(g[p] - w[p]) < 0.002 for g, w in zip(got, want) for p in PARTS), what, "deck 1 %s, deck 2 %s" % tuple(got))
+            return got
+
+        def other_knob(n, value):
+            js("(tr('/Engine/Mixer/Channel2/ChannelStrip/Level%d').value = %s, 1)" % (n, value))
+        both("two decks, high at 127 on the first")
+        other_knob(0, 0.9)
+        both("the same knob on both")
+        other_knob(0, 0.5), other_knob(2, 1.0)
+        got = both("high on deck 1, low on deck 2")
+        check(got[0]["vocal"] == 1 and got[0]["drums"] == 0 and got[1]["drums"] == 1 and got[1]["vocal"] == 0, "each deck has its own part", got)
+        strip_turn(HIGH, 127, 64)
+        time.sleep(0.5)
+        got = both("deck 1 back at 12")
+        check(all(g == 1 for g in got[0].values()) and got[1]["vocal"] == 0, "deck 1 is whole, deck 2 is not", got)
+        js("(load('/media/STICK/music/other.wav', 2), 1)")
+        until(lambda: js("deck(2)"), lambda v: v["loaded"] and not v["stemmed"], 10, 0.05)
+        js("(tr('/Engine/Deck2/Play').state = true, 1)")
+        time.sleep(1)
+        is_heard("a deck without Stems beside it, its knob at 127: deck 1 is whole", whole)
+        strip_turn(HIGH, 64, 127)
+        rule("and deck 1 alone goes by its own knob")
+        other_knob(2, 0.5)
+    # the channel's knobs back on EQ
+    say("INFO", "Stems EQ Mode on, high at 127", strip_state(sas))
+    stems_eq(0)
+    time.sleep(1)
+    say("INFO", "Stems EQ Mode off with high at 127: the parts stay as they are, as with the choice off", [text(heard())] + strip_state(sas))
+    strip_turn(HIGH, 127, 64)
+    stems_eq(1)
+    time.sleep(1)
+    say("INFO", "Stems EQ Mode on again, high at 12: it waits", [text(heard())] + strip_state(sas))
+    strip_turn(HIGH, 64, 127)
+    strip_turn(HIGH, 127, 64)
+    is_heard("once it passed where it stood, it counts: all at 12", whole)
+    solo(0)
+    stems_eq(0)
+
+
+@case
+def case_solobase():
+    """The choice off, for a comparison with another build: the same place of the track with the same knobs, every sample kept (solo-*.npy)."""
+    stems_eq(1)
+    strip_centre()
+    ready()
+    sas = own_sas()
+    key_lock(False)  # the time stretcher starts at another phase each time
+    for name, at_ in (("centre", {}), ("high100", {HIGH: 100}), ("high127", {HIGH: 127}), ("low30", {LOW: 30}), ("mid100-low20", {MID: 100, LOW: 20})):
+        for which, v in at_.items():
+            strip_turn(which, 64, v)
+        time.sleep(0.4)
+        for again in "ab":
+            play(False)
+            time.sleep(0.5)
+            seek(0.1)
+            time.sleep(0.5)
+            at = frames()
+            play()
+            wait(8)
+            np.save("%s/solo-%s-%s.npy" % (a.out, name, again), pcm(at, frames() - at))
+        say("INFO", name, strip_state(sas))
+        for which, v in at_.items():
+            strip_turn(which, v, 64)
+    key_lock(True)
+    stems_eq(0)
+
+
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "solobase")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
