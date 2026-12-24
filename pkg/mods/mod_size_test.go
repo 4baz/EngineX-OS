@@ -143,8 +143,12 @@ func TestThePublishedModsAreFarBelowTheLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		board := "jc11"
+		if strings.HasPrefix(filepath.Base(p), "automix-go-") { // for the PRIME GO alone
+			board = "jp11"
+		}
 		m := NewManager("", filepath.Join(t.TempDir(), "ui"))
-		m.host = func() modHost { return modHost{version: "5.4.0", board: "jc11"} }
+		m.host = func() modHost { return modHost{version: "5.4.0", board: board} }
 		mod, err := m.InstallArchive(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("%s: %v", filepath.Base(p), err)

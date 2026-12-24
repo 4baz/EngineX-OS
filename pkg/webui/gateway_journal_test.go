@@ -158,6 +158,17 @@ func TestAnotherNASRootWritesTheTableWhole(t *testing.T) {
 	}
 }
 
+// folded waits until the journal has gone into the file and a row is there: the save comes a moment after the change, a longer one beside other work.
+func folded(t *testing.T, s *Server, row string) (file, journal []byte) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		file, journal = tableFiles(t, s)
+		if len(journal) == 0 && bytes.Contains(file, []byte(row)) || time.Now().After(end) {
+			return file, journal
+		}
+	}
+}
+
 // The journal does not grow without end, and a quiet deck folds it into the file.
 func TestTheJournalIsFoldedIntoTheTable(t *testing.T) {
 	floorLibrary(t)
@@ -170,8 +181,7 @@ func TestTheJournalIsFoldedIntoTheTable(t *testing.T) {
 	listed(s, "x", 20) // a journal of many times the limit
 	afterSave()
 	listed(s, "y", 1)
-	afterSave()
-	file, journal := tableFiles(t, s)
+	file, journal := folded(t, s, `"y 0"`)
 	if len(journal) != 0 || !bytes.Contains(file, []byte(`"y 0"`)) || !bytes.Contains(file, []byte(`"x 19"`)) {
 		t.Fatalf("a journal past its limit was not folded: %d bytes", len(journal))
 	}
@@ -180,8 +190,7 @@ func TestTheJournalIsFoldedIntoTheTable(t *testing.T) {
 	quiet := player(t, t.TempDir())
 	quiet.tidal.saveTracks()
 	listed(quiet, "z", 2)
-	afterSave()
-	file, journal = tableFiles(t, quiet)
+	file, journal = folded(t, quiet, `"z 1"`)
 	if len(journal) != 0 || !bytes.Contains(file, []byte(`"z 1"`)) {
 		t.Fatalf("a quiet deck did not fold its journal: %d bytes", len(journal))
 	}

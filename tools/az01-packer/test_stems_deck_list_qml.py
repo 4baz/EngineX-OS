@@ -793,6 +793,8 @@ class StemsListSwitchTest(unittest.TestCase):
         self.assertIn("contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)", text)  # Shift + knob
         self.assertIn("onContentYChanged: {\n\t\t\t\tscStay()\n", text)
         self.assertIn("onMovingVerticallyChanged: scStay()", text)
+        self.assertIn("Qt.Key_PageUp) {\n\t\t\t\t\tif (currentRowIndex === (scNoStems ? 1 : 0)) {", text)  # a USB keyboard
+        self.assertIn("\t\t\t\t\t\tscScrollPage(true)\n", text)
         script = """
 const assert = require('assert');
 const parts = %s;

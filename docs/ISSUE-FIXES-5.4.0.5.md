@@ -115,6 +115,13 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r3: #549 Songs without Stems are listed, and the deck makes them** | `internal/stems/missing.go`, `pkg/webui/stems_missing.go`, `stems_old.go` (`endFirst`), `build_packs.py` (`scMgrStart`) | 1161 | `58090fbc9`, `119c4f908`, `8a222efb3` | songs without Stems, one of them mono | |
 | **r3: #544 The same song on two decks: the players' resampler, and the leader's tempo moved by hand** | `engine_ui_hook.c` (`hook_keylock_anew`), `sync_phase.h` (`sp_lay`) | 1162, 1163 | `2f3a9dbcd`, `66fd2715a`, `eb13212ed` | an SC5000 with a 44.1 kHz song, Instant Double | |
 | **r3: #544 A deck with Key Lock does not skip a sample every few seconds after a small last step of its tempo** | `engine_ui_hook.c` (`hook_keylock_tempo`) | 1164 | `0b9ef35ce` | Instant Double at +1.5 % on an SC5000 | |
+| **r4: #551 Stems on the EQ knobs, "Only this part": a second part comes back by how far its knob is turned** | `stem_solo.h`, `pkg/webui/index.html` | 1165 | `e561143fa` | a mixer with Stems EQ Mode on, two knobs past 12 | |
+| **r4: #550 A song with Stems does not keep the EQ of the one before it in Stems EQ Mode** | `build_packs.py` (`scStemsEqNew`) | 1166 | `f631106ff`, `1cd742d6c` | a song without Stems with its treble cut, then one with Stems | |
+| **r4: #544 An Instant Double lands on the very sample without SYNC, too** | `sync_phase.h` (`sp_double`), `engine_ui_hook.c` (`install_double`) | 1167 | `9d6d5d1a5` | LOAD pressed twice with SYNC off | |
+| **r4: #544 A song played from its very first sample with Key Lock does not tick** | `engine_ui_hook.c` (`hook_keylock_begin`) | 1168 | `804f43840`, `18ea685b6` | a quiet long note at the start of a song, +2 % | |
+| **r4: With Stems List off our Stems row at the top of the rekordbox folders goes, too** | `build_packs.py` (`BreadcrumbStackView.qml`) | 1169 | `e1d9d7f95` | a rekordbox drive with Three Folders | |
+| **r4: #544 A tempo that goes to and fro is not taken for one that stands (found by the second reading of row 1164)** | `engine_ui_hook.c` (`hook_keylock_tempo`), `keylock_curve.h` | 1164 | `a27891113` | none | |
+| **r4: #517 Automix DJ 3.0.2 for the PRIME GO in the Mod Hub, a community Mod by Loris Linic** | `docs/mods/registry.json`, `docs/mods/packages`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1170 | `d1bc51d8f` | a PRIME GO, MIX NOW | |
 
 ## 1b. Deferred to the next update
 

@@ -316,27 +316,38 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r3
+## New in 5.4.0.5 r4
+
+- **LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner.
+- **Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it.
+- **Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub.
+
+### New in 5.4.0.5, r2 and r3
 
 - **The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off.
 - **Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off.
 - **Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds.
 - **Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive.
-
-### New in 5.4.0.5 and r2
-
 - **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
 - **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
 - **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
 - **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
-- **DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another.
-- **Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE).
-- **48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. It runs on a real SC5000M.
-- **SoundCloud, Beatport and Spotify stay signed in**, on a slow line too.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r4
+
+Small repairs after r3. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r4 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r4: written by one list for the guide and the READMEs -->
+- **LOAD pressed twice (Instant Double): one sound, without SYNC too**: with SYNC off, the second deck began one sample (0.02 milliseconds) behind, in the official 5.0.4, 5.3.0 and 5.4.0 alike. The beats were together, but the highs of the two together were thinner. Now it begins on the very same sample, also out of a loop, in slip and after a beat jump, with Key Lock on and off.
+- **A song played from its very first moment no longer ticks**: with Key Lock on and the tempo changed, the official software leaves out or repeats a single sample a few times in the first ten seconds, a faint tick.
+- **`Only this part`: a second part comes back gradually**: in Stems EQ Mode with **Only this part**, a second knob only just past 12 o'clock brought its part back at full level. Now it comes back by how far you turn the knob; at the far right both parts are equally loud.
+- **A song with Stems no longer keeps the EQ of the song before it**: in Stems EQ Mode, if you had cut the highs of a song without Stems, the next song with Stems came in without its highs, and no knob could bring them back. Now its EQ goes to the middle when it is loaded. A turntable on that channel (LINE) keeps its EQ.
+- **`Stems List` off now clears the rekordbox folders, too**: the switch is in `Profile → Library`. Until now it only took Engine's own Stems row away; ours stayed at the top of the rekordbox folders.
+- **Automix on the PRIME GO: the community Mod `Automix DJ`** by Loris Linic. It mixes from song to song, in sync or as a plain crossfade, and finds the place by itself or takes your own hot cues. Get it in the [Mod Hub](https://enginexdj.com/#mods) and install it under **Mods** in the Web Console.
 
 ### 5.4.0.5 r3
 
