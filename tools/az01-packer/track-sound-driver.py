@@ -206,7 +206,8 @@ def load_known(name, d=1):
         js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % (n % max(1, len(have))))
         time.sleep(0.4)
         js("(tr('/Client/Librarian/LoadToDeck%d').state = true, 1)" % d)
-        if until(known, bool, 8, 0.3):
+        here = until(lambda: js("tr('/Engine/Deck%d/Track/FileName').string" % d), lambda v: v == name, 6, 0.3) == name
+        if here and until(known, bool, 40, 0.3):  # its analysis was lost with the load by path: it is made now, and a busy host takes long for it
             js("(tr('/GUI/ShowBrowseView').state = false, 1)")
             return
     raise RuntimeError("%s has no beat grid on deck %d" % (name, d))
