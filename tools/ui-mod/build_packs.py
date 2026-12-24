@@ -19519,9 +19519,10 @@ def edits(dev: bool):
              "			topMargin: scNoStems ? -rowHeight : 0\n"
              "			onScNoStemsChanged: scShowRow()\n"
              "			property int scLastRow: -1\n"
+             "			property bool scPaging: false\n"
              "			function scRowMoved() {\n"
              "				if (scNoStems && currentRowIndex === 0) {\n"
-             "					currentRowIndex = scLastRow < 0 && rowCount > 1 ? 1 : -1\n"
+             "					currentRowIndex = rowCount > 1 && (scPaging || scLastRow !== 1) ? 1 : -1\n"
              "					return\n"
              "				}\n"
              "				scLastRow = currentRowIndex\n"
@@ -19531,7 +19532,16 @@ def edits(dev: bool):
              "			function scShowRow() {\n"
              "				positionViewAtIndex(currentRowIndex)\n"
              "				if (scNoStems && !movingVertically && contentY < rowHeight) contentY = rowHeight\n"
+             "			}\n"
+             # Shift + knob: a page up ends at the first playlist, as it does at the first row with the switch on.
+             "			function scScrollPage(up) {\n"
+             "				scPaging = true\n"
+             "				scrollPage(up, true)\n"
+             "				scPaging = false\n"
+             "				scShowRow()\n"
              "			}\n"),
+            ("						contentView.scrollPage(contentView.pScrollPage.translator.value < 0, true)\n",
+             "						contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)\n"),
             ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
              "			onCurrentRowIndexChanged: scRowMoved()\n"),
             ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",

@@ -779,7 +779,8 @@ class StemsListSwitchTest(unittest.TestCase):
             bp.ROOT = old_root
         text = "\n".join(new for _old, new in edits)
         parts = {}
-        for name, start in (("hidden", r"readonly property bool scNoStems: \{"), ("moved", r"function scRowMoved\(\) \{"), ("show", r"function scShowRow\(\) \{")):
+        for name, start in (("hidden", r"readonly property bool scNoStems: \{"), ("moved", r"function scRowMoved\(\) \{"), ("show", r"function scShowRow\(\) \{"),
+                            ("page", r"function scScrollPage\(up\) \{")):
             m = re.search(start + r"\n(.*?)\n\t\t\t\}\n", text, re.S)
             self.assertIsNotNone(m, "the playlist column has no " + name)
             parts[name] = m.group(1)
@@ -789,12 +790,13 @@ class StemsListSwitchTest(unittest.TestCase):
         self.assertIn('scStemsSwitch: Planck.getProperty("/Client/Preferences/Profile/Application/ShowStemsList")', text)
         self.assertIn("onCurrentRowIndexChanged: scRowMoved()", text)
         self.assertIn("anchors.topMargin: contentView.scNoStems && ", text)  # the scroll bar starts at the top of what there is
+        self.assertIn("contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)", text)  # Shift + knob
         script = """
 const assert = require('assert');
 const parts = %s;
 const S = 5, P = 0, ListsModel = {Stemslist: S}; // a Stems list, a playlist
 function column(types, on, more = {}) {
-    const v = {ListsModel, rowCount: types.length, rowHeight: 54, contentY: 0, movingVertically: false, scLastRow: -1, scModelRev: 0, children: 0, row: -1,
+    const v = {ListsModel, rowCount: types.length, rowHeight: 54, contentY: 0, movingVertically: false, scLastRow: -1, scPaging: false, scModelRev: 0, children: 0, row: -1,
                model: {roles: () => ({typeRole: 11}), index: r => r, data: (r, role) => role === 11 ? types[r] : null},
                stackView: {scStemsSwitch: {translator: {state: on}}}, breadcrumbView: {isStreamingContent: false}, updateHasChildren: () => v.children++, ...more};
     v.contentView = v;
@@ -802,6 +804,8 @@ function column(types, on, more = {}) {
     v.positionViewAtIndex = i => { if (i >= 0) v.contentY = Math.max(Math.min(v.contentY, i * 54), i * 54 + 54 - 540); };
     Object.defineProperty(v, 'scNoStems', {get: () => run(parts.hidden)});
     v.scShowRow = () => run(parts.show);
+    v.scrollPage = up => { v.currentRowIndex = Math.max(0, Math.min(types.length - 1, v.currentRowIndex + (up ? -9 : 9))); if (up) v.contentY = Math.max(0, v.contentY - 9 * 54); }; // Engine's
+    v.page = up => { v.up = up; run(parts.page); };
     Object.defineProperty(v, 'currentRowIndex', {get: () => v.row, set(i) { if (i !== v.row) { v.row = i; run(parts.moved); } }});
     v.scShowRow();
     return v;
@@ -824,6 +828,20 @@ assert.ok(c.contentY > 54);
 for (let i = folder.length - 2; i >= 1; i--) { c.currentRowIndex = i; assert.ok(i * 54 >= c.contentY); } // the chosen row is never behind the edge
 assert.equal(c.contentY, 54);
 assert.ok(c.children > 20);
+""")
+
+    def test_a_page_up_ends_at_the_first_playlist(self):
+        """Shift + knob: it went on to the folder's name, came down again with the next one, and left an empty row at the top."""
+        self.js("""
+const c = column(folder, false);
+c.currentRowIndex = 1; c.currentRowIndex = 2;
+c.page(false); assert.equal(c.currentRowIndex, 11);
+c.page(true); assert.equal(c.currentRowIndex, 2);
+for (let i = 0; i < 3; i++) { c.page(true); assert.deepEqual([c.currentRowIndex, c.contentY], [1, 54]); }
+c.currentRowIndex = 0; assert.equal(c.currentRowIndex, -1);         // the knob alone still goes to the folder's name
+c.currentRowIndex = 0; assert.equal(c.currentRowIndex, 1);
+const on = column(folder, true);
+on.currentRowIndex = 5; on.page(true); on.page(true); assert.deepEqual([on.currentRowIndex, on.contentY], [0, 0]);
 """)
 
     def test_with_the_switch_on_the_row_is_a_row(self):
