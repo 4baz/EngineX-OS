@@ -29642,7 +29642,7 @@ class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
     def test_stems_eq_survives_engines_late_reset(self):
         """Engine puts the channel back to EQ during a load, now and then after "song loaded": it has to be on Stems again; a DJ's own choice later stays."""
         m = bp.SERVICES_MAIN
-        names = ["scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
+        names = ["scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
         found = [n for n in names if "\tfunction %s(" % n in m]
         body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n" for n in found)
         node = shutil.which("node")
@@ -29659,7 +29659,7 @@ for (let n = 1; n <= 4; n++) {
     props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
 }
 function scTr(p) { return props[p] || null }
-var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0];
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
 let running = false;
 var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
 """ + body + """
@@ -29698,6 +29698,75 @@ assert.equal(mode(4).index, 0);
         res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr[-1500:])
         self.assertIn("onTriggered: if (!root.scStemsEqLookAgain()) stop()", m)
+
+    def test_a_song_with_stems_does_not_keep_the_eq_of_the_one_before(self):
+        """#550: the treble of a song without Stems was cut; the next one has Stems, the knob moves a part now, and the treble stayed away. The EQ goes to the
+        middle with the load, once: not for a song without Stems, not when a song gets its Stems while it plays, not against the DJ's own hand later."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        m = bp.SERVICES_MAIN
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n"
+                       for n in ("scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq") if "\tfunction %s(" % n in m)
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {}, writes = [];
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+    for (const band of ["EqHigh", "EqMid", "EqLow"]) {
+        let v = 0.5;
+        props["/Engine/Mixer/Channel" + n + "/Equalizer/" + band] = { get value() { return v }, set value(x) { v = x; writes.push(n + band) } };
+    }
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const tick = () => { if (running && !scStemsEqLookAgain()) running = false };
+const eq = (n, set) => { const t = ["EqHigh", "EqMid", "EqLow"].map(b => props["/Engine/Mixer/Channel" + n + "/Equalizer/" + b]); if (set) set.forEach((v, i) => t[i].value = v); return t.map(x => x.value) };
+const mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"];
+const stems = (n, on) => { const st = props["/Engine/Deck" + n + "/Track/Stemmed"]; st.state = on; if (!on) mode(n).index = 0; st.stateChanged.send() };
+const load = (n, on, late) => {
+    const ld = props["/Engine/Deck" + n + "/Track/SongLoaded"];
+    ld.state = false; ld.stateChanged.send();
+    if (!late) stems(n, on);
+    ld.state = true; ld.stateChanged.send();
+    if (late) stems(n, on);
+};
+scWatchStemsEq();
+load(1, false);
+eq(1, [0, 0.5, 0.2]);            // the DJ, on a song without Stems
+load(1, false);
+for (let i = 0; i < 9; i++) tick();
+assert.deepEqual(eq(1), [0, 0.5, 0.2], "another song without Stems goes by the knobs");
+eq(2, [0.1, 0.1, 0.1]);
+load(1, true);
+assert.deepEqual(eq(1), [0.5, 0.5, 0.5], "the treble stayed cut");
+assert.equal(mode(1).index, 1);
+assert.deepEqual(eq(2), [0.1, 0.1, 0.1], "another channel");
+eq(1, [0.3, 0.5, 0.5]);          // the DJ has gone back to the EQ by hand and turns it: within the two seconds, and later
+writes.length = 0;
+for (let i = 0; i < 9; i++) tick();
+assert.deepEqual([eq(1), writes], [[0.3, 0.5, 0.5], []], "against the DJ's hand");
+load(1, true, true);             // Engine says "Stems" a moment after "loaded"
+assert.deepEqual(eq(1), [0.5, 0.5, 0.5]);
+load(1, false);
+eq(1, [0, 0.5, 0.5]);
+for (let i = 0; i < 9; i++) tick();
+stems(1, true);                  // its Stems are made while it plays: the sound stays as it is
+assert.deepEqual(eq(1), [0, 0.5, 0.5], "the treble came back in the middle of a song");
+scStemsEqMode = false;
+eq(3, [0, 0, 0]);
+load(3, true);
+assert.deepEqual(eq(3), [0, 0, 0], "with Stems EQ Mode off nothing is touched");
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
 
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
@@ -29761,6 +29830,7 @@ const props = {{
 const Planck = {{ getProperty(p) {{ return props[p] ? {{ translator: props[p] }} : null; }} }};
 function scTr(p) {{ return props[p] || null; }}
 var scLiveStemsMask = 0, scHasStemsEq = true, scStemsEqMode = true;
+function scStemsEqCentre(ch) {{}} // #550: only with a song that was just loaded
 var scLiveStemsMaskProp = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask");
 function scSyncLiveStemsMask() {{
     scLiveStemsMaskProp.translator.value = (scLiveStemsMask & 15) / 16.0;

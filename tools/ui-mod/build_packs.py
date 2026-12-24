@@ -6561,6 +6561,7 @@ SERVICES_MAIN = """
 		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
+		if (m && m.index === 1) scStemsEqCentre(ch)
 	}
 	function scWatchStemsEq() {
 		if (scStemsEqWatched) return
@@ -6583,12 +6584,25 @@ SERVICES_MAIN = """
 			if (!scStemsEqLooks[ch - 1]) continue
 			left += --scStemsEqLooks[ch - 1]
 			scSyncStemsEqChannel(ch)
+			if (!scStemsEqLooks[ch - 1]) scStemsEqNew[ch - 1] = false
 		}
 		return left > 0
+	}
+	// #550: a song without Stems leaves the EQ where its knobs are. With the next one, which has Stems, they move the parts, and nothing could bring the EQ
+	// back: its treble stayed cut. So the EQ goes to the middle with a song that was just loaded, as Engine has it with the parts; never in the middle of one.
+	property var scStemsEqNew: [false, false, false, false]
+	function scStemsEqCentre(ch) {
+		if (!scStemsEqNew[ch - 1]) return
+		scStemsEqNew[ch - 1] = false
+		for (const band of ["EqHigh", "EqMid", "EqLow"]) {
+			const t = root.scTr("/Engine/Mixer/Channel" + ch + "/Equalizer/" + band)
+			if (t && t.value !== undefined && t.value !== 0.5) t.value = 0.5
+		}
 	}
 	Timer { id: scStemsEqTimer; interval: 400; repeat: true; onTriggered: if (!root.scStemsEqLookAgain()) stop() }
 	function scStemsEqLoaded(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
+		scStemsEqNew[ch - 1] = true
 		scSyncStemsEqChannel(ch)
 		scStemsEqLooks[ch - 1] = 5
 		scStemsEqTimer.restart()
