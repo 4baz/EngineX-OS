@@ -13821,10 +13821,12 @@ static void wf_keep_loudest(uchar *b) {
 #include "wave_record.h"
 #endif
 
-// The finished waveform of builder, for the players that show this one's decks. The blocks say whether it is finished: a job that was broken off
-// (another song, another style, Engine ending) leaves the rest of them untouched, all ones. The builder's state does not: Engine changes it at the
-// end of a good job too. At the end of a file that is shorter than its header says a few may be missing; they are silence.
+// The finished waveform of builder, for the players that show this one's decks. Whoever does not want it any more (another song, another style,
+// Engine ending) sets the builder's state to 3 and the job ends early; a job that came to its end leaves 2. Blocks nobody has done are all ones:
+// at the end of a file that is shorter than its header says a few may be missing; they are silence.
+#define WF_BROKEN_OFF 3
 static int wf_finished(const uchar *b, struct sc_ws_wave *w) {
+    if (__atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE) == WF_BROKEN_OFF) return 0;
     w->count = wf_i32(b, WF_B_COUNT), w->frames = wf_i32(b, WF_B_FRAMES);
     memcpy(w->peaks, b + WF_B_PEAKS, sizeof w->peaks);
     w->blocks = (const uint16_t *)wf_blocks(b);
