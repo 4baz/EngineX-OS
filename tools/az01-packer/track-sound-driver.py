@@ -7,7 +7,8 @@
 
 cases: sound   four tones at 0, +2 and -6 %: the level of each, and the strongest thing under 20 kHz that is not the tone
        loud    a hard-limited song: the highest sample, and how much of the sound stands at the limit
-       moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click
+       moves   scratching, reverse, a loop, hot cue jumps, tempo, brake, with a low tone: what is heard above 6 kHz is a click.
+               Where a move cuts the tone is chance: TRACK_MOVES=key-lock,jump hears only those, TRACK_ROUNDS times each way in turns, and the medians count
        loads   a hundred loads on every deck (TRACK_LOADS), song after song, with previews: how many places the hook has in use (its log)
        four    four decks with their Stems, Key Lock off, effects on, one deck scratched, TRACK_SECONDS each way: for a hook built with a trace
        ends    the last second of a song, one of a second and one of a twentieth, a stop and a start again: heard as long as with Stock, and the deck stops as it does
@@ -281,11 +282,13 @@ def case_moves(key_lock=False):
         "reverse": lambda: [(put("/Engine/Deck1/Track/Bleep", "state", v), time.sleep(0.2)) for v in (True, False) * 8],
         "stop and start": lambda: [(put("/Engine/Deck1/Play", "state", v), time.sleep(0.2)) for v in (False, True) * 10],  # where the tone is cut is chance: often
         "jump": lambda: [(go_to(10 + 0.7301 * i), time.sleep(0.3)) for i in range(12)],
-        "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False, True, False)],
+        "key lock": lambda: [(put("/Engine/Deck1/Track/KeyLock", "state", v), time.sleep(0.4)) for v in (True, False) * 5],  # as above: often
     }
     if key_lock:
         moves["Track Sound"] = lambda: [(ui("trackSound=" + n), time.sleep(0.9)) for n in ("stock" if js("root.scTrackSound") == "clean" else "clean", js("root.scTrackSound"))]
-    for name in ("stock", "clean"):
+    only = os.environ.get("TRACK_MOVES")
+    moves = {m: do for m, do in moves.items() if not only or m.replace(" ", "-") in only.split(",")}
+    for name in ("stock", "clean") * int(os.environ.get("TRACK_ROUNDS", 1)):
         sound(name)
         for move, do in moves.items():
             put("/Engine/Deck1/Track/KeyLock", "state", key_lock)
@@ -303,10 +306,12 @@ def case_moves(key_lock=False):
             s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) * 2 / len(x)
             high = float(np.sqrt((s[int(6000 * len(x) / RATE):] ** 2).sum()))
             silent = int((np.abs(x) < 1e-7).sum())
-            got[name, move] = high
+            got.setdefault((name, move), []).append(high)
             say("INFO", "%s, %s" % (move, name), "above 6 kHz %.1f dB, highest sample %.3f, silent samples %d" % (20 * np.log10(high + 1e-12), np.abs(x).max(), silent))
     for move in moves:
-        check(got["clean", move] <= max(2 * got["stock", move], 1e-5), "%s: no clicks of its own" % move, "clean %.1f dB, stock %.1f dB" % tuple(20 * np.log10(got[n, move] + 1e-12) for n in ("clean", "stock")))
+        heard = {n: np.sort(got[n, move]) for n in ("clean", "stock")}
+        check(np.median(heard["clean"]) <= max(2 * np.median(heard["stock"]), 1e-5), "%s: no clicks of its own" % move,
+              ", ".join("%s %.1f dB (%.1f to %.1f)" % ((n,) + tuple(20 * np.log10(v + 1e-12) for v in (np.median(h), h[0], h[-1]))) for n, h in heard.items()))
     play(False)
 
 
