@@ -10072,10 +10072,10 @@ static void install_sync_phase(uintptr_t base, size_t page) {
 enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
 enum { KEYLOCK_BEGIN = 9 }; // a slot of the reader
 #if defined(__aarch64__)
-enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_RESAMPLER = 288,
+enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_RESAMPLER = 288,
        SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228 };
 #else
-enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_RESAMPLER = 232,
+enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_RESAMPLER = 232,
        SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
@@ -10111,7 +10111,9 @@ static int hook_keylock_curve(int kind, float step, void *core, float *const *in
     const double stretch = k->grid.reader ? SONG_FIELD(k->grid.reader, READER_STRETCH, double) : 0;
     if (k->grid.reader && !k->front && sc_grid_made(&k->grid, n, step, k->stretch) == 1 && sc_grid_rests(&k->grid, stretch)) { // the next sample: where Engine has it, and what it is
         const char *sound = SONG_FIELD(k->grid.reader, READER_NOW, const char *);
-        const double place = SONG_FIELD(sound, SOUND_LABEL, double) + SONG_FIELD(sound, SOUND_COUNT, int) - SONG_FIELD(sound, SOUND_SKIP, int);
+        // It counts whole samples from the label's whole one; the part between two is that of the sample it gave last, which the label only learns at a step.
+        const double label = SONG_FIELD(sound, SOUND_LABEL, double), last = SONG_FIELD(k->grid.reader, READER_LAST, double);
+        const double place = (double)(int64_t)label + (last - (double)(int64_t)last) + SONG_FIELD(sound, SOUND_COUNT, int) - SONG_FIELD(sound, SOUND_SKIP, int);
         ahead = (place - sc_grid_frame(&k->grid, -sc_curve_next(k, n)) * stretch) * (double)step;
     }
     return sc_curve_run(k, step, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL, ahead);

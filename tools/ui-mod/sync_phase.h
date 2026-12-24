@@ -12,6 +12,11 @@
  *
  * So the clock gets the place the asking deck has at the moment the clock takes it.
  *
+ * And between two resets nobody looks whether it still stands on the master: after its tempo has been moved it is up to a few samples beside it,
+ * and two decks with the same song have holes in the treble until the next reset. So when tempo and distance have stood for a quarter of a second, a
+ * rest of less than a millisecond is taken out with a reset of our own; the synced decks glide there as after any other. A larger one is a wish: the
+ * master's platter was touched. A master that is paused, scratched or bent does not stand.
+ *
  * Runs on Engine's audio thread: no allocation, no lock, no wait, no I/O, no libm. Only sp_told() also runs on the other thread, which writes
  * nothing but `waits`; Engine itself guards the clock's two fields no better, and sp_now() lets no wrong deck through. */
 #ifndef ENGINEX_SYNC_PHASE_H
@@ -22,21 +27,21 @@
 
 /* Offsets into Engine's objects. */
 struct sp_layout {
-    uint16_t clock_record, clock_rate, clock_frames, record_tempo; /* the clock: its place record (with the tempo), sample rate, frames of a block */
+    uint16_t clock_record, clock_rate, clock_frames, record_tempo, record_beats; /* the clock: its place record (with the tempo and the place), sample rate, frames of a block */
     uint16_t clock_waits, clock_place;                             /* a reset waits (one byte), and its place */
     uint16_t deck_source, source_place;                            /* TrackDeck -> its sync source, and the place in that which the clock is told */
-    uint16_t deck_stack, stack_sync, sync_mirror;                  /* TrackDeck -> its PositionModifierStack; the SyncModifier in that, and its word that is 1 when the bar counts mirrored */
+    uint16_t deck_stack, stack_sync, sync_mirror, sync_leads;      /* TrackDeck -> its PositionModifierStack; the SyncModifier in that, its word that is 1 when the bar counts mirrored, its byte that says this deck is the master */
     uint16_t stack_beats, stack_slip, slip_on, slip_beats;         /* the deck's place in beats; while it slips, the place it would have */
 };
 
 static const struct sp_layout sp_at =
 #if defined(__aarch64__)
-    {.clock_record = 48, .clock_rate = 96, .clock_frames = 120, .record_tempo = 24, .clock_waits = 104, .clock_place = 112,
-     .deck_source = 48, .source_place = 192, .deck_stack = 200, .stack_sync = 616, .sync_mirror = 224,
+    {.clock_record = 48, .clock_rate = 96, .clock_frames = 120, .record_tempo = 24, .record_beats = 32, .clock_waits = 104, .clock_place = 112,
+     .deck_source = 48, .source_place = 192, .deck_stack = 200, .stack_sync = 616, .sync_mirror = 224, .sync_leads = 144,
      .stack_beats = 80, .stack_slip = 448, .slip_on = 152, .slip_beats = 136};
 #else
-    {.clock_record = 28, .clock_rate = 56, .clock_frames = 80, .record_tempo = 24, .clock_waits = 64, .clock_place = 72,
-     .deck_source = 32, .source_place = 104, .deck_stack = 120, .stack_sync = 416, .sync_mirror = 144,
+    {.clock_record = 28, .clock_rate = 56, .clock_frames = 80, .record_tempo = 24, .record_beats = 32, .clock_waits = 64, .clock_place = 72,
+     .deck_source = 32, .source_place = 104, .deck_stack = 120, .stack_sync = 416, .sync_mirror = 144, .sync_leads = 80,
      .stack_beats = 40, .stack_slip = 288, .slip_on = 120, .slip_beats = 104};
 #endif
 
@@ -75,12 +80,17 @@ static inline double sp_now(const struct sp_layout *at, const char *deck, const 
     return on > -1.5 * block && on < 1.5 * block ? now : named;
 }
 
-enum { SP_DECKS = 8 }; /* more than any unit has */
+enum {
+    SP_DECKS = 8,  /* more than any unit has */
+    SP_STOOD = 24, /* blocks for which the master has to stand on one distance from the clock before the clock is laid on it again */
+};
 
 /* Decks live as long as Engine; what hangs on them (sync source, position stack) is looked up each time. */
 struct sync_phase {
     const char *asked[SP_DECKS]; /* the decks that have ever asked for a reset */
     const char *waits;           /* the deck behind the reset the clock was told last */
+    double tempo, rest;          /* the clock's tempo in the last block, and how far the master was from it; */
+    int stood;                   /* for how many blocks both have been that */
 };
 
 /* A deck asks for a phase reset. */
@@ -110,9 +120,35 @@ static inline double sp_told(const struct sp_layout *at, struct sync_phase *s, c
     return sp_now(at, from, clock, named);
 }
 
+/* No reset waits: does the clock still stand on the master? */
+static inline void sp_lay(const struct sp_layout *at, struct sync_phase *s, char *clock) {
+    const char *record = sp_ptr(clock, at->clock_record), *lead = NULL;
+    const double block = sp_block(at, clock);
+    if (!(block > 0)) return;
+    for (unsigned i = 0; i < SP_DECKS && !lead; i++) {
+        const char *deck = __atomic_load_n(&s->asked[i], __ATOMIC_ACQUIRE), *stack = deck ? sp_ptr(deck, at->deck_stack) : NULL;
+        if (!deck) return;
+        if (stack && stack[at->stack_sync + at->sync_leads]) lead = stack;
+    }
+    if (!lead) return;
+    const double tempo = sp_f64(record, at->record_tempo), next = sp_f64(record, at->record_beats) + block, off = sp_place(at, lead) - next; /* where the clock's own step takes it */
+    if (!(off > -1e6 && off < 1e6)) return;
+    const double rest = off - (double)(int64_t)(off + (off < 0 ? -0.5 : 0.5)), moved = rest - s->rest, far = rest < 0 ? -rest : rest, place = next + rest;
+    if (tempo != s->tempo || !(moved > -0.000001 && moved < 0.000001)) s->stood = 0;
+    s->tempo = tempo;
+    s->rest = rest;
+    if (++s->stood < SP_STOOD || !(far > 0.000002 && far < 0.002)) return;
+    memcpy(clock + at->clock_place, &place, sizeof place);
+    clock[at->clock_waits] = 1;
+    s->stood = 0;
+}
+
 /* A new block, before the clock's step: a reset still waiting is from the block before. */
-static inline void sp_block_starts(const struct sp_layout *at, const struct sync_phase *s, char *clock) {
-    if (!clock[at->clock_waits]) return;
+static inline void sp_block_starts(const struct sp_layout *at, struct sync_phase *s, char *clock) {
+    if (!clock[at->clock_waits]) {
+        sp_lay(at, s, clock);
+        return;
+    }
     const double place = sp_now(at, __atomic_load_n(&s->waits, __ATOMIC_ACQUIRE), clock, sp_f64(clock, at->clock_place));
     memcpy(clock + at->clock_place, &place, sizeof place);
 }

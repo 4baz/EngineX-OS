@@ -215,6 +215,30 @@ static void check(const char *path) {
         play(block); step();
         if (!near(get(record, RECORD_BEATS), mine + block)) { fprintf(stderr, "FAIL %s: a new leader's place lands %.5f beats beside it\n", b->name, get(record, RECORD_BEATS) - mine - block); exit(1); }
     }
+    /* After its tempo has been moved the master is a few samples beside the clock. When the tempo stands, the clock is laid on it again; on nobody else,
+     * not over a bar, not when the distance is one that a hand has made, and not on a master that is paused, scratched or bent. */
+    static const struct { double beside; int leads, moves, laid; } rests[] = {{0.00017, 1, 0, 1}, {-0.0004, 1, 0, 1}, {8.0003, 1, 0, 1}, {0.004, 1, 0, 0}, {0.0003, 0, 0, 0}, {0.0003, 1, 1, 0}, {0.0003, 1, 2, 0}, {0.0003, 1, 3, 0}, {0.0003, 1, 4, 0}};
+    for (unsigned i = 0; i < sizeof rests / sizeof *rests; i++) {
+        unit(128, 48000, 450);
+        at_beat(0, 50.0 + rests[i].beside); at_beat(1, 50.0);
+        ask(0, 0, 50.0); ask(1, 0, 50.0);
+        put(record, RECORD_BEATS, 50.0);
+        decks[!rests[i].leads].stack[sp_at.stack_sync + sp_at.sync_leads] = 1;
+        sync_phase.stood = 0;
+        double now = 0, clock_goes = 50;
+        for (int k = 0; k < 400; k++) { // moves: 1 the tempo, 2 paused, 3 scratched, 4 bent by a twentieth of a percent
+            const double tempo = rests[i].moves == 1 ? 128 + 0.001 * k : 128, on = tempo * 450 / (48000 * 60);
+            put(record, sp_at.record_tempo, tempo);
+            clock_goes += on;
+            play(on);
+            if (rests[i].moves > 1) at_beat(0, 50 + rests[i].beside + (rests[i].moves == 2 ? 0 : rests[i].moves == 3 ? 0.3 * sin(k * 0.1) : (k + 1) * on * 1.0005));
+            step();
+            now = get(decks[0].stack, sp_at.stack_beats) - get(record, RECORD_BEATS);
+            if (k < 20 && rests[i].laid) assert(near(now, rests[i].beside));
+            if (!rests[i].laid && !near(get(record, RECORD_BEATS), clock_goes)) { fprintf(stderr, "FAIL %s: the clock is pulled about by a master that does not stand (%d)\n", b->name, rests[i].moves); exit(1); }
+        }
+        if (rests[i].laid && !near(now, rests[i].beside > 1 ? 8 : 0)) { fprintf(stderr, "FAIL %s: the clock is %.6f beats beside the master, which was %.6f beside it\n", b->name, now, rests[i].beside); exit(1); }
+    }
     /* The deck has got another position object since it asked; the old one is gone. */
     unit(128, 48000, 450);
     at_beat(0, 60.0);
