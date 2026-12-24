@@ -1166,7 +1166,9 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 	}
 	for _, ours := range []bool{false, true} { // gone means gone from both places (#545)
 		dir := stems.Dir(lib.LibRoot, ours)
-		if err := stems.VerifyStemsDir(lib.LibRoot, dir); err != nil && !os.IsNotExist(err) {
+		if err := stems.VerifyStemsDir(lib.LibRoot, dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
 			return stemsWhyChanged
 		}
 		if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
