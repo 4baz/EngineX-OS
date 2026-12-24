@@ -1150,17 +1150,19 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 	if lib.ReadOnly {
 		return stemsWhyReadOnly
 	}
-	dir := filepath.Join(lib.LibRoot, "Stems")
-	if err := stems.VerifyStemsDir(lib.LibRoot, dir); err != nil && !os.IsNotExist(err) {
-		return stemsWhyChanged
-	}
-	if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
-		if requireRemoved {
-			return "still_present"
+	for _, ours := range []bool{false, true} { // gone means gone from both places (#545)
+		dir := stems.Dir(lib.LibRoot, ours)
+		if err := stems.VerifyStemsDir(lib.LibRoot, dir); err != nil && !os.IsNotExist(err) {
+			return stemsWhyChanged
 		}
-		return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
-	} else if !os.IsNotExist(err) {
-		return stemsWhyChanged
+		if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
+			if requireRemoved {
+				return "still_present"
+			}
+			return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
+		} else if !os.IsNotExist(err) {
+			return stemsWhyChanged
+		}
 	}
 
 	// Use the same deduplicated roots and metadata fallback as the listing.

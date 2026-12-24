@@ -217,7 +217,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    <div id="stemsReqs" class="rows" role="status" style="margin:10px 0 3px"></div><button class="to" type="button" id="stemsDone" style="margin:0 0 16px;border-radius:5px 5px 34px 5px" hidden><span><b id="stemsDoneT"></b></span><svg class="i" aria-hidden="true"><use href='#i-dn'/></svg></button>
    <div class="bar" style="margin-top:0"><select id="stemsDriveFilter" data-i18n-aria="stemsMgrDrive"></select><select id="stemsEngineFilter" data-i18n-aria="stemsMgrEngine"></select></div>
    <input id="stemsSearch" class="stemsq" type="search" data-i18n-ph="stemsMgrSearch" data-i18n-aria="stemsMgrSearch" autocomplete="off">
-   <div class="bar" style="align-items:center"><small id="stemsMgrState" role="status" style="flex:1 1 140px;margin:0 4px"></small><button class="btn" id="stemsRefreshBtn" onclick="action(showStemsFiles)" data-i18n="stemsMgrRefresh" style="flex:0 1 auto"></button></div>
+   <div class="bar" style="align-items:center"><input type="checkbox" class="ck" id="stemsAll" data-i18n-aria="stemsMgrAll" style="flex:none;margin:-4px 0 -4px 6px" disabled><small id="stemsMgrState" role="status" style="flex:1 1 140px;margin:0 4px"></small><button class="btn" id="stemsRefreshBtn" onclick="action(showStemsFiles)" data-i18n="stemsMgrRefresh" style="flex:0 1 auto"></button></div>
    <div id="stemsRows" class="rows"></div>
    <div class="act" id="stemsAct" hidden><b id="stemsN"></b><button class="btn" id="stemsDelSelBtn" onclick="action(()=>stemsRequest('delete',selectedStemRows()))" data-i18n="stemsMgrDelSel" disabled></button><button class="btn" id="stemsRecalcSelBtn" onclick="action(()=>stemsRequest('recalculate',selectedStemRows()))" data-i18n="stemsMgrRecalcSel" disabled></button></div>
    <div class="grp" style="margin-top:14px"><button class="to" type="button" data-go="s-deck.stems"><span><b data-i18n="padStems"></b><small><span data-i18n="stemsTarget"></span> · <span data-i18n="stemsQuality"></span></small></span></button></div>
@@ -321,6 +321,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting" id="stemsEqPastRow"><div class="txt"><b data-i18n="tStemsEqPast"></b><span class="sub" data-i18n="sStemsEqPast"></span></div><select id="stemsEqPast" data-i18n-aria="tStemsEqPast"><option value="louder" data-i18n="stemsEqPastLouder"></option><option value="only" data-i18n="stemsEqPastOnly"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tStemsHome"></b><span class="sub" data-i18n="sStemsHome"></span></div><select id="stemsHome" data-i18n-aria="tStemsHome"><option value="library" data-i18n="stemsHomeLibrary"></option><option value="enginex" data-i18n="stemsHomeOurs"></option></select></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="dvs" data-t="nDvs"><h2 class="pt" data-i18n="nDvs"></h2><div class="set">
   <div class="setting"><div class="txt"><b id="dvsT1" data-i18n="tDvsDeck1"></b><span class="sub" data-i18n="sDvs"></span></div><select id="dvsDeck1" data-i18n-aria="tDvsDeck1"><option value="off" data-i18n="dvsOff"></option><option value="auto" data-i18n="dvsAuto"></option><option value="serato">Serato</option><option value="traktor">Traktor</option><option value="pioneer">Pioneer</option></select></div>
@@ -491,6 +492,10 @@ tStemsEqPast:['Stems EQ past 12 o\'clock','分轨 EQ 旋钮转过 12 点','分�
 sStemsEqPast:['For Stems EQ Mode. Louder: an EQ knob turned right makes its part louder. Only this part: its part stays as loud as it is, and the others fade out the further you turn. Two knobs turned right keep both parts.','用于分轨 EQ 模式。更响：EQ 旋钮向右转，对应的分轨变响。只留这一轨：对应的分轨音量不变，转得越多，其他分轨越弱。两个旋钮都向右转，两轨都保留。','用於分軌 EQ 模式。更響：EQ 旋鈕向右轉，對應的分軌變響。只留這一軌：對應的分軌音量不變，轉得越多，其他分軌越弱。兩個旋鈕都向右轉，兩軌都保留。','Para el Modo Stems EQ. Más fuerte: al girar un EQ a la derecha, su parte suena más fuerte. Solo esta parte: su parte se queda igual y las demás se apagan cuanto más giras. Con dos EQ a la derecha se quedan las dos partes.'],
 stemsEqPastLouder:['Louder','更响','更響','Más fuerte'],
 stemsEqPastOnly:['Only this part','只留这一轨','只留這一軌','Solo esta parte'],
+tStemsHome:['Keep new Stems in','新分轨保存到','新分軌儲存到','Guardar los Stems nuevos en'],
+sStemsHome:['For the Stems this deck makes for tracks on a drive. Engine Library: the official place, but a sync from Engine DJ on the computer with "Export Stems" on deletes them. EngineX folder: the sync leaves them alone, and only decks with EngineX play them.','用于本机为 U 盘或 SD 卡曲目制作的分轨。Engine Library：官方位置，但电脑上的 Engine DJ 开着“Export Stems”同步时会删除它们。EngineX 文件夹：同步不会动它们，只有装了 EngineX 的碟机能播放。','用於本機為隨身碟或 SD 卡曲目製作的分軌。Engine Library：官方位置，但電腦上的 Engine DJ 開著「Export Stems」同步時會刪除它們。EngineX 資料夾：同步不會動它們，只有裝了 EngineX 的碟機能播放。','Para los Stems que este deck hace de pistas de una unidad. Engine Library: el lugar oficial, pero una sincronización de Engine DJ en el ordenador con "Export Stems" activado los borra. Carpeta EngineX: la sincronización no los toca y solo los reproducen los decks con EngineX.'],
+stemsHomeLibrary:['Engine Library','Engine Library','Engine Library','Engine Library'],
+stemsHomeOurs:['EngineX folder','EngineX 文件夹','EngineX 資料夾','Carpeta EngineX'],
 tInstantStems:['Real-time Stems (Instant)','实时 Stems 分轨（滑块即听）','即時 Stems 分軌（滑桿即聽）','Stems en tiempo real (Instantáneo)'],
 sInstantStemsNeedExt:['Needs a computer on your network or a server that is switched on and makes Stems live. The deck never does this work itself.','需要一台已开机、能实时分离 Stems 的局域网电脑或服务器。碟机本身不做这项运算。','需要一台已開機、能即時分離 Stems 的區域網路電腦或伺服器。碟機本身不做這項運算。','Necesita un ordenador de tu red o un servidor encendido que haga Stems en tiempo real. El deck nunca hace este trabajo.'],
 sInstantStemsReady:['Ready: {0} ({1}). Switch it on to get Stems live, while the track is already playing.','已就绪：{0}（{1}）。开启后，播放中的曲目也能实时分离 Stems。','已就緒：{0}（{1}）。開啟後，播放中的曲目也能即時分離 Stems。','Listo: {0} ({1}). Actívalo para tener Stems en tiempo real, con la pista ya sonando.'],
@@ -513,6 +518,8 @@ stemsMgrDrive:['Filter by drive','按磁盘筛选','按磁碟篩選','Filtrar po
 stemsMgrEngine:['Filter by source','按来源筛选','按來源篩選','Filtrar por origen'],
 stemsMgrAllDrives:['All drives','全部磁盘','全部磁碟','Todas las unidades'],
 stemsMgrAllEngines:['All sources','全部来源','全部來源','Todos los orígenes'],
+stemsMgrBetter:['Better quality available','可以更好','可以更好','Se puede mejorar'],
+stemsMgrAll:['Check all tracks shown','全选显示的曲目','全選顯示的曲目','Marcar todas las pistas mostradas'],
 stemsMgrSearch:['Search title, artist, path or file name','搜索标题、艺人、路径或文件名','搜尋標題、藝人、路徑或檔名','Buscar título, artista, ruta o nombre de archivo'],
 stemsMgrRecalcSel:['Recalculate checked','重新分析所选','重新分析所選','Recalcular marcados'],
 stemsMgrDelSel:['Delete checked','删除所选','刪除所選','Eliminar marcados'],
@@ -1369,6 +1376,7 @@ async function tgBackfillRefresh(){const active=tgBackfillShow(await api('trackg
 $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').dataset.active==='1';tgBackfillShow(await api('trackgain/backfill',{method:active?'DELETE':'POST'}));await tgBackfillRefresh()});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('stemsEqPast').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsEqPast:$('stemsEqPast').value}),{method:'POST'}))});
+$('stemsHome').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsHome:$('stemsHome').value}),{method:'POST'}))});
 $('stemsQuality').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsQuality:$('stemsQuality').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
@@ -1561,6 +1569,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  setVal('stemsTarget',v.stemsTarget||'official');
  setVal('stemsQuality',v.stemsQuality==='high'?'high':'standard');
  setVal('stemsEqPast',v.stemsEqPast==='only'?'only':'louder');
+ setVal('stemsHome',v.stemsHome==='enginex'?'enginex':'library');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  setVal('performanceMode',v.performanceMode||'standard');
  {const lv={club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode];for(const e of document.querySelectorAll('[data-paused]')){e.hidden=!lv;e.textContent=lv?t('perfPaused',t(lv)):''}}
@@ -1572,6 +1581,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
+ $('stemsHome').closest('.setting').hidden=off.includes('stems');
  $('stemsEqPastRow').hidden=caps.stemsEq===false||off.includes('stems-eq')||off.includes('stems'); // #541: channels whose EQ knobs can be on the Stems
  if(!quiet)refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;
@@ -1814,7 +1824,7 @@ let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0;
 function fmtBytes(n){n=Number(n)||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GiB';if(n>=1048576)return (n/1048576).toFixed(1)+' MiB';if(n>=1024)return (n/1024).toFixed(1)+' KiB';return n+' B'}
 // What made a row's Stems, in the Console's language. The server's engineLabel is English; it is the fallback for a code this page
 // does not know. A model name and a host name are shown as they are.
-function stemsEngineText(f){const e=String(f.engine||'');const k='stemsMgrEng_'+e;if(!T[k])return f.engineLabel||e;let s=t(k);const m=String(f.model||'').trim();if(e==='htdemucs'&&m&&m.toLowerCase()!=='htdemucs')s+=' / '+m;const tg=String(f.target||'').toLowerCase(),h=String(f.host||'').trim();const loc=e==='stock'||e==='desktop'?'':tg==='lan'?t('stemsMgrEngLan'):tg==='server'?t('stemsMgrEngServer'):'';if(loc)s+=' ('+loc+(h&&h!=='deck'?': '+h:'')+')';if(f.fallback)s+=' · '+t('stemsMgrEngFallback');return s}
+function stemsEngineText(f){const e=String(f.engine||'');const k='stemsMgrEng_'+e;if(!T[k])return f.engineLabel||e;let s=t(k);const m=String(f.model||'').trim();if(e==='htdemucs'&&m&&m.toLowerCase()!=='htdemucs')s+=' / '+m;const tg=String(f.target||'').toLowerCase(),h=String(f.host||'').trim();const loc=e==='stock'||e==='desktop'?'':tg==='lan'?t('stemsMgrEngLan'):tg==='server'?t('stemsMgrEngServer'):'';if(loc)s+=' ('+loc+(h&&h!=='deck'?': '+h:'')+')';if(f.fallback)s+=' · '+t('stemsMgrEngFallback');if(f.ours)s+=' · '+t('stemsHomeOurs');return s}
 // A row is selected by its track and identity token: a refreshed list whose row now names another file or drive drops the check.
 function stemKey(f){return f.libraryUuid+'\0'+f.trackId+'\0'+(f.token||'')}
 // The server queues a request only while the track still yields the token of the row the DJ chose; any change ends it as "changed".
@@ -1823,11 +1833,15 @@ function stemRowOk(f){return !!f.renderable&&f.trackId>0&&!!f.libraryUuid}
 // A left-over file has no song: the server marks one only with proof, and deletes it itself, by the token.
 function stemLeftover(f){return !!f.leftover&&!!f.token}
 function stemRowPick(f){return stemRowOk(f)||stemLeftover(f)}
-function filteredStems(){if(!lastStemsData||!Array.isArray(lastStemsData.files))return [];const d=$('stemsDriveFilter').value,e=$('stemsEngineFilter').value,q=$('stemsSearch').value.trim().toLowerCase();return lastStemsData.files.filter(f=>(!d||f.drive===d)&&(!e||f.engine===e)&&(!q||(f.title+' '+f.artist+' '+f.album+' '+f.trackPath+' '+f.filename+' '+f.engineLabel+' '+stemsEngineText(f)).toLowerCase().includes(q)))}
+// #546: how good Stems are by what made them: the deck itself, Engine (also on the computer), HTDemucs, its High quality; and whether the deck's present
+// choice under Deck, Stems would make better ones than the row has.
+function stemsGrade(engine,model){return engine==='hpss'?1:engine!=='htdemucs'?2:model==='htdemucs_ft'?4:3}
+function stemBetter(f){const v=lastUI||{},to=v.stemsTarget||'official';return stemRowOk(f)&&stemsGrade(f.engine,f.model)<(to==='local'?1:to==='official'?2:v.stemsQuality==='high'?4:3)}
+function filteredStems(){if(!lastStemsData||!Array.isArray(lastStemsData.files))return [];const d=$('stemsDriveFilter').value,e=$('stemsEngineFilter').value,q=$('stemsSearch').value.trim().toLowerCase();return lastStemsData.files.filter(f=>(!d||f.drive===d)&&(!e||(e==='better'?stemBetter(f):f.engine===e))&&(!q||(f.title+' '+f.artist+' '+f.album+' '+f.trackPath+' '+f.filename+' '+f.engineLabel+' '+stemsEngineText(f)).toLowerCase().includes(q)))}
 function selectedStemRows(){return filteredStems().filter(f=>stemRowPick(f)&&stemsSelected.has(stemKey(f)))}
-function syncStemsButtons(){const n=selectedStemRows().length;$('stemsRecalcSelBtn').disabled=!n;$('stemsDelSelBtn').disabled=!n;$('stemsAct').hidden=!n;$('stemsN').textContent=t('stemsMgrChecked',n)}
+function syncStemsButtons(){const n=selectedStemRows().length,all=filteredStems().filter(stemRowPick).length;$('stemsAll').disabled=!all;$('stemsAll').checked=!!all&&n===all;$('stemsAll').indeterminate=n>0&&n<all;$('stemsRecalcSelBtn').disabled=!n;$('stemsDelSelBtn').disabled=!n;$('stemsAct').hidden=!n;$('stemsN').textContent=t('stemsMgrChecked',n)}
 function fillStemsFilter(sel,all,vals,label){const prev=sel.value;sel.replaceChildren();const o0=document.createElement('option');o0.value='';o0.textContent=all;sel.append(o0);for(const v of vals){const o=document.createElement('option');o.value=v;o.textContent=label?label(v):v;sel.append(o)}if([...sel.options].some(o=>o.value===prev))sel.value=prev}
-function renderStemsFiles(){const v=lastStemsData;if(!v)return;fillStemsFilter($('stemsDriveFilter'),t('stemsMgrAllDrives'),v.drives||[],n=>n==='az01-internal'?t('kInternal'):n);fillStemsFilter($('stemsEngineFilter'),t('stemsMgrAllEngines'),v.engines||[],e=>stemsEngineText({engine:e}));const rows=filteredStems();$('stemsMgrState').textContent=' '+t('stemsMgrSummary',rows.length,fmtBytes(rows.reduce((s,f)=>s+(Number(f.sizeBytes)||0),0)));const box=$('stemsRows');box.replaceChildren();if(!rows.length){const sm=document.createElement('small');sm.textContent=t((v.files||[]).length?'nNothing':'stemsMgrEmpty');box.append(sm);syncStemsButtons();return}
+function renderStemsFiles(){const v=lastStemsData;if(!v)return;fillStemsFilter($('stemsDriveFilter'),t('stemsMgrAllDrives'),v.drives||[],n=>n==='az01-internal'?t('kInternal'):n);fillStemsFilter($('stemsEngineFilter'),t('stemsMgrAllEngines'),['better',...(v.engines||[])],e=>e==='better'?t('stemsMgrBetter'):stemsEngineText({engine:e}));const rows=filteredStems();$('stemsMgrState').textContent=' '+t('stemsMgrSummary',rows.length,fmtBytes(rows.reduce((s,f)=>s+(Number(f.sizeBytes)||0),0)));const box=$('stemsRows');box.replaceChildren();if(!rows.length){const sm=document.createElement('small');sm.textContent=t((v.files||[]).length?'nNothing':'stemsMgrEmpty');box.append(sm);syncStemsButtons();return}
 for(const f of rows){const left=stemLeftover(f),ok=stemRowPick(f),k=stemKey(f),row=document.createElement('div');row.className='row st'+(ok?'':' no');const cb=document.createElement('input');cb.type='checkbox';cb.className='ck';cb.disabled=!ok;cb.checked=ok&&stemsSelected.has(k);cb.onchange=()=>{if(cb.checked)stemsSelected.add(k);else stemsSelected.delete(k);syncStemsButtons()};row.append(cb);
 const info=document.createElement('details'),head=document.createElement('summary');info.append(head);const nm=document.createElement('b');nm.textContent=left?t('stemsMgrLeftover'):(f.artist&&f.title)?(f.artist+' - '+f.title):(f.title||f.artist||t('stemsMgrUnresolved'));cb.ariaLabel=nm.textContent;head.append(nm);
 const g=document.createElement('i');g.className='tag';g.textContent=stemsEngineText(f);head.append(g);const d=document.createElement('i');d.className='tag';d.textContent=f.drive==='az01-internal'?t('kInternal'):f.drive;head.append(d);
@@ -1865,6 +1879,7 @@ async function showStemsRequests(){const n=++stemsReqSent;let v;try{v=await api(
 async function loadStemsFiles(){const n=++stemsFilesSent;const v=await api('stems/files');if(n<stemsFilesApplied)return;stemsFilesApplied=n;lastStemsData=v;renderStemsFiles()}
 async function showStemsFiles(){await loadStemsFiles();stemsLoaded=true;await showStemsRequests()}
 function ensureStemsLoaded(){if(stemsLoaded||stemsLoading)return;stemsLoading=true;showStemsFiles().catch(()=>{}).finally(()=>{stemsLoading=false})}
+$('stemsAll').onchange=()=>{const on=$('stemsAll').checked;for(const f of filteredStems())if(stemRowPick(f)){if(on)stemsSelected.add(stemKey(f));else stemsSelected.delete(stemKey(f))}renderStemsFiles()};
 $('stemsDriveFilter').onchange=renderStemsFiles;$('stemsEngineFilter').onchange=renderStemsFiles;$('stemsSearch').oninput=stemsSearchInput;
 const filesNavLink=document.querySelector('a[href$=s-files]');if(filesNavLink)filesNavLink.addEventListener('click',ensureStemsLoaded);
 window.addEventListener('hashchange',()=>{if(location.hash==='#s-files')ensureStemsLoaded()});

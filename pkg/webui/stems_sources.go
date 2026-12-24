@@ -160,7 +160,8 @@ func (s *Server) stemsSourcesSignature() string {
 	for _, lib := range s.stemsLibraries() {
 		b.WriteString(lib.LibRoot)
 		b.WriteByte('|')
-		stat(filepath.Join(lib.LibRoot, "Stems"))
+		stat(stems.Dir(lib.LibRoot, false))
+		stat(stems.Dir(lib.LibRoot, true))
 	}
 	if dir := s.stemsStateDir(); dir != "" {
 		b.WriteString("history|")

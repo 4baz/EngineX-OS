@@ -110,6 +110,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "sync_phase.h"
 #include "stem_solo.h"
 #include "keylock_curve.h"
+#include "stems_home.h"
 #include "track_turns.h"
 #include "bootvid_hook.h"
 
@@ -17462,7 +17463,8 @@ static void record_rendered_stem_path(int dirfd, const char *path, int record_st
     long long fsize = 0, fmtime = 0;
     if (record_stat) {
         struct stat fst;
-        if (fstatat(dirfd, path, &fst, 0) == 0 && S_ISREG(fst.st_mode)) {
+        char ours[PATH_MAX]; // #545
+        if ((fstatat(dirfd, path, &fst, 0) == 0 || (sc_stems_ours(norm, ours, sizeof ours) && fstatat(AT_FDCWD, ours, &fst, 0) == 0)) && S_ISREG(fst.st_mode)) {
             fsize = (long long)fst.st_size;
             fmtime = (long long)fst.st_mtime;
         }
@@ -17511,8 +17513,78 @@ out:
     errno = saved_errno;
 }
 
+static int raw_access(const char *path, int mode);
+
+// #545, stems_home.h. Read when a Stems file is finished, so the choice counts at once.
+static int stems_home_wanted(void) {
+    int on = 0;
+    char line[96];
+    FILE *f = fopen(UI_ROOT "/settings.conf", "re");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "stems_home=", 11)) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        on = !strcmp(line + 11, "enginex");
+    }
+    fclose(f);
+    return on;
+}
+
+/* Engine's last step with a finished Stems file: "<name>.stems_temp" in the library's Stems folder becomes "<name>.stems". When the DJ wants it out of
+ * the computer's reach it goes to our folder on the same drive instead. 1: it is there. 0: not ours, not wanted, or no room; Engine goes on as always. */
+__attribute__((noinline)) static int stems_home_place(int olddirfd, const char *oldpath, const char *newpath) {
+    char ours[PATH_MAX];
+    if (!is_engine() || !hf_on(HF_STEMS) || !sc_stems_ours(newpath, ours, sizeof ours) || !stems_home_wanted()) return 0;
+    if (raw_access(newpath, F_OK) == 0) return 0; // the library has this one: Engine replaces it where it lies
+    char *name = strrchr(ours, '/'), *home = name;
+    while (home > ours && *--home != '/') {}
+    *home = 0;
+    (void)syscall(SYS_mkdirat, AT_FDCWD, ours, 0755);
+    *home = '/';
+    *name = 0;
+    (void)syscall(SYS_mkdirat, AT_FDCWD, ours, 0755);
+    *name = '/';
+    return syscall(SYS_renameat2, olddirfd, oldpath, AT_FDCWD, ours, 0) == 0;
+}
+
+/* What Engine deletes is gone from both places: the song has no Stems then. */
+__attribute__((noinline)) static int stems_home_gone(const char *path, int rc) {
+    char ours[PATH_MAX];
+    const int why = errno;
+    if (is_engine() && (!rc || why == ENOENT) && sc_stems_ours(path, ours, sizeof ours) && !syscall(SYS_unlinkat, AT_FDCWD, ours, 0)) return 0;
+    errno = why;
+    return rc;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int unlink(const char *path) {
+    static void *cache;
+    int (*real)(const char *) = next_symbol(&cache, "unlink");
+    return stems_home_gone(path, real ? real(path) : (int)syscall(SYS_unlinkat, AT_FDCWD, path, 0));
+}
+
+HF_INTERPOSE(HF_STEMS)
+int remove(const char *path) {
+    static void *cache;
+    int (*real)(const char *) = next_symbol(&cache, "remove");
+    if (!real) { errno = ENOSYS; return -1; }
+    return stems_home_gone(path, real(path));
+}
+
+HF_INTERPOSE(HF_STEMS)
+int unlinkat(int dirfd, const char *path, int flags) {
+    static void *cache;
+    int (*real)(int, const char *, int) = next_symbol(&cache, "unlinkat");
+    int rc = real ? real(dirfd, path, flags) : (int)syscall(SYS_unlinkat, dirfd, path, flags);
+    return flags & AT_REMOVEDIR ? rc : stems_home_gone(path, rc);
+}
+
 HF_INTERPOSE(HF_STEMS)
 int rename(const char *oldpath, const char *newpath) {
+    if (stems_home_place(AT_FDCWD, oldpath, newpath)) {
+        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        return 0;
+    }
     static void *cache;
     int (*real)(const char *, const char *) = next_symbol(&cache, "rename");
 #ifdef SYS_renameat
@@ -17526,6 +17598,10 @@ int rename(const char *oldpath, const char *newpath) {
 
 HF_INTERPOSE(HF_STEMS)
 int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
+    if (stems_home_place(olddirfd, oldpath, newpath)) {
+        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        return 0;
+    }
     static void *cache;
     int (*real)(int, const char *, int, const char *) = next_symbol(&cache, "renameat");
 #ifdef SYS_renameat
@@ -17539,6 +17615,10 @@ int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpat
 
 HF_INTERPOSE(HF_STEMS)
 int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
+    if (stems_home_place(olddirfd, oldpath, newpath)) {
+        record_rendered_stem_path(AT_FDCWD, newpath, 1);
+        return 0;
+    }
     static void *cache;
     int (*real)(int, const char *, int, const char *, unsigned int) = next_symbol(&cache, "renameat2");
     int rc;
@@ -17575,6 +17655,16 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
     return rc;
 }
 
+/* #545, stems_home.h: a Stems file the library does not have, read from our folder on the same drive. */
+__attribute__((noinline)) static int stems_home_open(const char *path, int flags) {
+    char ours[PATH_MAX];
+    int fd = -1;
+    if (sc_stems_ours(path, ours, sizeof ours) || (flags & O_DIRECTORY && sc_stems_ours_dir(path, ours, sizeof ours)))
+        fd = (int)syscall(SYS_openat, AT_FDCWD, ours, flags | O_LARGEFILE);
+    if (fd < 0) errno = ENOENT;
+    return fd;
+}
+
 static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) {
     static void *cache;
     int (*real)(int, const char *, int, ...) = next_symbol(&cache, "openat");
@@ -17596,8 +17686,108 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     if (fd >= 0 && ((flags & O_ACCMODE) != O_RDONLY) && (flags & (O_CREAT | O_TRUNC))) {
         record_rendered_stem_path(dirfd, target, 0);
     }
+    if (fd < 0 && errno == ENOENT && !(flags & (O_ACCMODE | O_CREAT)) && is_engine()) return stems_home_open(target, flags);
     return fd;
 }
+
+/* #545: Engine reads a library's Stems folder (a drive comes in): when that is at its end, the files of our folder follow, but for the names it has had. */
+static struct { DIR *engines, *ours; } stems_dirs[8]; // engines: NULL free, 1 being filled
+static int stems_dirs_open;                           // how many are in use; nothing is looked up at 0
+
+__attribute__((noinline)) static void stems_home_opened(DIR *dir) {
+    char link[40], path[PATH_MAX], ours[PATH_MAX];
+    const int why = errno;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", dirfd(dir));
+    const ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n > 0) {
+        path[n] = 0;
+        const int fd = sc_stems_ours_dir(path, ours, sizeof ours) ? (int)syscall(SYS_openat, AT_FDCWD, ours, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_LARGEFILE) : -1;
+        static void *cache;
+        DIR *(*real)(int) = next_symbol(&cache, "fdopendir");
+        DIR *second = fd >= 0 && real ? real(fd) : NULL;
+        if (fd >= 0 && !second) (void)syscall(SYS_close, fd);
+        for (int i = 0; second && i < (int)(sizeof stems_dirs / sizeof *stems_dirs); i++) {
+            DIR *none = NULL;
+            if (!__atomic_compare_exchange_n(&stems_dirs[i].engines, &none, (DIR *)1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+            stems_dirs[i].ours = second;
+            __atomic_store_n(&stems_dirs[i].engines, dir, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&stems_dirs_open, 1, __ATOMIC_RELEASE);
+            second = NULL;
+        }
+        if (second) closedir(second); // eight folders at once: this one is read as it is
+    }
+    errno = why;
+}
+
+static int stems_home_dir(const DIR *dir) { // which of ours belongs to it; -1: none
+    if (__atomic_load_n(&stems_dirs_open, __ATOMIC_ACQUIRE))
+        for (int i = 0; i < (int)(sizeof stems_dirs / sizeof *stems_dirs); i++)
+            if (__atomic_load_n(&stems_dirs[i].engines, __ATOMIC_ACQUIRE) == dir) return i;
+    return -1;
+}
+
+HF_INTERPOSE(HF_STEMS)
+DIR *fdopendir(int fd) {
+    static void *cache;
+    DIR *(*real)(int) = next_symbol(&cache, "fdopendir");
+    DIR *dir = real ? real(fd) : NULL;
+    if (dir && is_engine() && hf_on(HF_STEMS)) stems_home_opened(dir);
+    return dir;
+}
+
+HF_INTERPOSE(HF_STEMS)
+DIR *opendir(const char *path) {
+    static void *cache;
+    DIR *(*real)(const char *) = next_symbol(&cache, "opendir");
+    DIR *dir = real ? real(path) : NULL;
+    if (is_engine() && hf_on(HF_STEMS)) {
+        char ours[PATH_MAX];
+        if (dir) stems_home_opened(dir);
+        else if (real && errno == ENOENT && sc_stems_ours_dir(path, ours, sizeof ours)) dir = real(ours);
+    }
+    return dir;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int closedir(DIR *dir) {
+    static void *cache;
+    int (*real)(DIR *) = next_symbol(&cache, "closedir");
+    if (!real) { errno = ENOSYS; return -1; }
+    const int i = stems_home_dir(dir);
+    if (i >= 0) {
+        DIR *second = stems_dirs[i].ours;
+        __atomic_sub_fetch(&stems_dirs_open, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&stems_dirs[i].engines, NULL, __ATOMIC_RELEASE);
+        real(second);
+    }
+    return real(dir);
+}
+
+static struct dirent64 *stems_home_next(DIR *dir, struct dirent64 *(*real)(DIR *)) {
+    struct dirent64 *e = real ? real(dir) : NULL;
+    const int i = e ? -1 : stems_home_dir(dir), why = errno;
+    while (i >= 0 && (e = real(stems_dirs[i].ours))) {
+        struct stat s;
+        const size_t n = strlen(e->d_name);
+        if (n > 6 && !strcmp(e->d_name + n - 6, ".stems") && fstatat(dirfd(dir), e->d_name, &s, 0) && errno == ENOENT) break; // only what the library has not
+    }
+    if (!e) errno = why;
+    return e;
+}
+struct dirent64 *hook_readdir64(DIR *) __asm__("readdir64");
+HF_INTERPOSE(HF_STEMS)
+struct dirent64 *hook_readdir64(DIR *dir) {
+    static void *cache;
+    return stems_home_next(dir, next_symbol(&cache, "readdir64"));
+}
+#if defined(__aarch64__) // one structure, two names
+struct dirent64 *hook_readdir(DIR *) __asm__("readdir");
+HF_INTERPOSE(HF_STEMS)
+struct dirent64 *hook_readdir(DIR *dir) {
+    static void *cache;
+    return stems_home_next(dir, next_symbol(&cache, "readdir"));
+}
+#endif
 
 #define OPEN_MODE(flags, ap) (((flags) & O_CREAT) || (((flags) & O_TMPFILE) == O_TMPFILE) ? va_arg(ap, mode_t) : 0)
 #define OPEN_WRAPPER(fn, large) \
@@ -17791,15 +17981,21 @@ static int rbb_try_access(const char *path, int mode, int (*real)(const char *, 
     return kind == SC_RBB_K_ART ? sc_rbb_cover_access(real, path, mode) : real(path, mode);
 }
 
+__attribute__((noinline)) static int stems_home_access(const char *path, int mode, int (*real)(const char *, int)) { // #545
+    char ours[PATH_MAX];
+    if (sc_stems_ours(path, ours, sizeof ours) && !real(ours, mode)) return 0;
+    errno = ENOENT;
+    return -1;
+}
+
 HF_INTERPOSE(HF_ALWAYS)
 int access(const char *path, int mode) {
     int (*real)(const char *, int) = next_symbol(&access_cache, "access");
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
         path = stems_processor_path(path);
-        if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path)) {
-            return rbb_try_access(path, mode, real);
-        }
+        int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_access(path, mode, real) : real(path, mode);
+        return rc < 0 && errno == ENOENT ? stems_home_access(path, mode, real) : rc;
     }
     return real(path, mode);
 }
@@ -17817,6 +18013,14 @@ static int rbb_try_statx(int dirfd, const char *path, int flags, unsigned int ma
     return real(dirfd, path, flags, mask, buf);
 }
 
+__attribute__((noinline)) static int stems_home_statx(const char *path, int flags, unsigned int mask, struct statx *buf,
+                                                      int (*real)(int, const char *, int, unsigned int, struct statx *)) { // #545
+    char ours[PATH_MAX];
+    if (sc_stems_ours(path, ours, sizeof ours) && !real(AT_FDCWD, ours, flags, mask, buf)) return 0;
+    errno = ENOENT;
+    return -1;
+}
+
 static void *statx_cache;
 HF_INTERPOSE(HF_ALWAYS)
 int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *buf) {
@@ -17824,9 +18028,8 @@ int statx(int dirfd, const char *path, int flags, unsigned int mask, struct stat
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
         path = stems_processor_path(path);
-        if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path)) {
-            return rbb_try_statx(dirfd, path, flags, mask, buf, real);
-        }
+        int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_statx(dirfd, path, flags, mask, buf, real) : real(dirfd, path, flags, mask, buf);
+        return rc < 0 && errno == ENOENT ? stems_home_statx(path, flags, mask, buf, real) : rc;
     }
     return real(dirfd, path, flags, mask, buf);
 }
@@ -17925,6 +18128,13 @@ static int rbb_try_stems_stat(const char *name, const char *path, struct stat *b
     return kind == SC_RBB_K_ART ? sc_rbb_cover_stat(real, path, buf) : real(path, buf);
 }
 
+__attribute__((noinline)) static int stems_home_stat(const char *path, struct stat *buf, int (*real)(const char *, struct stat *)) { // #545
+    char ours[PATH_MAX];
+    if (sc_stems_ours(path, ours, sizeof ours) && !real(ours, buf)) return 0;
+    errno = ENOENT;
+    return -1;
+}
+
 // Engine's Stems launcher (5.3.0-sclive4 0xc1ffe0) looks the processor up with
 // std::filesystem::status() before it spawns it, and prints "could not find ... in
 // path" and starts nothing when that fails. libstdc++ runs status() through stat:
@@ -17934,9 +18144,8 @@ static int stems_stat(void **cache, const char *name, const char *path, struct s
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
         path = stems_processor_path(path);
-        if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path)) {
-            return rbb_try_stems_stat(name, path, buf, real);
-        }
+        int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_stems_stat(name, path, buf, real) : real(path, buf);
+        return rc < 0 && errno == ENOENT ? stems_home_stat(path, buf, real) : rc;
     }
     return real(path, buf);
 }
