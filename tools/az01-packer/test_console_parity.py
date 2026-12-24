@@ -62,6 +62,8 @@ NOT_FOLDED = ["open #%s>summary" % i for i in ("cloudConfigCard", "cfCard", "com
 PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"]}
 # Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
+# Addresses of the deck that the old page did not know: address -> what it is for.
+REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager"}
 # A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
 OTHER_STEPS = {
     "a guest signs in": ([["click", '[data-provider="netease"]'], ["click", "#whoGuest"]],
@@ -381,7 +383,7 @@ class Written(unittest.TestCase):
         self.assertEqual(sorted(gone), sorted(TEXTS_GONE), "texts of the old page nobody says any more")
 
     def test_no_address_of_the_deck_is_new_or_gone(self):
-        self.assertEqual(self.now["requests"], self.was["requests"])
+        self.assertEqual(self.now["requests"], sorted(self.was["requests"] + list(REQUESTS_NEW)))
 
 
 @unittest.skipUnless(CHROMIUM, "chromium is not installed")

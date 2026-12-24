@@ -22,6 +22,8 @@ PLACES = [
     (1143, "synced decks one sound block apart: the clock is told", "sync_reset_fn", 0, 24),
     (1143, "synced decks one sound block apart: a deck asks", "sync_ask_fn", 0, 60),
     (1145, "songs not clean without Key Lock: the curve through 4 samples", "song_frame_fn", 0, 100),
+    (1157, "same song on two decks like a flanger: a start with Key Lock", "keylock_begin_fn", 0, 100),
+    (1158, "same song on two decks like a flanger: near enough for SYNC", "sync_near_at", 160, 40),
     (1144, "loudest hits missing in the large waveform", "wf_run_fn", 0, 400),
     (435, "auto loop leaves the beat: is the loop whole beats", "loop_mult_div_site", 64, 40),
     (435, "auto loop leaves the beat: the jump back", "sync_on_jump_site", 0, 24),
