@@ -228,6 +228,9 @@ func findEngineWave(d deckState, take func(*engineWaveFile, io.Reader) bool) (fi
 			}
 		}
 	}
+	if state == engineWaveAtWork && song.info == nil {
+		return "", state // no file here to tell this load's picture from that of an older song of the same name
+	}
 	// The files last: a job ends with its file first and its marker after it.
 	list, _ = os.ReadDir(engineWaveDir)
 	for _, e := range list {

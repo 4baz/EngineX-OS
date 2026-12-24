@@ -1,6 +1,9 @@
 package webui
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -25,6 +28,37 @@ func TestSourcesKeptWaveformOfAnotherLength(t *testing.T) {
 	v, _ := askSource(t, a, d, "&part=1&engine=1")
 	if v.Engine != nil || v.Title != "New Song" {
 		t.Fatalf("a picture of another length: %+v", v)
+	}
+}
+
+// Two loads of one name on another player's drive: the song there was replaced. While Engine is at the new one the old one's picture is not it.
+func TestOldWaveformOfAReplacedSongOnAnotherDrive(t *testing.T) {
+	h := newHookDir(t)
+	a, _, _ := waveSource(t)
+	song := "net://b/x/song.mp3"
+	a.shadow.own[0].Path, a.shadow.own[0].Key = "", ""
+	a.shadow.own[0].Net, a.shadow.own[0].rawNet = song, song
+	ask := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/peer/decks/1/wave?net="+song, nil)
+		r.SetPathValue("n", "1")
+		w := httptest.NewRecorder()
+		a.peerWaveGet(w, r)
+		return w
+	}
+	h.wave(song, songWave(song))
+	if w := ask(); w.Code != http.StatusOK {
+		t.Fatalf("the first load: %d", w.Code)
+	}
+	end := h.begin(song)
+	if w := ask(); w.Code != http.StatusAccepted {
+		t.Fatalf("while Engine draws the new one: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	next := songWave(song)
+	next.entry = func(i int) [6]byte { return [6]byte{9, 8, 7, 6, 5, 4} }
+	h.wave(song, next)
+	end()
+	if w := ask(); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("CQgHCQgH")) {
+		t.Fatalf("the new one: %d", w.Code)
 	}
 }
 
