@@ -58,7 +58,8 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
 OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
-                  "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles"]
+                  "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles",
+                  "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsFilter"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -82,7 +83,7 @@ def run_node(body, timeout=60, extra_funcs=(), analyze_i18n=False):
     code += "let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();\n"
     code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
     code += "let stemsAcked=new Map(),stemsRefreshFails=0,stemsRefreshIn=0;\n"
-    code += "let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0;\n"
+    code += "let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0,stemsNone=null,stemsNoneSent=0,stemsNoneApplied=0;\n"
     if "srvText" in extra_funcs:
         m = re.search(r"^const SRV_ERR=.*$", src, re.M)
         assert m is not None, "missing SRV_ERR"
@@ -760,7 +761,7 @@ console.log(JSON.stringify(out));process.exit(0)""")
                 self.assertEqual(tags[0], t["stemsMgrEng_stock"][i], r)
                 self.assertEqual(tags[1], "HTDemucs / htdemucs_ft (" + t["stemsMgrEngLan"][i] + ": studio)", r)
                 self.assertEqual(tags[2], t["stemsMgrEng_hpss"][i] + " · " + t["stemsMgrEngFallback"][i], r)
-                self.assertEqual(r[l]["filter"], [["better", t["stemsMgrBetter"][i]], ["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
+                self.assertEqual(r[l]["filter"], [["better", t["stemsMgrBetter"][i]], ["none", t["stemsMgrNone"][i]], ["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
         self.assertIn(1, r["search"], r)  # a search in the Console's language finds the translated maker
 
     def test_an_unknown_engine_keeps_the_server_label(self):
@@ -834,6 +835,25 @@ class PageSyntax(unittest.TestCase):
             r = subprocess.run([NODE, "--check", str(p)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class SongsWithoutStems(unittest.TestCase):
+    """#549: the request list for songs that had no Stems."""
+
+    def test_a_row_says_what_became_of_the_song_and_a_refresh_follows_it_to_the_end(self):
+        r = run_node("""
+let step=0;const seen=[];$('stemsEngineFilter').value='none';stemsLoaded=true;lastStemsData={files:[]};
+const q=[{status:'done',reason:'render_queued',making:true},{status:'done',reason:'made'}];
+api=async p=>{seen.push(p);if(p==='stems/requests')return{epoch:'e',requests:[{id:'1',action:'render',trackId:4,title:'A - Four',...q[step]}]};if(p.startsWith('stems/missing'))return{files:[],total:0};return{files:[]}};
+const rows=()=>all($('stemsReqs')).map(e=>e.textContent).filter(Boolean).join(' | ');
+await showStemsRequests();const first=rows();clearTimeout(stemsPoll);step=1;const live=stemsHadLive;seen.length=0;
+await showStemsRequests();
+console.log(JSON.stringify({first,live,second:rows(),seen}));process.exit(0)""")
+        self.assertEqual(r["first"], "A - Four | Make Stems \u00b7 done \u00b7 the deck has it in its queue")
+        self.assertTrue(r["live"], "the page stops looking while the deck still has the song")
+        self.assertEqual(r["second"], "A - Four | Make Stems \u00b7 done \u00b7 the Stems are there")
+        self.assertEqual(r["seen"], ["stems/requests", "stems/files", "stems/missing?drive=&q="], "the list is not brought up to date")
 
 
 @unittest.skipUnless(NODE, "node not installed")

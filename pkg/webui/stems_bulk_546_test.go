@@ -28,7 +28,7 @@ func TestConsoleStemsBulk_546(t *testing.T) {
 		t.Skip("node is not installed")
 	}
 	var code strings.Builder
-	for _, name := range []string{"stemKey", "stemRowOk", "stemLeftover", "stemRowPick", "stemsGrade", "stemBetter", "filteredStems", "selectedStemRows", "syncStemsButtons"} {
+	for _, name := range []string{"stemKey", "stemRowOk", "stemLeftover", "stemRowPick", "stemsGrade", "stemBetter", "stemsNoneOn", "filteredStems", "selectedStemRows", "syncStemsButtons"} {
 		line := regexp.MustCompile(`(?m)^function ` + name + `\(.*$`).Find(page)
 		if line == nil {
 			t.Fatalf("the page has no %s", name)
@@ -41,7 +41,7 @@ func TestConsoleStemsBulk_546(t *testing.T) {
 		t.Fatal("the box does nothing")
 	}
 	code.Write(tap)
-	script := `const els={},$=id=>els[id]||(els[id]={value:''}),t=(k,n)=>k+(n===undefined?'':':'+n),stemsEngineText=()=>'',stemsSelected=new Set();let lastUI={};
+	script := `const els={},$=id=>els[id]||(els[id]={value:''}),t=(k,n)=>k+(n===undefined?'':':'+n),stemsEngineText=()=>'',stemsSelected=new Set();let lastUI={},stemsNone=null;
 const T={},renderStemsFiles=()=>syncStemsButtons();
 const f=(id,engine,model,more)=>({drive:'STICK',engine,model,trackId:id,token:'t'+id,libraryUuid:'L',renderable:true,title:'song '+id,artist:'',album:'',trackPath:'',filename:'',engineLabel:'',...more});
 let lastStemsData={files:[f(1,'hpss'),f(2,'stock'),f(3,'desktop'),f(4,'htdemucs','htdemucs'),f(5,'htdemucs','htdemucs_ft'),f(6,'engine'),f(7,'stock','',{renderable:false}),f(0,'stock','',{renderable:false,leftover:true})]};

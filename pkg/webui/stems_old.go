@@ -29,15 +29,17 @@ var stemsAgainPath = "/run/enginex/stems-again"
 // stemsOldDir holds the old Stems that wait, relative to the library's folder; one from the folder of our own (stems.OursDir) has
 // stemsOldOurs behind its name.
 const (
-	stemsOldDir  = ".enginex/stems-old"
-	stemsOldOurs = ".enginex"
+	stemsOldDir  = stems.OldDir
+	stemsOldOurs = stems.OldOurs
 )
 
-// stemsWaiting is a Recalculate the deck has taken, for as long as its new Stems may still be in Engine's queue.
+// stemsWaiting is a Recalculate, or the making of a song's first Stems, that the deck has taken, for as long as the new Stems may still
+// be in Engine's queue.
 type stemsWaiting struct {
 	id, lib, name string
 	paths         []string  // the file under every name its library has
 	removing      bool      // the deck has it: Engine is to delete the file now
+	first         bool      // there were none before: nothing waits, only the end is looked for
 	until         time.Time // it failed, or the deck never answered: a removal that comes late still counts as one of a Recalculate until then
 }
 
@@ -56,6 +58,9 @@ func (st *stemsManagerState) beginAgain(q stemsRequest) {
 			}
 			st.waiting = append(st.waiting, w)
 		}
+		if q.Action == stemsActionRender {
+			st.waiting = append(st.waiting, stemsWaiting{id: q.ID, lib: q.Pin.LibraryRoot, name: q.outputName, removing: true, first: true})
+		}
 	}
 	st.nameAgain()
 }
@@ -71,6 +76,9 @@ func stemsPlaceRoots(places []stemsPlace) (out []string) {
 // should Engine delete them only now, they wait and come back too. The caller holds st.mu.
 func (st *stemsManagerState) endAgain(id string, done bool, now time.Time) []stemsWaiting {
 	var back []stemsWaiting
+	if !done { // no first Stems are coming, and there are no old ones
+		st.waiting = slices.DeleteFunc(st.waiting, func(w stemsWaiting) bool { return w.id == id && w.first })
+	}
 	for i := range st.waiting {
 		if w := &st.waiting[i]; w.id == id && w.removing {
 			w.removing = false
@@ -155,7 +163,9 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	st.mu.Unlock()
 	for _, w := range over {
 		if settleOldStems(w.lib, w.name) {
-			st.notMade(w.id)
+			st.correct(w.id, "failed", stemsWhyNotMade)
+		} else if w.first {
+			st.endFirst(w)
 		}
 	}
 	if left > 0 {
@@ -180,15 +190,37 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	}
 }
 
-// notMade corrects a request that counted as done when Engine took it: Engine is through, and no new Stems have come.
-func (st *stemsManagerState) notMade(id string) {
+// endFirst says how the making of a song's first Stems ended: Engine is through with it, so they are there or will not come (Engine
+// could not read the song, found no room, or somebody stopped it). There are no old ones to put back.
+func (st *stemsManagerState) endFirst(w stemsWaiting) {
+	status, why := "failed", stemsWhyNoneMade
+	if stemsThere(w.lib, w.name) {
+		status, why = "done", stemsWhyMade
+	} else if _, err := os.Stat(w.lib); err != nil {
+		why = stemsWhyDriveGone
+	}
+	st.correct(w.id, status, why)
+}
+
+// correct changes how a request ended that counted as done when Engine took it, now that Engine is through with it.
+func (st *stemsManagerState) correct(id, status, why string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for i := range st.reqs {
 		if st.reqs[i].ID == id && st.reqs[i].Status == "done" {
-			st.reqs[i].Status, st.reqs[i].Reason = "failed", stemsWhyNotMade
+			st.reqs[i].Status, st.reqs[i].Reason = status, why
 		}
 	}
+}
+
+// stemsThere reports whether a library has this Stems file, in either place.
+func stemsThere(lib, name string) bool {
+	for _, ours := range []bool{false, true} {
+		if _, err := os.Lstat(filepath.Join(stems.Dir(lib, ours), name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // settleOldStems ends the wait of one file: gone when the new Stems are there, back in its place (true) when they are not.
@@ -197,12 +229,7 @@ func settleOldStems(lib, name string) (back bool) {
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || !stems.IsSafeStemFilename(name) {
 		return false
 	}
-	made := false
-	for _, ours := range []bool{false, true} {
-		if _, err := os.Lstat(filepath.Join(stems.Dir(lib, ours), name)); err == nil {
-			made = true
-		}
-	}
+	made := stemsThere(lib, name)
 	for _, ours := range []bool{false, true} {
 		old := filepath.Join(dir, name)
 		if ours {

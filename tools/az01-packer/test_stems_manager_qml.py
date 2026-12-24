@@ -238,7 +238,7 @@ assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
         src = (bp.SERVICES_MAIN)
         reasons = set(re.findall(r'scMgrReport\([^,()]+, "(?:done|failed|skipped)", "([a-z_]+)"\)', src))
         reasons |= set(re.findall(r'"(?:done|failed|skipped)", "([a-z_]+)"', src))
-        self.assertTrue({"render_started", "render_not_started", "no_answer", "loaded", "deck_unknown"} <= reasons, reasons)
+        self.assertTrue({"render_started", "render_queued", "not_taken", "render_not_started", "no_answer", "loaded", "deck_unknown"} <= reasons, reasons)
 
     def test_track_loaded_on_any_deck_is_skipped(self):
         self.js(r"""

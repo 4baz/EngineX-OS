@@ -252,6 +252,62 @@ const request = (external, action) => {
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is required")
+class FirstStemsTest(unittest.TestCase):
+    """#549: a Console request for a song that has no Stems. Nothing is removed; the rest is a Recalculate's way after its removal."""
+
+    def js(self, body):
+        res = run(SLOTS + PIN + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_it_renders_after_the_servers_last_look_and_removes_nothing(self):
+        self.js(r"""
+clean(); verifies.length = 0; verifyReply = null; verifyHeld = null;
+scMgrStart(usb('n1', 'render'));
+assert.deepEqual(verifies, ['n1']); assert.deepEqual(log, [], 'not before the server has answered');
+assert.equal(scReFlow, null); assert.ok(scReRender);
+scMgrStart(usb('n2', 'render')); assert.deepEqual(sent, [{id: 'n2', status: 'failed', reason: 'busy'}]); sent.length = 0;
+verifyHeld({ok: true});
+assert.deepEqual(log, [['render', String(U + 42)]]);
+scReQueued('/lib1/43 usb-uuid'); assert.deepEqual(sent, []);
+scReQueued('/lib1/42 usb-uuid'); assert.deepEqual(sent, [{id: 'n1', status: 'done', reason: 'render_queued'}]);
+assert.equal(scReRender, null); assert.equal(renderTimerArmed, false);
+// Exported by the computer: Engine names the song's origin.
+clean(); verifyReply = {ok: true};
+scMgrStart(usb('n3', 'render', {originTrackId: 501, originUuid: 'Desk-UUID'}));
+scReQueued('/lib1/501 other-uuid'); assert.deepEqual(sent, []);
+scReQueued('/lib1/501 desk-uuid'); assert.deepEqual(sent, [{id: 'n3', status: 'done', reason: 'render_queued'}]);
+// A Recalculate after it says its own words again.
+clean(); scMgrStart(usb('r1', 'recalculate')); scReRemoved([U + 42]); scReQueued('/lib1/42 usb-uuid');
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}]);
+""")
+
+    def test_what_keeps_it_back_has_a_reason_of_its_own_and_never_speaks_of_old_stems(self):
+        self.js(r"""
+verifyReply = {ok: true};
+// Engine takes no song it cannot do: it names none, and the wait ends.
+clean(); scMgrStart(usb('a', 'render')); assert.ok(renderTimerArmed); scReRenderLate();
+assert.deepEqual(sent, [{id: 'a', status: 'failed', reason: 'not_taken'}]); assert.equal(scReRender, null);
+// The server sees another song, or Stems, by now.
+clean(); verifyReply = {ok: false, reason: 'has_stems'}; scMgrStart(usb('b', 'render'));
+assert.deepEqual(log, []); assert.deepEqual(sent, [{id: 'b', status: 'failed', reason: 'changed'}]);
+verifyReply = {ok: true};
+// Another file under that number.
+clean(); const req = usb('c', 'render'); req.pin.places[0].file = '/media/S1/Other.flac'; scMgrStart(req);
+assert.deepEqual(log, []); assert.deepEqual(sent, [{id: 'c', status: 'failed', reason: 'changed'}]);
+// Loaded while the server looked.
+clean(); verifyReply = null; verifyHeld = null; scMgrStart(usb('d', 'render'));
+const was = scReOccupancy; scReOccupancy = () => 'loaded'; verifyHeld({ok: true}); scReOccupancy = was;
+assert.deepEqual(log, []); assert.deepEqual(sent, [{id: 'd', status: 'skipped', reason: 'loaded'}]);
+verifyReply = {ok: true};
+// An Engine without its removal can still make them; one without the render cannot.
+clean(); const q = root.scStemQueue, remove = q.removeStemsFromDrive, render = q.startRenderTracks;
+q.removeStemsFromDrive = undefined; scMgrStart(usb('e', 'render')); assert.deepEqual(log, [['render', String(U + 42)]]); q.removeStemsFromDrive = remove;
+clean(); q.startRenderTracks = undefined; scMgrStart(usb('f', 'render')); q.startRenderTracks = render;
+assert.deepEqual(sent, [{id: 'f', status: 'failed', reason: 'unavailable'}]);
+""")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
 class NativeTrackURITest(unittest.TestCase):
     def js(self, body):
         res = run(NATIVE + body)

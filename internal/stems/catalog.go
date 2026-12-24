@@ -132,6 +132,8 @@ type StemFileInfo struct {
 	// Leftover marks a Stems file that no song in a library uses (pkg/webui stems_manager_leftover.go, #538): the Stems
 	// Manager deletes it itself, by Token.
 	Leftover bool `json:"leftover,omitempty"`
+	// NoStems marks a song without Stems (missing.go, #549): Filename is the name its Stems will have, nothing is on the drive yet.
+	NoStems bool `json:"noStems,omitempty"`
 }
 
 // TrackMeta holds read-only track metadata resolved from m.db or fallback maps.

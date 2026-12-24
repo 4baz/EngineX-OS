@@ -10816,7 +10816,7 @@ SERVICES_MAIN = """
 	// The track is not the one that was chosen (or Engine cannot say any more): nothing is acted on, and the DJ reopens the track.
 	// `afterRemoval`: its Stems were already removed and only the new analysis was held back.
 	function scReChanged(reqId, afterRemoval) {
-		if (reqId) scMgrReport(reqId, "failed", afterRemoval ? "render_not_started" : "identity")
+		if (reqId) scMgrReport(reqId, "failed", reqId === root.scMgrFirst ? "changed" : afterRemoval ? "render_not_started" : "identity")
 		else if (afterRemoval) scReNotice("This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.")
 		else scReNotice("This track changed or could not be checked. Open it again from the list and try again.")
 	}
@@ -11109,7 +11109,7 @@ SERVICES_MAIN = """
 		try { busy = scReOccupancy(f.uid) } catch (e) {}
 		const q = root.scStemQueue
 		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") {
-			scReRenderFailed(f.reqId)
+			scReRenderFailed(f.reqId, busy)
 			return
 		}
 		// The number may point to another song by now: nothing is rendered for a track that is not the one that was chosen.
@@ -11153,14 +11153,19 @@ SERVICES_MAIN = """
 		let busy = "unknown"
 		try { busy = scReOccupancy(r.uid) } catch (e) {}
 		const q = root.scStemQueue
-		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") { scReRenderFailed(r.reqId); return }
+		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") { scReRenderFailed(r.reqId, busy); return }
 		let cur = null
 		try { cur = scRePin(r.uid) } catch (e) {}
 		if (!scReSame(r.pin, cur)) { scReChanged(r.reqId, true); return }
 		scReStartRender(r.uid, r.reqId, r.pin)
 	}
-	function scReRenderFailed(reqId) {
-		if (reqId) scMgrReport(reqId, "failed", "render_not_started")
+	// `busy` is what the decks were when that kept the render back. A song that had no Stems lost none: it has reasons of its own.
+	function scReRenderFailed(reqId, busy) {
+		if (reqId && reqId === root.scMgrFirst) {
+			if (busy === "loaded") scMgrReport(reqId, "skipped", "loaded")
+			else if (busy) scMgrReport(reqId, "failed", "deck_unknown")
+			else scMgrReport(reqId, "failed", "not_taken")
+		} else if (reqId) scMgrReport(reqId, "failed", "render_not_started")
 		else scReNotice("The new analysis could not start. The track keeps its old Stems.")
 	}
 	// Engine names each track it queues "<library>/<track id> <library uuid>" (enqueueTrackRenderJob). Only the exact track of the
@@ -11183,7 +11188,8 @@ SERVICES_MAIN = """
 	function scReRenderConfirmed(r) {
 		scReRenderTimeout.stop()
 		scReRender = null
-		if (r.reqId) scMgrReport(r.reqId, "done", "render_started")
+		if (r.reqId && r.reqId === root.scMgrFirst) scMgrReport(r.reqId, "done", "render_queued")
+		else if (r.reqId) scMgrReport(r.reqId, "done", "render_started")
 	}
 	// The wait for Engine to name the track is over. Names that did not match are judged once more, with the map of origins as it is now;
 	// a deck that never got the map is not a reason to say "could not start" (the map is fetched once, and the names judged again).
@@ -11306,13 +11312,15 @@ SERVICES_MAIN = """
 		const pin = scMgrPinned(found, pinned)
 		return pin ? {uid: found, pin: pin} : {why: "changed"}
 	}
+	property string scMgrFirst: "" // the request that makes a song's first Stems, the last one started (#549)
 	function scMgrStart(req) {
 		if (!req || !req.id) return
-		if (req.action !== "recalculate" && req.action !== "delete") { scMgrReport(req.id, "failed", "bad_action"); return }
+		const first = req.action === "render"
+		if (req.action !== "recalculate" && req.action !== "delete" && !first) { scMgrReport(req.id, "failed", "bad_action"); return }
 		if (scReFlow || scReRender) { scMgrReport(req.id, "failed", "busy"); return }
 		const q = root.scStemQueue
-		// A Delete needs only Engine's removal, as the deck's own Delete does (scReCheck); only Recalculate renders afterwards.
-		if (!q || typeof q.removeStemsFromDrive !== "function" || (req.action === "recalculate" && typeof q.startRenderTracks !== "function")) { scMgrReport(req.id, "failed", "unavailable"); return }
+		// A Delete needs only Engine's removal, as the deck's own Delete does (scReCheck); only Recalculate renders afterwards. First Stems need only the render.
+		if (!q || (!first && typeof q.removeStemsFromDrive !== "function") || (req.action !== "delete" && typeof q.startRenderTracks !== "function")) { scMgrReport(req.id, "failed", "unavailable"); return }
 		const hit = scMgrMaps(req)
 		if (!hit.uid) { scMgrReport(req.id, "failed", hit.why === "changed" ? "changed" : "identity"); return }
 		const uid = hit.uid
@@ -11322,6 +11330,13 @@ SERVICES_MAIN = """
 		// The number and library in the Stems file's own name, when that names another library (an Engine DJ Desktop export).
 		const origin = req.originTrackId > 0 && req.originUuid ? {id: parseInt(req.originTrackId), uuid: String(req.originUuid).trim().toLowerCase()} : null
 		hit.pin.origin = origin
+		if (first) {
+			// Nothing to remove: the way of a Recalculate from where its Stems are gone, the server's last look included.
+			root.scMgrFirst = String(req.id)
+			scReFlowPin = hit.pin
+			scReFinishRemoval({uid: uid, reqId: root.scMgrFirst, render: true}, false)
+			return
+		}
 		scReBegin(uid, req.action === "recalculate", req.id, hit.pin, origin)
 	}
 	// Asks the server whether a running Web Console request's track is still exactly the one verified when it was made, its drive's

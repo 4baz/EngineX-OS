@@ -577,6 +577,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/net/display", s.peerNetDisplayGet)
 	s.mux.HandleFunc("POST /peer/analyzer/track", s.servePeerAnalyzerTrack)
 	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
+	s.mux.HandleFunc("GET /api/stems/missing", s.stemsMissingGet)
 	s.mux.HandleFunc("GET /api/stems/requests", s.stemsRequestsGet)
 	s.mux.HandleFunc("POST /api/stems/requests", s.stemsRequestsPost)
 	s.mux.HandleFunc("POST /api/stems/leftovers", s.stemsLeftoversPost)

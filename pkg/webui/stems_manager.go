@@ -32,6 +32,7 @@ import (
 const (
 	stemsActionRecalc    = "recalculate"
 	stemsActionDelete    = "delete"
+	stemsActionRender    = "render" // the first Stems of a song that has none (stems_missing.go)
 	maxStemsRequests     = 200
 	maxStemsPostItems    = 200
 	stemsRunningDeadline = 3 * time.Minute
@@ -46,6 +47,8 @@ type stemsRequest struct {
 	Status      string `json:"status"` // pending, running, done, failed, skipped
 	Reason      string `json:"reason,omitempty"`
 	At          int64  `json:"at"`
+	// Making: the deck has a song's first Stems in Engine's queue, and how that ends is still to come (stemsManagerState.endFirst).
+	Making bool `json:"making,omitempty"`
 	// The track number and library UUID in the Stems file's own name, when they name another library (a Stems file
 	// exported by Engine DJ Desktop). Engine names its render queue entry after that file, so the deck needs them to
 	// recognise its own job. Absent when the file is named after this track and library.
@@ -108,6 +111,10 @@ const (
 	stemsWhyAudioUnreadable = "audio_unreadable"
 	// stemsWhyNotMade ends a Recalculate that Engine had taken into its queue and is through with, without new Stems (#549).
 	stemsWhyNotMade = "not_made"
+	// How a request for a song's first Stems ended (stems_old.go, endFirst; has_stems: it got them some other way meanwhile).
+	stemsWhyHasStems = stems.BlockedHasStems
+	stemsWhyMade     = "made"
+	stemsWhyNoneMade = "none_made"
 )
 
 type stemsManagerState struct {
@@ -381,8 +388,14 @@ func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.S
 		}
 		all = append(all, files...)
 	}
-	// Two listed libraries with one database UUID (a copied stick) cannot be told
-	// apart by (UUID, track id): their rows stay visible but are not actionable.
+	blockTwinLibraries(all, libUUIDs)
+	sortStemRows(all)
+	return all, libs, failed
+}
+
+// blockTwinLibraries: two listed libraries with one database UUID (a copied stick) cannot be told
+// apart by (UUID, track id): their rows stay visible but are not actionable.
+func blockTwinLibraries(all []stems.StemFileInfo, libUUIDs map[string][]int) {
 	for i := range all {
 		u := strings.ToLower(strings.TrimSpace(all[i].LibraryUUID))
 		if u != "" && len(libUUIDs[u]) > 1 {
@@ -392,6 +405,9 @@ func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.S
 			}
 		}
 	}
+}
+
+func sortStemRows(all []stems.StemFileInfo) {
 	slices.SortFunc(all, func(a, b stems.StemFileInfo) int {
 		if c := strings.Compare(a.Drive, b.Drive); c != 0 {
 			return c
@@ -401,7 +417,6 @@ func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.S
 		}
 		return strings.Compare(a.Filename, b.Filename)
 	})
-	return all, libs, failed
 }
 
 // blockReadOnlyStems makes the rows of a library on a read-only drive not actionable: Engine can neither delete nor
@@ -535,11 +550,11 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	if !inputBounded(w, r, &body, 64<<10) {
 		return
 	}
-	if body.Action != stemsActionRecalc && body.Action != stemsActionDelete {
-		fail(w, http.StatusBadRequest, errors.New("action must be recalculate or delete"))
+	if body.Action != stemsActionRecalc && body.Action != stemsActionDelete && body.Action != stemsActionRender {
+		fail(w, http.StatusBadRequest, errors.New("action must be recalculate, render or delete"))
 		return
 	}
-	if body.Action == stemsActionRecalc && PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+	if body.Action != stemsActionDelete && PerfModeBlocksOptionalServices(s.PerformanceMode()) {
 		fail(w, http.StatusConflict, errPerfModeBlocked)
 		return
 	}
@@ -551,7 +566,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	for _, it := range body.Items {
 		want.add(it.LibraryUUID, it.TrackID)
 	}
-	sc := s.stemsActionable(r.Context(), want)
+	sc := s.stemsActionableFor(r.Context(), body.Action, want)
 	// Each item is judged and its audio file read before the list is locked: reading the files must not hold up the deck's polls.
 	type judged struct {
 		it     stemsPostItem
@@ -563,7 +578,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	for _, it := range body.Items {
 		// A rejected item carries a stable reason code, never English prose: the page turns it into text in the
 		// Console's language (`stemsMgrWhy_<code>` in pkg/webui/index.html). Codes: not_identified, changed,
-		// audio_unreadable, already_queued.
+		// audio_unreadable, already_queued, has_stems.
 		j := judged{it: it}
 		key := stemsKey(it.LibraryUUID, it.TrackID)
 		f, ok := sc.known[key]
@@ -571,6 +586,9 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !ok || !pinned:
 			j.reason = stemsWhyNotIdentified
+			if sc.hasStems(it.LibraryUUID, it.TrackID) {
+				j.reason = stemsWhyHasStems
+			}
 		case strings.TrimSpace(it.Token) == "" || it.Token != f.Token:
 			// The row the DJ saw is not this track any more (or the page sent no token): never act on what is there now.
 			j.reason = stemsWhyChanged
@@ -631,6 +649,8 @@ type stemsScan struct {
 	pins  map[string]stemsPin
 	all   []stems.StemFileInfo
 	libs  []stemsLibrary
+	// unread are libraries that could not be read just now; only a look for songs without Stems tells (stemsActionableFor).
+	unread []stemsLibrary
 }
 
 // stemsActionable looks the wanted tracks up and returns the ones the Stems Manager may act on: one row per track, the same file the
@@ -904,6 +924,8 @@ func (s *Server) stemsHandOffProblem(q stemsRequest, sc stemsScan) string {
 					return stemsWhySharedOrigin
 				case stems.BlockedReadOnly:
 					return stemsWhyReadOnly
+				case stems.BlockedHasStems:
+					return stemsWhyHasStems
 				case "":
 				default:
 					why = stemsWhyChanged
@@ -1001,6 +1023,7 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	// The page polls this list every few seconds and does not use the pins: only the deck's hand-out carries them.
 	for i := range out {
 		out[i].Pin = nil
+		out[i].Making = slices.ContainsFunc(st.waiting, func(w stemsWaiting) bool { return w.id == out[i].ID && w.first && !w.removing })
 	}
 	epoch := st.epochLocked()
 	var polled int64
@@ -1023,7 +1046,7 @@ func (st *stemsManagerState) epochLocked() string {
 // asks only while it is idle, so at most one request runs at a time.
 // Before it hands one over, it checks the request again against a fresh scan (stemsHandOffProblem); a request whose track
 // changed since it was made ends there with its reason, and the next waiting one is checked.
-// The deck says how many tracks Engine still has to make Stems of (?left=): while there are two or more, no Recalculate is handed
+// The deck says how many tracks Engine still has to make Stems of (?left=): while there are two or more, only a Delete is handed
 // over, so that a track loses its old Stems only when its turn has come (#549, stems_old.go).
 func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
@@ -1033,8 +1056,9 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
-	held := func(q stemsRequest) bool { return left > 1 && q.Action == stemsActionRecalc }
+	held := func(q stemsRequest) bool { return left > 1 && q.Action != stemsActionDelete }
 	want := stemsWanted{}
+	first, firsts := stemsWanted{}, map[string]bool{} // the next songs without Stems, not a whole library of them for each one handed over
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" {
 			st.mu.Unlock()
@@ -1042,6 +1066,13 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if q := st.reqs[i]; q.Status == "pending" && !held(q) {
+			if q.Action == stemsActionRender {
+				if len(firsts) < stemsFirstsAtOnce && !st.making(q) {
+					waiting, firsts[q.ID] = true, true
+					first.add(q.LibraryUUID, q.TrackID)
+				}
+				continue
+			}
 			waiting = true
 			want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
 		}
@@ -1054,7 +1085,13 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The scan reads the drives: it runs without the lock, and the list is looked at again afterwards.
-	sc := s.stemsActionable(r.Context(), want)
+	scans := map[bool]stemsScan{}
+	if len(want) > 0 {
+		scans[false] = s.stemsActionable(r.Context(), want)
+	}
+	if len(first) > 0 {
+		scans[true] = s.stemsActionableFor(r.Context(), stemsActionRender, first)
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now = time.Now()
@@ -1070,7 +1107,15 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 		if st.reqs[i].Status != "pending" || st.reqs[i].seq > scanned || held(st.reqs[i]) {
 			continue
 		}
-		if why := s.stemsHandOffProblem(st.reqs[i], sc); why != "" {
+		render := st.reqs[i].Action == stemsActionRender
+		if render && (!firsts[st.reqs[i].ID] || scans[true].unreadFor(st.reqs[i])) {
+			continue // not looked at this time, or Engine is writing in its library: at the next poll
+		}
+		if why := s.stemsHandOffProblem(st.reqs[i], scans[render]); why != "" {
+			if why == stemsWhyHasStems {
+				st.reqs[i].Status, st.reqs[i].Reason, st.reqs[i].At = "done", why, now.Unix()
+				continue
+			}
 			st.reqs[i].Status, st.reqs[i].Reason, st.reqs[i].At = "failed", why, now.Unix()
 			continue
 		}
@@ -1154,7 +1199,7 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 	want := stemsWanted{}
 	want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
 	if !requireRemoved && q.Action != stemsActionRecalc {
-		return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
+		return s.stemsHandOffProblem(q, s.stemsActionableFor(ctx, q.Action, want))
 	}
 	libs := s.stemsLibraries()
 	lib, ok := stemsLibraryOf(libs, p.LibraryRoot)
