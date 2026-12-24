@@ -732,11 +732,13 @@ type uiSettings struct {
 
 	// Status only, never saved: the export runs (ON waits for a Rekordbox USB), and
 	// the board is a standalone player without channel faders (#52).
-	ProlinkExportActive bool           `json:"prolinkExportActive"`
-	Player              bool           `json:"player"`
-	Board               string         `json:"board,omitempty"`
-	BuildTag            string         `json:"buildTag,omitempty"`
-	Capabilities        uiCapabilities `json:"capabilities"`
+	ProlinkExportActive bool   `json:"prolinkExportActive"`
+	Player              bool   `json:"player"`
+	Board               string `json:"board,omitempty"`
+	BuildTag            string `json:"buildTag,omitempty"`
+	// "r3" of the release v5.4.0.5-r3: a re-release keeps its version number, so the version alone does not tell which one a deck has.
+	Release      string         `json:"release,omitempty"`
+	Capabilities uiCapabilities `json:"capabilities"`
 	// The role engine-ui-guard applied at Engine's last start (auto resolved).
 	FourDeckRoleActive string `json:"fourDeckRoleActive,omitempty"`
 	TimeZone           string `json:"timezone,omitempty"`
@@ -2107,6 +2109,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	})
 	if ver := s.installedVersion(); ver != "" && ver != "dev" {
 		v.Version = ver
+		v.Release = s.installedReRelease(ver)
 	}
 	compat := deviceCompatible()
 	board := imagePrefix(compat)

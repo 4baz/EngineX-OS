@@ -400,6 +400,16 @@ func (s *Server) installedRelease() string {
 	return releasesig.InstalledRelease(s.installedVersion(), tags)
 }
 
+var reReleaseSuffix = regexp.MustCompile(`^r[1-9]\d?$`)
+
+// installedReRelease is the "r3" of an installed v5.4.0.5-r3, "" for the version's first release.
+func (s *Server) installedReRelease(version string) string {
+	if tail, ok := strings.CutPrefix(strings.TrimPrefix(s.installedRelease(), "v"), version+"-"); ok && reReleaseSuffix.MatchString(tail) {
+		return tail
+	}
+	return ""
+}
+
 func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	current := s.installedVersion()
 	v := updateStatus{Repo: repo, Current: current, checked: time.Now()}

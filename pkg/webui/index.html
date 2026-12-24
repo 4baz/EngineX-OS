@@ -1563,7 +1563,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  if(lastHttps!==null&&lastHttps!==httpsOn)$('consoleQr').src='/api/console-qr?t='+Date.now();
  lastHttps=httpsOn;
  if(lastBt)renderBt();
- if(v.version||v.buildTag){$('version').textContent=(v.version?'v'+v.version:'')+(v.buildTag?(v.version?' · ':'')+v.buildTag:'');$('version').hidden=false}
+ if(v.version||v.buildTag){$('version').textContent=(v.version?verName(v):'')+(v.buildTag?(v.version?' · ':'')+v.buildTag:'');$('version').hidden=false}
  for(const e of document.querySelectorAll('[data-toggle]'))e.checked=!!v[e.dataset.toggle];
  const tg=k=>document.querySelector('[data-toggle="'+k+'"]');
  setVal('spotifySource',v.spotifySource||'auto');
@@ -1895,6 +1895,7 @@ const qs=(s,r)=>(r||document).querySelectorAll(s);
 function go(h){location.hash=h;route()}
 const arr=x=>Array.isArray(x)?x:[];
 function icon(n){const c=$('iconT').content,s=c&&c.firstElementChild?c.firstElementChild.cloneNode(true):document.createElement('i');if(s.firstElementChild)s.firstElementChild.setAttribute('href','#i-'+n);return s}
+const verName=v=>'v'+v.version+(v.release?' '+v.release:''); // a re-release keeps its number
 function modelName(){const b=lastUI&&lastUI.board;return b?MODELS[b]||b:''}
 // A record with a ring for each step to the deck: matching, downloading, analyzing, writing to the library.
 function ring(state,p){const c=$('ringT').content,s=c&&c.firstElementChild?c.firstElementChild.cloneNode(true):document.createElement('i');const n={queued:0,matching:.5,downloading:1+Math.min(1,Math.max(.04,p)),analyzing:2.6,importing:3.5,done:4}[state]||0;
@@ -1989,7 +1990,7 @@ function paint(){const jobsNow=(lastJobs&&lastJobs.jobs)||[],live=jobsNow.filter
  const f=bad[0];$('failBox').hidden=!f;if(f&&$('failBox').dataset.id!==f.id+lang+bad.length){$('failBox').dataset.id=f.id+lang+bad.length;$('failRing').replaceChildren(ring('error',0));setText('failT',f.track.title);setText('failWhy',srvText(f.error));$('failBox').setAttribute('aria-label',t('jError')+': '+f.track.title+'. '+srvText(f.error));setText('failMore',bad.length>1?t('nMoreFailed',bad.length-1):'')}
  const run=jobsNow.filter(j=>!['done','error'].includes(j.state)).sort((a,b)=>(b.progress||0)-(a.progress||0))[0],go1=run?run.id+run.state+Math.round(100*(run.progress||0))+lang:'';$('jobBox').hidden=!run;if(run&&$('jobBox').dataset.id!==go1){$('jobBox').dataset.id=go1;$('jobRing').replaceChildren(ring(run.state,jobPart(run)));setText('jobT',run.track.title);setText('jobHow',t(JOB_T[run.state]||'jQueued')+(run.state==='downloading'?' · '+Math.round(100*Math.min(1,Math.max(0,jobPart(run))))+'%':''))}
  $('jobsNone').hidden=!!jobsNow.length||!lastJobs;const d=dd.find(x=>x.name===$('dropDrive').value),dt=d?(d.kind==='internal'?t('kInternal'):d.name)+' · '+t('free',gb(d.free)):seenDrives?t('noDrive'):'';setText('dropShort',dt);setText('homeDrive',dt);
- setText('model',lastUI?[modelName(),v.buildTag||(v.version?'v'+v.version:'')].filter(Boolean).join(' · '):'');setText('stemsShort',lastStemsData?t('stemsMgrSummary',(lastStemsData.files||[]).length,fmtBytes((lastStemsData.files||[]).reduce((a,f)=>a+(Number(f.sizeBytes)||0),0))):'');
+ setText('model',lastUI?[modelName(),v.buildTag||(v.version?verName(v):'')].filter(Boolean).join(' · '):'');setText('stemsShort',lastStemsData?t('stemsMgrSummary',(lastStemsData.files||[]).length,fmtBytes((lastStemsData.files||[]).reduce((a,f)=>a+(Number(f.sizeBytes)||0),0))):'');
  setText('serverShort',lastAir&&lastAir.serverUrl?t(lastAir.protocol==='shoutcast'?'bcProtoSc':'bcProtoIce')+' · '+lastAir.serverUrl.replace(/^\w+:\/\//,''):'');setText('cfShort',$('cfState').textContent&&t('cfTitle')+': '+$('cfState').textContent);for(const [a,b] of [['tsShort','tsState'],['sshShort','sshState'],['hfShort','hfState']])setText(a,$(b).textContent);
  $('safeNote').hidden=!(lastUI&&lastUI.safeMode)||!$('bootFallback').hidden;const note=!$('bootFallback').hidden||!$('safeNote').hidden||!$('settingsUnsaved').hidden||document.body.classList.contains('offline');document.body.classList.toggle('tight',note)}
 // The choices of a select as buttons. The select stays: it is what is read, set and sent.

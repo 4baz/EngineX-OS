@@ -1831,6 +1831,7 @@ SERVICES_MAIN = """
 
 	// EngineX UI mod: settings owned by stream-sync (see pkg/webui/ui_settings.go).
 	property string scVersion: ""
+	property string scRelease: "" // "r3" of v5.4.0.5-r3: a re-release keeps its version number
 	property string scLang: "@LANG@"
 	property string scKeyboardLayout: "en_US"
 	property var scKeyboardLayouts: ["en_US"]
@@ -9057,6 +9058,7 @@ SERVICES_MAIN = """
 		if (v.colorFxAvailable !== undefined) scColorFxAvailable = !!v.colorFxAvailable
 		scEnsureTidal()
 		if (v.version) scVersion = v.version
+		if (v.version) scRelease = String(v.release || "")
 		if (v.buildTag !== undefined) scBuildTag = String(v.buildTag || "")
 		if (v.language) scLang = v.language
 		if (typeof scModsOffCheck === "function") scModsOffCheck(v)
@@ -18789,7 +18791,7 @@ def edits(dev: bool):
             # #453: the line carries the release page and the console URL, which have no place to break; stock wraps such text anywhere (PlaylistDeckTracklist).
             "	wrapMode: Text.WrapAtWordBoundaryOrAnywhere\n"
             "	Layout.preferredHeight: implicitHeight\n"
-            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`\n"
+            "	text: `EngineX OS ${root.scVersion || versionString}${root.scRelease ? ` ${root.scRelease}` : \"\"}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`\n"
             + ABOUT_ACCESS_CODE_ROW)],
         prefs + "Entries/Analytics.qml": [(
             "\t\tchecked = pAnalyticsEnabled.translator.state\n\t\tPlanck.quit(QuitReasons.AnalyticsChange, false)",

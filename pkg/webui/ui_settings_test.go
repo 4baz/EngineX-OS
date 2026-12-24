@@ -1109,6 +1109,29 @@ func TestHotCueParameterStemsBoardCapabilitiesAndSettingsCopy(t *testing.T) {
 	}
 }
 
+// A re-release (v5.4.0.5-r3) keeps the version number: About and the Web Console say which one it is.
+func TestReReleaseIsShown(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, text string) {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("version.txt", "5.4.0.5\n")
+	srv := httptest.NewServer(New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), VersionFile: filepath.Join(dir, "version.txt")}, nil))
+	defer srv.Close()
+	for tag, want := range map[string]string{"v5.4.0.5-r3": "r3", "v5.4.0.5-r12": "r12", "v5.4.0.5": "", "v5.4.0.4-r5": "", "v5.4.0.5-beta1": "", "test-475-2": "", "": ""} {
+		put("bundle/release-tag", tag+"\n")
+		if _, v := uiPost(t, srv.URL, ""); v.Version != "5.4.0.5" || v.Release != want {
+			t.Errorf("%q: version %q release %q, want %q", tag, v.Version, v.Release, want)
+		}
+	}
+}
+
 func TestBuildTagStatusAndReleaseSuppression(t *testing.T) {
 	oldTag, oldTrack, oldRel := BuildTag, BuildTrack, ReleaseBuild
 	defer func() { BuildTag, BuildTrack, ReleaseBuild = oldTag, oldTrack, oldRel }()

@@ -4631,6 +4631,14 @@ process.stdout.write(TEMPLATE);
         return result.stdout
 
     @unittest.skipUnless(shutil.which("node"), "node is required to run the QML expressions")
+    def test_about_says_which_re_release_it_is(self):
+        """A re-release keeps its version number (v5.4.0.5-r3 is still 5.4.0.5): nobody could tell on the deck which one was installed."""
+        template = self.about_version_text_of("".join(new for _, new in bp.edits(False)[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/Version.qml"]))
+        self.assertTrue(self.about_version_render(template).startswith("EngineX OS 5.4.0.3 <font"))
+        self.assertTrue(self.about_version_render(template.replace("root.scRelease", "'r3'")).startswith("EngineX OS 5.4.0.3 r3 <font"))
+        self.assertIn('if (v.version) scRelease = String(v.release || "")', SRC)
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to run the QML expressions")
     def test_about_access_code_and_console_qr_stay_hidden_until_tapped(self):
         version_edit = "".join(new for _, new in bp.edits(False)[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/Version.qml"])
         # The version line keeps the console address and drops the access code (the old line printed it for every screenshot).
