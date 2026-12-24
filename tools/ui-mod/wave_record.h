@@ -22,6 +22,7 @@ static void wave_record(void *job, const uchar *builder) {
     wf_run_orig(job);
     const int64_t when[2] = {began, wave_record_ms()};
     if (!builder) return;
+    fprintf(stderr, "wave record: %s: state %d, peaks known %d\n", path, wf_i32(builder, WF_BUILDER_STATE_OFF), known);
     const uchar *blocks;
     memcpy(&blocks, builder + WF_B_BLOCKS, sizeof blocks);
     const int32_t head[6] = {known, wf_i32(builder, WF_B_FRAMES), wf_i32(builder, WF_B_CHANNELS), wf_i32(builder, WF_B_COUNT), (int32_t)strlen(path), 0};
