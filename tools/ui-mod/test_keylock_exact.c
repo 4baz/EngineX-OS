@@ -25,6 +25,7 @@ static uintptr_t slot(void *stretcher, unsigned n) { return (*(uintptr_t **)stre
 /* What Engine's ElastiqueReader does for one song: where are you; is that where it should be (every 4096 samples, five samples of patience); the
  * stretch, when it is another one or 4096 samples old; how much do you need; here; give. `to` changes the choice in the middle of it. */
 struct run { double tempo, most, drift; float pitch, asked_pitch; int fixes, out, block, to; };
+static int keep; /* the stretcher is not deleted at the end */
 static struct run play(float rate, double tempo, float key, int to, float (*into)[RATE_MOST * SECONDS * 2 + 65536], int frames) {
     struct run r = {.tempo = tempo, .to = to, .pitch = 1.0f};
     void *e = NULL;
@@ -68,6 +69,8 @@ static struct run play(float rate, double tempo, float key, int to, float (*into
             if (fabs(r.out - ideal) > fabs(r.most)) r.most = r.out - ideal;
         }
     }
+    if (!keep) ((void (*)(void *))slot(e, KEYLOCK_GONE))(e);
+    assert(!keylock_exact_stretch || !keylock_of(e) == !keep); // and nothing of it is left behind for the next one at its address
     return r;
 }
 
@@ -127,7 +130,7 @@ static void check(const char *path) {
     vtable[KEYLOCK_EXACT_PITCH] = official[KEYLOCK_EXACT_PITCH];
     install_keylock(base, page);
     for (unsigned i = 0; i < 17; i++) {
-        const int ours = i == KEYLOCK_IN || i == KEYLOCK_OUT || i == KEYLOCK_NEED || i == KEYLOCK_EXACT_STRETCH || i == KEYLOCK_START || i == KEYLOCK_PLACE;
+        const int ours = i == KEYLOCK_GONE || i == KEYLOCK_IN || i == KEYLOCK_OUT || i == KEYLOCK_NEED || i == KEYLOCK_EXACT_STRETCH || i == KEYLOCK_START || i == KEYLOCK_PLACE;
         assert((vtable[i] != official[i]) == ours);
     }
 
@@ -182,12 +185,13 @@ static void check(const char *path) {
     assert(r.out == off.out && !memcmp(heard[0], again[0], (size_t)r.out * sizeof(float)) && r.asked_pitch == off.asked_pitch);
 
     // More stretchers than places: the one that was not used for longest gives way.
-    song_on = 1;
+    song_on = keep = 1;
     for (int i = 0; i < SC_KEYLOCK_STRETCHERS + 3; i++) {
         __atomic_fetch_add(&sfx_ticks, 1, __ATOMIC_RELAXED);
         r = play(rate, 2, 1, -1, heard, rate / 10);
         assert(fabs(r.most) < SC_KEYLOCK_FAR + 1.6);
     }
+    keep = 0;
     memset(keylocks, 0, sizeof keylocks);
     keylock_exact_stretch = NULL;
 }

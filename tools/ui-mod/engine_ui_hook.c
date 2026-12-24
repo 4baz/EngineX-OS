@@ -10039,13 +10039,14 @@ static void install_sync_phase(uintptr_t base, size_t page) {
 }
 
 /* keylock_exact.h in Engine. A deck with key lock drives its time stretcher in blocks, always in this order: where are you, (another stretch,) how much
- * do you need, here it is, (work,) give me what is ready. All of it goes through the stretcher's vtable, so six slots of it are ours. While the choice
+ * do you need, here it is, (work,) give me what is ready. All of it goes through the stretcher's vtable, so seven slots of it are ours. While the choice
  * is `stock` they pass everything on; a change of the choice counts from the next block on, 12 ms later. */
-enum { KEYLOCK_IN = 5, KEYLOCK_OUT = 7, KEYLOCK_NEED = 11, KEYLOCK_EXACT_PITCH = 13, KEYLOCK_EXACT_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
+enum { KEYLOCK_GONE = 1, KEYLOCK_IN = 5, KEYLOCK_OUT = 7, KEYLOCK_NEED = 11, KEYLOCK_EXACT_PITCH = 13, KEYLOCK_EXACT_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
 static struct sc_keylock keylocks[SC_KEYLOCK_STRETCHERS];
 static int (*keylock_in)(void *self, float *const *in, int n), (*keylock_out)(void *self, float *const *out), (*keylock_need)(void *self), (*keylock_start)(void *self);
 static int (*keylock_exact_pitch)(float pitch, void *self, float *stretch, int sync), (*keylock_exact_stretch)(float stretch, void *self, float *pitch, int sync);
 static int64_t (*keylock_place)(void *self);
+static void (*keylock_gone)(void *self);
 
 static struct sc_keylock *keylock_of(const void *self) { return sc_keylock_find(keylocks, self, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED)); }
 
@@ -10110,6 +10111,13 @@ static int64_t hook_keylock_place(void *self) {
     return k && k->on ? sc_keylock_place(k, says) : says;
 }
 
+// It is deleted: the next one at this address must not find the tempo of this one.
+static void hook_keylock_gone(void *self) {
+    struct sc_keylock *k = keylock_of(self);
+    if (k) __atomic_store_n(&k->stretcher, NULL, __ATOMIC_RELEASE);
+    keylock_gone(self);
+}
+
 static void install_keylock(uintptr_t base, size_t page) {
     if (!hf_on(HF_SONG_SOUND) || !build || !build->keylock_vtable) return;
     uintptr_t *slots = (uintptr_t *)(base + build->keylock_vtable);
@@ -10138,6 +10146,8 @@ static void install_keylock(uintptr_t base, size_t page) {
     keylock_exact_stretch = (int (*)(float, void *, float *, int))slots[KEYLOCK_EXACT_STRETCH];
     keylock_start = (int (*)(void *))slots[KEYLOCK_START];
     keylock_place = (int64_t (*)(void *))slots[KEYLOCK_PLACE];
+    keylock_gone = (void (*)(void *))slots[KEYLOCK_GONE];
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_GONE, (uintptr_t)hook_keylock_gone, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_IN, (uintptr_t)hook_keylock_in, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_OUT, (uintptr_t)hook_keylock_out, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_NEED, (uintptr_t)hook_keylock_need, page);

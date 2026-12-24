@@ -20,7 +20,7 @@
 #ifndef SC_KEYLOCK_FAR
 #define SC_KEYLOCK_FAR 2.0 /* of 512 samples, 0.05 ms: how far off the song may be before the length changes */
 #endif
-#define SC_KEYLOCK_STRETCHERS 32 /* four decks have at most a handful alive; the others are gone */
+#define SC_KEYLOCK_STRETCHERS 32 /* four decks have at most a handful alive */
 
 struct sc_keylock {
     void *stretcher;  /* NULL: free */
@@ -107,8 +107,7 @@ static struct sc_keylock *sc_keylock_find(struct sc_keylock *all, const void *st
         }
     return NULL;
 }
-/* The same, and a place for a new one: that of the stretcher that was not used for longest. Engine deletes them without a word to us, and a new one
- * at an old address starts with a reset, which clears its state. */
+/* The same, and a place for a new one: a free one, or that of the stretcher that was not used for longest. */
 static struct sc_keylock *sc_keylock_take(struct sc_keylock *all, void *stretcher, unsigned tick) {
     for (int tries = 0; tries < 3; tries++) {
         struct sc_keylock *k = sc_keylock_find(all, stretcher, tick), *old = &all[0];

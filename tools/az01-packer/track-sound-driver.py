@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 
 TONES = (10000, 15000, 18000, 19000)
-CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat")
+TRACK_CASES = ("sound", "loud", "moves", "loads", "four", "keylock", "kmoves", "beat")
 
 
 def songs(folder):
@@ -100,9 +100,9 @@ if "--songs" in sys.argv:
     sys.exit(0)
 
 head = open(os.path.join(HERE, "stem-fx-driver.py")).read()  # the probe, the sound card's recording, the panel, loading with Stems
-mine, sys.argv[1:] = sys.argv[1:], [x for x in sys.argv[1:] if x not in CASES]  # that driver has other cases
+mine, sys.argv[1:] = sys.argv[1:], [x for x in sys.argv[1:] if x not in TRACK_CASES]  # that driver has other cases
 exec(compile(head[:head.index("if not until(lambda: seen[0], bool, 150, 1):")], "stem-fx-driver.py", "exec"), globals())
-a.cases = [x for x in mine if x in CASES]
+a.cases = [x for x in mine if x in TRACK_CASES]
 DECKS = (1, 2, 3, 4) if a.board in ("JC11", "JC11S", "JP21", "JP24") else (1, 2)
 
 
