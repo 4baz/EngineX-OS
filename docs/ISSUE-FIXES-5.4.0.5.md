@@ -107,6 +107,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r3: #544 Songs stay clean when their tempo is changed, with Key Lock on and off (Track Sound)** | `song_reader.h`, `song_guard.h`, `keylock_curve.h`, `engine_ui_hook.c`, `live_stems.h`, `pkg/webui`, Profile → Playback | 1145, 1146, 1147, 1148, 1149 | `19b6149ac`, `afafcb681` | every model: nobody has heard it on a unit yet | |
 | **r3: #545 Stems made on the deck can survive Engine DJ's "Export Stems"** | `stems_home.h`, `engine_ui_hook.c`, `internal/stems`, `pkg/webui` | 1150 | `9829dc4a3` | a sync by the real Engine DJ Desktop with Export Stems on | |
 | **r3: #546 The Stems Manager finds the tracks whose Stems can get better, and checks all of them at once** | `pkg/webui/index.html` | 1151 | `c508815dd` | - | |
+| **r3: The shadow of a new song shows the source's own waveform within seconds** | `wave_share.h`, `engine_ui_hook.c`, `pkg/webui` (`shadow_engine_wave.go`, `shadow_engine_wave_draw.go`), `build_packs.py` | 1152, 1153, 1154 | `7f0661034`, `c591fb2b5` | two real linked players, a song in no library | |
 
 ## 1b. Deferred to the next update
 
