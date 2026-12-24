@@ -21,8 +21,9 @@ cases: sound   four tones at 0, +2 and -6 %: the level of each, and the stronges
        kmoves  the moves of above, and the choice changed in the middle of the sound
        beat    two decks in SYNC on the same beat, one with Key Lock and one without, at tempos of 0.02 to 16 % and with two songs of 127.93 and 126.31
                BPM: how far apart their beats are heard, TRACK_BEAT seconds each way (default 40; 300 shows that nothing adds up); then the leader moves
-       same    two decks in SYNC at the same place of the same song, both with Key Lock, TRACK_SAME='1.5 -6' %: how loud the two are together, against one of them, by
-               band: +6 dB is the same sound twice, +3 dB two strangers; a minute after a start, then after jumps, a hot cue, and moves of the tempo
+       same    two decks in SYNC at the same place of the same song, TRACK_SAME='1.5 -6' %, TRACK_LOCKS='0 1': how loud the two are together, against one of them, by
+               band: +6 dB is the same sound twice, +3 dB two strangers; a minute after SYNC, then after a hot cue, a beat jump, and moves of the tempo;
+               and how far deck 2 is behind for every second of it. TRACK_WAYS=official for a software without Track Sound; same.jsonl has all of it
 Everything is written to results.txt as a line of its own; the log of the hook is in engine.log."""
 import os
 import sys
@@ -549,30 +550,40 @@ def case_beat():
     tempo(1, 0)
 
 
-SAME_BANDS = ((80, 250), (250, 1000), (1000, 3000), (3000, 8000), (8000, 16000))
+SAME_BANDS = ((85, 120), (900, 1100), (2700, 3300), (7200, 8800), (11000, 13000))
 
 
-def together(one, two, late):
-    """The level of the two together over the level of one, for each half second and band; and how many samples more than `late` the second one is behind."""
-    n = len(one)
+def together(one, two):
+    """Two decks with the same song: how loud they are together, over one of them, by band and for every 0.2 s; the same when the second is laid on the first,
+    in dB for each band; and the place of the second for every second, in samples behind the first."""
+    n, look = len(one) // RATE * RATE, RATE // 5
+    one, two = one[:n], two[:n]
     f, a_, b_ = np.fft.rfftfreq(n, 1 / RATE), np.fft.rfft(one), np.fft.rfft(two)
-    b_ = b_ * np.exp(2j * np.pi * f * late / RATE)
-    cross = np.conj(a_) * b_ * (f > 300) * (f < 12000)
-    c = np.fft.irfft(cross, 8 * n)
-    k = int(np.argmax(np.concatenate([c[-8000:], c[:8000]])))
-    rows = []
-    for lo, hi in SAME_BANDS:
-        band = (f >= lo) * (f < hi)
-        u, v = np.fft.irfft(a_ * band, n), np.fft.irfft(b_ * band, n)
-        v *= np.sqrt(np.mean(u ** 2) / max(np.mean(v ** 2), 1e-20))
-        half = RATE // 2
-        rows.append([10 * np.log10(2 * np.sum((u[i:i + half] + v[i:i + half]) ** 2) / max(np.sum(u[i:i + half] ** 2 + v[i:i + half] ** 2), 1e-20) + 1e-9) for i in range(0, n - half + 1, half)])
-    return np.array(rows), (k - 8000) / 8
+
+    def behind(x, y, reach):
+        size = 2 * len(x)
+        g = np.fft.rfftfreq(size, 1 / RATE)
+        c = np.fft.irfft(np.conj(np.fft.rfft(x, size)) * np.fft.rfft(y, size) * (g > 300) * (g < 12000), 8 * size)
+        c = np.concatenate([c[-8 * reach:], c[:8 * reach + 1]])
+        return (int(np.argmax(c)) - 8 * reach) / 8
+
+    more = behind(one[:10 * RATE], two[:10 * RATE], 2400)
+    near = int(round(more))
+    track = [near + behind(one[i:i + RATE], two[i + near:i + near + RATE], 200) for i in range(max(0, -near), n - RATE - abs(near), RATE)]
+
+    def levels(b2):
+        rows = []
+        for lo, hi in SAME_BANDS:
+            band = (f >= lo) * (f < hi)
+            u, v = np.fft.irfft(a_ * band, n), np.fft.irfft(b2 * band, n)
+            v *= np.sqrt(np.mean(u ** 2) / max(np.mean(v ** 2), 1e-20))
+            rows.append([10 * np.log10(2 * np.sum((u[i:i + look] + v[i:i + look]) ** 2) / max(np.sum(u[i:i + look] ** 2 + v[i:i + look] ** 2), 1e-20) + 1e-9) for i in range(0, n - look + 1, look)])
+        return np.array(rows)
+    return levels(b_), [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in levels(b_ * np.exp(2j * np.pi * f * more / RATE))], track
 
 
 def case_same():
-    one_box = a.board not in ("JP07", "JP08", "JP13", "JP14")
-    if one_box:  # deck 1 in the main output, deck 2 in the headphones
+    if a.board not in ("JP07", "JP08", "JP13", "JP14"):  # deck 1 in the main output, deck 2 in the headphones: both go through the same mixer
         for path, field, value in (("Channel1/PFL", "state", False), ("Channel2/PFL", "state", True), ("Channel1/Fader", "value", 1.0), ("Channel2/Fader", "value", 0.0),
                                    ("Channel1/Volume/Level", "value", 1.0), ("Channel2/Volume/Level", "value", 0.0), ("Cue/CueMix/Blend", "value", 0.0),
                                    ("Cue/Volume/Level", "value", 0.7), ("Output/Volume/Level", "value", 0.7), ("Crossfader", "value", 0.5)):
@@ -580,15 +591,16 @@ def case_same():
                 put("/Engine/Mixer/" + path, field, value)
             except RuntimeError as e:
                 say("INFO", "mixer", repr(e)[:120])
-    rate = 48000 if "48000" in os.environ.get("TRACK_SONG", "same-44100") else 44100
+    song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
+    rate, long_ = 48000 if "48000" in song else 44100, float(os.environ.get("TRACK_BEAT", "60"))
 
     def tap_(path):
         put(path, "state", True)
         time.sleep(0.1)
         put(path, "state", False)
 
-    def places():
-        return js("[1,2].map(d=>tr('/Engine/Deck'+d+'/Track/TrackPosition').unnormalized).join()")
+    def both(path):  # on both decks in one moment: Quantize lets them go at the same beat
+        js("(function(){for(const d of [1,2]){const t=tr('/Engine/Deck'+d+'/Track/%s');t.state=true;later(80,\"tr('/Engine/Deck\"+d+\"/Track/%s').state=false\")}return 1})()" % (path, path))
 
     def join():
         """Deck 2 goes to where deck 1 is, and SYNC, pressed anew, puts it on the beat."""
@@ -599,80 +611,75 @@ def case_same():
             time.sleep(0.2)
             tap_("/Engine/Deck2/Sync")
             time.sleep(2)
-            one, two = (float(v) for v in str(places()).split(","))
+            one, two = (float(v) for v in str(js("[1,2].map(d=>tr('/Engine/Deck'+d+'/Track/TrackPosition').unnormalized).join()")).split(","))
             if abs(two - one) < 0.12 * rate:
-                return True
+                return
         say("INFO", "same", "deck 2 is not beside deck 1: %.0f and %.0f" % (one, two))
-        return False
 
-    def record(seconds):
+    def look(text, seconds, floor=None):
         at, count = frames(), int(seconds * RATE)
         until(frames, lambda n: n >= at + count, seconds * 20 + 20, 0.1)
         with open(PCM, "rb") as f:
             f.seek(at * 4 * a.channels)
             x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
-        return x[:, 0].copy(), x[:, 2 * BEAT_PAIR].copy()
-
-    def both(path):
-        js("(function(){for(const d of [1,2]){const t=tr('/Engine/Deck'+d+'/Track/%s');t.state=true;later(80,\"tr('/Engine/Deck\"+d+\"/Track/%s').state=false\")}return 1})()" % (path, path))
-
-    js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
-       "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
-    song = os.environ.get("TRACK_SONG", "same-44100") + ".wav"
-
-    def look(text, seconds, floor=None):
-        one, two = record(seconds)
-        if os.environ.get("TRACK_KEEP"):
-            np.save("%s/keep-%02d.npy" % (os.environ["TRACK_KEEP"], len(os.listdir(os.environ["TRACK_KEEP"]))), np.array([one, two], dtype=np.float32))
-        rows, more = together(one, two, 0)
-        detail = "; ".join("%d to %d Hz %+.2f dB, lowest half second %+.2f" % (lo, hi, 10 * np.log10(np.mean(10 ** (r / 10))), r.min()) for (lo, hi), r in zip(SAME_BANDS, rows)) + "; %+.2f samples apart, laid on each other %s dB" % (more, " ".join("%+.2f" % (10 * np.log10(np.mean(10 ** (r / 10)))) for r in together(one, two, more)[0]))
+        rows, laid, track = together(x[:, 0].copy(), x[:, 2 * BEAT_PAIR].copy())
+        mean = [float(10 * np.log10(np.mean(10 ** (r / 10)))) for r in rows]
+        low, moves = [float(np.percentile(r, 5)) for r in rows], [float(np.sqrt(np.mean(np.diff(r) ** 2))) for r in rows]
+        with open(os.path.join(a.out, "same.jsonl"), "a") as f:
+            f.write(json.dumps({"what": text, "mean": mean, "low": low, "moves": moves, "laid": laid, "track": track}) + "\n")
+        detail = "together over one, at 100 Hz, 1, 3, 8, 12 kHz: mean %s, lowest 5 %% %s, from look to look %s dB; deck 2 %+.2f samples behind, %.2f to and fro in a minute; laid on deck 1 %s dB" % (
+            *[" ".join("%+.1f" % v for v in w) for w in (mean, low, moves)], np.median(track), np.ptp(track), " ".join("%+.2f" % v for v in laid))
         if floor is None:
             say("INFO", text, detail)
         else:
-            check(min(10 * np.log10(np.mean(10 ** (r / 10))) for r in rows) > floor, text, detail)
-        return more
+            check(min(mean) > floor, text, detail)
 
+    js("(function(){for(const p of ['/Engine/Deck1/Quantize','/Engine/Deck2/Quantize','/Engine/Master/QuantizeEnabled','/Client/Preferences/Profile/Application/QuantizeToGrid']){"
+       "const t=tr(p);if(t&&t.state!==undefined)t.state=true}return 1})()")
     load_song(song, 1), load_song(song, 2)
     cue = False
-    for name in ["reference"] + os.environ.get("TRACK_WAYS", "stock clean").split():
-        sound("clean" if name == "reference" else name)
-        for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()]:
-            for d in (1, 2):
-                put("/Engine/Deck%d/Play" % d, "state", False)
-                put("/Engine/Deck%d/Track/KeyLock" % d, "state", name != "reference")
-                go_to(4, d)
-            tempo(1, pct)
-            time.sleep(0.5)
-            put("/Engine/Deck1/Play", "state", True)
-            tap_("/Engine/Deck1/RequestMaster")
-            put("/Engine/Deck2/Play", "state", True)
-            time.sleep(0.5)
-            join()
-            floor, text = 5.5 if name == "clean" else None, "%s, two decks %s Key Lock, %+.1f %%, " % (name, "without" if name == "reference" else "with", pct)
-            look(text + "a start", float(os.environ.get("TRACK_BEAT", "40")), floor)
-            for _ in range(2):
-                time.sleep(0.37)
+    for name in os.environ.get("TRACK_WAYS", "stock clean").split():  # `official`: a software that has no Track Sound
+        if name != "official":
+            sound(name)
+        for lock in [bool(int(v)) for v in os.environ.get("TRACK_LOCKS", "0 1").split()]:
+            for pct in [float(v) for v in os.environ.get("TRACK_SAME", "1.5 -6").split()]:
+                for d in (1, 2):
+                    put("/Engine/Deck%d/Play" % d, "state", False)
+                    put("/Engine/Deck%d/Track/KeyLock" % d, "state", lock)
+                    go_to(4, d)
+                tempo(1, pct)
+                time.sleep(0.5)
+                put("/Engine/Deck1/Play", "state", True)
+                tap_("/Engine/Deck1/RequestMaster")
+                put("/Engine/Deck2/Play", "state", True)
+                time.sleep(0.5)
                 join()
-                look(text + "deck 2 jumps away and back", 8, floor)
-            for path in ("QuickCue1", "BeatJump/JumpForward"):  # on both decks at once: Quantize lets them go at the same beat
-                if js("tr('/Engine/Deck1/Track/%s')?1:0" % path):
-                    if path == "QuickCue1" and not cue:  # the first time it is set
+                floor, text = 5.5 if name == "clean" else None, "%s, two decks %s Key Lock, %+.1f %%, " % (name, "with" if lock else "without", pct)
+                look(text + "SYNC pressed", long_, floor)
+                if js("tr('/Engine/Deck1/Track/QuickCue1')?1:0"):
+                    if not cue:  # the first time it is set
                         cue = True
-                        both(path)
+                        both("QuickCue1")
                         time.sleep(3)
-                    both(path)
-                    time.sleep(3)
-                    look(text + "after " + path, 8, floor)
-            for i in range(60):
-                tempo(1, pct + 3 * np.sin(i / 5.0))
-                time.sleep(0.1)
-            tempo(1, pct)
+                    both("QuickCue1")
+                    time.sleep(4)
+                    look(text + "after a hot cue", 12, floor)
+                if js("tr('/Engine/Deck1/Track/BeatJump/JumpForward')?1:0"):
+                    tap_("/Engine/Deck1/Track/BeatJump/JumpForward")
+                    time.sleep(1.5)
+                    tap_("/Engine/Deck2/Track/BeatJump/JumpForward")
+                    time.sleep(2.5)
+                    look(text + "after a beat jump of the leader, then deck 2", 12, floor)
+                for i in range(60):
+                    tempo(1, pct + 3 * np.sin(i / 5.0))
+                    time.sleep(0.1)
+                tempo(1, pct)
+                time.sleep(2.5)
+                look(text + "after the tempo has moved by +-3 %", 12, floor)
+        if name == "clean" and lock:  # and the choice is made while they play
+            sound("stock"), sound("clean")
             time.sleep(1)
-            look(text + "after the tempo has moved by +-3 %", 10, floor)
-            if name == "clean":  # and the choice is made while they play
-                sound("stock"), sound("clean")
-                time.sleep(1)
-                look(text + "Track Sound to Stock and back", 8, floor)
+            look(text + "Track Sound to Stock and back", 8, floor)
     for d in (1, 2):
         put("/Engine/Deck%d/Play" % d, "state", False)
     tempo(1, 0)
