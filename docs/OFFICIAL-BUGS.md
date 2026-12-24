@@ -188,7 +188,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | SC6000: the touch screen is dead after some starts | measured on a unit (PR #385) | 582 | none | `enginex-sc6000-touch` tries once more | no check yet | - |
 | A cable carries only a tenth of what it can (100 instead of 1000 Mbit) | read 5.0.4, 5.3.0, 5.4.0: the start script asks for it | 84 | none | the same line with 1000 (`boot-activate.sh`, `enginex-debloat`) | step 3 above | - |
 | Started on battery, the screen is as bright as on mains power (PRIME GO, GO+, Mixstream Pro Go) | measured 5.4.0; read 5.3.0 (same code) | 614, #350 | none, only by its table | `install_battery_brightness_fix()` | code check; `battery-brightness-armhf` | - |
-| PRIME 4, 4+, 2, GO and GO+ start five seconds later than they need to | measured 5.4.0; read 5.3.0 (same code); 5.0.4 did not wait at this place | 1132 | `input-wait` | the start goes on while the sound input comes up | code check; `input-wait-armhf` | - |
+| PRIME 4, 4+, 2, GO and GO+ start five seconds later than they need to | measured 5.4.0; read 5.3.0 (same code); 5.0.4 does not have it in this form | 1132 | `input-wait` | the start goes on while the sound input comes up | code check; `input-wait-armhf` | - |
 | The date is wrong where Google's time servers cannot be reached | measured (official system in a bench, 5.3.0) | 31 | none | other time servers beside them | `tools/az01-packer/test_timesync_sandbox.sh` starts with the official system | - |
 | All units of the second generation answer with the same secret key for remote access | measured 5.4.0 (four official root file systems) | 749, #494 | none | each unit makes its own | `tools/az01-packer/test_gen2_ssh_hostkey.sh` | - |
 | The mode in which the unit is a USB device of a computer ends early | read 5.0.4, 5.3.0, 5.4.0: a missing space in `setup-usb-gadget.sh` | - | none | `enginex-debloat` | step 3 above | - |
@@ -227,8 +227,9 @@ Our debt: for these a new official version cannot be asked quickly whether it st
 3. **Hangs at the start after a power cut** (7, 502): known how to do it by hand, only done with 5.3.0; belongs into a script.
 4. **A drive is pulled while a playlist is removed or dragged** (955, 956, 974): it was measured by hand; there is no script that does it with the official software alone.
 5. **LINE throws the song out** (765) and **Instant Double misses the other unit's deck** (480): only our side is tested.
-6. **Red songs, double entries and vanished playlists after a sync** (406, 453, 454, 466, 429) and **a library that is not opened** (147): the tests begin with a damaged library and check our repair, not what the official
-   program does with it.
+6. **Red songs, double entries and vanished playlists after a sync** (406, 453, 454, 466, 429), **a library that is not opened** (147), **missing covers** (428, 543), **the history that only
+   grows** (426), slow playlists of a big library, the rekordbox update that adds nothing, folder names that end with a space: the tests begin with a damaged library and check our repair,
+   not what the official program does with it.
 7. **Refused songs and logins of TIDAL** (923, 477, 625, 601): needs the official program against a stand-in for TIDAL, without our service.
 8. **Wi-Fi and cable** (192, 193, 425, 258), **the touch screen of the SC6000** (582), **the sleeping drive of the PRIME 4**: need the real unit.
 9. **Flanger, clicks of the effects, Sync Time**: small, could be measured in the sound.

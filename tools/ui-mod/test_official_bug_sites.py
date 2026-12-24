@@ -39,6 +39,12 @@ class BookTest(unittest.TestCase):
         self.assertGreater(len(named), 50)
         self.assertEqual(named - have, set())
 
+    def test_a_repair_without_a_check_is_in_the_list_of_our_debt(self):
+        debt = set(re.findall(r"\b\d+\b", BOOK[BOOK.index("## Repairs without a check"):]))
+        for line in self.rows():
+            if line.split(" | ")[5].startswith("no check yet"):
+                self.assertLessEqual({n for n in line.split(" | ")[2].split(", ") if n.isdigit()}, debt, line[:90])
+
     def test_the_files_and_switches_named_exist(self):
         for path in set(re.findall(r"`((?:tools|pkg|docs|rootfs-overlay)/[\w./-]+)", BOOK)):
             self.assertTrue((REPO / path).exists(), path)
