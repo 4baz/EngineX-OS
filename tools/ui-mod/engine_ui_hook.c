@@ -10305,10 +10305,16 @@ static void hook_keylock_tempo(double speed, void *reader) {
     keylock_tempo(speed, reader);
     double *const asked = (double *)((char *)reader + READER_STRETCH + sizeof(double));
     const double off = *asked * speed - 1;
-    if (!(off > 1e-9 || off < -1e-9) || !(off < 2e-5 && off > -2e-5) || ((int64_t)SONG_FIELD(reader, READER_LAST, double) & (LOOK - 1))) return;
-    struct sc_curve *k = keylock_of(keylock_core(SONG_FIELD(reader, READER_STRETCHER, void *)));
+    if (!(off > 1e-9 || off < -1e-9) || !(off < 2e-5 && off > -2e-5)) return;
+    const int64_t last = (int64_t)SONG_FIELD(reader, READER_LAST, double);
+    if (last & (LOOK - 1)) return;
+    void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *); // Engine itself does not touch it here
+    struct sc_curve *k = stretcher ? keylock_of(keylock_core(stretcher)) : NULL;
     if (!k || !__atomic_load_n(&song_on, __ATOMIC_RELAXED)) return;
-    if (k->speed != speed) k->speed = speed, k->stands = 0;
+    const uint32_t look = (uint32_t)(last / LOOK);
+    if (k->speed != speed || look - k->look > 1) k->stands = 0; // a look in between that is missing: the reader had what it asked for, so the speed was another one
+    k->speed = speed;
+    k->look = look;
     if (++k->stands < STANDS) return;
     k->stands = 0;
     *asked *= 1 + 4e-5;

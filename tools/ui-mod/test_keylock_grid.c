@@ -324,6 +324,28 @@ static double place_of_clicks(const struct plan *p, double slower, int named, do
     return far;
 }
 
+/* A tempo that goes to and fro between two values too near to each other for Engine's reader, another one in every block: it moves, so it is left alone, however long
+ * that lasts. When it stands the reader has it a tenth of a second later. */
+static void to_and_fro(void) {
+    static struct deck d;
+    sfx_ticks += 1000;
+    song_rate = 44100;
+    make(&d, 44100, 1);
+    tempo(&d, 1.5);
+    begin(&d, 5000);
+    const double one = d.speed, other = one * 1.000009;
+    for (int i = 0; i < 100000; i++) {
+        d.speed = i < 90000 && i / 225 % 2 == 0 ? one : other;
+        ((void (*)(double, void *))slot(d.reader, 3))(d.speed, d.reader);
+        next(&d);
+        if (i == 89999 && SONG_FIELD(d.reader, READER_STRETCH, double) != 1 / one) {
+            fprintf(stderr, "FAIL the reader was given another stretch while the tempo moved\n");
+            exit(1);
+        }
+    }
+    assert(fabs(SONG_FIELD(d.reader, READER_STRETCH, double) * other - 1) < 1e-12);
+}
+
 /* One start on a low tone: the furthest it is from the song, and its sharpest corner over that of the tone. */
 static void one_start(double begin_at, double percent, double rate, double *apart, double *corner) {
     static struct deck d;
@@ -465,7 +487,7 @@ static void check(const char *path) {
             song_sound_poll();
             assert(song_plays && keylock_rooms);
         }
-        if (stage == 1) all_rates(b->name);
+        if (stage == 1) all_rates(b->name), to_and_fro();
         for (unsigned i = 0; i < PLANS && !getenv("RATES_ONLY"); i++) {
             const struct plan *p = &plans[i];
             song_of_noise();

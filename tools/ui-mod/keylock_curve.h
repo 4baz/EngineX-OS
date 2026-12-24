@@ -44,6 +44,7 @@ struct sc_curve {
     double aside;               /* ours is so much behind it (keylock_grid.h) */
     float stretch;              /* what Engine asked for */
     double speed;               /* the deck's, while the reader has another stretch than it asks for (hook_keylock_tempo), */
+    uint32_t look;              /* when that was seen last, */
     int stands;                 /* and for how long it has been that */
     uint32_t seen;              /* samples taken */
     uint32_t first, last;       /* the places that wait */
