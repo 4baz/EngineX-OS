@@ -16,7 +16,7 @@ from test_stems_reanalyze_qml import run_node
 
 CHANGED = "This track changed or could not be checked. Open it again from the list and try again."
 CHANGED_AFTER = "This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it."
-COULD_NOT_START = "The Stems were removed but the new analysis could not start. Tap Stems to analyze the track."
+COULD_NOT_START = "The new analysis could not start. The track keeps its old Stems."
 
 # Every way the number can come to mean another song after the question opened.
 CHANGES = [

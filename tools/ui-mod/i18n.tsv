@@ -1007,13 +1007,13 @@ Analyze Again?	再次分析？	再次分析？	¿Analizar de nuevo?
 Analyze Again	再次分析	再次分析	Analizar de nuevo
 Re-analyze	重新分析	重新分析	Volver a analizar
 This track is loaded on a deck. Eject it from every deck before changing its Stems.	这首曲目已载入。请先从所有播放台弹出曲目，再更改其分轨。	這首曲目已載入。請先從所有播放台退出曲目，再更改其分軌。	Esta pista está cargada. Expúlsala de todos los decks antes de modificar sus Stems.
-This track already has Stems. Delete them and analyze the track again?	此曲目已有 Stems。删除后重新分析该曲目？	此曲目已有 Stems。刪除後重新分析該曲目？	Esta pista ya tiene Stems. ¿Borrarlos y analizar la pista de nuevo?
+This track already has Stems. Analyze it again? The old ones are replaced when the new ones are ready.	此曲目已有 Stems。重新分析？新的 Stems 完成后才会替换旧的。	此曲目已有 Stems。重新分析？新的 Stems 完成後才會取代舊的。	Esta pista ya tiene Stems. ¿Analizarla de nuevo? Los antiguos se sustituyen cuando los nuevos están listos.
 This track is loaded on a deck. Eject it from every deck before analyzing it again.	此曲目已载入碟轨。请先从所有碟轨弹出，再重新分析。	此曲目已載入碟軌。請先從所有碟軌彈出，再重新分析。	La pista está cargada en un deck. Expúlsala de todos los decks antes de analizarla de nuevo.
 A deck's state is unknown. Try again in a moment.	无法确认碟轨状态。请稍后再试。	無法確認碟軌狀態。請稍後再試。	No se conoce el estado de un deck. Inténtalo de nuevo en un momento.
 Analyze again is already running. Wait for it to finish.	正在重新分析，请等待其完成。	正在重新分析，請等待其完成。	Ya se está analizando de nuevo. Espera a que termine.
 Analyze again is not available.	无法使用重新分析。	無法使用重新分析。	Analizar de nuevo no está disponible.
 Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.	重新分析未完成。若曲目没有 Stems，请点按 Stems 进行分析。	重新分析未完成。若曲目沒有 Stems，請點按 Stems 進行分析。	El nuevo análisis no terminó. Si la pista no muestra Stems, toca Stems para analizarla.
-The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.	Stems 已删除，但无法开始新的分析。请点按 Stems 分析该曲目。	Stems 已刪除，但無法開始新的分析。請點按 Stems 分析該曲目。	Se quitaron los Stems pero no se pudo iniciar el nuevo análisis. Toca Stems para analizar la pista.
+The new analysis could not start. The track keeps its old Stems.	无法开始新的分析。曲目保留原来的 Stems。	無法開始新的分析。曲目保留原來的 Stems。	El nuevo análisis no pudo empezar. La pista conserva sus Stems antiguos.
 Delete Stems	删除 Stems	刪除 Stems	Borrar Stems
 Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
 Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.

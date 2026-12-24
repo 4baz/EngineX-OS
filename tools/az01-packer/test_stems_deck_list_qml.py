@@ -70,7 +70,7 @@ scReRoute(row(3), false);                               // the swipe's old call:
 const q = asks()[0];
 assert.equal(q.msg.title, 'Analyze Again?');
 assert.deepEqual(q.msg.options.map(o => o.text), ['Cancel', 'Analyze Again']);
-assert.equal(q.message, 'This track already has Stems. Delete them and analyze the track again?');
+assert.equal(q.message, 'This track already has Stems. Analyze it again? The old ones are replaced when the new ones are ready.');
 q.cb(Prompt.AcceptRole);
 assert.deepEqual(scReFlow, {uid: '42', warned: false});  // the deck flow object is unchanged
 scReRemoved([42]);

@@ -10929,7 +10929,7 @@ SERVICES_MAIN = """
 			})
 			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
 			if (del) p.message = scT("Delete the Stems of this track? They are not analyzed again.")
-			else p.message = scT("This track already has Stems. Delete them and analyze the track again?")
+			else p.message = scT("This track already has Stems. Analyze it again? The old ones are replaced when the new ones are ready.")
 			p.finished.connect(function(role) {
 				if (scReAsking !== tok) return
 				scReAsking = ""
@@ -11159,7 +11159,7 @@ SERVICES_MAIN = """
 	}
 	function scReRenderFailed(reqId) {
 		if (reqId) scMgrReport(reqId, "failed", "render_not_started")
-		else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+		else scReNotice("The new analysis could not start. The track keeps its old Stems.")
 	}
 	// Engine names each track it queues "<library>/<track id> <library uuid>" (enqueueTrackRenderJob). Only the exact track of the
 	// render just started confirms it, by library and number (scReQueueMatches); a console request then reports done / render_started.
