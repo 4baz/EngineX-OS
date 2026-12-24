@@ -55,11 +55,38 @@ static int events, shows, told, others, toggles;
 enum { SHOW_BASE = W == 8 ? 24 : 12, PADS_BASE = W == 8 ? 16 : 8, MARK = W == 8 ? 20 : 16 };
 static unsigned deck_of(const void *p, const void *of, size_t size) { return (unsigned)(((const char *)p - (const char *)of) / size); }
 
+/* Which of its two readers a deck plays: the whole track until the parts are chosen and the piece of them under the needle is in memory. Engine asks for
+ * that one piece, once; it has another one kept where slot 21 says. With piece_ms the storage takes that long, and the piece is a third of a second. */
+#define PLAYS(d) GET(sas[d], build->ls_sas_active_src_off, void *)
+#define CHOSEN(d) GET(sas[d], build->ls_sas_pending_src_off, void *)
+static char parts_are[1];
+static float gains[LS_INDEX_DECKS][4];
+static unsigned piece_ms, kept_pieces;
+static int runs[LS_INDEX_DECKS];
+static struct { int32_t at; uint64_t there; } piece[LS_INDEX_DECKS];
+static void heard(unsigned d) { for (unsigned k = 0; k < 4; k++) played[d][k] = PLAYS(d) ? gains[d][k] : 1.0f; }
+static void arrive(unsigned d) { PLAYS(d) = parts_are; CHOSEN(d) = NULL; heard(d); }
+static void own_keep(void *s, int32_t place, int32_t entry) {
+    const unsigned d = deck_of(s, sas, sizeof sas[0]);
+    assert(entry == STEMS_COMING);
+    kept_pieces++;
+    piece[d].at = place;
+    piece[d].there = stems_test_ms + piece_ms;
+}
+
 static void own_update(void *h, void *event) { /* StemAccessSource on the render thread: a part that is switched off has no gain */
     const unsigned d = deck_of(GET(h, SOLO_OWNER, char *), sas, sizeof sas[0]);
     const unsigned char *on = (unsigned char *)event + MARK + 1;
-    for (unsigned k = 0; k < 4; k++) played[d][k] = on[-1] ? 1.0f : on[k] ? GET(event, SOLO_AMOUNTS + 4 * k, float) : 0.0f; /* marked plain: the track itself */
+    for (unsigned k = 0; k < 4; k++) gains[d][k] = on[k] ? GET(event, SOLO_AMOUNTS + 4 * k, float) : 0.0f;
     events++;
+    if (GET(sas[d], SOLO_STEMS, uint32_t) == 1) { /* it chooses here, and only once the track's Stems are in place */
+        if (on[-1]) CHOSEN(d) = PLAYS(d) = NULL; /* marked plain: the track itself */
+        else if (!PLAYS(d)) {
+            CHOSEN(d) = parts_are;
+            if (!piece_ms) arrive(d);
+        }
+    }
+    heard(d);
 }
 static void own_deferred(void *h, void *event) { own_update(h, event); }
 static _Alignas(4096) void *update_vtable[4096 / W] = {[2] = (void *)own_update}, *deferred_vtable[4096 / W] = {[2] = (void *)own_deferred};
@@ -157,7 +184,21 @@ static void *own_attach(void *r, void *source) { (void)source; attached++; retur
 static _Alignas(4096) void *reader_vtable[4096 / W] = {[11] = (void *)own_attach};
 static void give(unsigned d, int which) { assert(((void *(*)(void *, void *))reader_vtable[11])(reader[d][which], reader) == reader[d][which]); }
 static void main_thread(void);
-static void load(unsigned d) { give(d, 0); switches(d, 15); give(d, 1); shown(d, GET(sas[d], SOLO_SWITCHES, uint32_t)); main_thread(); } /* and shows the switches when it is done */
+static int waits; /* its Stems are not in place when the load is over: whoever set this puts them there */
+static int in_time; /* the last event of a load comes when the Stems are in place already */
+static void load_only(unsigned d) {
+    PUT(sas[d], SOLO_STEMS, uint32_t, 0);
+    PLAYS(d) = CHOSEN(d) = NULL;
+    give(d, 0);
+    switches(d, 15);
+    if (!in_time) own_send(sas[d]);
+    give(d, 1);
+    PUT(sas[d], SOLO_STEMS, uint32_t, !waits);
+    if (in_time) own_send(sas[d]);
+    heard(d);
+    shown(d, GET(sas[d], SOLO_SWITCHES, uint32_t)); /* and shows the switches when it is done */
+}
+static void load(unsigned d) { load_only(d); main_thread(); }
 static struct engine_build here;
 static void engine_starts(void) {
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (engine_builds[i].solo_update) here = engine_builds[i];
@@ -174,6 +215,7 @@ static void engine_starts(void) {
     ls_can_use_stems_original = own_can_use;
     for (unsigned d = 0; d < LS_INDEX_DECKS; d++) {
         PUT(sas[d], 0, void *, sas_vtable);
+        PUT(sas[d], SOLO_STEMS, uint32_t, 1);
         for (unsigned k = 0; k < 4; k++) { PUT(sas[d], SOLO_SWITCHES + k, char, 1); PUT(sas[d], SFX_LEVELS + 4 * k, float, 0.0f); played[d][k] = 1; }
         assert(!pthread_mutex_init((pthread_mutex_t *)(sas[d] + SOLO_MUTEX), NULL));
         PUT(pads[d], PADS_BASE, void *, pads_vtable);
@@ -197,7 +239,17 @@ static void engine_starts(void) {
     }
 }
 static void main_thread(void) { /* QQuickItem::update, and output blocks between */
-    for (int i = 0; i < 14; i++) { if (solo_changed) stem_solo_look(); sfx_ticks++; stems_test_ms += 5; }
+    for (int i = 0; i < 14; i++) {
+        _ZN10QQuickItem6updateEv(NULL);
+        sfx_ticks++;
+        stems_test_ms += 5;
+        for (unsigned d = 0; d < LS_INDEX_DECKS; d++) {
+            if (!runs[d]) continue;
+            ls_here(&ls_hook_decks[d], ls_hook_decks[d].place + 220);
+            const int32_t into = ls_hook_decks[d].place - piece[d].at;
+            if (CHOSEN(d) && piece[d].there && stems_test_ms >= piece[d].there && into >= 0 && into < 14700) arrive(d);
+        }
+    }
 }
 static int plays(unsigned d, float vocal, float bass, float drums, float melody) {
     const float want[4] = {vocal, bass, drums, melody};
@@ -378,6 +430,78 @@ static void test_loads(void) { /* a load switches every part on, and the knobs s
     knob(1, VOCAL, 0.0f);
 }
 
+/* A song loaded with a knob past 12. Its gains come before its Stems are in place, so Engine goes on with the whole track; and the storage is slow, so
+ * the piece under the needle is over when it arrives. Both are seen to until the parts play, and only then and only with the choice on. */
+static void test_late_stems(void) {
+    static struct ls_hook_deck was;
+    was = ls_hook_decks[1];
+    stem_solo_settings(1);
+    main_thread();
+    for (in_time = 0; in_time < 2; in_time++) {
+        knob(1, VOCAL, TOP);
+        main_thread();
+        load(1);
+        CHECK(PLAYS(1) && plays(1, 1, 0, 0, 0) && lights[1] == LIT(VOCAL), "the event came %s: the parts do not play", in_time ? "in time" : "too early");
+        const int whole = events;
+        for (int i = 0; i < 20; i++) main_thread();
+        CHECK(events == whole && !solo_late(), "%d more events while all is well", events - whole);
+    }
+    in_time = 0;
+    waits = 1;
+    load(1);
+    int sent = events;
+    for (int i = 0; i < 20; i++) main_thread();
+    CHECK(events == sent && !PLAYS(1), "%d events for a deck whose Stems are not in place", events - sent);
+    PUT(sas[1], SOLO_STEMS, uint32_t, 1); /* now they are, and nothing else happens */
+    main_thread(), main_thread();
+    CHECK(PLAYS(1) && plays(1, 1, 0, 0, 0) && events == sent + 1, "Stems that came after the load: the parts do not play, %d events", events - sent);
+    waits = 0;
+    stems_keep = own_keep;
+    piece_ms = 400;
+    for (int n = 0; n < 4; n++) {
+        in_time = n & 1;
+        piece[1].there = 0;
+        load(1); /* it stands: nothing to ask for yet */
+        sent = events;
+        for (int i = 0; i < 20; i++) main_thread();
+        CHECK(events <= sent + 1 && CHOSEN(1) && !PLAYS(1), "a deck that stands got %d events", events - sent);
+        runs[1] = 1;
+        if (n > 1) { /* it goes somewhere else before its piece comes */
+            for (int i = 0; i < 3; i++) main_thread();
+            ls_hook_decks[1].place += 500000;
+        }
+        const unsigned kept = kept_pieces;
+        for (int i = 0; i < 30; i++) main_thread(); /* two seconds */
+        CHECK(PLAYS(1) && plays(1, 1, 0, 0, 0), "slow storage, load %d: the whole track plays on", n + 1);
+        const unsigned once = kept_pieces;
+        CHECK(once - kept <= 3, "asked %u times", once - kept);
+        for (int i = 0; i < 30; i++) main_thread();
+        CHECK(kept_pieces == once, "and still asks while the parts play");
+        runs[1] = 0;
+        main_thread(), main_thread(), main_thread(), main_thread(); /* it stands again */
+    }
+    knob(1, VOCAL, 0.0f); /* at 12: the track itself, and nothing is late */
+    load(1);
+    CHECK(!solo_late() && !PLAYS(1) && plays(1, 1, 1, 1, 1), "every knob at 12");
+    knob(1, VOCAL, TOP);
+    main_thread();
+    stem_solo_settings(0); /* off: Engine's own way, whatever comes too early */
+    main_thread();
+    in_time = 0;
+    runs[1] = 1;
+    load_only(1);
+    sent = events;
+    const unsigned kept = kept_pieces;
+    for (int i = 0; i < 30; i++) main_thread();
+    CHECK(events == sent && kept_pieces == kept && !PLAYS(1), "off: %d events, %u pieces asked for", events - sent, kept_pieces - kept);
+    runs[1] = 0;
+    piece_ms = 0;
+    stems_keep = NULL;
+    knob(1, VOCAL, 0.0f);
+    load(1);
+    ls_hook_decks[1] = was;
+}
+
 /* Every knob, pad, load and switch of the setting in any order: what is lit is what is heard, nothing is louder than its own level, and with every
  * knob at 12 and every part on the whole track is there. */
 /* A listener that sets the same levels again while Engine holds the mixer's mutex: nobody may wait for that mutex there. */
@@ -537,6 +661,7 @@ int main(int argc, char **argv) {
     test_knobs();
     test_pads();
     test_loads();
+    test_late_stems();
     stem_solo_settings(1);
     main_thread();
     test_inside_the_lock();

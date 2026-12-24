@@ -2131,6 +2131,7 @@ static void stem_solo_settings(int on);
 static unsigned solo_changed; // what the main thread does next (stem_solo_look): bit 0-3 a deck's gains and lights again, bit 16-19 its lights, SOLO_SWITCHED all of it
 static void stem_solo_look(void);
 static int solo_on; // it is on now
+static int solo_late(void);
 static void solo_pads_shown(const void *pads);
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
 #define SC_MFX_SAME (-1) // mic_fx_2=same, and no mic_fx_2 line: Mic 2 plays what Mic 1 plays
@@ -3527,7 +3528,7 @@ __attribute__((visibility("default"))) void _ZN10QQuickItem6updateEv(void *self)
 #else
     if (__atomic_load_n(&stems_wanted, __ATOMIC_RELAXED)) stems_ahead();
 #endif
-    if (__atomic_load_n(&solo_changed, __ATOMIC_RELAXED)) stem_solo_look();
+    if (__atomic_load_n(&solo_changed, __ATOMIC_RELAXED) || (__atomic_load_n(&solo_on, __ATOMIC_RELAXED) && solo_late())) stem_solo_look();
     if (rest_hidden_drop(self)) return;
     if (real) real(self);
 }
@@ -7083,6 +7084,25 @@ static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does 
 #else
 #define STEMS_NOW mono_ms_now()
 #endif
+/* A deck has to play its parts and the piece of its Stems is not there: Engine is told where the deck will be in a second, and once more when the deck
+ * got there first or went somewhere else. Main thread only. rate: of the track, 0: not known. */
+static struct { int asked; int32_t place; } stems_next[LS_INDEX_DECKS]; // the main thread's
+static void ls_take_single(size_t page);
+static void stems_ask(unsigned i, void *sas, double rate, size_t page) {
+    const struct ls_hook_deck *d = &ls_hook_decks[i];
+    const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
+    if (ticks - seen > SFX_STOOD_STILL) {
+        ls_take_single(page); // it stands, or it runs without key lock and was never asked where it is: it is, from now on
+        return;
+    }
+    const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100, place = __atomic_load_n(&d->place, __ATOMIC_RELAXED);
+    const int back = ls_in_reverse(sas);
+    const int64_t left = back ? (int64_t)place - stems_next[i].place : (int64_t)stems_next[i].place - place;
+    if (stems_next[i].asked && left > 0 && left <= second) return; // on its way there
+    stems_next[i].place = place + (back ? -second : second);
+    stems_next[i].asked = 1;
+    stems_keep(sas, stems_next[i].place, STEMS_COMING);
+}
 static int stems_output_runs(void) {
     static unsigned last;
     static uint64_t moved, looked; // 0: not seen moving
@@ -7688,7 +7708,6 @@ static void install_stem_fx(uintptr_t base, size_t page) {
 enum { STEMS_READER_RATE = 0x28 };
 static size_t stems_page;
 static uintptr_t stems_reader_vtable; // DirectAccessSource's: it has the track's sample rate
-static struct { int asked; int32_t place; } stems_next[LS_INDEX_DECKS]; // the main thread's
 static void stems_look(void) {
     unsigned late = 0, asked = 0;
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
@@ -7701,23 +7720,10 @@ static void stems_look(void) {
     if (!(late | asked) || syscall(SYS_gettid) != getpid()) return; // nothing to do, or not Engine's main thread
     if (late && !stems_output_runs()) return;
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
-        const struct ls_hook_deck *d = &ls_hook_decks[i];
-        const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
         if (!(late >> i & 1u)) { stems_next[i].asked = 0; continue; }
-        if (ticks - seen > SFX_STOOD_STILL) {
-            ls_take_single(stems_page); // it stands, or it runs without key lock and was never asked where it is: it is, from now on
-            continue;
-        }
-        void *sas = __atomic_load_n(&d->sas, __ATOMIC_ACQUIRE);
+        void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
         const char *reader = *(const char *const *)((const char *)sas + build->ls_sas_active_src_off + 2 * sizeof(uintptr_t));
-        const double rate = reader && *(const uintptr_t *)reader == stems_reader_vtable ? *(const double *)(reader + STEMS_READER_RATE) : 0.0;
-        const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100, place = __atomic_load_n(&d->place, __ATOMIC_RELAXED);
-        const int back = ls_in_reverse(sas);
-        const int64_t left = back ? (int64_t)place - stems_next[i].place : (int64_t)stems_next[i].place - place;
-        if (stems_next[i].asked && left > 0 && left <= second) continue; // on its way there
-        stems_next[i].place = place + (back ? -second : second);
-        stems_next[i].asked = 1;
-        stems_keep(sas, stems_next[i].place, STEMS_COMING);
+        stems_ask(i, sas, reader && *(const uintptr_t *)reader == stems_reader_vtable ? *(const double *)(reader + STEMS_READER_RATE) : 0.0, stems_page);
     }
 }
 static void install_stems_ahead(uintptr_t base, size_t page) {
@@ -7744,13 +7750,15 @@ static void install_stems_ahead(uintptr_t base, size_t page) {
  * which hook_ls_can_use_stems sees, and the main thread shows the lights once more when that is over.
  *
  * Loads. Engine sets a knob's level again for a new track, so that starts isolated. After a track without Stems, for which Engine has the channel on
- * EQ, it starts the next one whole and lets every knob wait until it passes 12, in both ways of the setting.
+ * EQ, it starts the next one whole and lets every knob wait until it passes 12, in both ways of the setting. A gain event that comes before the new
+ * track's Stems are in place sets the gains and nothing else: Engine then goes on with the whole track, and the knob does not move again. So a deck
+ * that should have a part silent and does not play its parts is seen to until it does (solo_late, solo_see_to).
  *
  * Nothing of Engine is touched until the setting is on for the first time. */
 #if defined(__aarch64__)
-enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x20, SOLO_LISTENERS = 0x38, SOLO_MUTEX = 0x50, SOLO_MIXER = 0x18, SOLO_AMOUNTS = 28, SOLO_OWNER = 0x18, SOLO_PADS_MIXER = 0x10, SOLO_SHOW_MIXER = 0x08 };
+enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x20, SOLO_LISTENERS = 0x38, SOLO_MUTEX = 0x50, SOLO_MIXER = 0x18, SOLO_AMOUNTS = 28, SOLO_OWNER = 0x18, SOLO_PADS_MIXER = 0x10, SOLO_SHOW_MIXER = 0x08, SOLO_STEMS = 0x270 };
 #else
-enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x14, SOLO_LISTENERS = 0x28, SOLO_MUTEX = 0x34, SOLO_MIXER = 0x10, SOLO_AMOUNTS = 24, SOLO_OWNER = 0x0c, SOLO_PADS_MIXER = 0x08, SOLO_SHOW_MIXER = 0x04 };
+enum { SOLO_SWITCHED = 0x100, SOLO_SWITCHES = 0x14, SOLO_LISTENERS = 0x28, SOLO_MUTEX = 0x34, SOLO_MIXER = 0x10, SOLO_AMOUNTS = 24, SOLO_OWNER = 0x0c, SOLO_PADS_MIXER = 0x08, SOLO_SHOW_MIXER = 0x04, SOLO_STEMS = 0x200 };
 #endif
 enum { SOLO_SHOW = 0x10000, SOLO_SHOWN = 30 /* ms */, SOLO_PLAIN = SOLO_AMOUNTS - 8 }; // SOLO_PLAIN: the byte of an event that says every level is 0 dB, so Engine plays the track itself
 typedef void (*solo_event_fn)(void *handler, void *event);
@@ -7844,8 +7852,9 @@ static void solo_count_load(const void *reader) {
     if (!__atomic_load_n(&solo_on, __ATOMIC_ACQUIRE)) return;
     for (unsigned i = 0; reader && i < LS_INDEX_DECKS; i++) {
         const void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
-        if (sas && SFX_FIELD(sas, build->ls_sas_active_src_off + 2 * sizeof(void *), const void *) == reader && __atomic_exchange_n(&solo_decks[i].stay, 0, __ATOMIC_ACQ_REL))
-            __atomic_fetch_or(&solo_changed, 1u << i, __ATOMIC_RELEASE); // Engine may have nothing to send: the levels are the same
+        if (!sas || SFX_FIELD(sas, build->ls_sas_active_src_off + 2 * sizeof(void *), const void *) != reader) continue;
+        __atomic_store_n(&solo_decks[i].stay, 0, __ATOMIC_RELAXED);
+        __atomic_fetch_or(&solo_changed, 1u << i, __ATOMIC_RELEASE); // Engine may have nothing to send: the levels are the same
     }
 }
 /* After a level changed: the lights, if other parts are silent now. As Engine tells a mixer's listeners, under the mixer's mutex, but only the pads.
@@ -7910,6 +7919,38 @@ static void stem_solo_settings(int on) {
     }
     if (__atomic_exchange_n(&solo_on, on, __ATOMIC_ACQ_REL) != on) __atomic_fetch_or(&solo_changed, SOLO_SWITCHED, __ATOMIC_RELEASE);
 }
+// Decks (bits) that have their Stems, play the whole track, and have a knob past 12. For every update of the screen: a few loads, no call.
+static unsigned solo_whole(void) {
+    unsigned whole = 0;
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        const void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        if (!sas || __atomic_load_n(&SFX_FIELD(sas, build->ls_sas_active_src_off, uintptr_t), __ATOMIC_ACQUIRE) || __atomic_load_n(&SFX_FIELD(sas, SOLO_STEMS, uint32_t), __ATOMIC_ACQUIRE) != 1) continue;
+        for (unsigned k = 0; k < SC_SOLO_PARTS; k++)
+            if (SFX_FIELD(sas, SFX_LEVELS + 4 * k, float) > 0.0f || __atomic_load_n(&solo_decks[i].kept[k], __ATOMIC_RELAXED)) whole |= 1u << i;
+    }
+    return whole;
+}
+static unsigned solo_seen; // the main thread's: the decks solo_see_to went for
+static int solo_late(void) { return build && (solo_whole() | solo_seen) != 0; }
+static void solo_see_to(uint64_t now) {
+    static uint64_t sent[LS_INDEX_DECKS];
+    const unsigned whole = __atomic_load_n(&solo_on, __ATOMIC_ACQUIRE) ? solo_whole() : 0;
+    solo_seen = 0;
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        void *sas = __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE);
+        float left[SC_SOLO_PARTS] = {1.0f, 1.0f, 1.0f, 1.0f};
+        if (sas && whole >> i & 1u) solo_now(&solo_decks[i], sas, left);
+        const int late = left[0] < 1.0f || left[1] < 1.0f || left[2] < 1.0f || left[3] < 1.0f;
+        if (late) solo_seen |= 1u << i;
+        if (late && !SFX_FIELD(sas, build->ls_sas_pending_src_off, uintptr_t)) { // not chosen: the event came too early
+            if (now - sent[i] >= 100) { sent[i] = now; solo_send(sas); }
+        }
+#if !defined(__aarch64__) // the 64-bit models have stems_look for the rest
+        else if (late && stems_keep) stems_ask(i, sas, sfx_rate(sas), sfx_page);
+        else stems_next[i].asked = 0;
+#endif
+    }
+}
 // The setting was switched, and every deck plays by it at once, not only when a knob moves next; or one deck has something new to send.
 static void stem_solo_look(void) {
     if (syscall(SYS_gettid) != getpid() || !stems_output_runs()) return; // not Engine's main thread, or not yet: at the next update
@@ -7933,6 +7974,7 @@ static void stem_solo_look(void) {
         if (sas && (changed >> i & 1u || changed & SOLO_SWITCHED)) solo_send(sas);
         if (sas && changed & SOLO_SHOW << i) stem_solo_lights(sas, 1);
     }
+    solo_see_to(now);
 }
 static void install_stem_solo(uintptr_t base, size_t page) {
     if (!hf_on(HF_STEMS) || !build || !build->solo_update || !build->sfx_levels_fn || !ls_stem_read_original) return;
