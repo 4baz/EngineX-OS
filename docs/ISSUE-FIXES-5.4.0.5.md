@@ -82,7 +82,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: Linked players do less for each other's screens** | `build_packs.py` | 1081 | `c9ca02dc4` | two linked players, an hour, the interface stays quick |
 | **r2: The lane of a new track no longer stays empty** | `pkg/webui/shadow.go` | 1082 | `740540e6c` | two linked players, twenty tracks never analysed |
 | **r2: TIDAL stays signed in when TIDAL is busy at the moment the unit takes over Engine's sign-in** | `pkg/webui/tidal_engine_login.go`, `tidal_auth.go` | 1083 | `68ad61cf3` | a second-generation unit on a bad line |
-| **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097 | `eb5e7f638`, `2fc022b1b` | a real iPhone and Android phone, a stream on air, real accounts |
+| **r2: A new Web Console in the look of the logo** | `pkg/webui/index.html`, `server.go`, `icons.go` | 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097 | `eb5e7f638`, `2fc022b1b`, `43e9c5e15` | a real iPhone and Android phone, a stream on air, real accounts |
 | **r2: The console asks before a stream is stopped, and is sent packed; broken uploads leave nothing** | `pkg/webui/index.html`, `drop.go`, `server.go` | 1098, 1099, 1100 | `da34f0bcb`, `0bc8986af` | a stream on air |
 | **r2: #470 Track Gain on Load works for streamed tracks, and for TIDAL's own** | `pkg/webui/track_gain_stream.go`, `stream_overview.go`, `tidal_gateway.go` | 1101 | `a8593b758`, `de65a0b04`, `e581c72c6` | the first and the second load of a Deezer and of a TIDAL track |
 | **r2: A steady track of an older rekordbox stick loads with one tempo** | `pkg/enginedb/performance.go`, `pkg/bridge/rules_reset.go` | 1102 | `d94935668`, `9082ff7fb`, `8a12c7f94` | an older export on a real stick |
@@ -101,6 +101,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r2: #542 The track name has the whole line while a deck plays, and the previous / next arrows can be switched off** | `build_packs.py` (`skip_keys_rest`), `pkg/webui` | 1136 | `1a2fb897c` | PRIME GO, a Mixstream | |
 | **r2: #540 Headphone Gain on every unit whose headphones Engine mixes itself** | `engine_ui_hook.c` (`headphone_pair_of`, `hp_gain_block`), `build_packs.py`, `pkg/webui` | 1137 | `b77b82255`, `d6cbf8912`, `74f3e49b2`, `26cc3939f`, `2231fee68`, `bc0363a6e` | SC LIVE 4, PRIME GO, a Mixstream, PRIME 4 G2 | |
 | **r2: a slider of the Web Console kept its old place when the unit changed the value (found by the second reading of #540)** | `pkg/webui/index.html` | 1138 | `bc0363a6e` | none | |
+| **r2: #541 Stems on the EQ knobs: past 12 o'clock only this part, if you choose it** | `stem_solo.h`, `engine_ui_hook.c` (`stem_solo_settings`, `solo_amounts`, `solo_see_to`), `pkg/webui` (`stemsEqPast`) | 1139, 1140, 1141, 1142 | `fba39e514`, `a6088426d`, `36f72d19e`, `883d3000b` | a mixer with Stems EQ Mode on | |
 
 ## 1b. Deferred to the next update
 
