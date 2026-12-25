@@ -320,6 +320,7 @@ func (m *liveSegmentManager) dispatch(ctx context.Context, b *Backend, w http.Re
 	if !b.renderMemoryOK(w, ModelStandard) { // live segments always use the standard model (#507)
 		return nil
 	}
+	defer b.working()()
 	reply, err := m.exchange(ctx, b, q, body)
 	if ctx.Err() != nil || m.ctx.Err() != nil {
 		http.Error(w, "segment canceled", http.StatusRequestTimeout)

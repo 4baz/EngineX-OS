@@ -60,7 +60,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
 OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
                   "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles",
                   "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsFilter",
-                  "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "renderStemsRun"]
+                  "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "renderStemsRun", "renderStemsAway"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
