@@ -103,13 +103,18 @@ static void check(const char *path) {
     assert(!net_approved && load("streaming://TIDAL/Track/77640617") == 6 && !net_approved && needed(&controller, &tidal) == 1);
     assert(load("streaming://TIDAL/Track/1900000000") == 0 && seen_deck == 3);
     assert(load("streaming://TIDAL/Track/2147483647") == 0);
-    // Only the place where the transfer begins goes by that; a tap on a service right after it is answered as before.
-    const uintptr_t transfer = base + found->net_transfer_at;
-    assert(net_needed(&controller, &tidal, transfer) == 0 && net_needed(&controller, &service, transfer) == 1 && needed(&controller, &tidal) == 1);
+    // Only the places that ask for the transfer go by that; a tap on a service right after it is answered as before.
+    assert(needed(&controller, &tidal) == 1);
+    const int approved = net_approved;
+    for (int i = 0; i < 3; i++) {
+        const uintptr_t transfer = base + found->net_transfer_at[i];
+        assert(calls(transfer, base + found->net_needed_fn)); // that place is a call of this very question
+        net_approved = approved;
+        assert(net_needed(&controller, &tidal, transfer) == 0 && net_needed(&controller, &service, transfer) == 1);
+        net_approved -= SC_LS_TRANSFER_SECONDS;
+        assert(net_needed(&controller, &tidal, transfer) == 1);
+    }
     assert(load("streaming://TIDAL/Track/77640617") == 6);
-    net_approved -= SC_LS_TRANSFER_SECONDS;
-    assert(net_needed(&controller, &tidal, transfer) == 1);
-    assert(calls(transfer, base + found->net_needed_fn)); // that place is a call of this very question
     choose("scope=rekordbox\n");
     assert(load("streaming://TIDAL/Track/1899999999") == 6 && load("streaming://TIDAL/Track/77640617") == 6);
     assert(load("streaming://SoundCloud/Track/1900000001") == 6 && load("streaming://TIDAL/Track/") == 6 && load("") == 6);

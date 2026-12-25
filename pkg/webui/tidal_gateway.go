@@ -1484,10 +1484,13 @@ func (g *tidalGateway) sessionByID(id string) *Session {
 	return g.s.sessions[id]
 }
 
+// eachWait is how long a page waits for a service. A variable for tests.
+var eachWait = 15 * time.Second
+
 // each runs fn for every input concurrently and keeps the successful results in
 // input order. One provider failing must not empty the deck's browser.
 func each[T, R any](ctx context.Context, in []T, fn func(context.Context, T) ([]R, error)) [][]R {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, eachWait)
 	defer cancel()
 	out := make([][]R, len(in))
 	var wg sync.WaitGroup
@@ -2084,10 +2087,13 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 			sessions = append(sessions, v)
 		}
 	}
-	g.askTogether(r.Context(), scope)
+	// The services are asked at the same time and share one limit, so the drives' lists of OmniSource never stand behind several of them.
+	services, cancel := context.WithTimeout(r.Context(), eachWait)
+	defer cancel()
+	g.askTogether(services, scope)
 	var failedMu sync.Mutex
 	failed := map[*Session]error{}
-	lists := each(r.Context(), sessions, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
+	lists := each(services, sessions, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
 		l, err := g.browseLists(ctx, v)
 		if err != nil {
 			failedMu.Lock()
@@ -2134,7 +2140,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	// Deezer's public charts need no login; the others explain how to log in.
 	if scope == "deezer" {
 		var chartErr error
-		defaults := each(r.Context(), []*providers.Deezer{g.catalog}, func(ctx context.Context, d *providers.Deezer) ([]providers.Playlist, error) {
+		defaults := each(services, []*providers.Deezer{g.catalog}, func(ctx context.Context, d *providers.Deezer) ([]providers.Playlist, error) {
 			data, err := g.browseCharts(ctx, d)
 			chartErr = err
 			return data.Lists, err
@@ -2148,7 +2154,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if g.s.omniSource() && !favorites && scope != "applemusic" {
-		provider, err := g.omniPlaylists(r.Context(), scope, add)
+		provider, err := g.omniPlaylists(r.Context(), services, scope, add)
 		markPartial(provider, err)
 	}
 	if scope != "deezer" && len(sessions) == 0 {

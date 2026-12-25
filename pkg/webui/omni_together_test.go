@@ -43,3 +43,22 @@ func TestOmniSourceWaitsOnceForADeadNetwork(t *testing.T) {
 		t.Fatalf("the drive's lists came after %s: two waits of %s in a row", took.Round(time.Millisecond), wait)
 	}
 }
+
+// A service that never answers at all takes the page's limit once: the charts of Deezer and the other services do not get one more each.
+func TestOmniSourceHasOneLimitForAllServices(t *testing.T) {
+	before := eachWait
+	eachWait = 600 * time.Millisecond
+	t.Cleanup(func() { eachWait = before })
+	_, root, _ := omniDrive(t)
+	s, base := omniServerScope(t, root, true, "spotify")
+	s.mu.Lock()
+	for _, name := range []string{"spotify", "soundcloud"} {
+		s.sessions[name] = &Session{ID: name, Provider: name, Ready: true, p: waitingProvider{5 * time.Second}, expires: time.Now().Add(time.Hour)}
+	}
+	s.mu.Unlock()
+	start := time.Now()
+	page := string(tidalGet(t, base, "/v1/users/1/playlists", http.StatusOK, nil))
+	if took := time.Since(start); !strings.Contains(page, "[USB:") || took >= 2*eachWait {
+		t.Fatalf("after %s: %s", took.Round(time.Millisecond), page)
+	}
+}
