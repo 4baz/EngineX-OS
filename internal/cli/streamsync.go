@@ -226,6 +226,7 @@ func StreamSync(args []string) error {
 	defer deemixMgr.Stop()
 	if useEmbeddedDeemix {
 		ui.SetEnsureDeemixd(deemixMgr.EnsureStarted)
+		ui.SetDeezerSignIn(deemixMgr.SignIn)
 		dl.BeforeDownload = ui.EnsureDeemixdOnFirstUse
 	}
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)

@@ -75,6 +75,7 @@ type daemon struct {
 	stateDir, downloadDir string
 	hc                    *http.Client
 	download              downloadFunc
+	sessions              *deezerSessions
 	ctx                   context.Context
 	sem                   chan struct{}            // the row: one download at a time, in the order they were asked for
 	front                 chan struct{}            // one place beside it, for what a deck waits for
@@ -84,10 +85,12 @@ type daemon struct {
 	order                 []string
 	wg                    sync.WaitGroup
 	cleaned               bool
+	signingIn             bool
 }
 
 func newDaemon(ctx context.Context, stateDir, downloadDir string) *daemon {
-	return &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, download: downloadDirect}
+	sessions := newDeezerSessions()
+	return &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, sessions: sessions, download: sessions.track}
 }
 
 func (d *daemon) httpClient() *http.Client {
@@ -116,6 +119,9 @@ func (d *daemon) reset() {
 		d.hc = nil
 	}
 	d.sem, d.front, d.raised = nil, nil, nil
+	if d.sessions != nil {
+		d.sessions.drop(nil)
+	}
 	d.jobs = nil
 	d.order = nil
 	d.cleaned = false
@@ -194,6 +200,34 @@ func (e *EmbeddedServer) ActiveAllocations() bool {
 		return false
 	}
 	return e.d.activeAllocations()
+}
+
+// SignIn has the Deezer account ready for the first song, in the background, when a DJ opens a list of it. Nothing is asked
+// while a session is kept, and a failure says nothing: the song's own sign-in will.
+func (e *EmbeddedServer) SignIn() {
+	if e == nil || e.d == nil {
+		return
+	}
+	d := e.d
+	d.mu.Lock()
+	if d.ctx.Err() != nil || d.signingIn {
+		d.mu.Unlock()
+		return
+	}
+	d.signingIn = true
+	d.wg.Add(1)
+	d.mu.Unlock()
+	go func() {
+		defer d.wg.Done()
+		ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
+		defer cancel()
+		if arl, err := d.credentials(ctx); err == nil {
+			_, _, _ = d.sessions.get(ctx, arl)
+		}
+		d.mu.Lock()
+		d.signingIn = false
+		d.mu.Unlock()
+	}()
 }
 
 // Shutdown stops the listener, cancels active downloads, releases queue/HTTP buffers,
@@ -543,12 +577,68 @@ func (d *daemon) fetch(ctx context.Context, trackID string, opts deezer.Download
 	return path, nil
 }
 
-func downloadDirect(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
-	session, err := deezer.Login(ctx, arl)
+// deezerSessions keeps the account signed in between songs. Every song used to sign in first, one more question to
+// Deezer before a LOAD even began (#475).
+type deezerSessions struct {
+	login    func(context.Context, string) (*deezer.Session, error)
+	download func(*deezer.Session, context.Context, string, string, deezer.DownloadOptions) (string, error)
+
+	mu      sync.Mutex
+	arl     string
+	session *deezer.Session
+	since   time.Time
+}
+
+// sessionKept is how long a sign-in is used again. Deezer's own tokens in it live for hours.
+const sessionKept = 30 * time.Minute
+
+func newDeezerSessions() *deezerSessions {
+	return &deezerSessions{login: deezer.Login, download: (*deezer.Session).DownloadTrack}
+}
+
+// get is the account's session; kept says that it was signed in before this call.
+func (d *deezerSessions) get(ctx context.Context, arl string) (s *deezer.Session, kept bool, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock() // two songs at once: the second waits for the first one's sign-in
+	if d.session != nil && d.arl == arl && time.Since(d.since) < sessionKept {
+		return d.session, true, nil
+	}
+	d.session = nil
+	if s, err = d.login(ctx, arl); err != nil {
+		return nil, false, err
+	}
+	d.arl, d.session, d.since = arl, s, time.Now()
+	return s, false, nil
+}
+
+func (d *deezerSessions) drop(s *deezer.Session) {
+	d.mu.Lock()
+	if s == nil || d.session == s { // nil: whichever is kept
+		d.session = nil
+	}
+	d.mu.Unlock()
+}
+
+func (d *deezerSessions) track(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
+	s, kept, err := d.get(ctx, arl)
 	if err != nil {
 		return "", err
 	}
-	return session.DownloadTrack(ctx, trackID, dst, opts)
+	format, err := d.download(s, ctx, trackID, dst, opts)
+	var line *url.Error
+	var transfer deezer.TransferError
+	if err == nil || ctx.Err() != nil || errors.As(err, &line) || errors.As(err, &transfer) {
+		return format, err // done, or the line's fault: the session is as good as before
+	}
+	d.drop(s)
+	if !kept {
+		return format, err
+	}
+	// Deezer may have ended the kept session: once more with a new one.
+	if s, _, err = d.get(ctx, arl); err != nil {
+		return "", err
+	}
+	return d.download(s, ctx, trackID, dst, opts)
 }
 
 func readObject(path string) (map[string]json.RawMessage, error) {

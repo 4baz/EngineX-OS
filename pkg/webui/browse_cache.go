@@ -440,6 +440,9 @@ func (g *tidalGateway) loadFor(session, whose string, p any, load func(context.C
 }
 
 func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers.Playlist, error) {
+	if v.Provider == "deezer" {
+		g.s.deezerOpened()
+	}
 	whose := cloudCacheSession(v.ID, v.p)
 	data, err := g.browse.get(ctx, browseKey(v.Provider, whose, "lists", ""), g.loadFor(v.ID, whose, v.p, func(ctx context.Context) (browseData, error) {
 		lists, err := v.p.Playlists(ctx)
@@ -449,6 +452,9 @@ func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers
 }
 
 func (g *tidalGateway) browseTracks(ctx context.Context, provider, session string, p providers.Provider, id string) ([]providers.Track, error) {
+	if provider == "deezer" {
+		g.s.deezerOpened()
+	}
 	whose := cloudCacheSession(session, p)
 	data, err := g.browse.get(ctx, browseKey(provider, whose, "tracks", id), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
 		tracks, err := p.Tracks(ctx, id)

@@ -160,6 +160,9 @@ func WithFirst(ctx context.Context, first <-chan struct{}) context.Context {
 	return context.WithValue(ctx, firstKey{}, first)
 }
 
+// deckPollInterval: a deck that waits for a song learns that it is there without the second a background job may take (#475).
+const deckPollInterval = 150 * time.Millisecond
+
 // Download enqueues FLAC and polls the local REST/IPC bridge described in
 // docs/stream-sync.md. Native Deemix Socket.IO is intentionally not guessed.
 func (c *Client) Download(ctx context.Context, t providers.Track, progress func(QueueStatus)) (*Download, error) {
@@ -211,6 +214,9 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 	if interval <= 0 {
 		interval = time.Second
 	}
+	if atOnce {
+		interval = min(interval, deckPollInterval)
+	}
 	for {
 		if q.Error != "" {
 			if progress != nil {
@@ -250,6 +256,7 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 		case <-first: // a deck waits for it now. A queue that knows no order answers 404 and goes on as it was.
 			timer.Stop()
 			first = nil
+			interval = min(interval, deckPollInterval)
 			_ = providers.JSON(ctx, c.HTTP, "POST", c.base()+c.queue()+"/"+url.PathEscape(jobID)+"/first", nil, nil, new(QueueStatus))
 		case <-timer.C:
 		}

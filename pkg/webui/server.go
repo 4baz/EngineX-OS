@@ -262,6 +262,8 @@ type Server struct {
 	onModsChange           func()
 	onPerfModeChange       func(string)
 	ensureDeemixd          func() error
+	deezerSignIn           func()    // SetDeezerSignIn
+	deezerSignedIn         time.Time // when it was last asked for
 	inputBoost             inputBooster
 	embeddedProlinkManaged atomic.Bool
 	prolinkShareOn         atomic.Bool
