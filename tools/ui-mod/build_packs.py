@@ -6383,6 +6383,10 @@ SERVICES_MAIN = """
 	// uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PAUSE_HIDDEN_WAVEFORMS_DEFAULT here; a test keeps both equal).
 	property bool scPauseHiddenWaveforms: @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 	property bool scTrackArrows: true // #542: the previous / next arrows beside the track name (ArtistSong.qml), Web Console only
+	// #553: SHIFT is held. The controller's QML engine says so (GlobalAssignmentConfig.qml); a tap on the small waveform then counts whatever Needle Lock says.
+	readonly property var scShiftRef: Planck.createProperty("EngineXShift", false, 1)
+	readonly property var scShiftProp: scShiftRef && Planck.getProperty("/GUI/Scripted/EngineXShift")
+	readonly property bool scShiftHeld: !!(scShiftProp && scShiftProp.translator && scShiftProp.translator.state)
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property int scStagelinqTimeout: 5
@@ -16563,6 +16567,11 @@ def rest_hidden_waveforms(text: str) -> str:
     return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
 
 
+# #553: a tap on the small waveform moves the deck there. On a playing deck Needle Lock (Settings -> Safety) lays a guard over it, so that a finger that
+# brushes the screen does nothing. With SHIFT held the guard steps aside, and the tap lands on the official area below: the deck jumps and stays as it was.
+SHIFT_NEEDLE_GUARD = 'enabled: needleLock && !(typeof root !== "undefined" && root && root.scShiftHeld === true) &&\n'
+
+
 # #506: Engine draws the beats of a deck closer together the faster the deck's own tempo is (its fader), so that two decks in step show their beats
 # equally far apart. A deck that follows a control record plays at the record's speed, and its beats were drawn as the fader said. Engine writes that tempo
 # into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsSpeedOf, the calm number of
@@ -18890,7 +18899,9 @@ def edits(dev: bool):
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
         # properties and must stay untouched: "property alias x: 0" is not a valid
         # alias, and that one error makes the whole JP07 main view unavailable.
+        v + "WaveformOverviews/WaveformOverviews.qml": [("enabled: needleLock &&\n", SHIFT_NEEDLE_GUARD)],
         v + "Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml": [
+            ("enabled: needleLock &&\n", SHIFT_NEEDLE_GUARD),
             ("invisibleActiveAreaWidthAtBeginning: isInGridEditor ? 0 : isRightDeck ? 15 : 25", "invisibleActiveAreaWidthAtBeginning: 0"),
             ("invisibleActiveAreaWidthAtEnd: isInGridEditor ? 0 : isRightDeck ? 25 : 15", "invisibleActiveAreaWidthAtEnd: 0"),
         ],
@@ -20644,6 +20655,11 @@ def edits(dev: bool):
         '    objectName: "Global Assignment Config"\n',
         '    id: scGlobalConfig\n'
         '    objectName: "Global Assignment Config"\n'
+        '    // #553: the screen wants to know that SHIFT is held.\n'
+        '    onShiftChanged: {\n'
+        '        const p = Planck.getProperty("/GUI/Scripted/EngineXShift")\n'
+        '        if (p && p.translator && p.translator.state !== shift) p.translator.state = shift\n'
+        '    }\n'
         '    property bool scHotCueParameterStems: false\n'
         '    property var pHotCueParameterStems: Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")\n'
         '    property var scParameterState: ({})\n'
