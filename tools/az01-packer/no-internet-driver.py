@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Sandbox only, never shipped: #570, what a DJ can open and load on a unit without internet, in the real Engine (tidal-stems-sandbox.sh with
+no-internet-world.sh). Real taps through tidal-stems-probe.qml; every case prints one line per step with the seconds it took.
+
+  python3 tools/az01-packer/no-internet-driver.py --stick <work-dir>/cdj-stick      once: the CDJ's rekordbox stick (made here, no Pioneer file)
+  go build -o <work-dir>/cdj-peer ./tools/prolink-interop/cdj-peer                  once
+  TIDAL_WORLD=$PWD/tools/az01-packer/no-internet-world.sh TIDAL_DRIVER=$PWD/tools/az01-packer/no-internet-driver.py OFFLINE_NET=cable \\
+      TIDAL_SETTINGS='prolink_share=1' TIDAL_CASES='cdj' bash tools/az01-packer/tidal-stems-sandbox.sh <work-dir> JP13
+
+cases: cdj       the CDJ's stick opens and a song of it is on the deck
+       wav       the same with a song that is a WAV
+       other     a song of the CDJ while TIDAL is the source chosen
+       webdav    the same for a WebDAV server of the DJ's own network (OFFLINE_NET=wifi or online)
+       kinds     every kind of file from that server is on the deck and plays
+       service   Deezer, which does need the internet: Engine's own answer stays (with OFFLINE_NET=online it opens)
+       kept      with OFFLINE_NET=online: a Deezer song that is on the unit already still loads once the internet is gone
+       lost      the CDJ is open while the internet goes away and comes back
+"""
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if "--stick" in sys.argv:
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(HERE, "../shadow-twin"))
+    from rb_stick import Spec, write_stick
+    write_stick(Path(sys.argv[sys.argv.index("--stick") + 1]), [
+        Spec("cdj-one", "mp3", 124.0, 40.0, title="Cable One", folder="Contents"), Spec("cdj-two", "wav", 128.0, 40.0, title="Cable Two", folder="Contents"),
+        Spec("cdj-three", "aiff", 126.0, 40.0, title="Cable Three", folder="Contents")])
+    sys.exit(0)
+NET = os.environ.get("OFFLINE_NET", "cable")
+# The hands and eyes of tidal-stems-driver.py: everything above its first case.
+source = open(os.path.join(HERE, "tidal-stems-driver.py"), encoding="utf-8").read()
+exec(compile(source[:source.index("\ndef case_rows")], "tidal-stems-driver.py", "exec"))
+
+
+def view():
+    return js("({pack: pack(), signedIn: root.scLoggedIn, category: Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string,"
+              " available: (() => { const m = Planck.librarianController.browserSourceControllerPtr().connectedSourceModel(); const o = [];"
+              " for (let i = 0; i < m.rowCount(); i++) o.push(String(m.data(m.index(i, 0), root.scSourceNameRole))); return o })()})")
+
+
+def press_load(name, deck_shows):
+    """Loads a row by its button; the seconds count from the press to the deck having the song."""
+    labels = swipe(name, -96)
+    want = next((t for t in labels if t.startswith(("Deck", "Layer"))), None)
+    t = time.time()
+    if not want or js("tap(find(o => o.text === %s && 'font' in o && shown(o), row(%s))[0])" % (quote(want), quote(name))) != "tapped":
+        return None, 0
+    v = until(deck, lambda v: v["loaded"] and v["song"].startswith(deck_shows), 40, 0.1)
+    return v, time.time() - t
+
+
+def open_source(name, playlist, song, deck_shows):
+    """Opens a source as its button does, one of its lists and one of its songs, and says how long each took."""
+    t = time.time()
+    v = until(lambda: js("({sources: root.scSources, signedIn: root.scLoggedIn})"), lambda v: any(re.match(name, s) for s in v["sources"]), 40)
+    found = next((s for s in v["sources"] if re.match(name, s)), None)
+    if not check(found, "%s is listed" % name, v):
+        return None
+    say("INFO", "%s: listed after %.1f s" % (found, time.time() - t), v)
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    t = time.time()
+    js("root.scOpen(%s)" % quote(found))
+    v = until(view, lambda v: v["category"] == "Streaming" and v["pack"]["provider"].upper() == "TIDAL" and v["pack"]["scope"] == found, 15)
+    opened = v["category"] == "Streaming" and v["pack"]["provider"].upper() == "TIDAL"
+    seen = until(on_screen, lambda s: any(re.search(playlist, x) for x in s), 25 if opened else 5)
+    shot("%s-%s-%s-open" % (a.board, NET, found.split(":")[0]))
+    say("INFO", "%s: on the screen" % found, seen[:40])
+    title = next((x for x in seen if re.search(playlist, x)), None)
+    if os.environ.get("OFFLINE_WATCH"):  # what Engine has of a streamed song while it loads
+        os.system("(for i in $(seq 200); do ls -la '%s/data/inMusicTempFiles' '%s/tmp/inMusicTempFiles' 2>/dev/null; sleep 0.2; done) | sort | uniq > '%s/temp-files.txt' &" % (a.root, a.root, a.out))
+    if not check(opened and title, "%s opens and shows its lists (%.1f s)" % (found, time.time() - t), {"view": v, "list": title}):
+        return None
+    t = time.time()
+    if not check(open_list(title, song), "%s: the list opens" % found, title):
+        shot("%s-%s-%s-list" % (a.board, NET, found.split(":")[0]))
+        return None
+    say("INFO", "%s: its songs after %.1f s" % (found, time.time() - t), [r["song"] for r in js("rows()")["rows"]])
+    v, took = press_load(song, deck_shows)
+    shot("%s-%s-%s-deck" % (a.board, NET, found.split(":")[0]))
+    check(v and v["loaded"] and v["song"].startswith(deck_shows), "%s: %s is on the deck %.1f s after the press" % (found, song, took), v)
+    return found
+
+
+def case_cdj():
+    open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable One", "Cable One")
+
+
+def case_wav():
+    """The CDJ's other songs, a WAV and an AIFF: played, not only named."""
+    if not open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable Two", "Cable Two"):
+        return
+    for name in ("Cable Two", "Cable Three"):
+        if name != "Cable Two":
+            back_to_list()
+            v, took = press_load(name, name)
+            check(v and v["loaded"] and v["song"] == name, "%s is on the deck %.1f s after the press" % (name, took), v)
+        js("(prop('/Engine/Deck1/Play').state = true, 1)")
+        time.sleep(2)
+        at = [js("[prop('/Engine/Deck1/Track/RemainingTime'), prop('/Engine/Deck1/Track/ElapsedTime')].map(p => p ? Number(p.normalized !== undefined ? p.unnormalized : p.value) : null)") for _ in range(2) if not time.sleep(1)]
+        state = js("(prop('/Engine/Deck1/PlayState') || {}).state")
+        check(state, "%s plays" % name, {"state": state, "time": at})
+        js("(prop('/Engine/Deck1/Play').state = false, 1)")
+        time.sleep(1)
+
+
+def case_other():
+    """A song of the CDJ loads while TIDAL is the source chosen, as from History or a playlist: the song decides, not what is open."""
+    found = open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable One", "Cable One")
+    if not found:
+        return
+    back_to_list()
+    if js("!!row('Cable Two')") or open_list(until(on_screen, lambda s: any(re.search(r"CDJ-3000.*Tracks", x) for x in s), 5) and "CDJ-3000 #3 USB / Tracks", "Cable Two"):
+        with open(a.root + "/data/enginex/ui/settings.conf") as f:
+            text = f.read()
+        with open(a.root + "/data/enginex/ui/settings.conf", "w") as f:
+            f.write(re.sub(r"(?m)^scope=.*$", "scope=tidal", text))
+        time.sleep(1)
+        v, took = press_load("Cable Two", "Cable Two")
+        shot("%s-%s-other" % (a.board, NET))
+        check(v and v["loaded"] and v["song"] == "Cable Two", "a CDJ's song loads while another source is chosen (%.1f s)" % took, {"deck": v, "screen": on_screen()[:12]})
+
+
+def case_webdav():
+    open_source("webdav:", r"^House|Home", "Home Song", "Home Song")
+
+
+def case_kinds():
+    """Every kind of file from that server is on the deck and plays."""
+    if not open_source("webdav:", r"^Kinds", "Mp3 Song", "Mp3 Song"):
+        return
+    for name in ("Aac Song", "Alac Song", "Vorbis Song", "Wav Song", "Deep Wav", "Aiff Song"):
+        back_to_list()
+        v, took = press_load(name, name)
+        js("(prop('/Engine/Deck1/Play').state = true, 1)")
+        time.sleep(1.5)
+        plays = js("(prop('/Engine/Deck1/PlayState') || {}).state")
+        check(v and v["loaded"] and v["song"] == name and plays, "%s is on the deck and plays (%.1f s)" % (name, took), {"deck": v, "plays": plays})
+        js("(prop('/Engine/Deck1/Play').state = false, 1)")
+        clear()
+
+
+def case_service():
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("root.scOpen('deezer')")
+    v = until(view, lambda v: v["category"] == "Streaming" and v["pack"]["provider"].upper() == "TIDAL", 10)
+    seen = until(on_screen, lambda s: any(t.startswith("No network connection") for t in s), 5) if NET != "online" else on_screen()
+    shot("%s-%s-deezer" % (a.board, NET))
+    if NET == "online":
+        check(v["category"] == "Streaming", "Deezer opens with internet", v)
+    else:
+        check(any(t.startswith("No network connection") for t in seen), "Deezer: Engine says there is no connection", {"view": v, "screen": seen[:30]})
+    clear()
+
+
+def case_kept():
+    """A song of a service that is on this unit already loads without internet, from a list that was opened before the internet went."""
+    open_service("deezer")
+    if not check(open_list("Mock Chart", "Charted Track"), "Deezer's list opens with internet", on_screen()[:40]):
+        return
+    with open(a.out + "/network", "w") as f:
+        f.write("ready")
+    time.sleep(3)
+    v, took = press_load("Charted Track", "Charted Track")
+    check(v and v["loaded"], "a song that is on the unit loads after the internet went", {"deck": v, "screen": on_screen()[:30]})
+
+
+def case_lost():
+    if not open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable One", "Cable One"):
+        return
+    for state in ("ready", "online", "ready"):
+        with open(a.out + "/network", "w") as f:
+            f.write(state)
+        time.sleep(6)
+        back_to_list()
+        name = "Cable Two" if state == "ready" else "Cable One"
+        v, took = press_load(name, name)
+        check(v and v["loaded"], "the CDJ stays open when the network turns %s" % state, {"deck": v, "view": view()})
+        shot("%s-%s-lost-%s" % (a.board, NET, state))
+
+
+CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost}
+if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
+    say("FAIL", "Engine's UI did not come up")
+    sys.exit(1)
+try:
+    clear()
+    until(lambda: js("root.scUiLoaded"), bool, 30)
+    say("INFO", "at the start", view())
+    for name in a.cases or ["cdj"]:
+        CASES[name]()
+except Exception as e:
+    say("FAIL", "the run stopped", repr(e))
+print("%d failure(s)" % failures)
+sys.exit(1 if failures else 0)
