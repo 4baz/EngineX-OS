@@ -975,6 +975,8 @@ void dvs_decoder_process(struct dvs_decoder *dec,
              * the air, for a while and turns all at once now: that is a needle put down. */
             if (dec->spun) {
                 dec->spun_fits = fabs(went) < DVS_NEEDLE_CONFIRM_TOL_MS ? dec->spun_fits + 1u : 0u;
+                if (!dec->spun_fits)
+                    dvs_tempo_gap(&dec->tempo);
                 if (dec->spun_fits >= DVS_SPUN_FITS || (dec->tempo.hums * 1000.0 >= DVS_NEEDLE_AIR_MS && dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS))
                     dec->spun = false;
             }
@@ -994,6 +996,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                         dec->needle_ms = pos_ms;
                         dec->needle_skip_ms = skipped(dec, went) ? went : 0.0;
                         dec->needle_at = dec->now;
+                        dvs_tempo_gap(&dec->tempo);
                         place_is(dec, pos_ms);
                     }
                 } else {

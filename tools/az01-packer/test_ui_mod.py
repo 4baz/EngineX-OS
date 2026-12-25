@@ -30804,10 +30804,14 @@ class DvsRecordSpeedOnScreenTest(unittest.TestCase):
         names = DvsJogHandBackTest.NAMES + ("scDvsSpeedOf", "scDvsShowSpeed")
         for n in names[-2:]:
             self.assertIn("function " + n + "(", main, "the header has nothing to read the record's speed from")
-        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names)
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names + ("scDvsWidthOf", "scDvsShowWidth") if "function " + n + "(" in main)
         prelude = DvsJogHandBackTest.PRELUDE + """
-Object.assign(root, {scDvsSpeed1: 0, scDvsSpeed2: 0, scDvsSpeed3: 0, scDvsSpeed4: 0});
-for (const d of [1, 2, 3, 4]) Object.defineProperty(globalThis, 'scDvsSpeed' + d, {get() { return root['scDvsSpeed' + d] }});
+for (const what of ['scDvsSpeed', 'scDvsWidth']) for (const d of [1, 2, 3, 4]) {
+    root[what + d] = 0;
+    Object.defineProperty(globalThis, what + d, {get() { return root[what + d] }});
+}
+root.scDvsShowWidth = (d, v) => scDvsShowWidth(d, v);
+const scDvsGlides = [null, 1, 2, 3, 4].map(d => d && {to: 0, runs: false, restart() { this.runs = true }, stop() { this.runs = false }}); // QML's animation
 // as the timer does it
 function turn(ms) { for (const end = clock + ms; clock < end; clock += 16) for (let d = 1; d <= 4; d++) { scDvsDriveDeck(d, clock); scDvsShowSpeed(d) } }
 const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, s);
@@ -30835,6 +30839,28 @@ scDvsDeck1 = 'auto'; turn(50); assert.equal(scDvsSpeedOf(1), 1.02);
 props['/Engine/Deck1/Track/SongLoaded'].state = false; turn(16);
 assert.equal(scDvsSpeedOf(1), 0, 'no song');
 """)
+
+    def test_the_width_of_the_waveform_glides_to_the_number(self):
+        """#333 (PRIME 4+): the number changes in steps for a second or more after the slider was moved, and each of them jerked the waveform."""
+        self.follower(r"""
+status(1, on({speed: 1.0})); turn(50);
+assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs], [1, false], 'the record takes the deck: at once');
+for (const v of [1.004, 1.012, 1.02]) {
+    status(1, on({speed: v})); turn(16);
+    assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs, scDvsGlides[1].to], [1, true, v], 'no step of the number reaches the picture');
+}
+root.scDvsWidth1 = 1.02; scDvsGlides[1].runs = false; turn(500);
+assert.equal(scDvsGlides[1].runs, false, 'and nothing moves while the number rests');
+status(1, on({speed: 0.00001})); turn(16);
+assert.equal(scDvsSpeedOf(1), 0.00001, 'a record that ran out: the header says 0');
+assert.equal(scDvsGlides[1].to, 0.5, 'its beats are no more than twice as wide');
+status(1, on({speed: 2.6})); turn(16); assert.equal(scDvsGlides[1].to, 2);
+scDvsDeck1 = 'off'; turn(16);
+assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs], [0, false], 'it lets go: Engine own width at once');
+""")
+        main = bp.SERVICES_MAIN
+        for d in "1234":
+            self.assertIn('SmoothedAnimation { id: scDvsGlide' + d + '; target: root; property: "scDvsWidth' + d + '"; duration: 300; velocity: -1 }', main)
 
     def test_all_decks_off_takes_the_numbers_back(self):
         main = bp.SERVICES_MAIN
@@ -30864,6 +30890,7 @@ function big(turns, fader, digits, analysed = true, other = null) {
 assert.deepEqual(big(1.04, 0, 2), ['124', '80'], 'song tempo x speed of the record');
 assert.deepEqual(big(1.04, 6, 2), ['124', '80'], 'the fader of the deck does not count: the deck does not run by it');
 assert.deepEqual(big(1.04, 0, 1), ['124', '8']);
+assert.deepEqual(big(0.00001, 0, 2), ['0', '00'], 'the record ran out (#333)');
 assert.deepEqual(big(0, 6, 2), ['127', '20'], 'no record: Engine own number');
 assert.deepEqual(big(1.04, 0, 2, true, {liveBpm: 99.5}), ['99', '50'], 'a deck of another unit is that unit');
 function small(turns, externalBpm = false, bpmPropertyName = 'CurrentBPM') {
@@ -30884,6 +30911,7 @@ function percent(record, speedState, scDeckIdx = 3, deckSharedItems = undefined,
 assert.equal(percent(1.04, 0), '+4.00%');
 assert.equal(percent(0.975, 6), '-2.50%');
 assert.equal(percent(0, 6), '+6.00%');
+assert.equal(percent(0.00001, 6), '-100.00%', 'the record ran out (#333)');
 assert.equal(percent(1.04, 0, 0, {deckData: {deckIndex: 3}}), '+4.00%', 'the layouts of DeckSharedItems');
 assert.equal(percent(1.04, 0, 0, undefined, {deckData: {deckIndex: 3}}), '+4.00%', 'DeckOverview');
 """
@@ -32222,7 +32250,7 @@ const fader = {1: 4, 2: 0}, record = {1: 0, 2: 0}, slipWaveform = globalThis;
 let deckIndex = 1, isRemoteDeck = false, writes = 0, held = 0;
 String.prototype.arg = function (v) { return this.replace('%1', v) };
 const Planck = {getProperty: p => ({translator: {unnormalized: fader[+p.match(/^.Engine.Deck(.).SpeedState$/)[1]]}})};
-let root = {scDvsSpeedOf: d => record[d]};
+let root = {scDvsWidthOf: d => record[d]};
 const wave = handler => { let v = 1.04; return {get zoom() { return v }, set zoom(x) { x = Math.fround(x); if (x === v) return; v = x; writes++; handler() }} };
 const originalWaveView = wave(() => { """ + moved[0] + """ }), slipModeWaveView = wave(() => { """ + moved[1] + """ });
 """ + function + """

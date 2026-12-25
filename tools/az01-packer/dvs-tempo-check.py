@@ -4,7 +4,7 @@
 
 A song of 120 BPM, a turntable with wow and flutter whose pitch slider moves while it plays, a scratch, a stop. The header must say what is heard, rest while
 the record is scratched or stopped, and go back to Engine's own number at once when the record is gone or DVS goes off. How fast the deck runs is measured
-against another deck at 0 %.
+against another deck at 0 %. A record that runs out takes the number along, down to 0.00 (#333).
 """
 import time
 
@@ -68,6 +68,17 @@ def run(ask):
     h = watch(ask, d, 36.9, 0.05)
     back = [r for r in h if [r[1], r[2]] == own]
     ask.check(back and h[-1][1:] == tuple(own) and 31.8 < back[0][0] < 36.9, "stopped at 30 s; Engine's own numbers again at %s: %s" % (back[0][0] if back else "never", h[-1]))
+    ask.stop()
+    out = 6.0  # s until it stands: the motor is switched off
+    ask.record("serato_2a", [(60, np.concatenate([turning(1.0, 5), np.linspace(1.0, 0.0, int(out * RATE)), steady(0, 6)]))]); ask.start(); ask.at(4.5)
+    k = watch(ask, d, 5 + out + 1.2, 0.05)
+    bpm = [(r[0], float(r[1])) for r in k]
+    off = [(b, t) for t, b in bpm if not -8 < b - 120 * min(1.0, max(0.0, 1 - (t - 5) / out)) < 1.3 / out * 120 + 3]  # a busy host reads the screen three times a second
+    ask.check(not off, "the record runs out in %.0f s, and the number with it: %s%s" % (out, ", ".join("%.0f" % b for _, b in bpm[::12]), "; off: %s" % off[:4] if off else ""))
+    ask.check(all(b <= a + 0.6 for (_, a), (_, b) in zip(bpm, bpm[1:])) and k[-1][1:] == ("0.00", "-100.00%"), "it only falls, and the record that stands says %s" % (k[-1][1:],))
+    ask.at(5 + out + 5)
+    m = ask.js("header(%d)" % d)
+    ask.check(m == own, "2 s later the deck is the DJ's again, with its own number: %s" % m)
     ask.stop()
     ask.record("serato_2a", [(60, steady(1.03, 20))]); ask.start(); ask.at(3)
     i = ask.js("header(%d)" % d)
