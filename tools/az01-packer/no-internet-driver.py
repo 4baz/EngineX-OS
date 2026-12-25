@@ -133,6 +133,9 @@ def case_webdav():
 
 def case_omni():
     """OmniSource (TIDAL_SETTINGS='omni_source=1', TIDAL_STICK the one of preview-sound-sandbox.sh): a service opens for the lists of the drives in it."""
+    # Engine opens the drive it has just found by itself; a DJ taps after that.
+    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
+    time.sleep(3)
     t = time.time()
     js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
     js("root.scOpen('deezer')")
@@ -140,8 +143,8 @@ def case_omni():
     title = next((x for x in seen if x.endswith("] Tones")), "")
     shot("%s-%s-omni" % (a.board, NET))
     if check(title and view()["pack"]["provider"].upper() == "TIDAL", "OmniSource shows the drive's lists (%.1f s)" % (time.time() - t), seen[:30]) and \
-            check(open_list(title, "Wav One"), "a list of the drive opens in it"):
-        v, took = press_load("Wav One", "Wav One")
+            check(open_list(title, "Wav Three"), "a list of the drive opens in it"):
+        v, took = press_load("Wav Three", "Wav Three")
         check(v and v["loaded"] and str(v["uri"]).startswith("streaming:"), "its song is on the deck %.1f s after the press" % took, v)
 
 

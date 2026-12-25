@@ -44,6 +44,15 @@ static int load(const char *uri) {
     return hook_net_can_load(asked_controller, &row, 3, track);
 }
 
+static int calls(uintptr_t after, uintptr_t function) {
+    const uint32_t insn = *(const uint32_t *)(after - 4);
+#if defined(__aarch64__)
+    return insn >> 26 == 0x25 && after - 4 + (uintptr_t)((int64_t)((int32_t)(insn << 6) >> 6) * 4) == function;
+#else
+    return insn >> 24 == 0xeb && after + 4 + (uintptr_t)((int32_t)(insn << 8) >> 6) == function;
+#endif
+}
+
 static void check(const char *path) {
     const struct engine_build *found;
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -94,10 +103,13 @@ static void check(const char *path) {
     assert(!net_approved && load("streaming://TIDAL/Track/77640617") == 6 && !net_approved && needed(&controller, &tidal) == 1);
     assert(load("streaming://TIDAL/Track/1900000000") == 0 && seen_deck == 3);
     assert(load("streaming://TIDAL/Track/2147483647") == 0);
-    assert(needed(&controller, &tidal) == 0 && needed(&controller, &service) == 1);
+    // Only the place where the transfer begins goes by that; a tap on a service right after it is answered as before.
+    const uintptr_t transfer = base + found->net_transfer_at;
+    assert(net_needed(&controller, &tidal, transfer) == 0 && net_needed(&controller, &service, transfer) == 1 && needed(&controller, &tidal) == 1);
     assert(load("streaming://TIDAL/Track/77640617") == 6);
     net_approved -= SC_LS_TRANSFER_SECONDS;
-    assert(needed(&controller, &tidal) == 1);
+    assert(net_needed(&controller, &tidal, transfer) == 1);
+    assert(calls(transfer, base + found->net_needed_fn)); // that place is a call of this very question
     choose("scope=rekordbox\n");
     assert(load("streaming://TIDAL/Track/1899999999") == 6 && load("streaming://TIDAL/Track/77640617") == 6);
     assert(load("streaming://SoundCloud/Track/1900000001") == 6 && load("streaming://TIDAL/Track/") == 6 && load("") == 6);
