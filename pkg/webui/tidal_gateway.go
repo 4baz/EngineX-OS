@@ -3506,8 +3506,21 @@ func (g *tidalGateway) trackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamTarget returns the media URL and its manifest codec.
-func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (address, codec string) {
+// carrierCodec is the name a file goes to Engine under. Engine 5.4.0 names the file it plays after the codecs it knows, which are these three (the
+// hook makes its "aac" an mp3). Any other one gets a name without an ending, and Engine then finds no reader for it: the deck stays empty. Under a
+// name it knows it looks into the file, whatever is in it, as for a legacy Vorbis one (#277).
+func carrierCodec(codec, ext string) (string, string) {
+	switch codec {
+	case "flac", "mp3", "mp4a.40.2":
+		return codec, ext
+	case "alac":
+		return "mp4a.40.2", "mp4"
+	}
+	return "mp3", "mp3" // wav, aiff, vorbis
+}
+
+// streamTarget returns the media URL, the manifest codec Engine takes, and what the file really is.
+func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (address, codec, mime string) {
 	codec = "flac"
 	ext := "flac"
 	// A cold Spotify match has no known format yet. Keep #269's nonblocking
@@ -3555,11 +3568,16 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 			codec, ext = actual, suffix
 		}
 	}
+	mime = streamAudioMIME("." + ext)
+	if codec == "mp3" {
+		mime = "audio/mpeg"
+	}
+	codec, ext = carrierCodec(codec, ext)
 	host := r.Host
 	if host == "" {
 		host = "127.0.0.1:8080"
 	}
-	return "http://" + host + "/v1/stream/" + strconv.FormatInt(id, 10) + "." + ext, codec
+	return "http://" + host + "/v1/stream/" + strconv.FormatInt(id, 10) + "." + ext, codec, mime
 }
 
 // Spotify defers a cold match to the media request to preserve #269 carrier
@@ -3721,11 +3739,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
-	address, codec := g.streamTarget(r, id, ref)
-	mime := streamAudioMIME(address)
-	if codec == "mp3" {
-		mime = "audio/mpeg"
-	}
+	address, codec, mime := g.streamTarget(r, id, ref)
 	if ref.track.Provider == "spotify" && g.s.jobs != nil && strings.EqualFold(path.Ext(g.s.jobs.File(ref.track)), ".ogg") {
 		mime = "audio/ogg" // #277: the naming tag does not change legacy Ogg bytes.
 	}
@@ -3770,7 +3784,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
-		address, codec := g.streamTarget(r, id, ref)
+		address, codec, _ := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
 				g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "streamurl")
