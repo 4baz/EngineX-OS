@@ -160,6 +160,8 @@ type ScanOptions struct {
 	// OnlyTracks, when set, limits the scan to the Stems files that can belong to these tracks of the library (#507):
 	// those named after their number or their origin number. Nil lists every file.
 	OnlyTracks []int64
+	// Progress, when set, is told how far the listing of this library is.
+	Progress func(done, of int)
 }
 
 // IsSafeStemFilename reports whether name is a single plain .stems filename
@@ -637,7 +639,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		err := VerifyStemsDir(opts.LibraryRoot, stemsDir)
 		var dirEntries []fs.DirEntry
 		if err == nil {
-			dirEntries, err = os.ReadDir(stemsDir)
+			dirEntries, err = readDirInPlace(stemsDir)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -645,7 +647,10 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			return nil, err
 		}
 		found = true
-		for _, de := range dirEntries {
+		for i, de := range dirEntries {
+			if opts.Progress != nil && i&63 == 0 {
+				opts.Progress(i, len(dirEntries))
+			}
 			name := de.Name()
 			if !IsSafeStemFilename(name) || listed[name] {
 				continue

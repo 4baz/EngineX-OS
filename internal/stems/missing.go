@@ -151,6 +151,10 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			}
 		}
 	} else {
+		var top sql.NullInt64
+		if opts.Progress != nil {
+			_ = db.QueryRowContext(ctx, `SELECT MAX(id) FROM Track`).Scan(&top)
+		}
 		for last := int64(0); ; {
 			n, to, err := read(cols+streamed+` FROM Track WHERE id > ? ORDER BY id LIMIT ?`, last, missingPage)
 			if err != nil {
@@ -159,7 +163,9 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			if n < missingPage {
 				break
 			}
-			last = to
+			if last = to; opts.Progress != nil {
+				opts.Progress(int(last), int(top.Int64))
+			}
 		}
 	}
 	slices.SortFunc(out, order)

@@ -59,7 +59,8 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
 # their assertions, not on a missing function) against a page from before the fix.
 OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
                   "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles",
-                  "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsFilter"]
+                  "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsFilter",
+                  "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "renderStemsRun"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -84,6 +85,9 @@ def run_node(body, timeout=60, extra_funcs=(), analyze_i18n=False):
     code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
     code += "let stemsAcked=new Map(),stemsRefreshFails=0,stemsRefreshIn=0;\n"
     code += "let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0,stemsNone=null,stemsNoneSent=0,stemsNoneApplied=0;\n"
+    code += "let stemsLooks=0,stemsLookAt=null,stemsLookErr='',stemsLookTimer=0;\n"
+    if "srvText" not in extra_funcs:
+        code += "const srvText=x=>x;\n"
     if "srvText" in extra_funcs:
         m = re.search(r"^const SRV_ERR=.*$", src, re.M)
         assert m is not None, "missing SRV_ERR"

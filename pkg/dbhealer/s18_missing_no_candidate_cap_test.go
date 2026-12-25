@@ -89,7 +89,7 @@ func TestIdleCapLeavesTheFirstRowsOfEveryInsert(t *testing.T) {
 		if err != nil || !r.Healthy {
 			t.Fatalf("insert %d: healthy=%v err=%v", insert, r.Healthy, err)
 		}
-		if r.ReanalysisPending > 0 {
+		if _, err := os.Stat(cleanProbeCursorPath(root)); os.IsNotExist(err) && r.ReanalysisPending > 0 {
 			return // through all rows, and the rest of the heal ran
 		}
 		row := readCleanProbeCursor(root, libUUID).lastID
