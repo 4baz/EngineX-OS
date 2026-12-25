@@ -491,14 +491,26 @@ func (e *slowEngine) Write(b []byte) (int, error) {
 func TestTheEndWaitsForTheBlockUnderWay(t *testing.T) {
 	out := &slowEngine{started: make(chan struct{}, 9), let: make(chan struct{})}
 	p := newPipeline(out)
-	p.Write([]byte("session=x\n\n"))
-	p.fromEngine([]byte("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n"))
-	p.Write([]byte("numReturnChannels=8\n\n"))
+	renderer := func(b []byte) {
+		t.Helper()
+		if _, err := p.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := func(b []byte) {
+		t.Helper()
+		if _, err := p.fromEngine(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renderer([]byte("session=x\n\n"))
+	engine([]byte("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n"))
+	renderer([]byte("numReturnChannels=8\n\n"))
 	p.drainApart(nil)
-	p.fromEngine(append([]byte("action=block\nnumSamples=1024\n\n"), make([]byte, 1024*2*4)...))
-	p.fromEngine([]byte("action=done\n\n"))
+	engine(append([]byte("action=block\nnumSamples=1024\n\n"), make([]byte, 1024*2*4)...))
+	engine([]byte("action=done\n\n"))
 	out.slow.Store(true)
-	p.Write(append([]byte("returnFrames=1024\n\n"), make([]byte, 1024*8*4)...)) // the goroutine beside this one hands it on
+	renderer(append([]byte("returnFrames=1024\n\n"), make([]byte, 1024*6*2)...)) // three stereo stems of 16 bits; the goroutine beside this one hands them on
 	select {
 	case <-out.started:
 	case <-time.After(10 * time.Second):
