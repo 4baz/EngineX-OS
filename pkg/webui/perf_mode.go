@@ -154,6 +154,33 @@ func (s *Server) SetEnsureDeemixd(fn func() error) {
 	s.callbacksMu.Unlock()
 }
 
+// deezerSignInEvery: the downloader keeps a sign-in for longer, and asks nothing while it has one.
+const deezerSignInEvery = 5 * time.Minute
+
+// SetDeezerSignIn registers what has the Deezer account ready for a LOAD.
+func (s *Server) SetDeezerSignIn(fn func()) {
+	s.callbacksMu.Lock()
+	s.deezerSignIn = fn
+	s.callbacksMu.Unlock()
+}
+
+// deezerOpened: the DJ looks at a list of Deezer, so a LOAD is likely next. It must not begin with a sign-in (#475).
+func (s *Server) deezerOpened() {
+	if s == nil {
+		return
+	}
+	s.callbacksMu.Lock()
+	fn := s.deezerSignIn
+	due := fn != nil && time.Since(s.deezerSignedIn) >= deezerSignInEvery
+	if due {
+		s.deezerSignedIn = time.Now()
+	}
+	s.callbacksMu.Unlock()
+	if due && !PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+		go fn()
+	}
+}
+
 // EnsureDeemixdOnFirstUse starts embedded deemixd when a download or Deezer
 // queue is first requested in Standard mode, and refuses in Club/Minimal/Ultra.
 func (s *Server) EnsureDeemixdOnFirstUse() error {

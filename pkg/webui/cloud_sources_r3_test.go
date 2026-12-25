@@ -96,13 +96,14 @@ func TestCloudRealLibraryAndPlaybackFormats(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(state, "onedrive-owner.json"), []byte(`{"ClientID":"fixture","Namespace":"abcdefghijklmnopqrst","OAuth":{"access_token":"fixture","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// codec is one of the three Engine 5.4.0 can name a file after (carrierCodec); the MIME type is the file's own.
 	for _, tc := range []struct {
 		ext, media, mime, codec string
 		analyzed, lossless      bool
 	}{
-		{"wav", "wav", "audio/wav", "wav", true, true}, {"flac", "flac", "audio/flac", "flac", true, true}, {"mp3", "mp3", "audio/mpeg", "mp3", true, false},
-		{"aac", "aac", "audio/aac", "mp4a.40.2", false, false}, {"m4a", "m4a", "audio/mp4", "mp4a.40.2", false, false}, {"m4a", "alac", "audio/mp4", "alac", false, true}, {"alac", "alac", "audio/mp4", "alac", false, true},
-		{"aif", "aiff", "audio/aiff", "aiff", false, true}, {"aiff", "aiff", "audio/aiff", "aiff", false, true}, {"ogg", "ogg", "audio/ogg", "vorbis", true, false},
+		{"wav", "wav", "audio/wav", "mp3", true, true}, {"flac", "flac", "audio/flac", "flac", true, true}, {"mp3", "mp3", "audio/mpeg", "mp3", true, false},
+		{"aac", "aac", "audio/aac", "mp4a.40.2", false, false}, {"m4a", "m4a", "audio/mp4", "mp4a.40.2", false, false}, {"m4a", "alac", "audio/mp4", "mp4a.40.2", false, true}, {"alac", "alac", "audio/mp4", "mp4a.40.2", false, true},
+		{"aif", "aiff", "audio/aiff", "mp3", false, true}, {"aiff", "aiff", "audio/aiff", "mp3", false, true}, {"ogg", "ogg", "audio/ogg", "mp3", true, false},
 	} {
 		for _, bgx := range []bool{false, true} { // Engine selected: every import is left to the player
 			t.Run(tc.ext+"-"+tc.media+"-"+analyzerName(bgx), func(t *testing.T) {

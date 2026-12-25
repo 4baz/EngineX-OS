@@ -1484,10 +1484,13 @@ func (g *tidalGateway) sessionByID(id string) *Session {
 	return g.s.sessions[id]
 }
 
+// eachWait is how long a page waits for a service. A variable for tests.
+var eachWait = 15 * time.Second
+
 // each runs fn for every input concurrently and keeps the successful results in
 // input order. One provider failing must not empty the deck's browser.
 func each[T, R any](ctx context.Context, in []T, fn func(context.Context, T) ([]R, error)) [][]R {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, eachWait)
 	defer cancel()
 	out := make([][]R, len(in))
 	var wg sync.WaitGroup
@@ -2084,9 +2087,13 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 			sessions = append(sessions, v)
 		}
 	}
+	// The services are asked at the same time and share one limit, so the drives' lists of OmniSource never stand behind several of them.
+	services, cancel := context.WithTimeout(r.Context(), eachWait)
+	defer cancel()
+	g.askTogether(services, scope)
 	var failedMu sync.Mutex
 	failed := map[*Session]error{}
-	lists := each(r.Context(), sessions, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
+	lists := each(services, sessions, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
 		l, err := g.browseLists(ctx, v)
 		if err != nil {
 			failedMu.Lock()
@@ -2133,11 +2140,8 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	// Deezer's public charts need no login; the others explain how to log in.
 	if scope == "deezer" {
 		var chartErr error
-		defaults := each(r.Context(), []*providers.Deezer{g.catalog}, func(ctx context.Context, d *providers.Deezer) ([]providers.Playlist, error) {
-			data, err := g.browse.get(ctx, browseKey("deezer", "public", "charts", ""), func(ctx context.Context) (browseData, error) {
-				lists, err := d.ChartPlaylists(ctx)
-				return browseData{Lists: lists}, err
-			})
+		defaults := each(services, []*providers.Deezer{g.catalog}, func(ctx context.Context, d *providers.Deezer) ([]providers.Playlist, error) {
+			data, err := g.browseCharts(ctx, d)
 			chartErr = err
 			return data.Lists, err
 		})
@@ -2150,7 +2154,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if g.s.omniSource() && !favorites && scope != "applemusic" {
-		provider, err := g.omniPlaylists(r.Context(), scope, add)
+		provider, err := g.omniPlaylists(r.Context(), services, scope, add)
 		markPartial(provider, err)
 	}
 	if scope != "deezer" && len(sessions) == 0 {
@@ -2171,6 +2175,29 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		add(v)
 	}
 	respond(w, page(r, 100, items))
+}
+func (g *tidalGateway) browseCharts(ctx context.Context, d *providers.Deezer) (browseData, error) {
+	return g.browse.get(ctx, browseKey("deezer", "public", "charts", ""), func(ctx context.Context) (browseData, error) {
+		lists, err := d.ChartPlaylists(ctx)
+		return browseData{Lists: lists}, err
+	})
+}
+
+// askTogether starts what a page of playlists asks the services besides the open one: Deezer's charts, and with OmniSource the other
+// services. The page then asks for them in turn and finds them under way (browse.get shares a request). On Wi-Fi without internet each
+// one waits about ten seconds for a name lookup, and the lists of the drives stood behind all of them in a row (#570).
+func (g *tidalGateway) askTogether(ctx context.Context, scope string) {
+	if scope == "deezer" && g.catalog != nil {
+		go g.browseCharts(ctx, g.catalog)
+	}
+	if !g.s.omniSource() || scope == "applemusic" || scope == "deezer" {
+		return
+	}
+	for _, v := range g.sources() {
+		if v.Provider != scope {
+			go g.browseLists(ctx, v)
+		}
+	}
 }
 func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("uuid")
@@ -3506,8 +3533,21 @@ func (g *tidalGateway) trackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamTarget returns the media URL and its manifest codec.
-func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (address, codec string) {
+// carrierCodec is the name a file goes to Engine under. Engine 5.4.0 names the file it plays after the codecs it knows, which are these three (the
+// hook makes its "aac" an mp3). Any other one gets a name without an ending, and Engine then finds no reader for it: the deck stays empty. Under a
+// name it knows it looks into the file, whatever is in it, as for a legacy Vorbis one (#277).
+func carrierCodec(codec, ext string) (string, string) {
+	switch codec {
+	case "flac", "mp3", "mp4a.40.2":
+		return codec, ext
+	case "alac":
+		return "mp4a.40.2", "mp4"
+	}
+	return "mp3", "mp3" // wav, aiff, vorbis
+}
+
+// streamTarget returns the media URL, the manifest codec Engine takes, and what the file really is.
+func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (address, codec, mime string) {
 	codec = "flac"
 	ext := "flac"
 	// A cold Spotify match has no known format yet. Keep #269's nonblocking
@@ -3555,11 +3595,16 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 			codec, ext = actual, suffix
 		}
 	}
+	mime = streamAudioMIME("." + ext)
+	if codec == "mp3" {
+		mime = "audio/mpeg"
+	}
+	codec, ext = carrierCodec(codec, ext)
 	host := r.Host
 	if host == "" {
 		host = "127.0.0.1:8080"
 	}
-	return "http://" + host + "/v1/stream/" + strconv.FormatInt(id, 10) + "." + ext, codec
+	return "http://" + host + "/v1/stream/" + strconv.FormatInt(id, 10) + "." + ext, codec, mime
 }
 
 // Spotify defers a cold match to the media request to preserve #269 carrier
@@ -3721,11 +3766,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
-	address, codec := g.streamTarget(r, id, ref)
-	mime := streamAudioMIME(address)
-	if codec == "mp3" {
-		mime = "audio/mpeg"
-	}
+	address, codec, mime := g.streamTarget(r, id, ref)
 	if ref.track.Provider == "spotify" && g.s.jobs != nil && strings.EqualFold(path.Ext(g.s.jobs.File(ref.track)), ".ogg") {
 		mime = "audio/ogg" // #277: the naming tag does not change legacy Ogg bytes.
 	}
@@ -3770,7 +3811,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
-		address, codec := g.streamTarget(r, id, ref)
+		address, codec, _ := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
 				g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "streamurl")

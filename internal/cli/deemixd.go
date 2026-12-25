@@ -133,6 +133,17 @@ func (m *embeddedDeemixd) EnsureStarted() error {
 	return nil
 }
 
+// SignIn starts the downloader and has the DJ's Deezer account ready before the first LOAD (#475).
+func (m *embeddedDeemixd) SignIn() {
+	if m.EnsureStarted() != nil {
+		return
+	}
+	m.mu.Lock()
+	srv := m.srv
+	m.mu.Unlock()
+	srv.SignIn()
+}
+
 func (m *embeddedDeemixd) cancelRetryLocked() {
 	m.retryGen++
 	m.retryStep = 0

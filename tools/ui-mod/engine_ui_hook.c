@@ -104,6 +104,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #endif
 #include "stems_folder_row.h"
 #include "stems_encode.h"
+#include "local_sources.h"
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "stem_fx.h"
@@ -4668,6 +4669,10 @@ struct engine_build {
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
     uint32_t ls_sas_gain_off[4]; // [Vocal, Bass, Drums, Melody]
+    // #570 (local_sources.h): "this provider needs the internet and there is none" (net_needed_fn, called with the streaming controller and
+    // the provider), canLoadToDeck, the address point of TidalProvider's vtable, where a Track keeps the text of its address, and the places
+    // where the question is asked for the transfer of a song (the address after each call): as it is set up, and twice in the downloader.
+    uint32_t net_needed_fn, net_can_load_fn, net_tidal_vtable, net_uri_off, net_transfer_at[3];
     uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
     uchar ls_can_use_stems_prefix[16];
     uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
@@ -8557,6 +8562,80 @@ static int install_live_stems_hooks(uintptr_t base, size_t page) {
     return 1;
 }
 
+// #570: see local_sources.h. A provider's virtual functions by number: 27 "works without the internet"; the streaming controller's: 53 "online".
+enum { NET_PROVIDER_LOCAL = 27, NET_CONTROLLER_ONLINE = 53 };
+#if defined(__aarch64__)
+static const uchar net_needed_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9, 0x83, 0xff, 0xff, 0x90, 0x63, 0x30, 0x02, 0x91};
+static const uchar net_can_load_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9};
+#else
+static const uchar net_needed_prefix[16] = {0x00, 0xc0, 0x90, 0xe5, 0x84, 0x20, 0x9f, 0xe5, 0xf0, 0x41, 0x6d, 0xe1, 0x01, 0x40, 0xa0, 0xe1};
+static const uchar net_can_load_prefix[16] = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1, 0xf0, 0x81, 0xcd, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1};
+#endif
+typedef int (*net_can_load_fn)(void *controller, void *const *track, uintptr_t deck, void *reason);
+static net_can_load_fn net_can_load_original;
+static uintptr_t net_tidal_vtable;
+static uint32_t net_uri_off;
+static uintptr_t net_transfer_at[3];
+static const char *net_settings = UI_ROOT "/settings.conf";
+static __thread const char *net_loading; // the Track this thread asks about in canLoadToDeck
+static int net_approved;                 // when a song of ours was last let onto a deck, in seconds
+
+static int net_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int)t.tv_sec;
+}
+
+static int net_question(void *object, int number) {
+    return ((unsigned char (*)(void *))(*(void ***)object)[number])(object) != 0;
+}
+
+static int net_needed(void *controller, void *provider, uintptr_t asked_from) {
+    if (net_question(controller, NET_CONTROLLER_ONLINE)) return 0;
+    if (!provider) return 1;
+    if (net_question(provider, NET_PROVIDER_LOCAL)) return 0;
+    if (*(uintptr_t *)provider != net_tidal_vtable) return 1;
+    if (net_loading) {
+        const struct { const char *text; size_t size; } *uri = (const void *)(net_loading + net_uri_off);
+        if (!sc_ls_own_uri(uri->text, uri->size)) return 1;
+        __atomic_store_n(&net_approved, net_now(), __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (asked_from == net_transfer_at[0] || asked_from == net_transfer_at[1] || asked_from == net_transfer_at[2]) { // the song was let through a moment ago; here Engine does not name it
+        const int approved = __atomic_load_n(&net_approved, __ATOMIC_RELAXED);
+        if (approved && net_now() - approved < SC_LS_TRANSFER_SECONDS) return 0;
+    }
+    return !sc_ls_shown_local(net_settings);
+}
+
+static __attribute__((noinline)) int hook_net_needed(void *controller, void *provider) {
+    return net_needed(controller, provider, (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+static int hook_net_can_load(void *controller, void *const *track, uintptr_t deck, void *reason) {
+    const char *before = net_loading;
+    net_loading = track ? *track : NULL;
+    const int answer = net_can_load_original(controller, track, deck, reason);
+    net_loading = before;
+    return answer;
+}
+
+static int install_local_sources(uintptr_t base, size_t page) {
+    if (!hf_on(HF_GATEWAY) || !build->net_needed_fn) return 0;
+    const uintptr_t needed = base + build->net_needed_fn, can_load = base + build->net_can_load_fn;
+    if (memcmp((const void *)needed, net_needed_prefix, sizeof net_needed_prefix) ||
+        memcmp((const void *)can_load, net_can_load_prefix, sizeof net_can_load_prefix)) return 0;
+    net_can_load_original = (net_can_load_fn)function_trampoline(can_load, page);
+    if (!net_can_load_original) return 0;
+    net_tidal_vtable = base + build->net_tidal_vtable;
+    net_uri_off = build->net_uri_off;
+    for (int i = 0; i < 3; i++) net_transfer_at[i] = base + build->net_transfer_at[i];
+    redirect_function(HF_GATEWAY, can_load, hook_net_can_load, page);
+    redirect_function(HF_GATEWAY, needed, hook_net_needed, page);
+    fprintf(stderr, "engine-ui-hook: local sources open without internet\n");
+    return 1;
+}
+
 static int sclive4_board(void) {
     char code[16] = "";
     FILE *f = fopen(product_code_path, "r");
@@ -9348,6 +9427,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
+     .net_needed_fn = 0x9adfa0, .net_can_load_fn = 0xa048e0, .net_tidal_vtable = 0x2ebe4f0, .net_uri_off = 0x190, .net_transfer_at = {0x9c1858, 0x1bc2458, 0x1bc26c0},
      .ls_can_use_stems_fn = 0xf7826c, .ls_can_use_stems_prefix_size = 16,
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
@@ -9572,6 +9652,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .net_needed_fn = 0x86ef98, .net_can_load_fn = 0x8d12c0, .net_tidal_vtable = 0x2cd5c8c, .net_uri_off = 0x110, .net_transfer_at = {0x87e480, 0x1d2cd94, 0x1d2d06c},
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
@@ -9647,6 +9728,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .net_needed_fn = 0x880c6c, .net_can_load_fn = 0x8d15c0, .net_tidal_vtable = 0x2d57824, .net_uri_off = 0x110, .net_transfer_at = {0x898234, 0x1d9450c, 0x1d947e4},
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
@@ -11145,6 +11227,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
 #endif
     install_rekordbox_browse(base, page);
+    install_local_sources(base, page);
     install_stems_folder_row(base, page);
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
