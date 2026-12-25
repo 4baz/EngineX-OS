@@ -4710,6 +4710,62 @@ static void test_locked_fat_drives(const char *root) {
     snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);snprintf(media_settings,sizeof media_settings,"%s",saved_settings);
     puts("a write-protected FAT32 or exFAT rekordbox drive has its tracks and cues, from a library on /data: PASS");
 }
+// #508: every folder of an exFAT or FAT32 drive is in the kernel's cache of the drive before Engine looks into one. Each folder
+// here holds one file of a name of its own; where that name stands on the drive is looked up in the image, not with the hook's code.
+static unsigned ahead_marks(const char *img,int wide,off_t at[],unsigned max) {
+    static unsigned char page[4096];unsigned found=0;int fd=open(img,O_RDONLY|O_CLOEXEC);assert(fd>=0);
+    for(off_t o=0;(o=lseek(fd,o,SEEK_DATA))>=0;) {
+        off_t end=lseek(fd,o,SEEK_HOLE);assert(end>o);
+        for(o&=~(off_t)4095;o<end;o+=4096) {
+            ssize_t n=pread(fd,page,sizeof page,o);assert(n>=0);
+            const char *mark=wide?"F\0I\0N\0D\0M\0E\0":"FINDME";size_t len=wide?12:6;
+            if(memmem(page,(size_t)n,mark,len)){assert(found<max);at[found++]=o;}
+        }
+    }
+    close(fd);return found;
+}
+static void test_folders_are_read_ahead(const char *root) {
+    if(system("command -v mkfs.vfat mkfs.exfat losetup blockdev >/dev/null")){puts("SKIP folders read ahead: mkfs.vfat, mkfs.exfat or losetup missing");return;}
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char p[PATH_MAX],mnt[PATH_MAX],saved_sys[PATH_MAX];static off_t at[256];
+    snprintf(saved_sys,sizeof saved_sys,"%s",test_sys_dev_block);snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"/sys/dev/block");
+    for(int export=0;export<2;export++)for(int exfat=0;exfat<2;exfat++) {
+        struct fat_drive d;memset(&d,0,sizeof d);d.fs=exfat?"exfat":"vfat";
+        snprintf(d.img,sizeof d.img,"%s/ahead-%s.img",root,d.fs);join(d.target,MEDIA_ROOT,"AHEAD");assert(!make_dirs(d.target));
+        fat_sh(NULL,0,"truncate -s 2200M '%s' && mkfs.%s '%s' >/dev/null",d.img,exfat?"exfat -c 128K":"vfat -F 32 -s 64",d.img);
+        join(mnt,root,"fat-fill");assert(!make_dirs(mnt));fat_sh(NULL,0,"mount -t %s -o loop '%s' '%s'",d.fs,d.img,mnt);
+        for(int i=0;i<40;i++) { // two levels each, and a folder of 300 songs whose sub-folder comes last
+            snprintf(p,sizeof p,"%s/D%02d/S",mnt,i);assert(!make_dirs(p));
+            snprintf(p,sizeof p,"%s/D%02d/FINDME%02d",mnt,i,i);write_file(p,"x");
+            snprintf(p,sizeof p,"%s/D%02d/S/FINDME%02d",mnt,i,i);write_file(p,"x");
+        }
+        join(p,mnt,"Set");assert(!make_dirs(p));
+        for(int i=0;i<300;i++){snprintf(p,sizeof p,"%s/Set/%03d - Artist %d - Title %d with a long name (Extended Mix).mp3",mnt,i,i,i);write_file(p,"x");}
+        join(p,mnt,"Set/Last");assert(!make_dirs(p));join(p,mnt,"Set/Last/FINDME99");write_file(p,"x");
+        if(export){join(p,mnt,"PIONEER/rekordbox");assert(!make_dirs(p));join(p,mnt,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb");}
+        fat_sh(NULL,0,"umount '%s'",mnt);
+        unsigned folders=ahead_marks(d.img,exfat,at,256);assert(folders==81);
+        fat_sh(d.dev,sizeof d.dev,"losetup -f --show '%s'",d.img);
+        d.c=(struct libmnt_context){.target=d.target,.source=d.dev,.mflags=MS_NODEV|MS_NOSUID};snprintf(d.c.fstype,sizeof d.c.fstype,"%s",d.fs);
+        assert(!mount_dispatch(&d.c,fat_mount)&&d.c.status==1);
+        int fd=open(d.dev,O_RDONLY|O_CLOEXEC);assert(fd>=0);unsigned there=0;
+        for(int64_t end=now_ms()+10000;there<folders&&now_ms()<end;usleep(20000)) {
+            there=0;
+            for(unsigned i=0;i<folders;i++) {
+                unsigned char in=0;void *m=mmap(NULL,4096,PROT_READ,MAP_SHARED,fd,at[i]);assert(m!=MAP_FAILED);
+                assert(!mincore(m,4096,&in));munmap(m,4096);there+=in&1;
+            }
+        }
+        if(there!=folders)fprintf(stderr,"%s: %u of %u folders in the cache\n",d.fs,there,folders);
+        assert(there==folders);close(fd);
+        fat_eject(&d);
+        // The reader lets go of the drive: the loop device can be taken off at once or a moment later.
+        char left[80];int tries=0;do{fat_sh(left,sizeof left,"losetup -d %s; sleep 0.05; losetup -j '%s'",d.dev,d.img);}while(*left&&++tries<100);
+        assert(!*left);unlink(d.img);
+        printf("%s%s: %u folders in the cache after the mount: PASS\n",d.fs,export?" with a rekordbox export":"",folders);
+    }
+    snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -4724,6 +4780,7 @@ int main(int argc,char **argv) {
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_apfs_shadow_real(root);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
     if(argc>1&&(!strcmp(argv[1],"--locked-fat")||!strcmp(argv[1],"--mounts")))test_locked_fat_drives(root);
+    if(argc>1&&(!strcmp(argv[1],"--folders")||!strcmp(argv[1],"--mounts")))test_folders_are_read_ahead(root);
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;
