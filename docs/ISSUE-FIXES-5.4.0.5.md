@@ -1474,3 +1474,73 @@ No real unit has run r3 before its release. What only one can tell: how the clea
 - `#544` closed with a link to r3 (records of official bugs are closed when our repair is out); `#543` had been closed with r2.
 - `#545`, `#546`, `#549`: answers written, not posted yet.
 - New since r2, repaired for the version after r3: `#550` (the EQ of a song without Stems stayed cut under the next one with Stems), `#551` (`Only this part` with two knobs).
+
+## 9. Re-release `v5.4.0.5-r4`
+
+- **Published**: 2026-12-24 18:13 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r4>, titled "EngineX OS 5.4.0.5 r4", Latest; tag `v5.4.0.5-r4` = commit `ae29f0faa63b3cebd73ed32a659838c335a7fe1c`. All 23 assets match the build's digests, the signature verifies from a fresh download and is refused for another tag. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` and `v5.4.0.5-r3` keep their own files.
+- **Why**: the maintainer tried r3 the same evening: with `Stems List` off, the rekordbox folders still began with a Stems row. That one is ours, a playlist of the drive, and only Engine's own row followed the switch. With it go the rest of the same song on two decks (`#544`: a double without SYNC was one sample behind, as officially, and r3 had said so in its notes), a tick at the start of a song with Key Lock, two wishes about Stems on the EQ knobs (`#550`, `#551`), and the first community Mod for the PRIME GO (`#517`).
+- **Release tag**: `v5.4.0.5-r4` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5`, `-r2` or `-r3` sees `v5.4.0.5-r4` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `ae29f0faa63b3cebd73ed32a659838c335a7fe1c`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r4` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r3`, tag commit `2cffaae451284ae8cd10ae28c4f7f4355ca2f6f8` and its images as published on 2026-12-24.
+- **Not in r4**: `#547` microphone effects on PRIME 4 G2 and SYSTEM ONE, `#548` several computers that make Stems at once, `#534` tiles for Mods, key lock and slip while a record drives a deck (`#506`).
+
+### 9.1 Scope
+
+Rows marked "r4:" in section 1, checklist rows 1165 to 1170, and row 1164 (a tempo that goes to and fro).
+
+### 9.2 Verification
+
+- **Every repair in this version was checked by a second reader** who had not written it, with a test bench of their own. They found that the first repair of the tick was good for 44 seconds only, that a page up and a playlist dragged to the top still met the hidden Stems row, and that a song loaded behind a turntable moved the turntable's EQ. All of it was repaired before this release, each with a test that fails without the repair.
+- **LOAD pressed twice with SYNC off**, each deck recorded and the two added up; +6 dB is one sound twice. Real software of SC5000, SC LIVE 4 and PRIME 4 G2, at +1.5 %, plain, out of a loop, in slip and after a beat jump, with and without Key Lock: +6.0 dB at 100 Hz, 1, 3, 8 and 12 kHz, 0.00 samples apart, every time. The same on a PRIME 4 from deck 1 to 2 and 3 and from 2 to 4. The official 5.4.0 in the same test: one sample apart, +2.3 dB at 12 kHz.
+- **A song from its first sample on, with Key Lock:** real SC5000 software, +1.5 %, a steady tone for 12 minutes: no tick. Reckoned with Engine's own numbers, 288 songs of 15 minutes each: no tick; the official way ticks in every one of them.
+- **The Stems row:** the real PRIME 4 and PRIME 4 G2 software with a rekordbox drive, by touch and with the browse knob, the switch off, on and off again.
+- **Stems on the EQ knobs** (`#551`, real PRIME 4 software, HIGH at the far right): the drums at -29.7 dB with LOW just past 12 o'clock, -8.2 dB at 90, -2.2 dB at 112, whole at 127 of 127. `#550`: the case `eqstay` on SC LIVE 4 and PRIME 4 software, and the same with channel 1 on LINE.
+- **Automix DJ** (`#517`, real PRIME GO software): tempo taken over, SYNC, eight bars, no clipped sample, no more load than without it; the library read 83 s after the last deck stopped, never while one plays, and the same byte for byte afterwards. The program built from its author's source is the one in the archive.
+- **r3 on a real unit**: an SC LIVE 4, 2026-12-24, 20 minutes of mixing, `audio-xruns ... xruns=0` in its log (`#470`); a PRIME GO with the arrows off (`#542`).
+- Suites on the release commit: GitHub x86 6 of 6 parts; an ARM machine 323 units, 2,489 tests passed, 6 skipped, one that measures time (`test_clip_clock.py`) failed beside the others and passed three times by itself; the audio thread's test alone on the machine (`rt-callback`, 64 and 32 bit): no miss, no forbidden call.
+
+### 9.3 Upgrade gates (`v5.4.0.5-r3` images -> `v5.4.0.5-r4`)
+
+All seven on one machine, one after the other. Old images: `v5.4.0.5-r3`; `GATE_RELEASE_TAG=v5.4.0.5-r4`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 355 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 354 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 412 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 420 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 423 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 426 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 362 s |
+
+### 9.4 Artifacts SHA-256 (`v5.4.0.5-r4`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `dfd09b99c830b3c5c3b80131c69f9300da15634ec816476df7c39bfcfa8f47a5` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `2d1552c280f2e33ba93fc96721a0e588d3db8a8af1d38d74347f75937bcc6d84` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `98275489c416ea4ef3c30437dc21ea965594cda903444ed1751adc9aea953d69` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `dfd09b99c830b3c5c3b80131c69f9300da15634ec816476df7c39bfcfa8f47a5` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `dfd09b99c830b3c5c3b80131c69f9300da15634ec816476df7c39bfcfa8f47a5` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `50b8f44d0d55be5457e71e04b9db1aa2e5be9b90dedcea4e1f8eaad667c1361e` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `279b93c724e2f93878f385c4d22151a79188c97efa292ec7b70e184f3c706fe3` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `3c170e212b77d5d27d4610730b40bfc06076c3c69fc7324f5c92f2b5c2b39950` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `5712619b17b1c104ba42bbacf04f0f45fe27c4e43477c0343d8de6ec9ebeef05` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `3c170e212b77d5d27d4610730b40bfc06076c3c69fc7324f5c92f2b5c2b39950` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `3c170e212b77d5d27d4610730b40bfc06076c3c69fc7324f5c92f2b5c2b39950` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `508000a622d7e15345d0db00dda07423eda4b7e2179adb392c00757ad8f58b67` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `508000a622d7e15345d0db00dda07423eda4b7e2179adb392c00757ad8f58b67` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `c2ad57e59597dcefd3c5e0feeaa93e3b34236a1be8053e8e0f47e3e18a2dde2a` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `462655704c210d235d0d07767f6fb29779fa25ec98d85d175967897a6e8cb664` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `475ce25846558a7efa29a0e5294ec78f3677941a537bf20b98ed12b9cbb4ddf1` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `1d5249234f854c2e95706f1b21d46a2b49342a5fa396962f460147594f6e52bd` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `cc6fae25f7c925a72c96984729eb4fc16908428824f2b27817c4bc97bafb651f` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `8cf334a261b53c743ed2315a45ef9d15a59946ad7314b7e63bbd9c9f582af75e` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `b9473b740eb83bf32782f6c3ba1753379b29b2e9be1ea83be04865306964ff97` |
+| `RELEASE-TAG.txt` | `7e3717513acbe79ab0e4959db33d15927afd6eae2527b44ee8a92c65efc4c830` |
+
+### 9.5 Real-deck impact and regression checklist walk
+
+No real unit has run r4 before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: row 1167 (LOAD pressed twice with SYNC off), row 1169 (a rekordbox drive with `Stems List` off, with the knob and by touch), rows 1165 and 1166 (Stems on the EQ knobs).
+
+### 9.6 Issues
+
+`#517`, `#550`, `#551` answered and closed with this release. Before it, on the maintainer's word: `#470`, `#537`, `#538`, `#540`, `#541`, `#542`, `#545`, `#546`, `#549` (done in r2 and r3), and `#552`: every model has a thread in the new Discussions.
