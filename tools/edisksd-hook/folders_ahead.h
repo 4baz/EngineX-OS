@@ -15,10 +15,12 @@
 #define FOLDERS_AHEAD_H
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #ifndef MADV_POPULATE_READ
@@ -125,5 +127,31 @@ static int folders_ahead(int fd, const volatile int *unmounts) {
 out:
     free(piece); free(list);
     return (int)at;
+}
+// The same beside the mount, on a descriptor of its own. Without a thread to be had the kernel reads for itself, as before.
+#define FA_STACK (128 * 1024)
+struct fa_job { int fd; const volatile int *unmounts; };
+static void *fa_thread(void *arg) {
+    struct fa_job job = *(struct fa_job *)arg;
+    free(arg);
+    prctl(PR_SET_NAME, "folders-ahead");
+    folders_ahead(job.fd, job.unmounts);
+    close(job.fd);
+    return NULL;
+}
+static int folders_ahead_start(int fd, const volatile int *unmounts) {
+    struct fa_job *job = fd < 0 ? NULL : malloc(sizeof *job);
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (!job) return -1;
+    *job = (struct fa_job){fcntl(fd, F_DUPFD_CLOEXEC, 3), unmounts};
+    int failed = job->fd < 0 || pthread_attr_init(&attr);
+    if (!failed) {
+        failed = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) || pthread_attr_setstacksize(&attr, FA_STACK) ||
+                 pthread_create(&thread, &attr, fa_thread, job);
+        pthread_attr_destroy(&attr);
+    }
+    if (failed) { if (job->fd >= 0) close(job->fd); free(job); }
+    return failed ? -1 : 0;
 }
 #endif

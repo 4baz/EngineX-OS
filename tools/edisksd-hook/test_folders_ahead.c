@@ -1,5 +1,5 @@
 // folders_ahead.h (#508) on images made here, byte by byte: which folders are read, and that no card, however broken, holds it up.
-// gcc -O2 -Wall -Wextra -fsanitize=address,undefined tools/edisksd-hook/test_folders_ahead.c -o /tmp/t && /tmp/t
+// gcc -O2 -Wall -Wextra -fsanitize=address,undefined tools/edisksd-hook/test_folders_ahead.c -pthread -o /tmp/t && /tmp/t
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdio.h>
@@ -179,6 +179,17 @@ static void test_ends(void) {
     stop_after = 8; assert(run() < all && count < 11); stop_after = 0; // an unmount
     puts("a loop, a pulled drive, an unmount: it ends: PASS");
 }
+static void test_thread(void) { // in the small stack of its own thread, on the drive's own descriptor
+    exfat(8); uint8_t *e = cl(5); for (uint32_t c = 10; c < 30; c++) e = file(e, 1, c, 1, 1);
+    for (e = cl(29); e + 96 <= cl(29) + cluster_bytes; ) e = file(e, 0, 51, 1, 1);
+    assert(run() == 21); const unsigned whole = count;
+    int drive = open("/dev/zero", O_RDONLY | O_CLOEXEC); assert(drive >= 0);
+    count = 0; assert(!folders_ahead_start(drive, &unmounts)); assert(!close(drive));
+    for (int i = 0; __atomic_load_n(&count, __ATOMIC_RELAXED) < whole && i < 5000; i++) usleep(1000);
+    assert(count == whole); usleep(20000);
+    assert(folders_ahead_start(-1, &unmounts) == -1 && open("/dev/null", O_RDONLY | O_CLOEXEC) == drive); close(drive); // its descriptor is closed
+    puts("beside the mount: the same folders, nothing left open: PASS");
+}
 static void test_random(void) {
     srand(508);
     for (int round = 0; round < 3000; round++) {
@@ -193,6 +204,6 @@ static void test_random(void) {
 }
 int main(void) {
     img = malloc(SIZE); assert(img);
-    test_exfat(); test_cluster_sizes(); test_fat32(); test_others(); test_ends(); test_random();
+    test_exfat(); test_cluster_sizes(); test_fat32(); test_others(); test_ends(); test_thread(); test_random();
     free(img); return 0;
 }

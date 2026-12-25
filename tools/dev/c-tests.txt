@@ -246,6 +246,6 @@ edisksd-hook-mounts arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edis
 edisksd-hook-media-ro arm gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -ldl -pthread -o $O && unshare -m --propagation private $O --media-ro
 # the sandbox tools: what the evening's census of live objects may read
 census-stands any gcc -O2 -Wall -Wextra tools/az01-packer/test_census_stands.c -ldl -lpthread -o $O && $O
-folders-ahead any gcc -O2 -Wall -Wextra -Werror $ASAN tools/edisksd-hook/test_folders_ahead.c -o $O && $O
+folders-ahead any gcc -O2 -Wall -Wextra -Werror $ASAN tools/edisksd-hook/test_folders_ahead.c -pthread -o $O && $O
 cache-budget any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_cache_budget.c -ldl -pthread -o $O && $O
 mirror-sync any gcc -O2 -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_mirror_sync.c -ldl -pthread -o $O && $O

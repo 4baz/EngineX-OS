@@ -2518,21 +2518,7 @@ static int ahead_open(const char *source) {
     if(fd>=0&&fa_volume_of(fd,&v)){close(fd);fd=-1;}
     return fd;
 }
-static void *ahead_thread(void *arg) {
-    int fd=(int)(intptr_t)arg;
-    prctl(PR_SET_NAME,"folders-ahead");
-    folders_ahead(fd,&ahead_unmounts);
-    close(fd);return NULL;
-}
-static void ahead_start(void) {
-    int fd=ahead_fd<0?-1:fcntl(ahead_fd,F_DUPFD_CLOEXEC,3);
-    if(fd<0)return;
-    pthread_attr_t a;pthread_t t;
-    if(pthread_attr_init(&a)){close(fd);return;}
-    pthread_attr_setdetachstate(&a,PTHREAD_CREATE_DETACHED);pthread_attr_setstacksize(&a,128*1024);
-    if(pthread_create(&t,&a,ahead_thread,(void *)(intptr_t)fd))close(fd);
-    pthread_attr_destroy(&a);
-}
+static void ahead_start(void){folders_ahead_start(ahead_fd,&ahead_unmounts);}
 // A second-generation unit starts with the stock drive service; ours takes over a moment later, with the drives of the start mounted.
 static unsigned ahead_of_mounted(const char *mountinfo) {
     FILE *f=fopen(mountinfo,"re");

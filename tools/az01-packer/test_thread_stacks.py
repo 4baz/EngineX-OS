@@ -55,6 +55,11 @@ class ThreadStackTests(unittest.TestCase):
         self.assertEqual(source.count("pthread_create("), 1)
         self.assertIn("pthread_attr_setstacksize(&attr, HOOK_THREAD_STACK)", source)
         self.assertNotIn("pthread_create(", (ROOT / "tools/edisksd-hook/edisksd_hook.c").read_text())
+        # The drive service has one, the reader of folders (#508); test_folders_ahead.c runs it in this stack.
+        ahead = (ROOT / "tools/edisksd-hook/folders_ahead.h").read_text()
+        self.assertEqual(ahead.count("pthread_create("), 1)
+        self.assertIn("#define FA_STACK (128 * 1024)", ahead)
+        self.assertIn("pthread_attr_setstacksize(&attr, FA_STACK)", ahead)
 
 
 if __name__ == "__main__":
