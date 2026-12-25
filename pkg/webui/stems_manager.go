@@ -118,6 +118,7 @@ const (
 )
 
 type stemsManagerState struct {
+	look stemsLook // has a lock of its own
 	mu   sync.Mutex
 	reqs []stemsRequest
 	seq  int64
@@ -375,6 +376,9 @@ func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.S
 		}
 		opts := stemsScanOptions(libCopy, fallbackMeta)
 		opts.OnlyTracks = want[u]
+		if want == nil {
+			opts.Progress = s.stemsMgr.look.part(lib.DriveName, stemsLookListed*float64(li)/float64(len(libs)), stemsLookListed*float64(li+1)/float64(len(libs)))
+		}
 		opts.Receipts = receipts
 		files, err := stems.ScanLibrary(ctx, opts)
 		if err != nil {
@@ -494,6 +498,7 @@ func rejectCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
+	defer s.stemsMgr.look.begin()()
 	q := r.URL.Query()
 	drive := strings.TrimSpace(q.Get("drive"))
 	engine := strings.ToLower(strings.TrimSpace(q.Get("engine")))
@@ -687,6 +692,20 @@ func (s *Server) stampStemRows(files []stems.StemFileInfo, libs []stemsLibrary) 
 	mounts := map[string]string{}
 	pins := map[string]stemsPin{}
 	why := map[string]string{}
+	var ask []string
+	for _, f := range files {
+		if lib, ok := stemsLibraryOf(libs, f.LibraryRoot); ok && f.Renderable && f.TrackID > 0 {
+			if abs := stemTrackAbsPath(lib.DriveRoot, f.TrackPath); abs != "" {
+				ask = append(ask, abs)
+			}
+		}
+	}
+	looked, look := 0, s.stemsMgr.look.part("", stemsLookListed, 100)
+	stems.LookUpInPlace(ask, func() {
+		if looked++; looked&63 == 0 {
+			look(looked, len(ask))
+		}
+	})
 	for i := range files {
 		f := &files[i]
 		if !f.Renderable || f.TrackID <= 0 || strings.TrimSpace(f.LibraryUUID) == "" {

@@ -64,6 +64,7 @@ PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
 # Addresses of the deck that the old page did not know: address -> what it is for.
 REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
+                "stems/look": "#549: how far the list that is being made is, asked for only while an answer takes longer than a second",
                 "library/queue/discard": "#505: throws away the edits that wait for a drive's next insertion; the drive list says that they are there"}
 # A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
 OTHER_STEPS = {
