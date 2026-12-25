@@ -9672,6 +9672,7 @@ SERVICES_MAIN = """
 	// and then asked to log in to TIDAL again and again (#48). Close those as the
 	// cross would.
 	property double scAskedAt: 0
+	function scServiceAsked() { return Date.now() - scAskedAt < 10000 } // #570: Engine refuses a service within a moment of the tap
 	// The local gateway logs Engine's TIDAL client in at once for every other service,
 	// so its login, pairing and "Connecting to" boxes would only flash up with the
 	// TIDAL name. They stay closed unless TIDAL itself is open.
@@ -19309,8 +19310,10 @@ def edits(dev: bool):
         v + "Streaming/StreamingDialog.qml": [
             # This limit is for TIDAL's own qualities; DJ sets here run for hours.
             ("		function onShowTrackTooLong() {\n", "		function onShowTrackTooLong() {\n			return\n"),
-            # #142: Suppress background network alerts that disrupt live playback and reset GUI focus
-            ("		function onShowNoNetwork() {\n", "		function onShowNoNetwork() {\n			return\n"),
+            # #142: Suppress background network alerts that disrupt live playback and reset GUI focus. Engine's answer to the DJ's own tap on a
+            # service that needs the internet is shown (#570): without it the tap led to an empty screen.
+            ("		function onShowNoNetwork() {\n",
+             "		function onShowNoNetwork() {\n			return root.scServiceAsked() ? scTellNoNetwork() : undefined\n		}\n		function scTellNoNetwork() {\n"),
             ("		function onShowLostConnection() {\n", "		function onShowLostConnection() {\n			return\n"),
             ("		function onShowLoginFailed(provider, message) {\n",
              "		function onShowLoginFailed(provider, message) {\n"
