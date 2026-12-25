@@ -11,6 +11,8 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        wav       the same with a song that is a WAV
        other     a song of the CDJ while TIDAL is the source chosen
        webdav    the same for a WebDAV server of the DJ's own network (OFFLINE_NET=wifi or online)
+       omni      OmniSource: the lists and songs of a drive, inside Deezer
+       library   the Offline Library
        kinds     every kind of file from that server is on the deck and plays
        service   Deezer, which does need the internet: Engine's own answer stays (with OFFLINE_NET=online it opens)
        kept      with OFFLINE_NET=online: a Deezer song that is on the unit already still loads once the internet is gone
@@ -129,6 +131,29 @@ def case_webdav():
     open_source("webdav:", r"^House|Home", "Home Song", "Home Song")
 
 
+def case_omni():
+    """OmniSource (TIDAL_SETTINGS='omni_source=1', TIDAL_STICK the one of preview-sound-sandbox.sh): a service opens for the lists of the drives in it."""
+    t = time.time()
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("root.scOpen('deezer')")
+    seen = until(on_screen, lambda s: any(x.endswith("] Tones") for x in s), 40)
+    title = next((x for x in seen if x.endswith("] Tones")), "")
+    shot("%s-%s-omni" % (a.board, NET))
+    if check(title and view()["pack"]["provider"].upper() == "TIDAL", "OmniSource shows the drive's lists (%.1f s)" % (time.time() - t), seen[:30]) and \
+            check(open_list(title, "Wav One"), "a list of the drive opens in it"):
+        v, took = press_load("Wav One", "Wav One")
+        check(v and v["loaded"] and str(v["uri"]).startswith("streaming:"), "its song is on the deck %.1f s after the press" % took, v)
+
+
+def case_library():
+    """The Offline Library opens; what is in it is on this unit."""
+    js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryOfflineLibrary, 1)")
+    v = until(lambda: js("find(o => o.scOfflineActive !== undefined).map(o => ({on: o.scOfflineActive, busy: o.scOfflineLoading, bad: o.scOfflineError, services: o.scOfflineServices.length}))"),
+              lambda v: v and v[0]["on"] and not v[0]["busy"], 15)
+    shot("%s-%s-library" % (a.board, NET))
+    check(v and v[0]["on"] and not v[0]["bad"], "the Offline Library opens", {"state": v, "screen": on_screen()[:20]})
+
+
 def case_kinds():
     """Every kind of file from that server is on the deck and plays."""
     if not open_source("webdav:", r"^Kinds", "Mp3 Song", "Mp3 Song"):
@@ -183,7 +208,7 @@ def case_lost():
         shot("%s-%s-lost-%s" % (a.board, NET, state))
 
 
-CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost}
+CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)

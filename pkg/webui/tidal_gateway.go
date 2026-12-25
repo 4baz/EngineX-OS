@@ -2084,6 +2084,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 			sessions = append(sessions, v)
 		}
 	}
+	g.askTogether(r.Context(), scope)
 	var failedMu sync.Mutex
 	failed := map[*Session]error{}
 	lists := each(r.Context(), sessions, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
@@ -2134,10 +2135,7 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	if scope == "deezer" {
 		var chartErr error
 		defaults := each(r.Context(), []*providers.Deezer{g.catalog}, func(ctx context.Context, d *providers.Deezer) ([]providers.Playlist, error) {
-			data, err := g.browse.get(ctx, browseKey("deezer", "public", "charts", ""), func(ctx context.Context) (browseData, error) {
-				lists, err := d.ChartPlaylists(ctx)
-				return browseData{Lists: lists}, err
-			})
+			data, err := g.browseCharts(ctx, d)
 			chartErr = err
 			return data.Lists, err
 		})
@@ -2171,6 +2169,29 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 		add(v)
 	}
 	respond(w, page(r, 100, items))
+}
+func (g *tidalGateway) browseCharts(ctx context.Context, d *providers.Deezer) (browseData, error) {
+	return g.browse.get(ctx, browseKey("deezer", "public", "charts", ""), func(ctx context.Context) (browseData, error) {
+		lists, err := d.ChartPlaylists(ctx)
+		return browseData{Lists: lists}, err
+	})
+}
+
+// askTogether starts what a page of playlists asks the services besides the open one: Deezer's charts, and with OmniSource the other
+// services. The page then asks for them in turn and finds them under way (browse.get shares a request). On Wi-Fi without internet each
+// one waits about ten seconds for a name lookup, and the lists of the drives stood behind all of them in a row (#570).
+func (g *tidalGateway) askTogether(ctx context.Context, scope string) {
+	if scope == "deezer" && g.catalog != nil {
+		go g.browseCharts(ctx, g.catalog)
+	}
+	if !g.s.omniSource() || scope == "applemusic" || scope == "deezer" {
+		return
+	}
+	for _, v := range g.sources() {
+		if v.Provider != scope {
+			go g.browseLists(ctx, v)
+		}
+	}
 }
 func (g *tidalGateway) playlist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("uuid")

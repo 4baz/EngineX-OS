@@ -7,6 +7,7 @@ stick each time: what the host has of them in memory is dropped before the press
   TIDAL_STICK=<work-dir>/stick.img TIDAL_STICK_BPS=10000000 TIDAL_DRIVER=$PWD/tools/az01-packer/stick-load-driver.py SBX_NO_DRAW=1 \\
       TIDAL_REPO=<checkout> [TIDAL_STOCK=1 TIDAL_WORLD=<file that writes hook-disable.conf>] bash tools/az01-packer/tidal-stems-sandbox.sh <work-dir> JP21
 LOAD_ROUNDS (default 3), LOAD_SONGS ('Wav One|Mp3 One|...'), LOAD_KEEP=1 keeps the memory, as for a song that was loaded before.
+LOAD_SLOW=3.2 gives each thread of Engine that fraction of a processor, as slow as a unit's (a quota on the whole of it does not slow one thread).
 Case "stems" makes the Stems of a song once and leaves the file in <board>/made.stems.
 """
 import glob
@@ -14,6 +15,7 @@ import json
 import os
 import statistics
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +50,41 @@ WATCH = r"""(() => {
 })()"""
 
 
+def slow_down(k):
+    """Every thread of Engine, also those that come later, gets a millisecond of every k. In the group that caps the stick, so that cap stays."""
+    group, proc = os.environ["TIDAL_CGROUP"], a.root + "/proc"
+    with open(a.out + "/cgroup.txt", "w") as f:
+        f.write(group)
+
+    def put(path, text):
+        with open(path, "w") as f:
+            f.write(text)
+    engine = next(int(p) for p in os.listdir(proc) if p.isdigit() and os.path.exists("%s/%s/cmdline" % (proc, p))
+                  and open("%s/%s/cmdline" % (proc, p), "rb").read().startswith(b"/usr/Engine/Engine"))
+    done = set()
+
+    def more():
+        while os.path.isdir("%s/%d/task" % (proc, engine)):
+            for t in os.listdir("%s/%d/task" % (proc, engine)):
+                if t not in done:
+                    done.add(t)
+                    d = "%s/t%s" % (group, t)
+                    try:
+                        os.mkdir(d)
+                        put(d + "/cgroup.type", "threaded")
+                        if len(done) == 1:
+                            put(group + "/cgroup.subtree_control", "+cpu")
+                        put(d + "/cpu.max", "1000 %d" % (1000 * k))
+                        put(d + "/cgroup.threads", t)
+                    except OSError as e:
+                        if e.errno not in (2, 3):
+                            say("INFO", "a thread keeps its speed", repr(e))
+            time.sleep(0.02)
+    threading.Thread(target=more, daemon=True).start()
+    time.sleep(2)
+    say("INFO", "threads slowed by %g" % k, len(done))
+
+
 def forget():
     """The stick's files leave the host's memory, so the next read comes from the stick."""
     if os.environ.get("LOAD_KEEP"):
@@ -60,12 +97,16 @@ def forget():
 
 
 def open_stick():
-    until(lambda: js("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
-                     " if (/STICK/.test(String(m.data(m.index(i, 0), 257)))) { s.forceSelect(m.index(i, 0)); return 1 } return 0 })()"), bool, 25)
-    time.sleep(1)
-    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
-    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNameCollection, 1)")
+    """The stick's playlist, on screen. Engine takes a drive only when it comes from another one (preview-sound-driver.py)."""
+    pick = ("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
+            " if (/%s$/.test(String(m.data(m.index(i, 0), 257)))) { s.select(m.index(i, 0)); return 1 } return 0 })()")
+    for name in ("SamplerDemoDevice", "STICK"):
+        for _ in range(3):
+            js(pick % name)
+            if until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith(name), 8).endswith(name):
+                break
     js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
+    js("tapText('Tones')")
     return until(lambda: js("rowItems().map(r => String(r.modelData.song))"), lambda v: SONGS[0] in v, 20)
 
 
@@ -87,7 +128,7 @@ def case_load():
                 continue
             forget()
             js("tools.watch.press(%s)" % quote(song))
-            v = until(lambda: js("({at: tools.watch.at, slow: tools.watch.slow})"), lambda v: "grid" in v["at"], 25, 0.2)
+            v = until(lambda: js("({at: tools.watch.at, slow: tools.watch.slow, stems: deck(1).stemmed})"), lambda v: "grid" in v["at"], 25, 0.2)
             js("(tools.watch.t.stop(), 1)")
             say("INFO", "%s, round %d" % (song, n + 1), v)
             took.setdefault(song, []).append(v["at"])
@@ -116,6 +157,8 @@ try:
     clear()
     rows = open_stick()
     say("INFO", "the stick", rows)
+    if os.environ.get("LOAD_SLOW"):
+        slow_down(float(os.environ["LOAD_SLOW"]))
     time.sleep(3)
     for name in a.cases or ["load"]:
         {"load": case_load, "stems": case_stems}[name]()
