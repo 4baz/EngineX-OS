@@ -401,7 +401,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 			rep.Skipped++
 			if (res.why == WhyNothingNew || res.why == WhyGridWaits) && !opts.DryRun {
 				// Nothing to add now; recorded so a pad the DJ clears later is not filled again.
-				done[recordKey("", c.id)] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
+				done[recordKey("", c.id)] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
 			}
 		}
 		add(line)
@@ -921,7 +921,9 @@ func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 				slot := cur[i]
 				if mine[i] != nil {
 					if pos, set := quickCueSet(mine[i]); set {
-						if _, had := quickCueSet(cur[i]); had && !p.Overwrite {
+						if _, had := quickCueSet(cur[i]); had && bytes.Equal(cur[i], mine[i]) {
+							// this very cue is there already
+						} else if had && !p.Overwrite {
 							m.applied.kept = append(m.applied.kept, "pad "+padLetters[i:i+1])
 						} else {
 							slot, changed = mine[i], true
@@ -934,14 +936,16 @@ func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 			tail := curTail
 			if p.Main != nil {
 				curMain := math.Float64frombits(big.Uint64(curTail))
-				if curMain >= 0 && !p.Overwrite {
+				mineTail := make([]byte, 17)
+				big.PutUint64(mineTail, math.Float64bits(*p.Main))
+				mineTail[8] = 1
+				big.PutUint64(mineTail[9:], math.Float64bits(*p.Main))
+				if bytes.Equal(curTail, mineTail) {
+					// there already
+				} else if curMain >= 0 && !p.Overwrite {
 					m.applied.kept = append(m.applied.kept, "main cue")
 				} else {
-					tail = make([]byte, 17)
-					big.PutUint64(tail, math.Float64bits(*p.Main))
-					tail[8] = 1
-					big.PutUint64(tail[9:], math.Float64bits(*p.Main))
-					changed = true
+					tail, changed = mineTail, true
 					m.applied.main = fmt.Sprintf("%.3f s", *p.Main/rate)
 				}
 			}
@@ -978,7 +982,9 @@ func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 			for i := 0; i < 8; i++ {
 				slot := cur[i]
 				if s, e, set := loopSet(mine[i]); set {
-					if _, _, had := loopSet(cur[i]); had && !p.Overwrite {
+					if _, _, had := loopSet(cur[i]); had && bytes.Equal(cur[i], mine[i]) {
+						// this very loop is there already
+					} else if had && !p.Overwrite {
 						m.applied.kept = append(m.applied.kept, "loop "+padLetters[i:i+1])
 					} else {
 						slot, changed = mine[i], true
@@ -1023,7 +1029,11 @@ func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 			switch {
 			case err != nil || enc == nil:
 				m.applied.kept = append(m.applied.kept, "grid: does not fit this track")
-			case !bytes.Equal(enc, row.beats):
+			case bytes.Equal(enc, row.beats):
+				// Already written, and still the DJ's: an entry applied twice (the drive was pulled out
+				// between the two) must not forget in the record whose grid it is.
+				m.applied.gridSHA = BeatDataSHA256(enc)
+			default:
 				m.beats, m.bpm = enc, p.BPM
 				m.applied.grid = fmt.Sprintf("%.3f s @ %.6f BPM", (*p.GridMS*rate/1000-float64(p.Delta))/rate, p.BPM)
 				m.applied.gridSHA = BeatDataSHA256(enc)
@@ -1072,7 +1082,8 @@ func applyPendingTraktorTx(ctx context.Context, tx sqlExecQuerier, p PendingTrak
 	}
 	m := mergeTraktor(row, p)
 	if m.err != nil {
-		return m.applied, m.err
+		// A fault of this entry, not of the database: it must not hold back the queue behind it.
+		return m.applied, invalidQuickCue(m.err.Error())
 	}
 	res := m.applied
 	if res.result != "" {
