@@ -111,9 +111,10 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			// A smaller library under -race, and a cap smaller by as much: how far
 			// SQLite gets in 500 ms there depends on whether it is instrumented too
 			// (with the cap ignored, f87dc371 swept all 4,000 rows on mount 1).
+			// Still a large library: only one of 4,096 rows or more puts the rest of the upkeep off (#505).
 			cleanPathProbeCap = 50 * time.Millisecond
 			t.Cleanup(func() { cleanPathProbeCap = 500 * time.Millisecond })
-			total = 4000
+			total = 4200
 			missingPrefix = 3000
 			maxLoop = 960 // a tenth of the time each, so ten times as many
 			budget = 60 * time.Second
