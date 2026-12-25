@@ -4729,7 +4729,8 @@ static void test_folders_are_read_ahead(const char *root) {
     assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     char p[PATH_MAX],mnt[PATH_MAX],saved_sys[PATH_MAX];static off_t at[256];
     snprintf(saved_sys,sizeof saved_sys,"%s",test_sys_dev_block);snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"/sys/dev/block");
-    for(int export=0;export<2;export++)for(int exfat=0;exfat<2;exfat++) {
+    static const char *const ways[]={""," with a rekordbox export"," mounted before the hook"};
+    for(int way=0;way<3;way++)for(int exfat=0;exfat<2;exfat++) {
         struct fat_drive d;memset(&d,0,sizeof d);d.fs=exfat?"exfat":"vfat";
         snprintf(d.img,sizeof d.img,"%s/ahead-%s.img",root,d.fs);join(d.target,MEDIA_ROOT,"AHEAD");assert(!make_dirs(d.target));
         fat_sh(NULL,0,"truncate -s 2200M '%s' && mkfs.%s '%s' >/dev/null",d.img,exfat?"exfat -c 128K":"vfat -F 32 -s 64",d.img);
@@ -4742,12 +4743,13 @@ static void test_folders_are_read_ahead(const char *root) {
         join(p,mnt,"Set");assert(!make_dirs(p));
         for(int i=0;i<300;i++){snprintf(p,sizeof p,"%s/Set/%03d - Artist %d - Title %d with a long name (Extended Mix).mp3",mnt,i,i,i);write_file(p,"x");}
         join(p,mnt,"Set/Last");assert(!make_dirs(p));join(p,mnt,"Set/Last/FINDME99");write_file(p,"x");
-        if(export){join(p,mnt,"PIONEER/rekordbox");assert(!make_dirs(p));join(p,mnt,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb");}
+        if(way==1){join(p,mnt,"PIONEER/rekordbox");assert(!make_dirs(p));join(p,mnt,"PIONEER/rekordbox/export.pdb");write_file(p,"pdb");}
         fat_sh(NULL,0,"umount '%s'",mnt);
         unsigned folders=ahead_marks(d.img,exfat,at,256);assert(folders==81);
         fat_sh(d.dev,sizeof d.dev,"losetup -f --show '%s'",d.img);
         d.c=(struct libmnt_context){.target=d.target,.source=d.dev,.mflags=MS_NODEV|MS_NOSUID};snprintf(d.c.fstype,sizeof d.c.fstype,"%s",d.fs);
-        assert(!mount_dispatch(&d.c,fat_mount)&&d.c.status==1);
+        if(way==2)assert(!fat_mount(&d.c)&&ahead_of_mounted("/proc/self/mountinfo")==1);
+        else assert(!mount_dispatch(&d.c,fat_mount)&&d.c.status==1);
         int fd=open(d.dev,O_RDONLY|O_CLOEXEC);assert(fd>=0);unsigned there=0;
         for(int64_t end=now_ms()+10000;there<folders&&now_ms()<end;usleep(20000)) {
             there=0;
@@ -4762,7 +4764,7 @@ static void test_folders_are_read_ahead(const char *root) {
         // The reader lets go of the drive: the loop device can be taken off at once or a moment later.
         char left[80];int tries=0;do{fat_sh(left,sizeof left,"losetup -d %s; sleep 0.05; losetup -j '%s'",d.dev,d.img);}while(*left&&++tries<100);
         assert(!*left);unlink(d.img);
-        printf("%s%s: %u folders in the cache after the mount: PASS\n",d.fs,export?" with a rekordbox export":"",folders);
+        printf("%s%s: %u folders in the cache after the mount: PASS\n",d.fs,ways[way],folders);
     }
     snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);
 }

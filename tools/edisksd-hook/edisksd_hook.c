@@ -2533,6 +2533,25 @@ static void ahead_start(void) {
     if(pthread_create(&t,&a,ahead_thread,(void *)(intptr_t)fd))close(fd);
     pthread_attr_destroy(&a);
 }
+// A second-generation unit starts with the stock drive service; ours takes over a moment later, with the drives of the start mounted.
+static unsigned ahead_of_mounted(const char *mountinfo) {
+    FILE *f=fopen(mountinfo,"re");
+    if(!f)return 0;
+    char *line=NULL;size_t room=0;unsigned started=0;
+    while(getline(&line,&room,f)>0) {
+        char target[PATH_MAX],type[32],source[256];const char *rest=strstr(line," - ");
+        if(!rest||sscanf(line,"%*s %*s %*s %*s %4095s",target)!=1||sscanf(rest+3,"%31s %255s",type,source)!=2)continue;
+        if(!volume(target)||(strcmp(type,"exfat")&&strcmp(type,"vfat"))||(ahead_fd=ahead_open(source))<0)continue;
+        ahead_start();close(ahead_fd);ahead_fd=-1;started++;
+    }
+    free(line);fclose(f);return started;
+}
+__attribute__((constructor)) static void ahead_at_start(void) {
+    char exe[PATH_MAX];ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
+    if(n<=0)return;
+    exe[n]=0;const char *name=strrchr(exe,'/');
+    if(name&&!strcmp(name,"/edisksd"))ahead_of_mounted("/proc/self/mountinfo"); // not what the hook runs: LD_PRELOAD goes on to them
+}
 // In a forked child: the volume mounted in a mount namespace of its own. Nothing mounted
 // here reaches edisksd's (and Engine's) namespace.
 static int private_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),const char *target) {
