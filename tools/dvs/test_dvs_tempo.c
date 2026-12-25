@@ -2,8 +2,9 @@
  * EngineX OS — the number a DJ reads for the speed of a record (#537): right, soon, and still.
  *
  * Every kind of record on a modelled turntable with wow, flutter and an off-centre hole. The number must be the true speed,
- * follow a pitch slider that is moved while the record plays, and not move while the record is scratched, stopped, held,
- * turned backwards or simply plays on.
+ * follow a pitch slider that is moved while the record plays and be right soon after it stops, without wandering about for the next turns
+ * (#333), and not move while the record is scratched, stopped, held, turned backwards or simply plays on. A record that runs out, or that its motor
+ * stops, takes it along down to 0 (#333).
  *
  *   test_dvs_tempo [-v]
  *
@@ -127,6 +128,62 @@ static void a_set(const char *name, int swapped, double hole) {
     tc_synth_close(&k.s);
 }
 
+/* The slider is moved: half a second after it stops the number is right, and it stays so. Up to 23 corrections in 4 s, by 0.6 %, before (#333). */
+static void a_slider(const char *name, double hole) {
+    static const struct { double to, ramp; } moves[] = {{1.03, 0.8}, {1.035, 0.3}, {0.96, 2.0}, {1.0, 0.5}, {1.08, 0.4}};
+    struct table k;
+    if (!open_table(&k, name, 0)) { CHECK(0, "no record %s", name); return; }
+    k.hole = hole;
+    play(&k, 1.0, 1.0, 0.0, 9.0, 0, 0, 0);
+    double was = 1.0;
+    for (unsigned i = 0; i < sizeof moves / sizeof *moves; i++) {
+        const double v = moves[i].to;
+        play(&k, was, v, moves[i].ramp, moves[i].ramp + 0.5, 0, 0, 0);
+        NEAR(&k, v, 0.0015, "half a second after the slider stopped");
+        const double soon = k.number;
+        play(&k, v, v, 0.0, 6.0, 0, 0, 0);
+        CHECK(k.changes <= 3 && k.high - k.low < 0.0018, "%s, hole %.3f: from half a second after the slider went to %.3f the number is corrected %d times (%.5f, then %.5f to %.5f)", name, hole, v, k.changes, soon, k.low, k.high);
+        was = v;
+    }
+    /* The needle is put down elsewhere: the record has another angle now. */
+    k.at += 0.7;
+    dvs_tempo_gap(&k.tempo);
+    play(&k, was, 1.02, 0.5, 4.5, 0, 0, 0);
+    NEAR(&k, 1.02, 0.001, "after the needle was put down elsewhere");
+    tc_synth_close(&k.s);
+}
+
+/* It runs out, or its motor stops it, in `seconds`: the number is behind by no more than a third of a second, and says 0 at the end
+ * (below a twenty-fifth of its speed a record is hardly heard). */
+static void runs_out(const char *name, double hole, double seconds, double catch) {
+    struct table k;
+    if (!open_table(&k, name, 0)) { CHECK(0, "no record %s", name); return; }
+    k.hole = hole;
+    play(&k, 1.0, 1.0, 0.0, 6.0, 0, 0, 0);
+    double v = 1.0, last = k.number, off = 0.0, up = 0.0;
+    const double step = 0.05;
+    for (double t = 0.0; t < seconds && v > catch; t += step) {
+        const double next = v - step / seconds > 0.0 ? v - step / seconds : 0.0;
+        play(&k, v, next, step, step, 0, 0, 0);
+        v = next;
+        if (t < 0.5) { last = k.number; continue; }
+        const double behind = k.number - v;
+        if (-behind > off) off = -behind;
+        if (behind - 0.35 / seconds > off) off = behind - 0.35 / seconds;
+        if (k.number - last > up) up = k.number - last;
+        last = k.number;
+    }
+    if (verbose) printf("%-14s runs out in %4.1f s: at %.2f the number says %.4f, %.3f off, %.4f up\n", name, seconds, v, k.number, off, up);
+    CHECK(off < 0.045 && up < 0.004, "%s runs out in %.1f s: the number is off by %.3f, and went up by %.4f", name, seconds, off, up);
+    play(&k, v, 0.0, catch > 0.0 ? 0.06 : 0.0, 0.5, 0, 0, 0);
+    CHECK(k.number > 0.0 && k.number < 0.0001, "%s ran out in %.1f s and stands: %.5f", name, seconds, k.number);
+    play(&k, 0, 0, 0, 1.5, 0.7, 0.3, 0); /* a hand looks for the cue on it */
+    CHECK(k.changes == 0, "%s: %d changes while a hand rocks the record that ran out (%.4f to %.4f)", name, k.changes, k.low, k.high);
+    play(&k, 0.0, 1.0, 0.7, 1.6, 0, 0, 0);
+    NEAR(&k, 1.0, 0.005, "0.9 s after the platter runs again");
+    tc_synth_close(&k.s);
+}
+
 int main(int argc, char **argv) {
     static const char *const records[] = {"serato_2a", "serato_2b", "serato_cd", "traktor_a", "traktor_b", "traktor_mk2_a", "traktor_mk2_b", "traktor_mk2_cd", "pioneer_a", "pioneer_b", "pioneer_cd"};
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -135,6 +192,11 @@ int main(int argc, char **argv) {
     a_set("traktor_a", 1, 0.0);
     a_set("serato_2a", 0, 0.005); /* the hole 0.6 mm off the centre */
     a_set("traktor_mk2_b", 0, 0.005);
+    static const double holes[] = {0.0, 0.002, 0.005};
+    for (unsigned i = 0; i < 3; i++) for (unsigned r = 0; r < 3; r++) a_slider((const char *const[]){"traktor_a", "serato_2a", "traktor_mk2_a"}[r], holes[i]);
+    static const double outs[] = {25.0, 12.0, 5.0, 2.0, 1.0};
+    for (unsigned i = 0; i < sizeof outs / sizeof *outs; i++) for (unsigned r = 0; r < 3; r++) runs_out((const char *const[]){"traktor_a", "serato_2a", "traktor_mk2_a"}[r], holes[r], outs[i], 0.0);
+    runs_out("traktor_a", 0.002, 8.0, 0.4); /* and a hand catches it on its way */
     printf(failed ? "test_dvs_tempo: %d FAILED\n" : "test_dvs_tempo: OK\n", failed);
     return failed != 0;
 }

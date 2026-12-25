@@ -2018,7 +2018,32 @@ SERVICES_MAIN = """
 	function scDvsShowSpeed(d) {
 		const st = scDvsAt[d], ds = scDvsSnap[d]
 		const v = !st || !st.engaged ? 0 : ds && ds.active && ds.speed > 0 ? ds.speed : scDvsSpeedOf(d) // the last one stays through a hard scratch
-		if (scDvsSpeedOf(d) !== v) root["scDvsSpeed" + d] = v
+		if (scDvsSpeedOf(d) === v) return
+		root["scDvsSpeed" + d] = v
+		root.scDvsShowWidth(d, v)
+	}
+	// #333: how wide the beats of that deck are drawn (record_zoom). The number changes in steps, up to ten a second while the slider moves, and every step
+	// jerked the picture, so the width glides to it. It is Engine's own at once when the record lets go. A record that runs out takes the number down
+	// to 0; the picture goes no further than half and twice the speed.
+	property real scDvsWidth1: 0
+	property real scDvsWidth2: 0
+	property real scDvsWidth3: 0
+	property real scDvsWidth4: 0
+	function scDvsWidthOf(d) { return d === 1 ? scDvsWidth1 : d === 2 ? scDvsWidth2 : d === 3 ? scDvsWidth3 : d === 4 ? scDvsWidth4 : 0 }
+	readonly property var scDvsGlides: [null, scDvsGlide1, scDvsGlide2, scDvsGlide3, scDvsGlide4]
+	SmoothedAnimation { id: scDvsGlide1; target: root; property: "scDvsWidth1"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide2; target: root; property: "scDvsWidth2"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide3; target: root; property: "scDvsWidth3"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide4; target: root; property: "scDvsWidth4"; duration: 300; velocity: -1 }
+	function scDvsShowWidth(d, v) {
+		const width = v > 0 ? Math.max(0.5, Math.min(2, v)) : 0, glide = scDvsGlides[d]
+		if (width > 0 && scDvsWidthOf(d) > 0) {
+			glide.to = width
+			glide.restart()
+		} else {
+			glide.stop()
+			root["scDvsWidth" + d] = width
+		}
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
 	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
@@ -16575,14 +16600,14 @@ SHIFT_NEEDLE_GUARD = 'enabled: needleLock && !(typeof root !== "undefined" && ro
 
 # #506: Engine draws the beats of a deck closer together the faster the deck's own tempo is (its fader), so that two decks in step show their beats
 # equally far apart. A deck that follows a control record plays at the record's speed, and its beats were drawn as the fader said. Engine writes that tempo
-# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsSpeedOf, the calm number of
-# the header), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
+# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsWidthOf, the calm number of
+# the header, without its steps), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
 RECORD_ZOOM_LINE = "onZoomChanged: if (slipWaveform.scRecordSpeed > 0) slipWaveform.scBeatWidth(@WAVE@) // the fader was moved"
 RECORD_ZOOM = """
     // #506: the speed of the control record that holds the deck, 0: none (record_zoom).
-    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0
+    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsWidthOf ? root.scDvsWidthOf(deckIndex) : 0
     function scBeatWidth(wave) {
-        const own = Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
+        const own = scRecordSpeed > 0 ? null : Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
         const zoom = scRecordSpeed > 0 ? scRecordSpeed : own && own.translator ? 1 + own.translator.unnormalized / 100 : 1
         if (zoom > 0 && Math.abs(wave.zoom - zoom) > 0.0001) wave.zoom = zoom
     }

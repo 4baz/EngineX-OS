@@ -63,7 +63,7 @@ Item {
                 try { const m = {}; for (const k of JSON.parse(x.responseText).decks) m[k.deck] = k; probe.fresh = m } catch (e) { return }
                 if (!probe.watched) return
                 const s = probe.fresh[probe.watched] || {}
-                probe.seen.push([ms(probe.watched, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0, s.pitch || 0, s.carrierHz || 0])
+                probe.seen.push([ms(probe.watched, "TrackPosition") / 1000, s.locked ? s.positionMs / 1000 : null, s.needleSeq || 0, s.pitch || 0, s.carrierHz || 0, Date.now()])
             }
             x.open("GET", r.scDvsStatusUrl)
             x.send()

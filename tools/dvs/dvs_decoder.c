@@ -21,6 +21,8 @@
 #define DVS_LISTEN_AFTER_MS 25.0        /* a signal but no position for this long: listen for a record again */
 #define DVS_MK2_LISTEN_AFTER_MS 60.0    /* the second generation costs more: after the others had their chance */
 #define DVS_LISTEN_SPEED 0.2            /* of the known record's speed: below, a hand moves it. Another record is faster: 1000 Hz against 3000 at the most */
+#define DVS_LISTEN_TOP 4.6              /* and above, a hand spins it (3000 Hz after 1000, at 45 rpm and +8 %: 4.4). Its bits, read at that speed, can be any record's, */
+#define DVS_LISTEN_SPUN_MS 500u         /* also while it slows down from there */
 #define DVS_ASK_AGAIN_MS 500.0          /* a known sequence, but outside of the record: ask again after this */
 #define DVS_FORWARDS_MS 500.0           /* a platter that turns steadily for this long turns forwards, */
 #define DVS_BACKWARDS_MS 2200.0         /* and one that seems to turn backwards for this long as well */
@@ -36,6 +38,7 @@
 #define DVS_NEEDLE_FLICK_MS 3.5         /* the fastest hand: a held record that is thrown into a scratch. Under a needle that comes down on a turning one it takes 1.5 ms at most */
 #define DVS_NEEDLE_AIR_MS 200.0         /* nobody lifts a needle and puts it down again faster than this: it skipped */
 #define DVS_NEEDLE_SETTLE_MS 400.0      /* after it was put down */
+#define DVS_SPUN_FITS 8u                /* readings in a row that fit the measured movement: the spin is over */
 #define DVS_GROOVE_MS 1800.0            /* one turn of the record, at any speed */
 #define DVS_GROOVE_TOL_MS 120.0
 #define DVS_GROOVES_MAX 5.5             /* further off it was lifted */
@@ -97,7 +100,7 @@ struct dvs_decoder {
     sniff_cand_t cand[2][DVS_MAX_DEFS];
     mk2_ear_t mk2_ear[2][2]; /* normal and swapped L/R x vinyl and CD sequence */
     uint64_t now;            /* samples since the start */
-    uint64_t listen_at;      /* not before this sample: there was no memory for the record's table */
+    uint64_t listen_at;      /* not before this sample: there was no memory for the record's table, or a hand spins the record */
     unsigned int unlocked_signal_samples; /* with a signal and without a position, in a row */
     unsigned int same_again; /* the record of before was recognised this often, and still no position */
 
@@ -117,6 +120,9 @@ struct dvs_decoder {
     unsigned int resync_samples; /* after a gap: take the position as it comes */
     double expected_pos_ms;
     double last_pos_ms;         /* the last position that was right */
+    bool spun;                  /* spun by hand so fast that it was out of hearing, and how far is only known nearly: until its place has been read well */
+    unsigned int spun_fits;
+    uint32_t left;
     bool needle_pending;
     double needle_cand_ms;
     unsigned int needle_cand_hits;
@@ -356,6 +362,7 @@ static bool activate_profile(struct dvs_decoder *dec,
     dec->needle_pending = false;
     dec->needle_cand_hits = 0;
     dec->steady_samples = 0.0;
+    dec->spun = false;
 
     snprintf(dec->state.profile, sizeof(dec->state.profile), "%s", def->name);
     dec->state.swapped_lr = swapped_lr;
@@ -742,6 +749,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->needle_pending = false;
     dec->needle_cand_ms = 0.0;
     dec->needle_cand_hits = 0;
+    dec->spun = false;
 
     memset(&dec->state, 0, sizeof(dec->state));
     dec->state.active = (dec->mode != DVS_MODE_OFF);
@@ -887,7 +895,11 @@ void dvs_decoder_process(struct dvs_decoder *dec,
     /* No position for the signal (zero LUT RAM until a record is recognised). A record that is known and creeps under a hand has none either, and its bits,
      * read at a tenth of their speed, look like any other maker's: the deck lost its record at a cue and stood still until it was recognised again.
      * Another record is put on with the platter turning. */
-    const bool creeps = dec->had_lock && fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms; /* the block before this one */
+    const double was = fabs(dec->tempo.block) * 1000.0 / dt_ms; /* the speed in the block before this one */
+    const bool creeps = dec->had_lock && was < DVS_LISTEN_SPEED;
+    /* A record spun back at ten times its speed was taken for its other side, and the deck ran forwards (#333). */
+    if (dec->had_lock && was > DVS_LISTEN_TOP)
+        dec->listen_at = dec->now + (uint64_t)DVS_LISTEN_SPUN_MS * dec->sample_rate / 1000u;
     if (is_silent || creeps || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
         if (dec->unlocked_signal_samples)
             sniffer_reset(dec);
@@ -899,6 +911,13 @@ void dvs_decoder_process(struct dvs_decoder *dec,
             listen_for_record(dec, stereo_pcm, nframes);
     }
     dec->state.speed = dvs_tempo_feed(&dec->tempo, stereo_pcm, (uint32_t)nframes, dec->sample_rate, dec->had_lock ? carrier_hz(dec) : 0);
+    if (dec->tempo.motion.blind || dec->tempo.motion.after) {
+        dec->spun = true;
+        dec->spun_fits = 0;
+    }
+    if (dec->tempo.motion.left != dec->left)
+        dec->spun = false; /* the needle was lifted out of it */
+    dec->left = dec->tempo.motion.left;
     if (!dec->tc_active) {
         dec->state.locked = false;
         dec->state.stopped = true;
@@ -952,7 +971,18 @@ void dvs_decoder_process(struct dvs_decoder *dec,
              * along unheard until it was let go. A needle put down on a turning platter is at full speed at once: that one may be close by. */
             const double went = pos_ms - dec->expected_pos_ms, stood = pos_ms - dec->last_pos_ms - dec->tempo.sure * 1000.0;
             const double crept = dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS ? 0.0 : dec->tempo.rest * 1000.0 * DVS_NEEDLE_UNSEEN;
-            if (fmin(fabs(went), fabs(stood)) > DVS_NEEDLE_JUMP_MS + (crept < DVS_NEEDLE_UNSEEN_MAX_MS ? crept : DVS_NEEDLE_UNSEEN_MAX_MS)) {
+            /* Nor is one that a hand spun: the needle never left the groove, and the track goes on from where the hand let go (#333). Unless it stood, or was in
+             * the air, for a while and turns all at once now: that is a needle put down. */
+            if (dec->spun) {
+                dec->spun_fits = fabs(went) < DVS_NEEDLE_CONFIRM_TOL_MS ? dec->spun_fits + 1u : 0u;
+                if (!dec->spun_fits)
+                    dvs_tempo_gap(&dec->tempo);
+                if (dec->spun_fits >= DVS_SPUN_FITS || (dec->tempo.hums * 1000.0 >= DVS_NEEDLE_AIR_MS && dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS))
+                    dec->spun = false;
+            }
+            if (dec->spun) {
+                place_is(dec, pos_ms);
+            } else if (fmin(fabs(went), fabs(stood)) > DVS_NEEDLE_JUMP_MS + (crept < DVS_NEEDLE_UNSEEN_MAX_MS ? crept : DVS_NEEDLE_UNSEEN_MAX_MS)) {
                 /* Three readings in a row are one and the same bit while the record creeps: they prove nothing. */
                 if (fabs(dec->tempo.block) * 1000.0 < DVS_LISTEN_SPEED * dt_ms) {
                     dec->needle_pending = false;
@@ -966,6 +996,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                         dec->needle_ms = pos_ms;
                         dec->needle_skip_ms = skipped(dec, went) ? went : 0.0;
                         dec->needle_at = dec->now;
+                        dvs_tempo_gap(&dec->tempo);
                         place_is(dec, pos_ms);
                     }
                 } else {
