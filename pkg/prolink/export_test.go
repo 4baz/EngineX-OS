@@ -815,6 +815,27 @@ func TestExportMediaQueriesAndOffDuringSlowIncomingNFS(t *testing.T) {
 	}
 }
 
+func TestExportIdentityScorePreference(t *testing.T) {
+	tests := []struct {
+		name  string
+		iface string
+		ip    net.IP
+		want  int
+	}{
+		{name: "wired link-local", iface: "eth0", ip: net.IPv4(169, 254, 1, 2), want: 0},
+		{name: "wired private", iface: "enx001122", ip: net.IPv4(192, 168, 1, 10), want: 1},
+		{name: "wifi private", iface: "wlan0", ip: net.IPv4(192, 168, 1, 11), want: 2},
+		{name: "wifi link-local", iface: "wlp2s0", ip: net.IPv4(169, 254, 1, 3), want: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := exportIdentityScore(tt.iface, tt.ip); got != tt.want {
+				t.Fatalf("score(%q, %v)=%d, want %d", tt.iface, tt.ip, got, tt.want)
+			}
+		})
+	}
+}
+
 // The export follows the players: a peer in an interface's subnet picks that
 // interface; our own address and unreachable peers fall back to the first one.
 func TestExportIdentityFollowsPeers(t *testing.T) {

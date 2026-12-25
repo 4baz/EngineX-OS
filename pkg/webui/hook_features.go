@@ -70,7 +70,7 @@ var hookFeatures = []hookFeature{
 	{Name: "telemetry-block", Group: "data", About: "PostHog/events databases in RAM, crash reports to /tmp, no Crashpad"},
 	{Name: "vendor-update-block", Group: "data", About: "autoupdate.airmusictech.com is not resolved (no inMusic firmware offers)"},
 	{Name: "stagelinq-wlan", Group: "data", About: "SC LIVE 4: StageLinQ beacons and connections over WLAN (Engine allows only wired interfaces; the deck has no wired port)"},
-	{Name: "stagelinq-timeout", Group: "data", About: "SC LIVE 4: a StageLinQ app is dropped after the chosen StageLinQ Timeout (10, 15, 20 or 30 s) instead of 5 s, so short WLAN stalls on the deck no longer disconnect it; 5 s, the default, leaves Engine stock"},
+	{Name: "stagelinq-timeout", Group: "data", About: "SC LIVE 2 / 4: a StageLinQ app is dropped after the chosen StageLinQ Timeout (10, 15, 20 or 30 s) instead of 5 s, so short network stalls on the deck no longer disconnect it; 5 s, the default, leaves Engine stock"},
 	{Name: "link-tcp", Group: "data", About: "#360: bound Engine Link TCP sockets with SO_KEEPALIVE (15s/5s x 4) and TCP_USER_TIMEOUT (30s) so dropped peers fail fast, and start the Link clock stream in a safe order so Engine does not crash when the other unit's network drops"},
 	{Name: "ui-packs", Group: "ui", About: "EngineX interface (QML packs): all EngineX menus, About, Remote Load; off = stock interface"},
 	{Name: "shadow-paused-follow", Group: "ui", About: "a shadow deck stays paused and its waveform line follows the source deck; off = the shadow deck plays muted as before"},

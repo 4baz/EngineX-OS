@@ -602,8 +602,31 @@ func listenLinkUDP(address string, broadcast bool) (*net.UDPConn, error) {
 
 // exportIdentity picks the interface to export on: the one whose subnet holds a
 // Pro DJ Link device we have seen (cfg.Peers, our own addresses ignored), else
-// the first usable one. A deck on Wi-Fi with a bare link-local eth0 then follows
-// the players to Wi-Fi, and a booth cable keeps eth0.
+// the best usable candidate: wired link-local first (direct booth cable), then
+// wired non-link-local, then Wi-Fi. A deck on Wi-Fi with a bare link-local eth0
+// still follows the players to Wi-Fi as soon as peers are seen.
+type exportIfaceCandidate struct {
+	ip      net.IP
+	mac     net.HardwareAddr
+	network *net.IPNet
+	score   int
+}
+
+func exportIdentityScore(name string, ip net.IP) int {
+	wireless := strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "wl")
+	linkLocal := ip != nil && ip.IsLinkLocalUnicast()
+	switch {
+	case !wireless && linkLocal:
+		return 0
+	case !wireless:
+		return 1
+	case linkLocal:
+		return 3
+	default:
+		return 2
+	}
+}
+
 func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IPNet, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -614,7 +637,7 @@ func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IP
 	if cfg.Peers != nil && !explicit {
 		peers = cfg.Peers()
 	}
-	var first func() (net.IP, net.HardwareAddr, net.IP, *net.IPNet, error)
+	var first *exportIfaceCandidate
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
@@ -639,39 +662,47 @@ func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IP
 			} else if ip.IsLoopback() || len(iface.HardwareAddr) != 6 {
 				continue
 			}
-			identity := func() (net.IP, net.HardwareAddr, net.IP, *net.IPNet, error) {
-				mac := iface.HardwareAddr
-				if len(cfg.MAC) != 0 {
-					mac = cfg.MAC
-				}
-				if len(mac) != 6 {
-					return nil, nil, nil, nil, errors.New("prolink: export needs a six-byte interface MAC")
-				}
-				broadcast := append(net.IP(nil), ip...)
-				mask := n.Mask
-				if len(mask) == 16 {
-					mask = mask[12:]
-				}
-				for i := range broadcast {
-					broadcast[i] |= ^mask[i]
-				}
-				return append(net.IP(nil), ip...), append(net.HardwareAddr(nil), mac...), broadcast, &net.IPNet{IP: ip.Mask(mask), Mask: mask}, nil
+			mac := iface.HardwareAddr
+			if len(cfg.MAC) != 0 {
+				mac = cfg.MAC
+			}
+			if len(mac) != 6 {
+				return nil, nil, nil, nil, errors.New("prolink: export needs a six-byte interface MAC")
+			}
+			mask := n.Mask
+			if len(mask) == 16 {
+				mask = mask[12:]
+			}
+			candidate := &exportIfaceCandidate{
+				ip:      append(net.IP(nil), ip...),
+				mac:     append(net.HardwareAddr(nil), mac...),
+				network: &net.IPNet{IP: ip.Mask(mask), Mask: mask},
+				score:   exportIdentityScore(iface.Name, ip),
 			}
 			if len(peers) == 0 {
-				return identity()
+				if first == nil || candidate.score < first.score {
+					first = candidate
+				}
+				continue
 			}
 			for _, p := range peers {
 				if p = p.To4(); p != nil && !p.Equal(ip) && n.Contains(p) {
-					return identity()
+					first = candidate
+					goto pick
 				}
 			}
-			if first == nil {
-				first = identity
+			if first == nil || candidate.score < first.score {
+				first = candidate
 			}
 		}
 	}
+pick:
 	if first != nil {
-		return first()
+		broadcast := append(net.IP(nil), first.ip...)
+		for i := range broadcast {
+			broadcast[i] |= ^first.network.Mask[i]
+		}
+		return first.ip, first.mac, broadcast, first.network, nil
 	}
 	return nil, nil, nil, nil, errors.New("prolink: no IPv4 interface for export")
 }

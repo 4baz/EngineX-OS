@@ -99,13 +99,16 @@ func TestStagelinqTimeoutSetting(t *testing.T) {
 	}
 }
 
-func TestStagelinqTimeoutOnlyOnSCLive4(t *testing.T) {
+func TestStagelinqTimeoutOnlyOnSCLiveModels(t *testing.T) {
 	for _, board := range []string{"", "SC5000", "SC6000", "PRIME4", "PRIME4G2", "MIXSTREAMPRO"} {
 		if boardCapabilities(board).StagelinqTimeout {
-			t.Errorf("board %q offers StageLinQ Timeout; only the SC LIVE 4 has the Engine site", board)
+			t.Errorf("board %q offers StageLinQ Timeout; only SC LIVE 2/4 should", board)
 		}
 	}
 	if !boardCapabilities("SCLIVE4").StagelinqTimeout {
 		t.Fatal("SC LIVE 4 must offer StageLinQ Timeout")
+	}
+	if !boardCapabilities("SCLIVE2").StagelinqTimeout {
+		t.Fatal("SC LIVE 2 must offer StageLinQ Timeout")
 	}
 }
