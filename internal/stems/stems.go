@@ -132,11 +132,14 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		return errors.New("invalid backend URL")
 	}
 	callerCtx := ctx
-	ctx, cancel := context.WithCancel(ctx)
+	whole, stopAll := context.WithCancel(ctx) // every request of this session: Engine may take nothing any more
+	defer stopAll()
+	ctx, cancel := context.WithCancel(whole)
 	defer cancel()
 	sess := &Session{}
 	pipe := newPipeline(out)
 	defer pipe.close()
+	pipe.drainApart(stopAll)
 	start := time.Now()
 	link := dialHook() // #197: only with a hook to hand packets to is the renderer asked for Engine's encode
 	defer func() {
@@ -201,6 +204,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		pipe.setPackedStems(4)
 	}
 	pipe.decide(sess.Packed)
+	var unhooked atomic.Bool
 	gotEncode := resp.Header.Get(EncodeHeader)
 	if link != nil && sess.Packed && (gotEncode == EncodeAAC || (wantEncode == EncodeAAC2 && gotEncode == EncodeAAC2)) {
 		if gotEncode == EncodeAAC2 {
@@ -209,6 +213,16 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		}
 		pipe.holdFor(link)
 		defer link.close()
+		go func() { // #576: Engine encodes from here on, so the renderer has to send the sound again
+			select {
+			case <-link.left:
+				if pipe.hookLeft() {
+					unhooked.Store(true)
+					cancel()
+				}
+			case <-ctx.Done():
+			}
+		}()
 	} else if link != nil {
 		link.giveUp() // an older renderer or relay: Engine encodes
 		link = nil
@@ -232,6 +246,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if Fallback != nil {
 		go watchStall(ctx, pipe, stall, &stalled, cancel)
 	}
+	grace := endGrace
 	fallback := func(e error) error {
 		why := uploadCause(e, conn.Load(), up)
 		if stalled.Load() {
@@ -242,21 +257,21 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
 		}
+		if link != nil {
+			link.finish() // the hook lets Engine encode from where the renderer's packets stop
+		}
+		if comeBack(whole, endpoint, secret, pipe, up, &conn, &stalled, stall, grace, why) {
+			fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; the renderer was away and came back\n", sess, time.Since(start).Seconds(), link.result())
+			return nil
+		}
 		at, ok := pipe.goLocal()
 		if !ok {
 			return why
 		}
-		if link != nil {
-			link.giveUp() // the hook lets Engine encode from where the renderer's packets stop
-		}
 		up.toLocal()
 		Fallback()
 		fmt.Fprintf(os.Stderr, "remote stems: the renderer stopped at frame %d (%v); the deck separates the rest itself\n", at, why)
-		select {
-		case <-pipe.endedCh:
-		case <-up.over:
-		case <-callerCtx.Done():
-		}
+		pipe.waitEnd(callerCtx, up.over)
 		if err := pipe.EngineComplete(); err != nil {
 			return fmt.Errorf("the renderer stopped at frame %d (%v) and the deck could not finish the render: %w", at, why, err)
 		}
@@ -270,6 +285,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if e == nil && resp.Trailer.Get("X-Stems-Status") != "ok" {
 			e = errors.New("remote renderer did not finish successfully")
 		}
+		if e == nil {
+			pipe.waitEnd(ctx, nil)
+		}
 		if e = cmp.Or(e, pipe.Complete()); e != nil {
 			return fallback(e)
 		}
@@ -281,7 +299,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}
 	// #197 round 3: once Engine has every frame, the renderer's end (its last packets, final reply and closing
 	// frame) gets endGrace and no more. A renderer that ends badly within it still fails the session, as before.
-	late, grace := make(chan struct{}), endGrace
+	late := make(chan struct{})
 	go func() {
 		select {
 		case <-pipe.endedCh:
@@ -299,6 +317,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}()
 	e = readFramesWith(resp.Body, pipe, sess, aac)
 	if e == nil {
+		pipe.waitEnd(ctx, nil) // the renderer is through; Engine takes the rest at its own pace
 		e = pipe.Complete()
 	}
 	// Engine's journal keeps child stderr: frames, blocks and wall time show where a slow render spends it;
@@ -317,7 +336,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		// on a healthy LAN renderer, resume on the same LAN renderer with plain packed PCM
 		// (no aac2) instead of degrading to on-deck local separation. If the LAN retry itself
 		// fails, fall through to local fallback (#197 round 4).
-		if wantEncode == EncodeAAC2 && errors.Is(e, errAACNotVerified) && callerCtx.Err() == nil {
+		if wantEncode == EncodeAAC2 && (errors.Is(e, errAACNotVerified) || unhooked.Load()) && callerCtx.Err() == nil {
 			cancel()
 			resp.Body.Close()
 			aacResult := ""
@@ -325,7 +344,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 				link.giveUp()
 				aacResult = link.result()
 			}
-			resumeErr := resumeLANWithoutAAC2(callerCtx, endpoint, secret, pipe, up, &conn, &stalled, stall, grace)
+			resumeErr := resumeLANWithoutAAC2(whole, endpoint, secret, pipe, up, &conn, &stalled, stall, grace)
 			if resumeErr == nil {
 				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; resumed on LAN without aac2\n", sess, time.Since(start).Seconds(), aacResult)
 				return nil
@@ -384,6 +403,11 @@ func newEngineRequest(ctx context.Context, endpoint, secret string, up *uploader
 // (Framing=2, no X-Stems-Encode) starting at pipe.returned, briefly retrying 503 while
 // a single-slot enginex-stemsd finishes tearing down the cancelled aac2 worker.
 func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration) error {
+	return resumeRenderer(callerCtx, endpoint, secret, pipe, up, conn, stalled, stall, grace, nil)
+}
+
+// resumeRenderer is resumeLANWithoutAAC2 that tells back, if any, when the renderer has taken the rest of the song.
+func resumeRenderer(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration, back func()) error {
 	deadline := time.Now().Add(lanResumeBusyWait)
 	// 107 P3: lanResumeHeaderTimeout is an absolute budget for the whole resume phase, busy (503) retries
 	// included, not a per-request allowance.
@@ -411,12 +435,19 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			rcancel()
 			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
 		}
+		var answered atomic.Bool
 		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := dialStems(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			ic := &idleConn{Conn: c}
+			// A renderer that hangs up before it answers: net/http reports that only once the upload's Read returns, and
+			// that one waits for Engine to send more.
+			ic := &idleConn{Conn: c, closed: func() {
+				if !answered.Load() {
+					rcancel()
+				}
+			}}
 			conn.Store(ic)
 			return ic, nil
 		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: left, DisableCompression: true}
@@ -426,6 +457,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			rcancel()
 		})
 		resp, e := tr.RoundTrip(req)
+		answered.Store(e == nil)
 		startup.Stop()
 		if e != nil {
 			rcancel()
@@ -460,6 +492,9 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			tr.CloseIdleConnections()
 			return errors.New("LAN resume protocol/framing mismatch")
 		}
+		if back != nil {
+			back()
+		}
 
 		stalled.Store(false)
 		if Fallback != nil {
@@ -483,6 +518,9 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		}()
 
 		e = readFramesWith(resp.Body, pipe, nil, nil)
+		if e == nil {
+			pipe.waitEnd(rctx, nil)
+		}
 		resp.Body.Close()
 		rcancel()
 		tr.CloseIdleConnections()
@@ -500,6 +538,64 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			return e
 		}
 		return nil
+	}
+}
+
+// Return says what a deck does when its renderer is gone in the middle of a song: a computer that naps, Wi-Fi that drops out (#576).
+type Return struct {
+	// Wait is asked before every try, with how long the renderer has been gone; false: the deck separates the rest itself.
+	Wait func(gone time.Duration) bool
+	// Find looks for the renderer, which may have another address by now. Nil: it is where it was.
+	Find func(ctx context.Context) (endpoint string, ok bool)
+	// Every is the pause between two tries.
+	Every time.Duration
+	// Back is told when the song goes on. May be nil.
+	Back func()
+}
+
+type returnKey struct{}
+
+// WithReturn has a song wait for its renderer and go on there, from the first frame that had not come back. Without it the deck
+// separates the rest itself at once: a song that begins well and ends in basic quality, and a computer's work for nothing.
+func WithReturn(ctx context.Context, r *Return) context.Context {
+	return context.WithValue(ctx, returnKey{}, r)
+}
+
+// comeBack waits for the renderer as long as Return allows and goes on there. It reports whether Engine has its whole song.
+func comeBack(ctx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration, why error) bool {
+	r, _ := ctx.Value(returnKey{}).(*Return)
+	if r == nil || r.Wait == nil || !pipe.resumable() {
+		return false
+	}
+	gone, done, said := time.Now(), int64(-1), false
+	for {
+		if at, _ := pipe.progress(); at > done { // it was back and worked: the waiting begins anew
+			gone, done, said = time.Now(), at, false
+		}
+		if ctx.Err() != nil || pipe.failed() || up.cut(pipe) || !r.Wait(time.Since(gone)) {
+			return false
+		}
+		if !said {
+			said = true
+			fmt.Fprintf(os.Stderr, "remote stems: the renderer is gone at frame %d (%v); waiting for it\n", done, why)
+		}
+		if r.Find != nil {
+			if e, ok := r.Find(ctx); ok {
+				endpoint = e
+			}
+		}
+		stalled.Store(false)
+		err := resumeRenderer(ctx, endpoint, secret, pipe, up, conn, stalled, stall, grace, r.Back)
+		if err == nil {
+			return true
+		}
+		why = err
+		t := time.NewTimer(r.Every)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		t.Stop()
 	}
 }
 
@@ -686,6 +782,7 @@ type idleConn struct {
 	net.Conn
 	rd, wr time.Time // when each deadline was last set; Read and Write each run on one goroutine
 	werr   atomic.Pointer[error]
+	closed func() // told when the other side is gone; nil: nobody asks
 }
 
 // writeErr is the first write that failed, as a stalled renderer's 30 s write deadline.
@@ -701,7 +798,11 @@ func (c *idleConn) Read(p []byte) (int, error) {
 		c.rd = now
 		c.SetReadDeadline(now.Add(10 * time.Minute))
 	}
-	return c.Conn.Read(p)
+	n, err := c.Conn.Read(p)
+	if err != nil && c.closed != nil {
+		c.closed()
+	}
+	return n, err
 }
 func (c *idleConn) Write(p []byte) (int, error) {
 	if now := time.Now(); now.Sub(c.wr) >= time.Second {
@@ -837,6 +938,9 @@ type Backend struct {
 	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
 	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
 	MinFree uint64
+	// Working is told that a song, or a piece of one that a deck is playing, begins; it returns what to call at its end (#576: a
+	// computer that goes to sleep in the middle loses it). Nil: nobody wants to know.
+	Working func() (done func())
 	liveMu  sync.Mutex
 	live    *liveSegmentManager
 }
@@ -880,6 +984,13 @@ func (b *Backend) renderMemoryOK(w http.ResponseWriter, model string) bool {
 		}
 	}
 	return true
+}
+
+func (b *Backend) working() func() {
+	if b.Working == nil {
+		return func() {}
+	}
+	return b.Working()
 }
 
 func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -941,6 +1052,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !b.renderMemoryOK(w, model) {
 		return
 	}
+	defer b.working()()
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
 		http.Error(w, "full duplex required", 500)
 		return
