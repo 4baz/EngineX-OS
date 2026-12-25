@@ -3821,7 +3821,8 @@ class ModeCBudgetTest(unittest.TestCase):
         return buf.getvalue()
 
     def test_mode_c_budget_fails_when_bundle_exceeds_limit(self):
-        # Exceed MODE_C_MAX_ALLOC_BYTES (77 MiB) -> must fail loudly.
+        # Exceed MODE_C_MAX_ALLOC_BYTES (just under 78 MiB) -> must fail loudly.
+        self.assertEqual(bdb.MODE_C_USABLE_BYTES - bdb.MODE_C_MAX_ALLOC_BYTES, 8 << 20)  # what stays free on the deck after mode C
         over_ui = self._make_ui_tar({'packs/en/a.qml': 40 << 20})
         files = {
             'bin/enginex-suite': (b'\0' * (38 << 20), 0o755),
