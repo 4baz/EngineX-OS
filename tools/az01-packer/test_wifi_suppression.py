@@ -49,8 +49,8 @@ class WifiSuppressionTest(unittest.TestCase):
         self.assertIn("function onShowNoNetwork() {\n\t\t\treturn", s_content)
         # #570: only the DJ's own tap on a service brings Engine's message, and it is Engine's whole message then.
         self.assertIn("return root.scServiceAsked() ? scTellNoNetwork() : undefined\n\t\t}\n\t\tfunction scTellNoNetwork() {\n            let messageObject = {", s_content)
-        self.assertIn("function scServiceAsked() { return Date.now() - scAskedAt < 10000 }", (out / "en" / "Skins" / "Embedded" / "main.qml").read_text(encoding="utf-8")
-                      if (out / "en" / "Skins" / "Embedded" / "main.qml").is_file() else "".join(p.read_text(encoding="utf-8") for p in (out / "en").rglob("*.qml")))
+        main = (out / "en" / "Skins" / "Embedded" / "EmbeddedMain.qml").read_text(encoding="utf-8")
+        self.assertIn("function scServiceAsked() { return Date.now() - scAskedAt < 10000 }", main)
         self.assertIn("function onShowLostConnection() {\n\t\t\treturn", s_content)
         self.assertIn("isLoginVisible", s_content)
         self.assertIn("cancelLogoutSpinner", s_content)
