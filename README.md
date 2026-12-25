@@ -316,26 +316,46 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r4
+## New in 5.4.0.5 r5
+
+- **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
+- **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
+- **Turntables with Key Lock**: the song keeps its key while it follows your record. A fast backspin no longer makes it jump, and the BPM goes down with the record to 0.
+- **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
+- **`SHIFT` + tap on the small waveform**: a playing deck goes to that place, also with `Needle Lock` on.
+
+### New in 5.4.0.5, r2, r3 and r4
 
 - **LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner.
 - **Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it.
 - **Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub.
-
-### New in 5.4.0.5, r2 and r3
-
 - **The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off.
 - **Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off.
 - **Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds.
 - **Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive.
 - **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
-- **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
-- **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
-- **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r5
+
+Repairs after r4. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r5 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r5: written by one list for the guide and the READMEs -->
+- **A big folder opens in seconds, also right after a start**: on a large exFAT or FAT32 card with many folders, a folder with 600 songs could take almost two minutes the first time. Engine looks through the whole card by itself, the unit read every folder in up to 256 small pieces, and each song had to wait behind that. Now all folders are read ahead when the drive comes in, one read each. In our test, 632 songs on a slow card took about 3 seconds instead of 43 to 50.
+- **CDJ, rekordbox, NAS and WebDAV work without internet**: with only a network cable to the CDJ, or on Wi-Fi without internet, Engine 5.4.0 refused to open them and the screen stayed empty. Now they open and play. TIDAL, Deezer and the other services still need the internet, and say so again when you tap them.
+- **WAV, AIFF, ALAC and Ogg songs from the network load**: on 5.4.0 these kinds of files from a CDJ, a computer with rekordbox, a NAS, WebDAV or a cloud drive never did, not even with internet.
+- **Deezer on weak Wi-Fi**: a song goes on where the connection broke instead of starting from zero, and a LOAD no longer begins with a sign-in.
+- **DVS: Key Lock works with a record**: while the record runs steadily, the song keeps its key wherever the turntable's pitch slider stands. A hand on the record, a scratch or a backspin sound like vinyl, as before, and about a second later the key is held again. `PLAY` lights up by itself meanwhile. With `SYNC` or `SLIP` on, the key still goes with the record.
+- **DVS: a fast backspin no longer makes the song jump**: spun back fast, the tone of the record becomes too high to hear, and the deck lost its place by several seconds, above all with Traktor records. Now it stays with the record.
+- **DVS: BPM and waveform are steadier**: about half a second after you let go of the pitch slider the number is right, also when the hole of the record is a little off centre, and the waveform glides to its new width. When a record runs out, the BPM goes down with it to 0.00.
+- **Short songs with Stems from a computer are complete**: songs of up to a minute were silent after three seconds, although they counted as done. Please make the Stems of such songs again.
+- **Your Stems computer no longer goes to sleep in the middle of a song, and a list waits for it**: the `stems` helper keeps the computer awake while it works (use the one in this version's installer package). If the computer is away all the same, the songs of a Stems Manager list wait for it and go on where they stopped, and the Web Console says what they wait for. Choose **On Deck** and the deck makes the rest itself at once.
+- **The Stems Manager shows how far it is**: how many songs are made, how many are left and about how long that takes. While it still looks for the songs, it says that, too.
+- **`SHIFT` + tap on the small waveform moves a playing deck, too**: `Profile → Safety → Needle Lock` still protects you from a tap by mistake; with `SHIFT` held, the tap counts.
+- **Waiting edits are written first**: cues, grids, tags and a Traktor import that you changed while a drive was away are the first thing written when it comes in, they no longer wait for ever. **Library** in the Web Console shows for each drive what waits and why, and lets you discard it. The Traktor import names the songs it leaves out, with the reason.
 
 ### 5.4.0.5 r4
 

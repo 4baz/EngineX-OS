@@ -122,6 +122,27 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r4: With Stems List off our Stems row at the top of the rekordbox folders goes, too** | `build_packs.py` (`BreadcrumbStackView.qml`) | 1169 | `e1d9d7f95`, `7a58bcac0`, `db233bc5d`, `11280e52e` | a rekordbox drive with Three Folders | |
 | **r4: #544 A tempo that goes to and fro is not taken for one that stands (found by the second reading of row 1164)** | `engine_ui_hook.c` (`hook_keylock_tempo`), `keylock_curve.h` | 1164 | `a27891113` | none | |
 | **r4: #517 Automix DJ 3.0.2 for the PRIME GO in the Mod Hub, a community Mod by Loris Linic** | `docs/mods/registry.json`, `docs/mods/packages`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1170 | `d1bc51d8f` | a PRIME GO, MIX NOW | |
+| **r5: #553 SHIFT + tap on the small waveform moves a playing deck, too** | `build_packs.py` (Needle Lock's guard) | 1171 | `a7b7980d9`, `612285c26` | Needle Lock on, a deck playing: hold SHIFT and tap |
+| **r5: #505 Edits the DJ asked for are written at the first insertion, before the drive's upkeep** | `internal/cli/guardian_edits.go`, `pkg/enginedb/pending.go`, `pkg/dbhealer/db.go` | 1172 | `cf7ea3a97` | a Traktor import of a large card, eject, insert |
+| **r5: #505 Edits queued for the internal library are written at Engine's start** | `internal/cli/guardian.go` | 1173 | `cf7ea3a97` | a comment changed in the Web Console, restart |
+| **r5: #505 Queued edits of a stick with a rekordbox library have the insertion's time** | `pkg/bridge/mount.go` | 1174 | `cf7ea3a97` | a new export and a hot cue from the Web Console |
+| **r5: #505 The rest of a drive's upkeep does not wait for the check of the songs' places** | `pkg/dbhealer/db.go`, `pkg/rbstate/readahead.go` | 1175 | `cf7ea3a97` | a card with 1,000 songs |
+| **r5: #505 The Web Console shows waiting edits and why they wait; the Traktor import names what it leaves out** | `pkg/webui/queued_edits.go`, `pkg/webui/index.html` | 1176 | `5398dd605` | edit a song of a drive in use |
+| **r5: #549 The Stems Manager says that it is still looking, and looks faster** | `pkg/webui/stems_look.go`, `internal/stems/folder.go` | 1177 | `a5f392032` | a drive with thousands of songs in one folder |
+| **r5: #576 The Stems Manager shows songs made, left, and about how long** | `pkg/webui/stems_progress.go` | 1178 | `a3a49f341` | Stems of five songs |
+| **r5: #508 A folder opens while Engine looks through the drive: the folders are read ahead at the mount** | `tools/edisksd-hook/folders_ahead.h`, `edisksd_hook.c` | 1179 | `abcd238f7`, `079d83d51`, `44e42c07c` | a large exFAT card with many folders, right after a start |
+| **r5: #508 The journal of Engine's throw-away folder list is in RAM** | `engine_ui_hook.c` (`folder_list_journal`) | 1180 | `1627458f4`, `ade850949` | the same folder a second and a third time |
+| **r5: #570 A CDJ, rekordbox, a NAS and WebDAV open and load without internet** | `tools/ui-mod/local_sources.h`, `engine_ui_hook.c` | 1181 | `18992d960`, `20a5f6b64`, `ec827f8be`, `e86ea0630` | only the cable to a CDJ |
+| **r5: #570 A TIDAL login does not hold everything up on Wi-Fi without internet** | `pkg/webui/tidal_dial.go` | 1182 | `fc7ddcf6c` | a router without internet, TIDAL signed in |
+| **r5: #570 A tap on a service that needs the internet says so again** | `build_packs.py` | 1183 | `db4edeae3`, `26807c358` | tap Deezer without internet |
+| **r5: #570 WAV, AIFF, ALAC and Ogg songs from the network load** | `pkg/webui/tidal_gateway.go` (`carrierCodec`) | 1184 | `755bba932` | a WAV and an AIFF from a CDJ's stick |
+| **r5: #570 OmniSource's lists of the drives wait once for a dead network** | `pkg/webui/tidal_gateway.go`, `pkg/providers/deezer.go` | 1185 | `b5d79db88`, `e86ea0630`, `f318abc0f` | none |
+| **r5: #475 A Deezer song goes on where a weak line broke** | `internal/deezer/deezer.go` | 1186 | `9e7dfe55e` | a long FLAC at the edge of the Wi-Fi |
+| **r5: #475 A LOAD from Deezer does not begin with a sign-in** | `internal/deemixd/deemixd.go`, `pkg/deemixclient/client.go` | 1187 | `9e7dfe55e` | after a restart: a Deezer list, then LOAD |
+| **r5: #576 Songs of up to a minute whose Stems a computer makes have their whole sound** | `internal/stems/pipeline.go`, `aac.go` | 1188 | `55953d529` | a song of 40 seconds with LAN Computer |
+| **r5: #576 A song goes on where its computer went away, and a list waits for it** | `internal/stems/stems.go`, `internal/stemsproc/away.go`, `pkg/webui/stems_away.go` | 1189 | `55953d529`, `f0f7fe182`, `fc28520f2` | close the laptop in the middle of a list |
+| **r5: #576 A computer does not go to sleep while it makes Stems** | `internal/stemsd/awake.go` | 1190 | `3c3c4543e` | ten songs on a Mac nobody touches |
+| **r5: #576 A song of a list is not lost because the DJ was loading another one** | `pkg/webui/stems_away.go` (`askAgain`) | 1191 | `f0f7fe182` | load songs while a list is made |
 
 ## 1b. Deferred to the next update
 
@@ -1503,6 +1524,8 @@ Rows marked "r4:" in section 1, checklist rows 1165 to 1170, and row 1164 (a tem
 
 All seven on one machine, one after the other. Old images: `v5.4.0.5-r3`; `GATE_RELEASE_TAG=v5.4.0.5-r4`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
 
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 | SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 355 s |
 | SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 354 s |
 | PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 412 s |

@@ -555,27 +555,52 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r4 的新内容", "t": "{v} r4 的新內容", "e": "New in {v} r4" },
+    "title": { "s": "{v} r5 的新内容", "t": "{v} r5 的新內容", "e": "New in {v} r5" },
     "items": [
       {
-        "s": "**连按两次 LOAD，不开 SYNC 也是同一个声音**：两个碟轨从同一个采样开始。官方软件中，第二个碟轨会晚一个采样，两轨叠加时高音变薄。",
-        "t": "**連按兩次 LOAD，不開 SYNC 也是同一個聲音**：兩個碟軌從同一個取樣開始。官方軟體中，第二個碟軌會晚一個取樣，兩軌疊加時高音變薄。",
-        "e": "**LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner."
+        "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
+        "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
+        "e": "**Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in."
       },
       {
-        "s": "**EQ 旋钮上的 Stems 更顺手**：选择 **只留这一轨** 时，第二个分轨随旋钮逐渐回来；带 Stems 的新歌不再沿用上一首歌的 EQ。",
-        "t": "**EQ 旋鈕上的 Stems 更順手**：選擇 **只留這一軌** 時，第二個分軌隨旋鈕逐漸回來；帶 Stems 的新歌不再沿用上一首歌的 EQ。",
-        "e": "**Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it."
+        "s": "**没有互联网也能用 CDJ、NAS 和自己的服务器**：只接一根网线也能打开并播放，里面的 WAV、AIFF、ALAC 与 Ogg 歌曲现在也能载入。",
+        "t": "**沒有網際網路也能用 CDJ、NAS 和自己的伺服器**：只接一條網路線也能開啟並播放，裡面的 WAV、AIFF、ALAC 與 Ogg 歌曲現在也能載入。",
+        "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
       },
       {
-        "s": "**PRIME GO 自动接歌**：Loris Linic 的社区 Mod `Automix DJ`，在 Mod 社区可以下载。",
-        "t": "**PRIME GO 自動接歌**：Loris Linic 的社群 Mod `Automix DJ`，在 Mod 社群可以下載。",
-        "e": "**Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub."
+        "s": "**唱机 + Key Lock**：跟随唱片时，歌曲可以保持原调。快速倒带后不再跳走，BPM 会随唱片一直降到 0。",
+        "t": "**唱盤 + Key Lock**：跟隨唱片時，歌曲可以保持原調。快速倒帶後不再跳走，BPM 會隨唱片一直降到 0。",
+        "e": "**Turntables with Key Lock**: the song keeps its key while it follows your record. A fast backspin no longer makes it jump, and the BPM goes down with the record to 0."
+      },
+      {
+        "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
+        "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
+        "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
+      },
+      {
+        "s": "**`SHIFT` + 点小波形**：播放中的碟轨直接跳到那里，开启 `唱针锁定` 时也可以。",
+        "t": "**`SHIFT` + 點小波形**：播放中的碟軌直接跳到那裡，開啟 `唱針鎖定` 時也可以。",
+        "e": "**`SHIFT` + tap on the small waveform**: a playing deck goes to that place, also with `Needle Lock` on."
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2 与 r3 的新内容", "t": "{v}、r2 與 r3 的新內容", "e": "New in {v}, r2 and r3" },
+      "title": { "s": "{v}、r2、r3 与 r4 的新内容", "t": "{v}、r2、r3 與 r4 的新內容", "e": "New in {v}, r2, r3 and r4" },
       "items": [
+        {
+          "s": "**连按两次 LOAD，不开 SYNC 也是同一个声音**：两个碟轨从同一个采样开始。官方软件中，第二个碟轨会晚一个采样，两轨叠加时高音变薄。",
+          "t": "**連按兩次 LOAD，不開 SYNC 也是同一個聲音**：兩個碟軌從同一個取樣開始。官方軟體中，第二個碟軌會晚一個取樣，兩軌疊加時高音變薄。",
+          "e": "**LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner."
+        },
+        {
+          "s": "**EQ 旋钮上的 Stems 更顺手**：选择 **只留这一轨** 时，第二个分轨随旋钮逐渐回来；带 Stems 的新歌不再沿用上一首歌的 EQ。",
+          "t": "**EQ 旋鈕上的 Stems 更順手**：選擇 **只留這一軌** 時，第二個分軌隨旋鈕逐漸回來；帶 Stems 的新歌不再沿用上一首歌的 EQ。",
+          "e": "**Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it."
+        },
+        {
+          "s": "**PRIME GO 自动接歌**：Loris Linic 的社区 Mod `Automix DJ`，在 Mod 社区可以下载。",
+          "t": "**PRIME GO 自動接歌**：Loris Linic 的社群 Mod `Automix DJ`，在 Mod 社群可以下載。",
+          "e": "**Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub."
+        },
         {
           "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
           "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
@@ -600,21 +625,6 @@ window.ENGINEX_INTRO = {
           "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
           "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
           "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
-        },
-        {
-          "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
-          "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
-          "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
-        },
-        {
-          "s": "**开机更快，我们的画面早早出现**：在一台真实的 SC LIVE 4 上，画面从第 36 秒提前到第 14 秒，准备好的时间从 41 秒缩短到 34 秒。",
-          "t": "**開機更快，我們的畫面早早出現**：在一台真實的 SC LIVE 4 上，畫面從第 36 秒提前到第 14 秒，準備好的時間從 41 秒縮短到 34 秒。",
-          "e": "**A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41."
-        },
-        {
-          "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
-          "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
-          "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
         }
       ]
     },
