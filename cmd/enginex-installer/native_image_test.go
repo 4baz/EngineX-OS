@@ -6,10 +6,12 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -293,6 +295,63 @@ func TestModeCImageBudgetMarginAndOverflowRefusal(t *testing.T) {
 			t.Fatalf("oversized Mode C payload err = %v, want ext4.ErrNoSpace", err)
 		}
 	})
+}
+
+// The build of a package stops when an installation in mode C would leave less than 8 MiB free. The number it goes by for a fresh
+// image (tools/az01-packer/build-data-bundle.py) is the one this image has.
+func TestTheBuildKnowsHowMuchAFreshImageHolds(t *testing.T) {
+	src, err := os.ReadFile("../../tools/az01-packer/build-data-bundle.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^MODE_C_USABLE_BYTES = (\d+) \* 4096$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("build-data-bundle.py says it in another way")
+	}
+	fs, err := ext4.Create(ctxT(t), filepath.Join(t.TempDir(), "fresh.img"), ext4.CreateOptions{Size: azDataSize, Label: "data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	if p := fs.Profile(); fmt.Sprint(p.FreeBlocks) != string(m[1]) || p.BlockSize != 4096 {
+		t.Fatalf("a fresh image has %d free blocks of %d bytes, the build goes by %s of 4096", p.FreeBlocks, p.BlockSize, m[1])
+	}
+}
+
+// ENGINEX_RELEASE_IMAGES: finished *-Update.img files of the second generation (":" between them), installed the way mode C does it.
+func TestARealPackageLeavesRoomAfterModeC(t *testing.T) {
+	images := os.Getenv("ENGINEX_RELEASE_IMAGES")
+	if images == "" {
+		t.Skip("set ENGINEX_RELEASE_IMAGES to the finished packages of a build")
+	}
+	for _, path := range filepath.SplitList(images) {
+		b, err := readBundle(ctxT(t), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, err := azDataImageSize(ctxT(t), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fs, err := ext4.Create(ctxT(t), filepath.Join(t.TempDir(), "data.img"), ext4.CreateOptions{Size: size, Label: "data"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, err := imageChanges(ctxT(t), testOpts(t), b, fs)
+		if err == nil {
+			err = fs.Apply(ctxT(t), changes)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := fs.Profile()
+		free := float64(p.FreeBlocks) * float64(p.BlockSize) / (1 << 20)
+		t.Logf("%s: image %d MiB, %.2f MiB free after the installation", filepath.Base(path), size>>20, free)
+		if free < 8 {
+			t.Errorf("%s leaves %.2f MiB free, want 8", filepath.Base(path), free)
+		}
+		fs.Close()
+	}
 }
 
 func TestAZDataImageSizeHasFreshMinimumAndPayloadMargin(t *testing.T) {

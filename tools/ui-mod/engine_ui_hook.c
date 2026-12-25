@@ -104,6 +104,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #endif
 #include "stems_folder_row.h"
 #include "stems_encode.h"
+#include "local_sources.h"
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "stem_fx.h"
@@ -4622,6 +4623,7 @@ struct engine_build {
     // How near its clock a synced deck has to be: the 0.0002 beats in the function that holds it there, once a block (64 bit: the instruction that loads
     // the number, and where in the same page of numbers 0.000002 stands).
     uint32_t sync_near_at, sync_nearer_at;
+    uint32_t double_fn; // what a deck does with the event of an Instant Double (InstantDoubleModifier): it jumps to the place the event names
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
     uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
@@ -4667,6 +4669,10 @@ struct engine_build {
     uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
     uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
     uint32_t ls_sas_gain_off[4]; // [Vocal, Bass, Drums, Melody]
+    // #570 (local_sources.h): "this provider needs the internet and there is none" (net_needed_fn, called with the streaming controller and
+    // the provider), canLoadToDeck, the address point of TidalProvider's vtable, where a Track keeps the text of its address, and the places
+    // where the question is asked for the transfer of a song (the address after each call): as it is set up, and twice in the downloader.
+    uint32_t net_needed_fn, net_can_load_fn, net_tidal_vtable, net_uri_off, net_transfer_at[3];
     uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
     uchar ls_can_use_stems_prefix[16];
     uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
@@ -8556,6 +8562,80 @@ static int install_live_stems_hooks(uintptr_t base, size_t page) {
     return 1;
 }
 
+// #570: see local_sources.h. A provider's virtual functions by number: 27 "works without the internet"; the streaming controller's: 53 "online".
+enum { NET_PROVIDER_LOCAL = 27, NET_CONTROLLER_ONLINE = 53 };
+#if defined(__aarch64__)
+static const uchar net_needed_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9, 0x83, 0xff, 0xff, 0x90, 0x63, 0x30, 0x02, 0x91};
+static const uchar net_can_load_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9};
+#else
+static const uchar net_needed_prefix[16] = {0x00, 0xc0, 0x90, 0xe5, 0x84, 0x20, 0x9f, 0xe5, 0xf0, 0x41, 0x6d, 0xe1, 0x01, 0x40, 0xa0, 0xe1};
+static const uchar net_can_load_prefix[16] = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1, 0xf0, 0x81, 0xcd, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1};
+#endif
+typedef int (*net_can_load_fn)(void *controller, void *const *track, uintptr_t deck, void *reason);
+static net_can_load_fn net_can_load_original;
+static uintptr_t net_tidal_vtable;
+static uint32_t net_uri_off;
+static uintptr_t net_transfer_at[3];
+static const char *net_settings = UI_ROOT "/settings.conf";
+static __thread const char *net_loading; // the Track this thread asks about in canLoadToDeck
+static int net_approved;                 // when a song of ours was last let onto a deck, in seconds
+
+static int net_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int)t.tv_sec;
+}
+
+static int net_question(void *object, int number) {
+    return ((unsigned char (*)(void *))(*(void ***)object)[number])(object) != 0;
+}
+
+static int net_needed(void *controller, void *provider, uintptr_t asked_from) {
+    if (net_question(controller, NET_CONTROLLER_ONLINE)) return 0;
+    if (!provider) return 1;
+    if (net_question(provider, NET_PROVIDER_LOCAL)) return 0;
+    if (*(uintptr_t *)provider != net_tidal_vtable) return 1;
+    if (net_loading) {
+        const struct { const char *text; size_t size; } *uri = (const void *)(net_loading + net_uri_off);
+        if (!sc_ls_own_uri(uri->text, uri->size)) return 1;
+        __atomic_store_n(&net_approved, net_now(), __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (asked_from == net_transfer_at[0] || asked_from == net_transfer_at[1] || asked_from == net_transfer_at[2]) { // the song was let through a moment ago; here Engine does not name it
+        const int approved = __atomic_load_n(&net_approved, __ATOMIC_RELAXED);
+        if (approved && net_now() - approved < SC_LS_TRANSFER_SECONDS) return 0;
+    }
+    return !sc_ls_shown_local(net_settings);
+}
+
+static __attribute__((noinline)) int hook_net_needed(void *controller, void *provider) {
+    return net_needed(controller, provider, (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+static int hook_net_can_load(void *controller, void *const *track, uintptr_t deck, void *reason) {
+    const char *before = net_loading;
+    net_loading = track ? *track : NULL;
+    const int answer = net_can_load_original(controller, track, deck, reason);
+    net_loading = before;
+    return answer;
+}
+
+static int install_local_sources(uintptr_t base, size_t page) {
+    if (!hf_on(HF_GATEWAY) || !build->net_needed_fn) return 0;
+    const uintptr_t needed = base + build->net_needed_fn, can_load = base + build->net_can_load_fn;
+    if (memcmp((const void *)needed, net_needed_prefix, sizeof net_needed_prefix) ||
+        memcmp((const void *)can_load, net_can_load_prefix, sizeof net_can_load_prefix)) return 0;
+    net_can_load_original = (net_can_load_fn)function_trampoline(can_load, page);
+    if (!net_can_load_original) return 0;
+    net_tidal_vtable = base + build->net_tidal_vtable;
+    net_uri_off = build->net_uri_off;
+    for (int i = 0; i < 3; i++) net_transfer_at[i] = base + build->net_transfer_at[i];
+    redirect_function(HF_GATEWAY, can_load, hook_net_can_load, page);
+    redirect_function(HF_GATEWAY, needed, hook_net_needed, page);
+    fprintf(stderr, "engine-ui-hook: local sources open without internet\n");
+    return 1;
+}
+
 static int sclive4_board(void) {
     char code[16] = "";
     FILE *f = fopen(product_code_path, "r");
@@ -9325,7 +9405,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
-     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .sync_nearer_at = 0x1eda908,
+     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
@@ -9347,6 +9427,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
+     .net_needed_fn = 0x9adfa0, .net_can_load_fn = 0xa048e0, .net_tidal_vtable = 0x2ebe4f0, .net_uri_off = 0x190, .net_transfer_at = {0x9c1858, 0x1bc2458, 0x1bc26c0},
      .ls_can_use_stems_fn = 0xf7826c, .ls_can_use_stems_prefix_size = 16,
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
@@ -9546,7 +9627,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
-     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0,
+     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
@@ -9571,6 +9652,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .net_needed_fn = 0x86ef98, .net_can_load_fn = 0x8d12c0, .net_tidal_vtable = 0x2cd5c8c, .net_uri_off = 0x110, .net_transfer_at = {0x87e480, 0x1d2cd94, 0x1d2d06c},
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
@@ -9621,7 +9703,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
-     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8,
+     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
@@ -9646,6 +9728,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .net_needed_fn = 0x880c6c, .net_can_load_fn = 0x8d15c0, .net_tidal_vtable = 0x2d57824, .net_uri_off = 0x110, .net_transfer_at = {0x898234, 0x1d9450c, 0x1d947e4},
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
@@ -10019,9 +10102,41 @@ static void install_sync_near(uintptr_t base, size_t page) {
     if (try_patch_bytes(HF_SYNC_PHASE, at, &code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: synced decks are held on the same sample\n");
 }
 
+/* A double lands on the very sample (sp_double). Its handler only works out how far away the named place is and goes on to the jump that all modifiers of
+ * a deck's place share, so it is ours as a whole, and the jump is where its last instruction goes. */
+static void (*double_jump)(double beats, void *stack, void *modifier);
+
+static void hook_double(void *modifier, const void *event) {
+    void *stack = (void *)sp_ptr(modifier, sp_at.double_stack);
+    double_jump(sp_double(&sp_at, stack, event), stack, modifier);
+}
+
+static void install_double(uintptr_t base, size_t page) {
+    if (!build->double_fn) return;
+    const uint32_t *p = (const uint32_t *)(base + build->double_fn);
+#if defined(__aarch64__)
+    // bti c; mov x2, x1; mov x1, x0; ldr x0, [x0, #48]; ldr d1, [x2, #16]; ldr d0, [x0, #80]; fsub d0, d1, d0; b
+    static const uint32_t stock[7] = {0xd503245fu, 0xaa0103e2u, 0xaa0003e1u, 0xf9401800u, 0xfd400841u, 0xfd402800u, 0x1e603820u};
+    if (memcmp(p, stock, sizeof stock) || (p[7] & 0xfc000000u) != 0x14000000u) return;
+    const uintptr_t jumps = (uintptr_t)&p[7] + (uintptr_t)(intptr_t)((int32_t)(p[7] << 6) >> 4);
+    uint32_t code[4] = {0x58000050u /* ldr x16, [pc, #8] */, 0xd61f0200u /* br x16 */};
+    const uint64_t to = (uintptr_t)hook_double;
+    memcpy(&code[2], &to, 8);
+#else
+    // mov r3, r1; mov r1, r0; ldr r0, [r0, #24]; vldr d0, [r3, #8]; push {fp}; add fp, sp, #0; vldr d16, [r0, #40]; vsub.f64 d0, d0, d16; add sp, fp, #0; pop {fp}; b
+    static const uint32_t stock[10] = {0xe1a03001u, 0xe1a01000u, 0xe5900018u, 0xed930b02u, 0xe52db004u, 0xe28db000u, 0xedd00b0au, 0xee300b60u, 0xe28bd000u, 0xe49db004u};
+    if (memcmp(p, stock, sizeof stock) || (p[10] & 0xff000000u) != 0xea000000u) return;
+    const uintptr_t jumps = (uintptr_t)&p[10] + 8 + (uintptr_t)(intptr_t)((int32_t)(p[10] << 8) >> 6);
+    const uint32_t code[2] = {0xe51ff004u /* ldr pc, [pc, #-4] */, (uint32_t)(uintptr_t)hook_double};
+#endif
+    double_jump = (void (*)(double, void *, void *))jumps;
+    if (try_patch_bytes(HF_SYNC_PHASE, (uintptr_t)p, code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: an instant double lands on the very sample\n");
+}
+
 static void install_sync_phase(uintptr_t base, size_t page) {
     if (!build || !build->sync_step_slot || !hf_on(HF_SYNC_PHASE)) return;
     install_sync_near(base, page);
+    install_double(base, page);
     uintptr_t *slot = (uintptr_t *)(base + build->sync_step_slot);
     const uintptr_t ask = base + build->sync_ask_fn, own = base + build->sync_ask_own_fn;
     if (slot[0] != base + build->sync_step_fn || slot[1] != base + build->sync_reset_fn) return;
@@ -10249,7 +10364,13 @@ static int hook_keylock_first(void *self) {
  * block later; its first frames are asked for from the place itself on, and hook_keylock_front plays what lies before the grid as the song has it. A song with another
  * sample rate than the unit's comes through a resampler, which begins at a whole frame of the song: only at every 147th, for 44.1 kHz on a unit of 48, are
  * its frames always the same ones, so there it begins, and nothing is heard of the frames that are too early. `Pro` does not make the same sound twice, on
- * a grid or not: it begins where it did. */
+ * a grid or not: it begins where it did.
+ * A song that is played from its very first sample stands on a whole number of stretched frames at every sample. Engine cuts that number to a whole one, and
+ * rounding tips it over now and then: 6 to 11 times in the first ten seconds a sample is left out or played twice, a faint tick. So such a start has a
+ * stretch five billionths beside the exact one, too little for hook_keylock_tempo to care. Less is not enough: a deck's place is a sum of beats, and from the
+ * 64th beat on every step of that is up to 1.5e-10 samples beside the exact one, from the 512th on 1.2e-9; with 1e-10 the tick is back after one minute, with
+ * 9e-10 after eleven. And upwards: the reader keeps the part of its first frame with the count of all it has given out, and one just below a whole
+ * number is rounded up when that count is large, which was a sample less after 44 seconds. The sound stays at its place: the part is reckoned with. */
 static void hook_keylock_begin(void *reader) {
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *), *source = SONG_FIELD(reader, READER_SOURCE, void *);
     const int efficient = SONG_FIELD(keylock_core(stretcher), 0, uintptr_t) == keylock_cores[KEYLOCK_EFFICIENT];
@@ -10287,6 +10408,10 @@ static void hook_keylock_begin(void *reader) {
         k->grid.part = (float)(start - begun - off);
         begun += k->grid.gap;
     }
+    if (on && start >= -2 && stretch != 1 && stretch != k->beside) { // the reader starts two frames before the deck's place: is that on the edge between two?
+        const double at = (start + 2) * stretch, part = at - (double)(int64_t)at, hair = part < 1e-6 || 1 - part < at * 4e-9 ? 5e-9 : part > 1 - 1e-6 ? -5e-9 : 0;
+        if (hair != 0) *(double *)((char *)reader + READER_STRETCH + sizeof(double)) = k->beside = stretch * (1 + hair);
+    }
     k->grid.start = start;
     k->grid.reader = reader;
     sc_grid_begin(&k->grid, begun + off, block, 3 * block + 1);
@@ -10305,10 +10430,16 @@ static void hook_keylock_tempo(double speed, void *reader) {
     keylock_tempo(speed, reader);
     double *const asked = (double *)((char *)reader + READER_STRETCH + sizeof(double));
     const double off = *asked * speed - 1;
-    if (!(off > 1e-9 || off < -1e-9) || !(off < 2e-5 && off > -2e-5) || ((int64_t)SONG_FIELD(reader, READER_LAST, double) & (LOOK - 1))) return;
-    struct sc_curve *k = keylock_of(keylock_core(SONG_FIELD(reader, READER_STRETCHER, void *)));
+    if (!(off > 1e-8 || off < -1e-8) || !(off < 2e-5 && off > -2e-5)) return; // 1e-8: a sample in 38 minutes; hook_keylock_begin's own is below it
+    const int64_t last = (int64_t)SONG_FIELD(reader, READER_LAST, double);
+    if (last & (LOOK - 1)) return;
+    void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *); // Engine itself does not touch it here
+    struct sc_curve *k = stretcher ? keylock_of(keylock_core(stretcher)) : NULL;
     if (!k || !__atomic_load_n(&song_on, __ATOMIC_RELAXED)) return;
-    if (k->speed != speed) k->speed = speed, k->stands = 0;
+    const uint32_t look = (uint32_t)(last / LOOK);
+    if (k->speed != speed || look - k->look > 1) k->stands = 0; // a look in between that is missing: the reader had what it asked for, so the speed was another one
+    k->speed = speed;
+    k->look = look;
     if (++k->stands < STANDS) return;
     k->stands = 0;
     *asked *= 1 + 4e-5;
@@ -11096,6 +11227,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
 #endif
     install_rekordbox_browse(base, page);
+    install_local_sources(base, page);
     install_stems_folder_row(base, page);
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
@@ -14651,6 +14783,19 @@ static int folder_list_fd(int fd) {
     return !strcmp(sqlite_basename_ptr(path), "fsm.db") && sqlite_path_has_internal_prefix(path);
 }
 
+// Its journal is kept in RAM (#508). Engine cuts it to nothing after every song ("journal_mode = truncate", set by itself after any
+// setting of ours), and that waits until the memory has taken the pages written a moment before: half of the time a folder needed.
+// The journal is only there to undo a transaction of the running Engine; the next one starts with an empty list. Some 100 KB: the
+// list itself, which grows with every folder, stays where it is. Every call that takes its name has to agree (open, stat, access,
+// unlink): SQLite asks by stat whether the journal is there, and answers "disk I/O error" when it is not.
+static const char *folder_list_journal_ram = "/run/enginex-fsm.db-journal";
+static const char *folder_list_journal(const char *path) {
+    static const char name[] = "/Engine/Engine Library/Database2/fsm.db-journal";
+    const size_t n = path ? strlen(path) : 0, len = sizeof name - 1;
+    if (n <= len || memcmp(path + n - len, name, len) || !build || !hf_on(HF_SQLITE_TUNING) || !sqlite_path_has_internal_prefix(path)) return path;
+    return folder_list_journal_ram;
+}
+
 static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
     if (!disk_dir || !disk_dir[0] || strstr(disk_dir, "/usb") != NULL) return 0;
     const char *base = sqlite_basename_ptr(disk_dir);
@@ -17853,7 +17998,9 @@ __attribute__((noinline)) static int stems_home_gone(const char *path, int rc) {
 }
 
 HF_INTERPOSE(HF_STEMS)
+HF_INTERPOSE(HF_SQLITE_TUNING)
 int unlink(const char *path) {
+    if (is_engine()) path = folder_list_journal(path);
     if (stems_old_keep(path)) return 0;
     static void *cache;
     int (*real)(const char *) = next_symbol(&cache, "unlink");
@@ -17976,7 +18123,7 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     int (*real)(int, const char *, int, ...) = next_symbol(&cache, "openat");
     char mapped[PATH_MAX];
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rbb_fd = -1;
         if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) && rbb_try_open(dirfd, path, flags, mode, &rbb_fd))
             return rbb_fd;
@@ -18367,7 +18514,7 @@ int access(const char *path, int mode) {
     int (*real)(const char *, int) = next_symbol(&access_cache, "access");
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_access(path, mode, real) : real(path, mode);
         return rc < 0 && errno == ENOENT ? stems_home_access(path, mode, real) : rc;
     }
@@ -18517,7 +18664,7 @@ static int stems_stat(void **cache, const char *name, const char *path, struct s
     int (*real)(const char *, struct stat *) = next_symbol(cache, name);
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_stems_stat(name, path, buf, real) : real(path, buf);
         return rc < 0 && errno == ENOENT ? stems_home_stat(path, buf, real) : rc;
     }

@@ -41,6 +41,8 @@ type dropDrive struct {
 	Free  int64  `json:"free"`
 	Total int64  `json:"total"`
 	Path  string `json:"path"`
+	// Queued are the library edits that wait for the drive's next insertion (queued_edits.go).
+	Queued *queuedEdits `json:"queued,omitempty"`
 }
 
 // driveKind tells the deck's drives apart by their block device: mmcblk0 is
@@ -147,7 +149,13 @@ func (s *Server) dropDrives() []dropDrive {
 	return out
 }
 
-func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) { respond(w, s.dropDrives()) }
+func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) {
+	drives := s.dropDrives()
+	for i := range drives {
+		drives[i].Queued = driveQueue(drives[i])
+	}
+	respond(w, drives)
+}
 
 // plainName accepts one visible path component that FAT/exFAT can store.
 func plainName(n string) bool { return plainNameWithin(n, 200) }

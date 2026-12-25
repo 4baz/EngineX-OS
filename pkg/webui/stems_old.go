@@ -40,6 +40,7 @@ type stemsWaiting struct {
 	paths         []string  // the file under every name its library has
 	removing      bool      // the deck has it: Engine is to delete the file now
 	first         bool      // there were none before: nothing waits, only the end is looked for
+	began         time.Time // the deck gave it to Engine
 	until         time.Time // it failed, or the deck never answered: a removal that comes late still counts as one of a Recalculate until then
 }
 
@@ -81,7 +82,7 @@ func (st *stemsManagerState) endAgain(id string, done bool, now time.Time) []ste
 	}
 	for i := range st.waiting {
 		if w := &st.waiting[i]; w.id == id && w.removing {
-			w.removing = false
+			w.removing, w.began = false, now
 			if !done {
 				w.until = now.Add(stemsLateRemoval)
 				back = append(back, *w)
@@ -164,10 +165,14 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 	}
 	st.mu.Unlock()
 	for _, w := range over {
-		if settleOldStems(w.lib, w.name) {
+		back := settleOldStems(w.lib, w.name)
+		if back {
 			st.correct(w.id, "failed", stemsWhyNotMade)
 		} else if w.first {
 			st.endFirst(w)
+		}
+		if w.until.IsZero() {
+			st.songEnded(w, !back && stemsThere(w.lib, w.name), now) // the old ones in their place again are not new ones
 		}
 	}
 	if left > 0 {

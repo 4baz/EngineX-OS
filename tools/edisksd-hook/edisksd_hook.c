@@ -37,6 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "folders_ahead.h"
+
 #ifndef LIB_ROOT
 #define LIB_ROOT "/data/enginex/hfs-libraries"
 #endif
@@ -2505,6 +2507,37 @@ static int heal_marker(const char *target,char out[PATH_MAX]) {
 // A mount that waited longer than this for view_lock (another stick was being
 // converted) did not get its whole conversion window.
 #define LOCK_WAIT_SLACK_MS INT64_C(1000)
+// #508: the folders of the drive being mounted, read before Engine asks for them (folders_ahead.h). Open from before the first
+// mount to the end of the reading, so that what the private pre-mount read is still there at the visible one: the kernel drops
+// its cache of a drive at the last close.
+static __thread int ahead_fd=-1;
+static volatile int ahead_unmounts; // of whichever drive: reading ahead takes seconds and is worth no more bookkeeping
+static int ahead_open(const char *source) {
+    struct fa_volume v;
+    int fd=source&&*source=='/'?open(source,O_RDONLY|O_CLOEXEC|O_NONBLOCK):-1;
+    if(fd>=0&&fa_volume_of(fd,&v)){close(fd);fd=-1;}
+    return fd;
+}
+static void ahead_start(void){folders_ahead_start(ahead_fd,&ahead_unmounts);}
+// A second-generation unit starts with the stock drive service; ours takes over a moment later, with the drives of the start mounted.
+static unsigned ahead_of_mounted(const char *mountinfo) {
+    FILE *f=fopen(mountinfo,"re");
+    if(!f)return 0;
+    char *line=NULL;size_t room=0;unsigned started=0;
+    while(getline(&line,&room,f)>0) {
+        char target[PATH_MAX],type[32],source[256];const char *rest=strstr(line," - ");
+        if(!rest||sscanf(line,"%*s %*s %*s %*s %4095s",target)!=1||sscanf(rest+3,"%31s %255s",type,source)!=2)continue;
+        if(!volume(target)||(strcmp(type,"exfat")&&strcmp(type,"vfat"))||(ahead_fd=ahead_open(source))<0)continue;
+        ahead_start();close(ahead_fd);ahead_fd=-1;started++;
+    }
+    free(line);fclose(f);return started;
+}
+__attribute__((constructor)) static void ahead_at_start(void) {
+    char exe[PATH_MAX];ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
+    if(n<=0)return;
+    exe[n]=0;const char *name=strrchr(exe,'/');
+    if(name&&!strcmp(name,"/edisksd"))ahead_of_mounted("/proc/self/mountinfo"); // not what the hook runs: LD_PRELOAD goes on to them
+}
 // In a forked child: the volume mounted in a mount namespace of its own. Nothing mounted
 // here reaches edisksd's (and Engine's) namespace.
 static int private_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),const char *target) {
@@ -2672,6 +2705,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     if(!pid) {
         private_ns=1;seeded_as[0]=0;
         if(private_mount(ctx,real,target))_exit(0);
+        ahead_start(); // the conversion and the heal look into the same folders
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
         // the visible mount would repeat on a cold cache inside the same budget.
@@ -3831,9 +3865,15 @@ int mkdir(const char *path,mode_t mode) {
 #ifndef REAL_MNT_CONTEXT_MOUNT
 #define REAL_MNT_CONTEXT_MOUNT() ((int (*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_mount"))
 #endif
+static int mount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    ahead_fd=volume(mnt_context_get_target(ctx))?ahead_open(mnt_context_get_source(ctx)):-1;
+    int rc=hooked_mount(ctx,real),saved=errno;
+    if(ahead_fd>=0){if(!rc&&mnt_context_get_status(ctx)==1)ahead_start();close(ahead_fd);ahead_fd=-1;}
+    errno=saved;return rc;
+}
 int mnt_context_mount(struct libmnt_context *ctx) {
     int (*real)(struct libmnt_context *)=REAL_MNT_CONTEXT_MOUNT();if(!real){errno=ENOSYS;return -ENOSYS;}
-    return hooked_mount(ctx,real);
+    return mount_dispatch(ctx,real);
 }
 
 // A view entry: a name in the stick's root, or one inside its Engine Library
@@ -4222,5 +4262,6 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
 int mnt_context_umount(struct libmnt_context *ctx) {
     int (*real)(struct libmnt_context *)=dlsym(RTLD_NEXT,"mnt_context_umount");
     if(!real){errno=ENOSYS;return -ENOSYS;}
+    __atomic_fetch_add(&ahead_unmounts,1,__ATOMIC_RELAXED);
     return unmount_dispatch(ctx,real);
 }

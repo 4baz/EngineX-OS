@@ -316,27 +316,56 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r3
+## New in 5.4.0.5 r5
 
+- **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
+- **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
+- **Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0.
+- **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
+
+### New in 5.4.0.5, r2, r3 and r4
+
+- **LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner.
+- **Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it.
+- **Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub.
 - **The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off.
 - **Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off.
 - **Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds.
 - **Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive.
-
-### New in 5.4.0.5 and r2
-
 - **Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late.
-- **A new Web Console**: five areas, made for your phone, and you find a setting by its name.
-- **A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41.
-- **DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place.
-- **DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another.
-- **Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE).
-- **48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. It runs on a real SC5000M.
-- **SoundCloud, Beatport and Spotify stay signed in**, on a slow line too.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r5
+
+Repairs after r4. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r5 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r5: written by one list for the guide and the READMEs -->
+- **A big folder opens in seconds, also right after a start**: on a large exFAT or FAT32 card with many folders, a folder with 600 songs could take almost two minutes the first time. Engine looks through the whole card by itself, the unit read every folder in up to 256 small pieces, and each song had to wait behind that. Now all folders are read ahead when the drive comes in, one read each. In our test, 632 songs on a slow card took about 3 seconds instead of 43 to 50.
+- **CDJ, rekordbox, NAS and WebDAV work without internet**: with only a network cable to the CDJ, or on Wi-Fi without internet, Engine 5.4.0 refused to open them and the screen stayed empty. Now they open and play. TIDAL, Deezer and the other services still need the internet, and say so again when you tap them.
+- **WAV, AIFF, ALAC and Ogg songs from the network load**: on 5.4.0 these kinds of files from a CDJ, a computer with rekordbox, a NAS, WebDAV or a cloud drive never did, not even with internet.
+- **Deezer on weak Wi-Fi**: a song goes on where the connection broke instead of starting from zero, and a LOAD no longer begins with a sign-in.
+- **DVS: a fast backspin no longer makes the song jump**: spun back fast, the tone of the record becomes too high to hear, and the deck lost its place by several seconds, above all with Traktor records. Now it stays with the record.
+- **DVS: BPM and waveform are steadier**: about half a second after you let go of the pitch slider the number is right, also when the hole of the record is a little off centre, and the waveform glides to its new width. When a record runs out, the BPM goes down with it to 0.00.
+- **Short songs with Stems from a computer are complete**: songs of up to a minute were silent after three seconds, although they counted as done. The Stems Manager marks them **Incomplete** and lists them under **Better quality available**: please make their Stems again.
+- **Your Stems computer no longer goes to sleep in the middle of a song, and a list waits for it**: the `stems` helper keeps the computer awake while it works (use the one in this version's installer package). If the computer is away all the same, the songs of a Stems Manager list wait for it and go on where they stopped, and the Web Console says what they wait for. Choose **On Deck** and the deck makes the rest itself at once.
+- **The Stems Manager shows how far it is**: how many songs are made, how many are left and about how long that takes. While it still looks for the songs, it says that, too.
+- **`SHIFT` + tap on the small waveform moves a playing deck, too**: `Profile → Safety → Needle Lock` still protects you from a tap by mistake; with `SHIFT` held, the tap counts.
+- **Waiting edits are written first**: cues, grids, tags and a Traktor import that you changed while a drive was away are the first thing written when it comes in, they no longer wait for ever. **Library** in the Web Console shows for each drive what waits and why, and lets you discard it. The Traktor import names the songs it leaves out, with the reason.
+
+### 5.4.0.5 r4
+
+Small repairs after r3. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r4 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r4: written by one list for the guide and the READMEs -->
+- **LOAD pressed twice (Instant Double): one sound, without SYNC too**: with SYNC off, the second deck began one sample (0.02 milliseconds) behind, in the official 5.0.4, 5.3.0 and 5.4.0 alike. The beats were together, but the highs of the two together were thinner. Now it begins on the very same sample, also out of a loop, in slip and after a beat jump, with Key Lock on and off.
+- **A song played from its very first moment no longer ticks**: with Key Lock on and the tempo changed, the official software leaves out or repeats a single sample a few times in the first ten seconds, a faint tick.
+- **`Only this part`: a second part comes back gradually**: in Stems EQ Mode with **Only this part**, a second knob only just past 12 o'clock brought its part back at full level. Now it comes back by how far you turn the knob; at the far right both parts are equally loud.
+- **A song with Stems no longer keeps the EQ of the song before it**: in Stems EQ Mode, if you had cut the highs of a song without Stems, the next song with Stems came in without its highs, and no knob could bring them back. Now its EQ goes to the middle when it is loaded. A turntable on that channel (LINE) keeps its EQ.
+- **`Stems List` off now clears the rekordbox folders, too**: the switch is in `Profile → Library`. Until now it only took Engine's own Stems row away; ours stayed at the top of the rekordbox folders.
+- **Automix on the PRIME GO: the community Mod `Automix DJ`** by Loris Linic. It mixes from song to song, in sync or as a plain crossfade, and finds the place by itself or takes your own hot cues. Get it in the [Mod Hub](https://enginexdj.com/#mods) and install it under **Mods** in the Web Console.
 
 ### 5.4.0.5 r3
 
@@ -378,7 +407,7 @@ Decks that already show 5.4.0.5 update in `Settings → About / Update → Updat
 - **Mods can add their own tiles to the Control Center**: they come after ours, and a Mod no longer has to replace the whole page for it, so several Mods work side by side. A tile that cannot be loaded is left out, and the rest of the page stays as it is.
 - **The XDJ-AZ theme 3.1.3** (PRIME 4, PRIME 4+, PRIME 4 G2) is in the unit's own list of Mods. Please update 3.1.0 to 3.1.2: their older Offline Library page loads over a deck that is playing.
 - **Linked players have less to do**: drawing the other player's decks takes about half the work at rest and a good third less while a deck plays. And a track that was never analysed no longer leaves its lane empty on the other player.
-- **Stems on the EQ knobs: keep one part, fade the rest.** With **Stems EQ Mode** on, a knob past 12 o'clock only made its part louder. Now the Web Console has a choice, **Deck → Stems → Stems EQ past 12 o'clock → Only this part**: the part stays as loud as it is and the others fade the further you turn, until only this part is left; two knobs turned right keep both. **Louder** is still the default.
+- **Stems on the EQ knobs: keep one part, fade the rest.** With **Stems EQ Mode** on, a knob past 12 o'clock only made its part louder. Now the Web Console has a choice, **Deck → Stems → Stems EQ past 12 o'clock → Only this part**: the part stays as loud as it is and the others fade the further you turn, until only this part is left; turn a second knob right and its part comes back by how far you turn it. **Louder** is still the default.
 - **Headphone Gain on more models**: the official software of PRIME 4 and PRIME 4+ can make the headphones up to 10 dB louder or quieter. Now SC LIVE 2 and 4, PRIME 2, PRIME GO, PRIME GO+, the Mixstreams, PRIME 4 G2 and SYSTEM ONE have it too: **Settings → Mixer → Headphone Gain**, or **Deck → Sound** in the Web Console. Above 0 dB a limiter holds loud passages. Start low.
 - **PRIME GO, PRIME GO+ and the Mixstreams: the track name has the whole line while a deck plays.** The previous / next arrows beside it step aside and come back when the deck stops. The Web Console takes them away for good: **Deck → Screen and language → Previous / next arrows beside the track name**.
 - **TIDAL stays signed in on second-generation units** also when TIDAL is busy at the moment the unit takes over Engine's sign-in. Until now that could end in a sign-out after a restart.
@@ -587,9 +616,9 @@ Second generation: click **Revert to Stock** in the Web Console; music and setti
 
 ## Help and support
 
-If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. If EngineX is useful to you, you can support its development.
+If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. For questions and small observations, every model has a thread of its own in Discussions: just write a comment. If EngineX is useful to you, you can support its development.
 
-[Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Read the guide](https://enginexdj.com/?lang=e#faq)
+[Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Talk about your model](https://github.com/Cd1s/EngineX-OS/discussions) · [Read the guide](https://enginexdj.com/?lang=e#faq)
 <!-- intro:end support -->
 
 <a id="sponsor"></a>

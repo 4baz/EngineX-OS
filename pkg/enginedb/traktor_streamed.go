@@ -12,11 +12,8 @@ package enginedb
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -274,7 +271,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 				}
 				rep.Skipped++
 				if !opts.DryRun {
-					rec := TraktorRecord{Path: remote.URI, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, GridPending: res.gridWaiting, At: time.Now().UTC().Format(time.RFC3339)}
+					rec := TraktorRecord{Path: remote.URI, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: time.Now().UTC().Format(time.RFC3339)}
 					if err := updateTraktorRecord(row.lib.Root, map[string]TraktorRecord{key: rec}); err != nil {
 						return rep, err
 					}
@@ -323,41 +320,4 @@ func readRemoteTraktorJob(ctx context.Context, remote TraktorRemote, opts Trakto
 		return nil, WhyNASUnreadable // the deadline cut the read: not a verdict on the tag
 	}
 	return job, why
-}
-
-// applyPendingTraktorSTM writes queued streamed-row imports into root's stm.db when no other
-// process has it open, and returns the entries it had to keep (the file is in use).
-func applyPendingTraktorSTM(ctx context.Context, root string, queued []PendingTraktor) (int, []PendingTraktor, error) {
-	p := filepath.Join(root, "Engine Library", "Database2", STMFile)
-	if err := safeFile(p); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil, nil // no streaming database: nothing these rows could reach
-		}
-		return 0, queued, err
-	}
-	if OpenElsewhere(p) != 0 {
-		return 0, queued, nil
-	}
-	db, err := openLibraryFileRW(ctx, root, STMFile, "_pragma=busy_timeout(5000)") // ApplyPending holds the volume
-	if err != nil {
-		return 0, queued, err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, queued, err
-	}
-	defer tx.Rollback()
-	n, done, err := applyPendingTraktor(ctx, tx, queued, time.Now())
-	if err != nil {
-		return 0, queued, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, queued, err
-	}
-	if err := updateTraktorRecord(root, done); err != nil {
-		return n, nil, fmt.Errorf("traktor import record: %w", err)
-	}
-	return n, nil, nil
 }

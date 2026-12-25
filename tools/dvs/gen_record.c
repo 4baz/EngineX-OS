@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const unsigned sr = 44100u;
-    struct tc_turntable t = {.level = 6500.0, .gain_r = 0.9, .azimuth_cyc = 3.0 / 360.0, .noise = 25.0, .rumble = 100.0, .hum = 8.0, .rng = 7u};
+    struct tc_turntable t = {.level = 6500.0, .gain_r = 0.9, .azimuth_cyc = 3.0 / 360.0, .noise = 25.0, .rumble = 100.0, .hum = 8.0, .rng = 7u, .input_hz = sr};
     FILE *in = fopen(argv[3], "rb"), *fp = fopen(argv[4], "wb");
     if (!in || !fp || fseek(in, 0, SEEK_END)) return 3;
     const uint32_t n = (uint32_t)(ftell(in) / 4);

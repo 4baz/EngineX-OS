@@ -13,6 +13,13 @@
  * The tracker is position-locked: its output adds up to exactly the measured turn, so a scratch loses no groove and a
  * steady record runs at its true speed; only quick changes are rounded off, by about DVS_MOTION_HZ.
  *
+ * A record that is spun back by hand turns up to fifteen times as fast as it plays, and the tone of a Traktor record (2000 and
+ * 2500 Hz) is then more than a sound input can carry (#333). Just above half the sampling rate it is heard mirrored, turning the
+ * other way: no hand turns a record round within a sample, so it is taken for what it is. Above that it is gone, and the
+ * record goes on at the speed it had until its tone is back. It was faster than that in between; by how much follows from how fast
+ * it slows down now, and is made up for while it still spins. A tone that comes back slowly or the other way round is another
+ * groove: the needle was lifted.
+ *
  * The capture tap pushes one value per captured sample into a queue and Engine's scratch code takes one per sample it
  * renders. A deck that comes back to its record a moment after the record started plays what it missed five times as fast:
  * the platter stands where the record stands again. Audio-thread safe: no allocation, lock, wait, I/O or libc call.
@@ -35,12 +42,21 @@
 #define DVS_MOTION_HIGHPASS_HZ 80.0f
 #define DVS_MOTION_FLOOR 64.0f       /* quietest carrier followed, in 16-bit sample steps */
 #define DVS_MOTION_REL 0.025f        /* and as a part of the record's own level: a record this slow stands still */
+#define DVS_MOTION_FAST 0.3f         /* turns a sample, 13 kHz: from here on the tone may go out of hearing with the needle in the groove */
+#define DVS_MOTION_TOP 0.6f          /* and no input carries more than this */
+#define DVS_MOTION_ROUGH 0.17f       /* how far the steps lie from their mean: 0.25 in noise, 0.1 at the most in a record's tone */
+#define DVS_MOTION_BLIND_MS 1000u    /* so long a spin may be out of hearing; then the needle was lifted */
+#define DVS_MOTION_SLOWS 0.04f       /* s: how fast a record gains or loses speed is seen over this long */
+#define DVS_MOTION_MORE 0.75f        /* it was never faster in the middle of it than this much more, as a mean */
+#define DVS_MOTION_PAY 0.5f          /* what is made up for, as a part of the speed: in a spin nobody hears it */
+#define DVS_MOTION_PAID 0.1f         /* turns a sample: slower than this the rest is left alone */
 #define DVS_DEGREES_PER_SECOND 200.0f /* 33 1/3 rpm */
 
 struct dvs_motion_coef {
     unsigned rate, box;
     int carrier;
-    float highpass, power, decay, alpha, beta, per_box;
+    float highpass, power, decay, alpha, beta, per_box, rough, slow;
+    unsigned blind, slows;
 };
 
 struct dvs_motion {
@@ -51,6 +67,11 @@ struct dvs_motion {
     unsigned at;
     float speed, lag;                /* tracker: turns per sample, and turns still owed */
     int moving;
+    float rough, held, slow;         /* how uneven the steps are, the last speed they were even at, and that speed DVS_MOTION_SLOWS ago */
+    unsigned blind;                  /* samples since a spinning record went out of hearing; 0 = it is heard */
+    uint32_t left;                   /* how often it was not heard again, for the needle had gone */
+    unsigned gone, after;            /* how long it was out of hearing the last time, and the samples since then that are still to come */
+    float from, back, rise, owed;    /* the speed when it went and when it came back, how fast it rose; turns that are still to be made up for */
     /* Is this a turning record, at any speed, or something else with a level? A record turns one way for a while; music
      * goes to and fro, and a mono signal only jumps by half a turn. */
     float bit, net, all;             /* movement in 32 samples; in 256, with its sign and without */
@@ -75,6 +96,10 @@ static inline void dvs_motion_coef_set(struct dvs_motion_coef *k, unsigned rate,
     k->alpha = 2.0f * w;
     k->beta = w * w;
     k->per_box = 1.0f / (float)k->box;
+    k->rough = 700.0f * dt;          /* 1.4 ms */
+    k->blind = rate / 1000u * DVS_MOTION_BLIND_MS;
+    k->slow = dt / DVS_MOTION_SLOWS;
+    k->slows = (unsigned)(2.0f * DVS_MOTION_SLOWS * (float)rate);
 }
 
 /* atan2(y, x) in turns, (-0.5, 0.5], within 2e-6. x and y must not both be 0. */
@@ -90,8 +115,8 @@ static inline float dvs_motion_turn(float y, float x) {
 
 static inline void dvs_motion_stand(struct dvs_motion *m) {
     for (unsigned i = 0u; i < DVS_MOTION_BOX; i++) *(volatile float *)&m->box[i] = 0.0f; /* volatile: never a memset call */
-    m->sum = m->fresh = m->speed = m->lag = 0.0f;
-    m->at = 0u;
+    m->sum = m->fresh = m->speed = m->lag = m->rough = m->held = m->slow = m->owed = 0.0f;
+    m->at = m->blind = m->after = 0u;
     m->moving = 0;
     m->bit = m->net = m->all = 0.0f;
     m->ticks = 0u;
@@ -130,7 +155,8 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         m->phase = dvs_motion_turn(yl, yr);
         return 0.0f;
     }
-    if (!(m->power > still)) {
+    const int heard = m->power > still, fast = m->held > DVS_MOTION_FAST ? 1 : m->held < -DVS_MOTION_FAST ? -1 : 0;
+    if (!heard && !fast) {
         dvs_motion_stand(m);
         return 0.0f;
     }
@@ -138,7 +164,11 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
     m->phase = phase;
     if (d > 0.5f) d -= 1.0f;
     else if (d <= -0.5f) d += 1.0f;
-    dvs_motion_judge(m, d);
+    if (fast) {                      /* the mirrored tone: it goes on where it was */
+        if (d - m->held > 0.5f) d -= 1.0f;
+        else if (d - m->held < -0.5f) d += 1.0f;
+    }
+    if (heard && !m->blind) dvs_motion_judge(m, d);
     if (m->at >= k->box) m->at = 0u;
     m->sum += d - m->box[m->at];
     m->box[m->at] = d;
@@ -148,10 +178,47 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         m->fresh = 0.0f;
         m->at = 0u;
     }
-    d = m->sum * k->per_box;
-    float error = m->lag + d - m->speed, step = m->speed + k->alpha * error;
-    m->lag += d - step;
+    const float mean = m->sum * k->per_box, off = d - mean;
+    m->rough += k->rough * ((off < 0.0f ? -off : off) - m->rough);
+    if (fast && (m->blind || !heard || m->rough > DVS_MOTION_ROUGH)) {
+        if (++m->blind < k->blind) {
+            if (!(m->power > 2.0f * still) || m->rough > 0.8f * DVS_MOTION_ROUGH) return m->held;
+            if (mean * (float)fast > 0.6f * DVS_MOTION_FAST && mean * (float)fast < DVS_MOTION_TOP) { /* the same spin */
+                m->gone = m->after ? m->gone + m->blind : m->blind;
+                if (!m->after) {
+                    m->from = m->held;
+                    m->rise = (m->held - m->slow) * k->slow;
+                }
+                m->after = k->slows;
+                m->speed = m->held = m->slow = m->back = mean;
+                m->lag = 0.0f;
+                m->blind = 0u;
+                return mean;
+            }
+        }
+        m->left++;
+        dvs_motion_stand(m);
+        return 0.0f;
+    }
+    float error = m->lag + mean - m->speed, step = m->speed + k->alpha * error;
+    m->lag += mean - step;
     m->speed += k->beta * error;
+    if (m->rough < 0.8f * DVS_MOTION_ROUGH) m->held += 0.6f * k->power * (m->speed - m->held);
+    m->slow += k->slow * (m->held - m->slow);
+    if (m->after && --m->after == 0u) { /* it rose on evenly, and then slowed down as evenly as it does now */
+        const float way = m->back < 0.0f ? -1.0f : 1.0f, out = (float)m->gone, most = DVS_MOTION_MORE * way * m->from, more = way * (m->back - m->from);
+        const float fall = way * (m->slow - m->held) * k->slow * 1.16f, rise = way * m->rise; /* two times SLOWS later it is seen to 86 % */
+        float mean = fall > 0.0f && rise > 0.0f ? 0.5f * ((fall * out + more) / (1.0f + fall / rise) + more) : 0.0f;
+        m->owed = out * (mean < 0.0f ? 0.0f : mean > most ? most : mean);
+    }
+    if (m->owed > 0.0f) {
+        const float size = m->speed < 0.0f ? -m->speed : m->speed;
+        float pay = DVS_MOTION_PAY * size;
+        if (size < DVS_MOTION_PAID) pay = m->owed = 0.0f;
+        if (pay > m->owed) pay = m->owed;
+        m->owed -= pay;
+        step += m->speed < 0.0f ? -pay : pay;
+    }
     return step;
 }
 

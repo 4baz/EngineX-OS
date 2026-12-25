@@ -31,12 +31,15 @@ def load_builder():
 
 ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": (2, 183)}  # (EI_CLASS, e_machine)
 
+# A community Mod for one unit only, packed by its author: its program lies beside mod.json and is for that unit's processor alone.
+ONE_UNIT = {"automix-go": ("JP11", "amdb")}
+
 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-23")
-        self.assertEqual(len(registry["mods"]), 18)
+        self.assertEqual(registry["updatedAt"], "2026-12-24")
+        self.assertEqual(len(registry["mods"]), 19)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -172,6 +175,20 @@ class ModTests(unittest.TestCase):
                         source = (BASE if member.name.startswith("src/") else BASE.parent.parent) / member.name
                         self.assertEqual(tar.extractfile(member).read(), source.read_bytes(), member.name)
 
+    def assert_static_program(self, tar, name, ei_class, machine):
+        member = tar.getmember(name)
+        self.assertEqual(member.mode & 0o111, 0o111, name)
+        elf = tar.extractfile(member).read()
+        self.assertEqual(elf[:4], b"\x7fELF", name)
+        self.assertEqual((elf[4], struct.unpack_from("<H", elf, 18)[0]), (ei_class, machine), name)
+        # Static: no PT_INTERP program header, so no libc or loader dependency.
+        if ei_class == 1:
+            phoff, phentsize, phnum = struct.unpack_from("<I", elf, 28)[0], *struct.unpack_from("<HH", elf, 42)
+        else:
+            phoff, phentsize, phnum = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
+        types = [struct.unpack_from("<I", elf, phoff + i * phentsize)[0] for i in range(phnum)]
+        self.assertNotIn(3, types, f"{name} is dynamically linked")
+
     def test_no_package_ships_or_calls_python(self):
         # #208: Engine OS (gen-1, gen-2 and AZ04) has no Python; 1.0.0 helpers could never start.
         registry = json.loads((BASE / "registry.json").read_text())
@@ -187,25 +204,19 @@ class ModTests(unittest.TestCase):
                     continue
                 self.assertEqual(manifest["script"], "start.sh")
                 self.assertFalse(mod["requiresPython"])
+                if mod["id"] in ONE_UNIT:
+                    board, program = ONE_UNIT[mod["id"]]
+                    self.assertEqual((manifest["supportedBoards"], mod["helperArch"]), ([board], ["armv7"]))
+                    self.assert_static_program(tar, program, 1, 40)
+                    self.assertIn(program, tar.extractfile("start.sh").read().decode())
+                    continue
                 bin_prefix = (
                     "dual-os-helper" if mod["id"] == "dual-os-switch"
                     else "splash-server" if mod["id"] == "splash-manager"
                     else "enginex-mod-helper"
                 )
                 for arch_key, (ei_class, machine) in (("armv7", (1, 40)), ("arm64", (2, 183))):
-                    name = f"{bin_prefix}-{arch_key}"
-                    member = tar.getmember("bin/" + name)
-                    self.assertEqual(member.mode & 0o111, 0o111, name)
-                    elf = tar.extractfile(member).read()
-                    self.assertEqual(elf[:4], b"\x7fELF", name)
-                    self.assertEqual((elf[4], struct.unpack_from("<H", elf, 18)[0]), (ei_class, machine), name)
-                    # Static: no PT_INTERP program header, so no libc or loader dependency.
-                    if ei_class == 1:
-                        phoff, phentsize, phnum = struct.unpack_from("<I", elf, 28)[0], *struct.unpack_from("<HH", elf, 42)
-                    else:
-                        phoff, phentsize, phnum = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
-                    types = [struct.unpack_from("<I", elf, phoff + i * phentsize)[0] for i in range(phnum)]
-                    self.assertNotIn(3, types, f"{name} is dynamically linked")
+                    self.assert_static_program(tar, f"bin/{bin_prefix}-{arch_key}", ei_class, machine)
                 start = tar.extractfile("start.sh").read().decode()
                 self.assertIn("uname -m", start)
                 self.assertIn(f"{bin_prefix}-armv7", start)

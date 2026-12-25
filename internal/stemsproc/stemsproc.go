@@ -178,6 +178,9 @@ func Main(args []string) int {
 			fmt.Fprintln(os.Stderr, "stems receipt:", err)
 		}
 	}
+	a := newAway(os.Getenv)
+	defer a.back()
+	ctx = withAway(ctx, a)
 	if err := runTargetWithReceipt(ctx, target, client, lanFinder, local, os.Stdin, os.Stdout, record); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -297,55 +300,104 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 		}
 		return fmt.Errorf("it only offers %s, the deck's own separator is better", cmp.Or(backend, "hpss"))
 	}
-	tryServer := target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer
-	tryLAN := target == stemsTargetAuto || target == stemsTargetLAN
-	if target == stemsTargetOfficial {
-		tryLAN = true
-	}
-	if tryServer && client.Endpoint != "" {
-		offer, err := client.Probe(ctx)
-		if err == nil {
-			err = basic(offer.Backend)
-		} else if ctx.Err() != nil {
-			return fmt.Errorf("remote stems (%s): %w", client.Source, err)
-		}
-		if err == nil {
-			v := src.view()
-			var fellBack bool
-			choice := qualityFor(ctx, offer.HighQuality, "remote stems ("+client.Source+")")
-			fellBack, err = proxyStemsTracked(stems.WithQuality(ctx, choice), client.Endpoint, client.Secret, offer.AAC2, v, out)
-			if !next(err, v) {
-				if err != nil {
-					return fmt.Errorf("remote stems (%s): %w", client.Source, err)
-				}
-				emit(offer.Backend, offer.Backend, cmp.Or(choice.Model, offer.Backend), stemsTargetServer, client.Endpoint, fellBack)
-				return nil
-			}
-		}
+	waits, _ := ctx.Value(awayKey{}).(*away)
+	// remote has a renderer make the song. done: that was it, err says how it ended; otherwise err says why there is none.
+	remote := func(ctx context.Context) (done bool, err error) {
+		err = errors.New("no computer answers")
+		tryServer := target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer
+		tryLAN := target == stemsTargetAuto || target == stemsTargetLAN || target == stemsTargetOfficial
 		nextStep := "rendering locally"
-		if tryLAN {
-			nextStep = "trying the LAN"
+		if waits != nil && waits.wouldWait() {
+			nextStep = "the song waits for it"
 		}
-		fmt.Fprintf(os.Stderr, "remote stems (%s): %v; %s\n", client.Source, err, nextStep)
-	}
-	if tryLAN && findLAN != nil {
-		if st, ok := findLAN(ctx); ok {
-			err := basic(st.Backend)
-			if err == nil {
+		if tryServer && client.Endpoint != "" {
+			offer, e := client.Probe(ctx)
+			if e == nil {
+				e = basic(offer.Backend)
+			} else if ctx.Err() != nil {
+				return true, fmt.Errorf("remote stems (%s): %w", client.Source, e)
+			}
+			if e == nil {
 				v := src.view()
 				var fellBack bool
-				choice := qualityFor(ctx, stems.OffersQuality(st.Qualities, stems.QualityHigh), "LAN stems ("+st.Endpoint+")")
-				fellBack, err = proxyStemsTracked(stems.WithQuality(ctx, choice), st.Endpoint, "", st.AAC2, v, out)
-				if !next(err, v) {
-					if err != nil {
-						return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
+				choice := qualityFor(ctx, offer.HighQuality, "remote stems ("+client.Source+")")
+				ctx := stems.WithQuality(ctx, choice)
+				if waits != nil {
+					ctx = stems.WithReturn(ctx, waits.returning(nil))
+				}
+				fellBack, e = proxyStemsTracked(ctx, client.Endpoint, client.Secret, offer.AAC2, v, out)
+				if !next(e, v) {
+					if e != nil {
+						return true, fmt.Errorf("remote stems (%s): %w", client.Source, e)
 					}
-					emit(st.Backend, st.Backend, cmp.Or(choice.Model, st.Backend), stemsTargetLAN, cmp.Or(st.Hostname, st.Endpoint), fellBack)
-					return nil
+					emit(offer.Backend, offer.Backend, cmp.Or(choice.Model, offer.Backend), stemsTargetServer, client.Endpoint, fellBack)
+					return true, nil
 				}
 			}
-			fmt.Fprintf(os.Stderr, "LAN stems (%s): %v; rendering locally\n", st.Endpoint, err)
+			step := nextStep
+			if tryLAN {
+				step = "trying the LAN"
+			}
+			err = fmt.Errorf("remote stems (%s): %w", client.Source, e)
+			if waits == nil || !waits.said {
+				fmt.Fprintf(os.Stderr, "%v; %s\n", err, step)
+			}
 		}
+		if tryLAN && findLAN != nil {
+			if st, ok := findLAN(ctx); ok {
+				e := basic(st.Backend)
+				if e == nil {
+					v := src.view()
+					var fellBack bool
+					choice := qualityFor(ctx, stems.OffersQuality(st.Qualities, stems.QualityHigh), "LAN stems ("+st.Endpoint+")")
+					ctx := stems.WithQuality(ctx, choice)
+					if waits != nil {
+						waits.named(st.Hostname)
+						waits.back()
+						ctx = stems.WithReturn(ctx, waits.returning(func(ctx context.Context) (string, bool) {
+							now, ok := findLAN(ctx)
+							return now.Endpoint, ok && stems.IsNeural(now.Backend)
+						}))
+					}
+					fellBack, e = proxyStemsTracked(ctx, st.Endpoint, "", st.AAC2, v, out)
+					if !next(e, v) {
+						if e != nil {
+							return true, fmt.Errorf("LAN stems (%s): %w", st.Endpoint, e)
+						}
+						emit(st.Backend, st.Backend, cmp.Or(choice.Model, st.Backend), stemsTargetLAN, cmp.Or(st.Hostname, st.Endpoint), fellBack)
+						return true, nil
+					}
+				}
+				err = fmt.Errorf("LAN stems (%s): %w", st.Endpoint, e)
+				if waits == nil || !waits.said {
+					fmt.Fprintf(os.Stderr, "%v; %s\n", err, nextStep)
+				}
+			} else if waits != nil {
+				waits.named(st.Hostname)
+			}
+		}
+		return false, err
+	}
+	for began := time.Now(); ; {
+		done, err := remote(ctx)
+		if done {
+			return err
+		}
+		if waits == nil || !waits.begin(time.Since(began), err) {
+			break
+		}
+		if !waits.pause(ctx) {
+			return ctx.Err()
+		}
+		if target = readStemsTarget(waits.getenv); target == stemsTargetLocal {
+			break
+		}
+		if client.Endpoint == "" && target != stemsTargetLAN { // the DJ has chosen another way meanwhile
+			client, _ = stems.ResolveClient(waits.getenv)
+		}
+	}
+	if waits != nil {
+		waits.back()
 	}
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)

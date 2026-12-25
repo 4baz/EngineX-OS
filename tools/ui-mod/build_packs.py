@@ -2018,7 +2018,32 @@ SERVICES_MAIN = """
 	function scDvsShowSpeed(d) {
 		const st = scDvsAt[d], ds = scDvsSnap[d]
 		const v = !st || !st.engaged ? 0 : ds && ds.active && ds.speed > 0 ? ds.speed : scDvsSpeedOf(d) // the last one stays through a hard scratch
-		if (scDvsSpeedOf(d) !== v) root["scDvsSpeed" + d] = v
+		if (scDvsSpeedOf(d) === v) return
+		root["scDvsSpeed" + d] = v
+		root.scDvsShowWidth(d, v)
+	}
+	// #333: how wide the beats of that deck are drawn (record_zoom). The number changes in steps, up to ten a second while the slider moves, and every step
+	// jerked the picture, so the width glides to it. It is Engine's own at once when the record lets go. A record that runs out takes the number down
+	// to 0; the picture goes no further than half and twice the speed.
+	property real scDvsWidth1: 0
+	property real scDvsWidth2: 0
+	property real scDvsWidth3: 0
+	property real scDvsWidth4: 0
+	function scDvsWidthOf(d) { return d === 1 ? scDvsWidth1 : d === 2 ? scDvsWidth2 : d === 3 ? scDvsWidth3 : d === 4 ? scDvsWidth4 : 0 }
+	readonly property var scDvsGlides: [null, scDvsGlide1, scDvsGlide2, scDvsGlide3, scDvsGlide4]
+	SmoothedAnimation { id: scDvsGlide1; target: root; property: "scDvsWidth1"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide2; target: root; property: "scDvsWidth2"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide3; target: root; property: "scDvsWidth3"; duration: 300; velocity: -1 }
+	SmoothedAnimation { id: scDvsGlide4; target: root; property: "scDvsWidth4"; duration: 300; velocity: -1 }
+	function scDvsShowWidth(d, v) {
+		const width = v > 0 ? Math.max(0.5, Math.min(2, v)) : 0, glide = scDvsGlides[d]
+		if (width > 0 && scDvsWidthOf(d) > 0) {
+			glide.to = width
+			glide.restart()
+		} else {
+			glide.stop()
+			root["scDvsWidth" + d] = width
+		}
 	}
 	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
 	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
@@ -6383,6 +6408,10 @@ SERVICES_MAIN = """
 	// uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PAUSE_HIDDEN_WAVEFORMS_DEFAULT here; a test keeps both equal).
 	property bool scPauseHiddenWaveforms: @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 	property bool scTrackArrows: true // #542: the previous / next arrows beside the track name (ArtistSong.qml), Web Console only
+	// #553: SHIFT is held. The controller's QML engine says so (GlobalAssignmentConfig.qml); a tap on the small waveform then counts whatever Needle Lock says.
+	readonly property var scShiftRef: Planck.createProperty("EngineXShift", false, 1)
+	readonly property var scShiftProp: scShiftRef && Planck.getProperty("/GUI/Scripted/EngineXShift")
+	readonly property bool scShiftHeld: !!(scShiftProp && scShiftProp.translator && scShiftProp.translator.state)
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property int scStagelinqTimeout: 5
@@ -6556,11 +6585,14 @@ SERVICES_MAIN = """
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
+		const line = root.scTr("/Engine/Mixer/Channel" + ch + "/Line")
+		if (line && line.state) return // a turntable plays there: its knobs stay its EQ, whatever is loaded on the deck
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
 		const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))
 		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
+		if (m && m.index === 1) scStemsEqCentre(ch)
 	}
 	function scWatchStemsEq() {
 		if (scStemsEqWatched) return
@@ -6571,6 +6603,8 @@ SERVICES_MAIN = """
 			if (st && st.stateChanged) st.stateChanged.connect(() => root.scSyncStemsEqChannel(c))
 			const ld = root.scTr("/Engine/Deck" + c + "/Track/SongLoaded")
 			if (ld && ld.stateChanged) ld.stateChanged.connect(() => { if (ld.state) root.scStemsEqLoaded(c) })
+			const line = root.scTr("/Engine/Mixer/Channel" + c + "/Line")
+			if (line && line.stateChanged) line.stateChanged.connect(() => { if (!line.state && ld && ld.state) root.scStemsEqLoaded(c) })
 			root.scSyncStemsEqChannel(c)
 		}
 	}
@@ -6583,12 +6617,25 @@ SERVICES_MAIN = """
 			if (!scStemsEqLooks[ch - 1]) continue
 			left += --scStemsEqLooks[ch - 1]
 			scSyncStemsEqChannel(ch)
+			if (!scStemsEqLooks[ch - 1]) scStemsEqNew[ch - 1] = false
 		}
 		return left > 0
+	}
+	// #550: a song without Stems leaves the EQ where its knobs are. With the next one, which has Stems, they move the parts, and nothing could bring the EQ
+	// back: its treble stayed cut. So the EQ goes to the middle with a song that was just loaded, as Engine has it with the parts; never in the middle of one.
+	property var scStemsEqNew: [false, false, false, false]
+	function scStemsEqCentre(ch) {
+		if (!scStemsEqNew[ch - 1]) return
+		scStemsEqNew[ch - 1] = false
+		for (const band of ["EqHigh", "EqMid", "EqLow"]) {
+			const t = root.scTr("/Engine/Mixer/Channel" + ch + "/Equalizer/" + band)
+			if (t && t.value !== undefined && t.value !== 0.5) t.value = 0.5
+		}
 	}
 	Timer { id: scStemsEqTimer; interval: 400; repeat: true; onTriggered: if (!root.scStemsEqLookAgain()) stop() }
 	function scStemsEqLoaded(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
+		scStemsEqNew[ch - 1] = true
 		scSyncStemsEqChannel(ch)
 		scStemsEqLooks[ch - 1] = 5
 		scStemsEqTimer.restart()
@@ -9654,6 +9701,7 @@ SERVICES_MAIN = """
 	// and then asked to log in to TIDAL again and again (#48). Close those as the
 	// cross would.
 	property double scAskedAt: 0
+	function scServiceAsked() { return Date.now() - scAskedAt < 10000 } // #570: Engine refuses a service within a moment of the tap
 	// The local gateway logs Engine's TIDAL client in at once for every other service,
 	// so its login, pairing and "Connecting to" boxes would only flash up with the
 	// TIDAL name. They stay closed unless TIDAL itself is open.
@@ -16545,16 +16593,21 @@ def rest_hidden_waveforms(text: str) -> str:
     return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
 
 
+# #553: a tap on the small waveform moves the deck there. On a playing deck Needle Lock (Settings -> Safety) lays a guard over it, so that a finger that
+# brushes the screen does nothing. With SHIFT held the guard steps aside, and the tap lands on the official area below: the deck jumps and stays as it was.
+SHIFT_NEEDLE_GUARD = 'enabled: needleLock && !(typeof root !== "undefined" && root && root.scShiftHeld === true) &&\n'
+
+
 # #506: Engine draws the beats of a deck closer together the faster the deck's own tempo is (its fader), so that two decks in step show their beats
 # equally far apart. A deck that follows a control record plays at the record's speed, and its beats were drawn as the fader said. Engine writes that tempo
-# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsSpeedOf, the calm number of
-# the header), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
+# into the waveform's `zoom` (1.04 at +4 %) whenever it changes; while a record holds the deck it is the record's speed (scDvsWidthOf, the calm number of
+# the header, without its steps), and Engine's own again in the same moment the record lets go. Only the picture: nothing is written into Engine.
 RECORD_ZOOM_LINE = "onZoomChanged: if (slipWaveform.scRecordSpeed > 0) slipWaveform.scBeatWidth(@WAVE@) // the fader was moved"
 RECORD_ZOOM = """
     // #506: the speed of the control record that holds the deck, 0: none (record_zoom).
-    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsSpeedOf ? root.scDvsSpeedOf(deckIndex) : 0
+    readonly property real scRecordSpeed: !isRemoteDeck && typeof root !== "undefined" && root && root.scDvsWidthOf ? root.scDvsWidthOf(deckIndex) : 0
     function scBeatWidth(wave) {
-        const own = Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
+        const own = scRecordSpeed > 0 ? null : Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex))
         const zoom = scRecordSpeed > 0 ? scRecordSpeed : own && own.translator ? 1 + own.translator.unnormalized / 100 : 1
         if (zoom > 0 && Math.abs(wave.zoom - zoom) > 0.0001) wave.zoom = zoom
     }
@@ -18872,7 +18925,9 @@ def edits(dev: bool):
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
         # properties and must stay untouched: "property alias x: 0" is not a valid
         # alias, and that one error makes the whole JP07 main view unavailable.
+        v + "WaveformOverviews/WaveformOverviews.qml": [("enabled: needleLock &&\n", SHIFT_NEEDLE_GUARD)],
         v + "Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml": [
+            ("enabled: needleLock &&\n", SHIFT_NEEDLE_GUARD),
             ("invisibleActiveAreaWidthAtBeginning: isInGridEditor ? 0 : isRightDeck ? 15 : 25", "invisibleActiveAreaWidthAtBeginning: 0"),
             ("invisibleActiveAreaWidthAtEnd: isInGridEditor ? 0 : isRightDeck ? 25 : 15", "invisibleActiveAreaWidthAtEnd: 0"),
         ],
@@ -19291,8 +19346,10 @@ def edits(dev: bool):
         v + "Streaming/StreamingDialog.qml": [
             # This limit is for TIDAL's own qualities; DJ sets here run for hours.
             ("		function onShowTrackTooLong() {\n", "		function onShowTrackTooLong() {\n			return\n"),
-            # #142: Suppress background network alerts that disrupt live playback and reset GUI focus
-            ("		function onShowNoNetwork() {\n", "		function onShowNoNetwork() {\n			return\n"),
+            # #142: Suppress background network alerts that disrupt live playback and reset GUI focus. Engine's answer to the DJ's own tap on a
+            # service that needs the internet is shown (#570): without it the tap led to an empty screen.
+            ("		function onShowNoNetwork() {\n",
+             "		function onShowNoNetwork() {\n			return root.scServiceAsked() ? scTellNoNetwork() : undefined\n		}\n		function scTellNoNetwork() {\n"),
             ("		function onShowLostConnection() {\n", "		function onShowLostConnection() {\n			return\n"),
             ("		function onShowLoginFailed(provider, message) {\n",
              "		function onShowLoginFailed(provider, message) {\n"
@@ -19491,14 +19548,72 @@ def edits(dev: bool):
              "				}\n"
              "				return n\n"
              "			}\n"
-             "			onScVisibleRowsChanged: if (scVisibleRows > 0 && currentRowIndex >= scVisibleRows) currentRowIndex = scVisibleRows - 1\n"),
+             "			onScVisibleRowsChanged: if (scVisibleRows > 0 && currentRowIndex >= scVisibleRows) currentRowIndex = scVisibleRows - 1\n"
+             # The Stems row at the top of each rekordbox folder is a list of ours (tools/ui-mod/stems_folder_row.h). With Settings > Profile > Library >
+             # Stems List off, Engine takes its own row at the root away; ours goes with it. It is always the first one, so the list begins one row
+             # lower, and the knob and the keys go past it. The drive is not written to: another player may have the switch on.
+             "			readonly property bool scNoStems: {\n"
+             "				void contentView.scModelRev\n"
+             "				const scSwitch = stackView.scStemsSwitch ? stackView.scStemsSwitch.translator : null\n"
+             "				if (!scSwitch || scSwitch.state || breadcrumbView.isStreamingContent || !contentView.model || contentView.rowCount < 1 || !contentView.model.roles) return false\n"
+             "				const roles = contentView.model.roles()\n"
+             "				return roles.typeRole !== undefined && contentView.model.data(contentView.model.index(0, 0), roles.typeRole) === ListsModel.Stemslist\n"
+             "			}\n"
+             "			topMargin: scNoStems ? -rowHeight : 0\n"
+             "			onScNoStemsChanged: scShowRow()\n"
+             "			property int scLastRow: -1\n"
+             "			property bool scPaging: false\n"
+             "			function scRowMoved() {\n"
+             "				if (scNoStems && currentRowIndex === 0) {\n"
+             "					currentRowIndex = rowCount > 1 && (scPaging || scLastRow !== 1) ? 1 : -1\n"
+             "					return\n"
+             "				}\n"
+             "				scLastRow = currentRowIndex\n"
+             "				scShowRow()\n"
+             "				updateHasChildren()\n"
+             "			}\n"
+             "			function scShowRow() {\n"
+             "				positionViewAtIndex(currentRowIndex)\n"
+             "				scStay()\n"
+             "			}\n"
+             # Engine's own scrolling (a playlist held at the top edge in Edit mode, the scroll bar) goes to 0 whatever the margin says.
+             "			function scStay() {\n"
+             "				if (scNoStems && (!movingVertically || breadcrumbView.containsDrag) && contentY < rowHeight) contentY = rowHeight\n"
+             "			}\n"
+             "			onMovingVerticallyChanged: scStay()\n"
+             # Shift + knob: a page up ends at the first playlist, as it does at the first row with the switch on.
+             "			function scScrollPage(up) {\n"
+             "				scPaging = true\n"
+             "				scrollPage(up, true)\n"
+             "				scPaging = false\n"
+             "				scShowRow()\n"
+             "			}\n"),
+            ("						contentView.scrollPage(contentView.pScrollPage.translator.value < 0, true)\n",
+             "						contentView.scScrollPage(contentView.pScrollPage.translator.value < 0)\n"),
+            ("			onContentYChanged: {\n				checkLazyLoad()\n",
+             "			onContentYChanged: {\n				scStay()\n				checkLazyLoad()\n"),
+            # Page Up of a USB keyboard: from the first playlist on to the folder's name, as from the first row
+            ("				} else if (event.key === Qt.Key_PageUp) {\n					if (currentRowIndex === 0) {\n",
+             "				} else if (event.key === Qt.Key_PageUp) {\n					if (currentRowIndex === (scNoStems ? 1 : 0)) {\n"),
+            ("						scrollPage(true, true)\n",
+             "						scScrollPage(true)\n"),
+            ("			onCurrentRowIndexChanged: {\n				positionViewAtIndex(currentRowIndex)\n				updateHasChildren()\n			}\n",
+             "			onCurrentRowIndexChanged: scRowMoved()\n"),
+            ("					heightInitialized = true\n					positionViewAtIndex(currentRowIndex)\n",
+             "					heightInitialized = true\n					scShowRow()\n"),
+            ("				objectName: \"PlaylistsScrollBar\"\n				delegate: contentView\n				parent: contentView\n",
+             "				objectName: \"PlaylistsScrollBar\"\n				delegate: contentView\n				parent: contentView\n"
+             "				anchors.topMargin: contentView.scNoStems && contentView.contentHeight > 2 * contentView.rowHeight ? -contentView.rowHeight * contentView.height / (contentView.contentHeight - contentView.rowHeight) : 0 // nothing stands above the first row\n"),
+            ("	readonly property bool isSelectingDevice: pIsSelectingDevice && pIsSelectingDevice.translator\n",
+             "	readonly property QObjProperty scStemsSwitch: Planck.getProperty(\"/Client/Preferences/Profile/Application/ShowStemsList\")\n"
+             "	readonly property bool isSelectingDevice: pIsSelectingDevice && pIsSelectingDevice.translator\n"),
             ("					breadcrumbView.keyPressedForSelection()\n					currentRowIndex = rowCount\n",
              "					breadcrumbView.keyPressedForSelection()\n					currentRowIndex = Math.max(0, scVisibleRows - 1)\n"),
             ("					breadcrumbView.keyPressedForSelection()\n					currentRowIndex++\n",
              "					breadcrumbView.keyPressedForSelection()\n					if (currentRowIndex + 1 < scVisibleRows) currentRowIndex++\n"),
             ('				objectName: "Browser_Collection_StackView_ViewDelegate"\n',
              '				objectName: "Browser_Collection_StackView_ViewDelegate"\n'
-             '				readonly property bool scHidden: breadcrumbView.isStreamingContent && !!(Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController && String(Planck.librarianController.streamingInterfaceController.selectedProviderName || "").toLowerCase() === "tidal") && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "beatport" ? ["Moods", "TIDAL Rising", "Tidal Rising"] : (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"])).indexOf(modelData.display) >= 0\n'
+             '				readonly property bool scHidden: contentView.scNoStems && rowIndex === 0 || breadcrumbView.isStreamingContent && !!(Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController && String(Planck.librarianController.streamingInterfaceController.selectedProviderName || "").toLowerCase() === "tidal") && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "beatport" ? ["Moods", "TIDAL Rising", "Tidal Rising"] : (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"])).indexOf(modelData.display) >= 0\n'
              # The view assigns visible itself and would undo a binding. These rows
              # end the list, so what stays is blank space below My Playlists.
              '				opacity: scHidden ? 0 : 1\n'),
@@ -20568,6 +20683,11 @@ def edits(dev: bool):
         '    objectName: "Global Assignment Config"\n',
         '    id: scGlobalConfig\n'
         '    objectName: "Global Assignment Config"\n'
+        '    // #553: the screen wants to know that SHIFT is held.\n'
+        '    onShiftChanged: {\n'
+        '        const p = Planck.getProperty("/GUI/Scripted/EngineXShift")\n'
+        '        if (p && p.translator && p.translator.state !== shift) p.translator.state = shift\n'
+        '    }\n'
         '    property bool scHotCueParameterStems: false\n'
         '    property var pHotCueParameterStems: Planck.getProperty("/GUI/Scripted/EngineXHotCueParameterStems")\n'
         '    property var scParameterState: ({})\n'

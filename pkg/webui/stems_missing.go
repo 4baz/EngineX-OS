@@ -41,7 +41,8 @@ func (s *Server) scanMissingStems(ctx context.Context, want stemsWanted, drive s
 		if drive != "" && lib.DriveName != drive || want != nil && len(want[u]) == 0 {
 			continue
 		}
-		rows, n, err := stems.TracksWithoutStems(ctx, stems.ScanOptions{LibraryRoot: lib.LibRoot, DriveName: lib.DriveName, DriveKind: lib.DriveKind, DriveRoot: lib.DriveRoot},
+		rows, n, err := stems.TracksWithoutStems(ctx, stems.ScanOptions{LibraryRoot: lib.LibRoot, DriveName: lib.DriveName, DriveKind: lib.DriveKind, DriveRoot: lib.DriveRoot,
+			Progress: s.stemsMgr.look.part(lib.DriveName, stemsLookListed*float64(li)/float64(len(libs)), stemsLookListed*float64(li+1)/float64(len(libs)))},
 			stems.MissingQuery{Only: want[u], Match: match, Limit: limit})
 		if err != nil {
 			if ctx.Err() == nil {
@@ -62,6 +63,7 @@ func (s *Server) scanMissingStems(ctx context.Context, want stemsWanted, drive s
 
 // stemsMissingGet answers GET /api/stems/missing?drive=&q=: {files, total, limit, drives, unread}.
 func (s *Server) stemsMissingGet(w http.ResponseWriter, r *http.Request) {
+	defer s.stemsMgr.look.begin()()
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	var match func(stems.TrackMeta) bool
 	if search != "" {

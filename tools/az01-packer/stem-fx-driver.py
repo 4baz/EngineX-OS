@@ -1575,9 +1575,11 @@ def solo_untouched():
 
 
 def solo_shared():
-    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings)."""
+    """Stems FX pads need two of the places as well, the levels of the parts and a load, and keep them from the first time they are on (stem_fx_settings).
+    The load belongs to Track Sound as well, always (install_song_sound, #464)."""
     with open(a.out + "/engine.log", errors="replace") as f:
-        return 2 if "engine-ui-hook: Stems FX pads on" in f.read() else 0
+        log = f.read()
+    return 2 if "engine-ui-hook: Stems FX pads on" in log else int("engine-ui-hook: decks without key lock are read through hook_song_frame" in log)
 
 
 def own_sas():
@@ -1613,9 +1615,9 @@ def solo_wants(levels, stay=()):
     """What the rule makes of Engine's levels (stem_solo.h), as gains."""
     if NEVER:  # Engine's own way
         return {p: 0.0 if v <= -40 else 10 ** (v / 20) for p, v in levels.items()}
-    top = max(list(levels.values()) + [0.0]) / 10.0
-    rest = 0.0 if top >= 1 else 0.01 + 0.99 * (1 - top) ** 1.163 if top > 0 else 1.0
-    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if v > 0 or p in stay else rest) for p, v in levels.items()}
+    top = max(list(levels.values()) + [0.0])
+    rest = lambda x: 0.0 if x >= 10 else 0.01 + 0.99 * (1 - x / 10) ** 1.163 if x > 0 else 1.0
+    return {p: 0.0 if v <= -40 else 10 ** (min(v, 0.0) / 20) * (1.0 if p in stay else rest(top - max(v, 0.0))) for p, v in levels.items()}  # by how far behind the furthest (#551)
 
 
 def second_song():
@@ -1744,7 +1746,12 @@ def case_solo():
     is_heard("back at 12: everything is there again", whole)
     strip_turn(HIGH, 64, 127)
     strip_turn(LOW, 64, 90)
-    rule("high at 127 and low at 90: vocal and drums stay")
+    rule("high at 127 and low at 90: the vocal, and the drums by how far their knob is turned")
+    strip_turn(LOW, 90, 66)
+    rule("high at 127 and low just past 12: hardly any drums")
+    strip_turn(LOW, 66, 112)
+    rule("high at 127 and low at 112")
+    strip_turn(LOW, 112, 90)
     strip_turn(LOW, 90, 127)
     rule("high and low at 127")
     strip_turn(HIGH, 127, 64)
@@ -2018,6 +2025,50 @@ def case_outload():
 
 
 @case
+def case_eqstay():
+    """Stems EQ Mode, a song without Stems whose treble the DJ has cut, then one with Stems on the same deck (#550): it plays whole, and the knobs move its
+    parts. Between two songs without Stems the EQ stays where the knobs are. With SFX_STOCK=1 this is the official software."""
+    eq = lambda: js("['EqHigh', 'EqMid', 'EqLow'].map(n => +(tr('/Engine/Mixer/Channel1/Equalizer/' + n).value).toFixed(3))")
+    mode = lambda: js("tr('/Engine/Mixer/Channel1/ChannelStrip/Mode').index")
+    songs = second_song()
+    if not check(songs and songs[1], "two songs have their Stems", songs):
+        return
+
+    def to(song, stems):
+        js("(load('/media/STICK/music/%s.wav', 1), tr('/Engine/Deck1/Play').state = true, 1)" % song)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and bool(v["stemmed"]) == stems and v["playing"], 15, 0.02)
+        time.sleep(3)  # the page looks for two seconds after a load
+        return v
+
+    stems_eq(1), strip_centre(), ready()
+    at = frames()
+    wait(8)
+    whole = {p: float(level(pcm(at, frames() - at)[:, 0], hz, 0.02).max()) for p, hz in HZ.items()}
+    to("other", False)
+    strip_turn(HIGH, 64, 0), strip_turn(LOW, 64, 20)
+    time.sleep(0.5)
+    cut = eq()
+    check(mode() == 0 and cut[0] < 0.05 and cut[2] < 0.4, "a song without Stems: the knobs are the EQ", [mode(), cut])
+    to("other", False)
+    check(eq() == cut, "the next one without Stems goes by them", eq())
+    to(songs[0], True)
+    play(), seek(0.03)
+    time.sleep(1)
+    say("INFO", "the deck", js("deck(1)"))
+    at = frames()
+    wait(8)
+    now = {p: float(level(pcm(at, frames() - at)[:, 0], hz, 0.02).max()) for p, hz in HZ.items()}
+    db = {p: round(20 * float(np.log10(max(now[p], 1e-6) / max(whole[p], 1e-6))), 1) for p in HZ}
+    check(mode() == 1 and eq() == [0.5] * 3, "the next one has Stems: its EQ is in the middle", [mode(), eq()])
+    check(all(v > -1.5 for v in db.values()), "and it plays whole", "dB beside the same song with the knobs in the middle: %s" % db)
+    strip_turn(MID, 64, 0)
+    time.sleep(0.5)
+    check(eq() == [0.5] * 3, "a knob moves a part, not the EQ", eq())
+    strip_centre()
+    stems_eq(0)
+
+
+@case
 def case_solobase():
     """The choice off, for a comparison with another build: the same place of the track with the same knobs, every sample kept (solo-*.npy)."""
     stems_eq(1)
@@ -2046,7 +2097,7 @@ def case_solobase():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase", "outload")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase", "outload", "eqstay")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)

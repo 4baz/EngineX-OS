@@ -29642,7 +29642,7 @@ class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
     def test_stems_eq_survives_engines_late_reset(self):
         """Engine puts the channel back to EQ during a load, now and then after "song loaded": it has to be on Stems again; a DJ's own choice later stays."""
         m = bp.SERVICES_MAIN
-        names = ["scSyncStemsEqChannel", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
+        names = ["scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"]
         found = [n for n in names if "\tfunction %s(" % n in m]
         body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n" for n in found)
         node = shutil.which("node")
@@ -29659,7 +29659,7 @@ for (let n = 1; n <= 4; n++) {
     props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
 }
 function scTr(p) { return props[p] || null }
-var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0];
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
 let running = false;
 var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
 """ + body + """
@@ -29698,6 +29698,121 @@ assert.equal(mode(4).index, 0);
         res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr[-1500:])
         self.assertIn("onTriggered: if (!root.scStemsEqLookAgain()) stop()", m)
+
+    def test_a_song_with_stems_does_not_keep_the_eq_of_the_one_before(self):
+        """#550: the treble of a song without Stems was cut; the next one has Stems, the knob moves a part now, and the treble stayed away. The EQ goes to the
+        middle with the load, once: not for a song without Stems, not when a song gets its Stems while it plays, not against the DJ's own hand later."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        m = bp.SERVICES_MAIN
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n"
+                       for n in ("scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq") if "\tfunction %s(" % n in m)
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {}, writes = [];
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+    for (const band of ["EqHigh", "EqMid", "EqLow"]) {
+        let v = 0.5;
+        props["/Engine/Mixer/Channel" + n + "/Equalizer/" + band] = { get value() { return v }, set value(x) { v = x; writes.push(n + band) } };
+    }
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const tick = () => { if (running && !scStemsEqLookAgain()) running = false };
+const eq = (n, set) => { const t = ["EqHigh", "EqMid", "EqLow"].map(b => props["/Engine/Mixer/Channel" + n + "/Equalizer/" + b]); if (set) set.forEach((v, i) => t[i].value = v); return t.map(x => x.value) };
+const mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"];
+const stems = (n, on) => { const st = props["/Engine/Deck" + n + "/Track/Stemmed"]; st.state = on; if (!on) mode(n).index = 0; st.stateChanged.send() };
+const load = (n, on, late) => {
+    const ld = props["/Engine/Deck" + n + "/Track/SongLoaded"];
+    ld.state = false; ld.stateChanged.send();
+    if (!late) stems(n, on);
+    ld.state = true; ld.stateChanged.send();
+    if (late) stems(n, on);
+};
+scWatchStemsEq();
+load(1, false);
+eq(1, [0, 0.5, 0.2]);            // the DJ, on a song without Stems
+load(1, false);
+for (let i = 0; i < 9; i++) tick();
+assert.deepEqual(eq(1), [0, 0.5, 0.2], "another song without Stems goes by the knobs");
+eq(2, [0.1, 0.1, 0.1]);
+load(1, true);
+assert.deepEqual(eq(1), [0.5, 0.5, 0.5], "the treble stayed cut");
+assert.equal(mode(1).index, 1);
+assert.deepEqual(eq(2), [0.1, 0.1, 0.1], "another channel");
+eq(1, [0.3, 0.5, 0.5]);          // the DJ has gone back to the EQ by hand and turns it: within the two seconds, and later
+writes.length = 0;
+for (let i = 0; i < 9; i++) tick();
+assert.deepEqual([eq(1), writes], [[0.3, 0.5, 0.5], []], "against the DJ's hand");
+load(1, true, true);             // Engine says "Stems" a moment after "loaded"
+assert.deepEqual(eq(1), [0.5, 0.5, 0.5]);
+load(1, false);
+eq(1, [0, 0.5, 0.5]);
+for (let i = 0; i < 9; i++) tick();
+stems(1, true);                  // its Stems are made while it plays: the sound stays as it is
+assert.deepEqual(eq(1), [0, 0.5, 0.5], "the treble came back in the middle of a song");
+scStemsEqMode = false;
+eq(3, [0, 0, 0]);
+load(3, true);
+assert.deepEqual(eq(3), [0, 0, 0], "with Stems EQ Mode off nothing is touched");
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
+
+    def test_a_song_loaded_behind_a_turntable_leaves_its_eq_alone(self):
+        """PRIME 4: channel 1 is on LINE, a turntable plays, the DJ has taken its bass out by hand. A song with Stems is loaded on deck 1 for later: the knobs stay the
+        turntable's EQ and none of them moves. Back from LINE, the knobs are the song's parts and its EQ is in the middle (#550)."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        m = bp.SERVICES_MAIN
+        body = "".join("\tfunction %s(" % n + m.split("\tfunction %s(" % n, 1)[1].split("\n\t}\n", 1)[0] + "\n\t}\n"
+                       for n in ("scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq"))
+        script = """
+const assert = require('node:assert/strict');
+const root = globalThis;
+const signal = () => { const f = []; return { connect: g => f.push(g), send: () => f.forEach(g => g()) } };
+const props = {};
+for (let n = 1; n <= 4; n++) {
+    props["/Engine/Deck" + n + "/Track/Stemmed"] = { state: false, stateChanged: signal() };
+    props["/Engine/Deck" + n + "/Track/SongLoaded"] = { state: false, stateChanged: signal() };
+    if (n < 4) props["/Engine/Mixer/Channel" + n + "/Line"] = { state: false, stateChanged: signal() }; // channel 4: a model without LINE
+    props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"] = { index: 0 };
+    for (const band of ["EqHigh", "EqMid", "EqLow"]) props["/Engine/Mixer/Channel" + n + "/Equalizer/" + band] = { value: 0.5 };
+}
+function scTr(p) { return props[p] || null }
+var scHasStemsEq = true, scStemsEqMode = true, scStemsEqWatched = false, scLiveStemsMask = 0, scStemsEqLooks = [0, 0, 0, 0], scStemsEqNew = [false, false, false, false];
+let running = false;
+var scStemsEqTimer = { restart() { running = true }, stop() { running = false } };
+""" + body + """
+const set = (p, on) => { props[p].state = on; props[p].stateChanged.send() };
+const low = n => props["/Engine/Mixer/Channel" + n + "/Equalizer/EqLow"], mode = n => props["/Engine/Mixer/Channel" + n + "/ChannelStrip/Mode"].index;
+const load = n => { set("/Engine/Deck" + n + "/Track/Stemmed", true); set("/Engine/Deck" + n + "/Track/SongLoaded", true); for (let i = 0; i < 9; i++) if (running && !scStemsEqLookAgain()) running = false };
+scWatchStemsEq();
+set("/Engine/Mixer/Channel1/Line", true);
+low(1).value = 0.04;
+load(1);
+assert.deepEqual([low(1).value, mode(1)], [0.04, 0], "the record's bass came back");
+set("/Engine/Mixer/Channel1/Line", false);
+assert.deepEqual([low(1).value, mode(1)], [0.5, 1], "back from LINE");
+low(2).value = 0.04;
+set("/Engine/Mixer/Channel2/Line", true); set("/Engine/Mixer/Channel2/Line", false);
+assert.deepEqual([low(2).value, mode(2)], [0.04, 0], "an empty deck");
+low(4).value = 0.04;
+load(4);
+assert.deepEqual([low(4).value, mode(4)], [0.5, 1], "a model without LINE");
+"""
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr[-1500:])
 
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
@@ -29761,6 +29876,7 @@ const props = {{
 const Planck = {{ getProperty(p) {{ return props[p] ? {{ translator: props[p] }} : null; }} }};
 function scTr(p) {{ return props[p] || null; }}
 var scLiveStemsMask = 0, scHasStemsEq = true, scStemsEqMode = true;
+function scStemsEqCentre(ch) {{}} // #550: only with a song that was just loaded
 var scLiveStemsMaskProp = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask");
 function scSyncLiveStemsMask() {{
     scLiveStemsMaskProp.translator.value = (scLiveStemsMask & 15) / 16.0;
@@ -30688,10 +30804,14 @@ class DvsRecordSpeedOnScreenTest(unittest.TestCase):
         names = DvsJogHandBackTest.NAMES + ("scDvsSpeedOf", "scDvsShowSpeed")
         for n in names[-2:]:
             self.assertIn("function " + n + "(", main, "the header has nothing to read the record's speed from")
-        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names)
+        code = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in names + ("scDvsWidthOf", "scDvsShowWidth") if "function " + n + "(" in main)
         prelude = DvsJogHandBackTest.PRELUDE + """
-Object.assign(root, {scDvsSpeed1: 0, scDvsSpeed2: 0, scDvsSpeed3: 0, scDvsSpeed4: 0});
-for (const d of [1, 2, 3, 4]) Object.defineProperty(globalThis, 'scDvsSpeed' + d, {get() { return root['scDvsSpeed' + d] }});
+for (const what of ['scDvsSpeed', 'scDvsWidth']) for (const d of [1, 2, 3, 4]) {
+    root[what + d] = 0;
+    Object.defineProperty(globalThis, what + d, {get() { return root[what + d] }});
+}
+root.scDvsShowWidth = (d, v) => scDvsShowWidth(d, v);
+const scDvsGlides = [null, 1, 2, 3, 4].map(d => d && {to: 0, runs: false, restart() { this.runs = true }, stop() { this.runs = false }}); // QML's animation
 // as the timer does it
 function turn(ms) { for (const end = clock + ms; clock < end; clock += 16) for (let d = 1; d <= 4; d++) { scDvsDriveDeck(d, clock); scDvsShowSpeed(d) } }
 const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000}, s);
@@ -30719,6 +30839,28 @@ scDvsDeck1 = 'auto'; turn(50); assert.equal(scDvsSpeedOf(1), 1.02);
 props['/Engine/Deck1/Track/SongLoaded'].state = false; turn(16);
 assert.equal(scDvsSpeedOf(1), 0, 'no song');
 """)
+
+    def test_the_width_of_the_waveform_glides_to_the_number(self):
+        """#333 (PRIME 4+): the number changes in steps for a second or more after the slider was moved, and each of them jerked the waveform."""
+        self.follower(r"""
+status(1, on({speed: 1.0})); turn(50);
+assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs], [1, false], 'the record takes the deck: at once');
+for (const v of [1.004, 1.012, 1.02]) {
+    status(1, on({speed: v})); turn(16);
+    assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs, scDvsGlides[1].to], [1, true, v], 'no step of the number reaches the picture');
+}
+root.scDvsWidth1 = 1.02; scDvsGlides[1].runs = false; turn(500);
+assert.equal(scDvsGlides[1].runs, false, 'and nothing moves while the number rests');
+status(1, on({speed: 0.00001})); turn(16);
+assert.equal(scDvsSpeedOf(1), 0.00001, 'a record that ran out: the header says 0');
+assert.equal(scDvsGlides[1].to, 0.5, 'its beats are no more than twice as wide');
+status(1, on({speed: 2.6})); turn(16); assert.equal(scDvsGlides[1].to, 2);
+scDvsDeck1 = 'off'; turn(16);
+assert.deepEqual([scDvsWidthOf(1), scDvsGlides[1].runs], [0, false], 'it lets go: Engine own width at once');
+""")
+        main = bp.SERVICES_MAIN
+        for d in "1234":
+            self.assertIn('SmoothedAnimation { id: scDvsGlide' + d + '; target: root; property: "scDvsWidth' + d + '"; duration: 300; velocity: -1 }', main)
 
     def test_all_decks_off_takes_the_numbers_back(self):
         main = bp.SERVICES_MAIN
@@ -30748,6 +30890,7 @@ function big(turns, fader, digits, analysed = true, other = null) {
 assert.deepEqual(big(1.04, 0, 2), ['124', '80'], 'song tempo x speed of the record');
 assert.deepEqual(big(1.04, 6, 2), ['124', '80'], 'the fader of the deck does not count: the deck does not run by it');
 assert.deepEqual(big(1.04, 0, 1), ['124', '8']);
+assert.deepEqual(big(0.00001, 0, 2), ['0', '00'], 'the record ran out (#333)');
 assert.deepEqual(big(0, 6, 2), ['127', '20'], 'no record: Engine own number');
 assert.deepEqual(big(1.04, 0, 2, true, {liveBpm: 99.5}), ['99', '50'], 'a deck of another unit is that unit');
 function small(turns, externalBpm = false, bpmPropertyName = 'CurrentBPM') {
@@ -30768,6 +30911,7 @@ function percent(record, speedState, scDeckIdx = 3, deckSharedItems = undefined,
 assert.equal(percent(1.04, 0), '+4.00%');
 assert.equal(percent(0.975, 6), '-2.50%');
 assert.equal(percent(0, 6), '+6.00%');
+assert.equal(percent(0.00001, 6), '-100.00%', 'the record ran out (#333)');
 assert.equal(percent(1.04, 0, 0, {deckData: {deckIndex: 3}}), '+4.00%', 'the layouts of DeckSharedItems');
 assert.equal(percent(1.04, 0, 0, undefined, {deckData: {deckIndex: 3}}), '+4.00%', 'DeckOverview');
 """
@@ -32106,7 +32250,7 @@ const fader = {1: 4, 2: 0}, record = {1: 0, 2: 0}, slipWaveform = globalThis;
 let deckIndex = 1, isRemoteDeck = false, writes = 0, held = 0;
 String.prototype.arg = function (v) { return this.replace('%1', v) };
 const Planck = {getProperty: p => ({translator: {unnormalized: fader[+p.match(/^.Engine.Deck(.).SpeedState$/)[1]]}})};
-let root = {scDvsSpeedOf: d => record[d]};
+let root = {scDvsWidthOf: d => record[d]};
 const wave = handler => { let v = 1.04; return {get zoom() { return v }, set zoom(x) { x = Math.fround(x); if (x === v) return; v = x; writes++; handler() }} };
 const originalWaveView = wave(() => { """ + moved[0] + """ }), slipModeWaveView = wave(() => { """ + moved[1] + """ });
 """ + function + """
@@ -32654,6 +32798,76 @@ const view = { _m: 'CUES', get padViewMode() { return this._m }, set padViewMode
 new Function('Planck', 'padModeSelect', 'model', %s)(Planck, { deckIndex: 2, padViewDeckModeSelect: view }, { identifier: 'CUES' });
 assert.deepEqual(order, ['beat jump 0', 'mode CUES']);
 """ % json.dumps(clicked))
+
+
+class ShiftTapOnTheSmallWaveformTest(unittest.TestCase):
+    """#553: Needle Lock lays a guard over the small waveform of a playing deck. With SHIFT held it steps aside, and the official tap area below moves the
+    deck. Real Engine, by real touches and the unit's own SHIFT button: lanes tool shift553.py (SC LIVE 4, SC5000, PRIME 4 G2)."""
+
+    V = "Skins/Embedded/Views/"
+    GUARDS = (V + "WaveformOverviews/WaveformOverviews.qml", V + "Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml")
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        stock = (qrc / rel).read_text(encoding="utf-8")
+        old_root, text = bp.ROOT, stock
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False)[rel]:
+                text = bp.patch(text, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        return stock, text
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_the_guard_steps_aside_while_shift_is_held(self):
+        for rel in self.GUARDS:
+            with self.subTest(rel=rel):
+                stock, text = self.patched(rel)
+                both = [re.search(r"\n\s+enabled: (needleLock .*?)\n\n?\s*(?:readonly property|\})", t, re.S).group(1) for t in (stock, text)]
+                script = """
+const assert = require('node:assert/strict');
+const names = ['needleLock', 'playState', 'externalScratchWheelTouch', 'motorizedPlatterScratch', 'playerViewVisible', 'Config', 'root'];
+const [stock, ours] = %s.map(e => new Function(...names, 'return (' + e + ')'));
+const Config = {device: {hasSideScreens: false}}, held = {scShiftHeld: true}, not = {scShiftHeld: false};
+let cases = 0;
+for (const lock of [true, false]) for (const play of [true, false]) for (const wheel of [true, false]) for (const platter of [true, false]) for (const view of [true, false]) {
+    const a = [lock, play, wheel, platter, view, Config];
+    // without SHIFT, and where our part of the screen is not there: the official rule
+    for (const root of [not, {}, undefined, null]) { assert.equal(ours(...a, root), stock(...a, root)); cases++ }
+    assert.equal(ours(...a, held), false); // SHIFT: no guard, whatever the deck does
+}
+assert.equal(cases, 128);
+assert.equal(stock(true, true, false, false, true, Config), true, 'a playing deck has the guard');
+""" % json.dumps(both)
+                r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_the_controller_tells_the_screen(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        name = re.search(r'scShiftRef: Planck\.createProperty\("(\w+)", false, 1\)', source).group(1)
+        held = re.search(r"readonly property bool scShiftHeld: (.*)", source).group(1)
+        self.assertIn(f'Planck.getProperty("/GUI/Scripted/{name}")', source)
+        controller = "".join(new for _, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        handler = re.search(r"onShiftChanged: (\{.*?\n    \})", controller, re.S).group(1)
+        self.assertEqual(controller.count("onShiftChanged"), 1)
+        script = """
+const assert = require('node:assert/strict');
+let writes = 0, state = false, there = true;
+const translator = {get state() { return state }, set state(v) { state = v; writes++ }};
+const Planck = {getProperty: p => { assert.equal(p, '/GUI/Scripted/%s'); return there ? {translator} : null }};
+const changed = shift => new Function('Planck', 'shift', %s)(Planck, shift);
+const shown = () => new Function('scShiftProp', 'return ' + %s)(there ? {translator} : null);
+changed(true); assert.equal(shown(), true);
+changed(true); assert.equal(writes, 1); // a second controller's SHIFT
+changed(false); assert.equal(shown(), false);
+there = false; changed(true); assert.equal(shown(), false); assert.equal(writes, 2); // no screen yet: nothing, and no error
+""" % (name, json.dumps(handler), json.dumps(held))
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class MicTwoRowsTest(unittest.TestCase):

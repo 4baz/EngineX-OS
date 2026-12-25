@@ -47,6 +47,10 @@ class WifiSuppressionTest(unittest.TestCase):
         self.assertTrue(streaming_qml.is_file(), f"{streaming_qml} missing")
         s_content = streaming_qml.read_text(encoding="utf-8")
         self.assertIn("function onShowNoNetwork() {\n\t\t\treturn", s_content)
+        # #570: only the DJ's own tap on a service brings Engine's message, and it is Engine's whole message then.
+        self.assertIn("return root.scServiceAsked() ? scTellNoNetwork() : undefined\n\t\t}\n\t\tfunction scTellNoNetwork() {\n            let messageObject = {", s_content)
+        main = (out / "en" / "Skins" / "Embedded" / "EmbeddedMain.qml").read_text(encoding="utf-8")
+        self.assertIn("function scServiceAsked() { return Date.now() - scAskedAt < 10000 }", main)
         self.assertIn("function onShowLostConnection() {\n\t\t\treturn", s_content)
         self.assertIn("isLoginVisible", s_content)
         self.assertIn("cancelLogoutSpinner", s_content)

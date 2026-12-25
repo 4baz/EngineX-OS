@@ -64,6 +64,9 @@ type stemsRequest struct {
 	token string
 	// Original basename from the catalog, never supplied by the client.
 	outputName string
+	// asked counts how often the deck could not look at it because a song was being loaded, notBefore is the next look (askAgain).
+	asked     int
+	notBefore time.Time
 }
 
 // stemsPin is the full identity of a requested track: its library, its own number, the library's folder and drive, and its audio
@@ -118,6 +121,7 @@ const (
 )
 
 type stemsManagerState struct {
+	look stemsLook // has a lock of its own
 	mu   sync.Mutex
 	reqs []stemsRequest
 	seq  int64
@@ -130,6 +134,12 @@ type stemsManagerState struct {
 	// when the libraries were last looked through for old Stems (stems_old.go).
 	waiting     []stemsWaiting
 	sweptMounts *string
+	// run counts the songs of what the deck is making now (stems_progress.go).
+	run stemsRun
+	// marked is what the deck's Stems helper was last told about the list (markList); nil: nothing since the start. yields: the DJ's own
+	// songs stand behind one that waits for its computer.
+	marked *bool
+	yields bool
 	// leftoverMu lets one delete of left-over files run at a time.
 	leftoverMu sync.Mutex
 
@@ -375,6 +385,9 @@ func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.S
 		}
 		opts := stemsScanOptions(libCopy, fallbackMeta)
 		opts.OnlyTracks = want[u]
+		if want == nil {
+			opts.Progress = s.stemsMgr.look.part(lib.DriveName, stemsLookListed*float64(li)/float64(len(libs)), stemsLookListed*float64(li+1)/float64(len(libs)))
+		}
 		opts.Receipts = receipts
 		files, err := stems.ScanLibrary(ctx, opts)
 		if err != nil {
@@ -494,6 +507,7 @@ func rejectCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
+	defer s.stemsMgr.look.begin()()
 	q := r.URL.Query()
 	drive := strings.TrimSpace(q.Get("drive"))
 	engine := strings.ToLower(strings.TrimSpace(q.Get("engine")))
@@ -625,6 +639,9 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			reject("already_queued")
 			continue
 		}
+		if body.Action != stemsActionDelete {
+			st.beginRun()
+		}
 		st.seq++
 		req := stemsRequest{ID: fmt.Sprintf("r%d-%d", time.Now().UnixNano(), st.seq), seq: st.seq, Action: body.Action,
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
@@ -687,6 +704,20 @@ func (s *Server) stampStemRows(files []stems.StemFileInfo, libs []stemsLibrary) 
 	mounts := map[string]string{}
 	pins := map[string]stemsPin{}
 	why := map[string]string{}
+	var ask []string
+	for _, f := range files {
+		if lib, ok := stemsLibraryOf(libs, f.LibraryRoot); ok && f.Renderable && f.TrackID > 0 {
+			if abs := stemTrackAbsPath(lib.DriveRoot, f.TrackPath); abs != "" {
+				ask = append(ask, abs)
+			}
+		}
+	}
+	looked, look := 0, s.stemsMgr.look.part("", stemsLookListed, 100)
+	stems.LookUpInPlace(ask, func() {
+		if looked++; looked&63 == 0 {
+			look(looked, len(ask))
+		}
+	})
 	for i := range files {
 		f := &files[i]
 		if !f.Renderable || f.TrackID <= 0 || strings.TrimSpace(f.LibraryUUID) == "" {
@@ -1025,13 +1056,20 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 		out[i].Pin = nil
 		out[i].Making = slices.ContainsFunc(st.waiting, func(w stemsWaiting) bool { return w.id == out[i].ID && w.first && !w.removing })
 	}
-	epoch := st.epochLocked()
+	epoch, progress := st.epochLocked(), st.progress()
 	var polled int64
 	if !st.deckPolled.IsZero() {
 		polled = st.deckPolled.Unix()
 	}
 	st.mu.Unlock()
-	respond(w, map[string]any{"requests": out, "epoch": epoch, "deckPolledAt": polled, "now": now.Unix()})
+	resp := map[string]any{"requests": out, "epoch": epoch, "deckPolledAt": polled, "now": now.Unix()}
+	if progress != nil {
+		resp["progress"] = progress
+	}
+	if a := stems.WaitsFor(); a != nil {
+		resp["waitsFor"] = map[string]any{"who": a.Who, "since": a.Since}
+	}
+	respond(w, resp)
 }
 
 // epochLocked names this process's request list, made on first use. The caller holds st.mu.
@@ -1056,7 +1094,9 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
-	held := func(q stemsRequest) bool { return left > 1 && q.Action != stemsActionDelete }
+	// A song was being loaded at the last look: that is so for the next song of the list, too.
+	loading := slices.ContainsFunc(st.reqs, func(q stemsRequest) bool { return q.Status == "pending" && now.Before(q.notBefore) })
+	held := func(q stemsRequest) bool { return loading || left > 1 && q.Action != stemsActionDelete }
 	want := stemsWanted{}
 	first, firsts := stemsWanted{}, map[string]bool{} // the next songs without Stems, not a whole library of them for each one handed over
 	for i := range st.reqs {
@@ -1080,6 +1120,9 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	scanned := st.seq
 	st.mu.Unlock()
 	s.settleWaiting(left, now)
+	st.mu.Lock()
+	st.markList(left)
+	st.mu.Unlock()
 	if !waiting {
 		respond(w, map[string]any{"request": nil})
 		return
@@ -1326,6 +1369,7 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 			st.reqs[i].Status = body.Status
 			st.reqs[i].Reason = stems.SanitizeProvenanceTag(body.Reason)
 			back = st.endAgain(body.ID, body.Status == "done", time.Now())
+			st.reqs[i].askAgain(body.Status, body.Reason, time.Now())
 			respond(w, map[string]any{"ok": true})
 			return
 		}

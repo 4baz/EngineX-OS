@@ -126,7 +126,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
 	// Older files that units in the field still fetch; docs/mods/test_mods.py holds them in place.
 	paths = slices.DeleteFunc(paths, func(path string) bool { return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz" })
-	if err != nil || len(paths) != 18 {
+	if err != nil || len(paths) != 19 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -153,6 +153,23 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			}
 			if _, err := mgr.InstallArchive(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "built in") {
 				t.Fatalf("%s should be rejected as built in, got %v", name, err)
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "automix-go-") { // for the PRIME GO alone: any other unit, this one too, refuses it
+			_, err := mgr.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+			primeGo := testCompatibilityDeck(t)
+			primeGo.host = modHost{"5.4.0", "jp11"}
+			mod, err := primeGo.manager.InstallArchive(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if !mod.Valid || mod.Official || mod.Enabled || mod.Category != "audio" || mod.Script != "start.sh" || mod.QMLCount != 1 || name != mod.ID+"-"+mod.Version+".tar.gz" {
+				t.Fatalf("%s: unexpected mod %+v", name, mod)
+			}
+			if err := primeGo.manager.SetModEnabled(mod.ID, true); err != nil || len(primeGo.actions) != 1 {
+				t.Fatalf("%s enable: %v %v", name, err, primeGo.actions)
 			}
 			continue
 		}

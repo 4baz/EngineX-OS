@@ -364,8 +364,8 @@ func localFile(ref trackRef) (string, error) {
 	return file, nil
 }
 
-// omniPlaylists adds local playlists and, outside Deezer, other services' playlists.
-func (g *tidalGateway) omniPlaylists(ctx context.Context, scope string, add func(map[string]any)) (string, error) {
+// omniPlaylists adds local playlists and, outside Deezer, other services' playlists. services ends the wait for those.
+func (g *tidalGateway) omniPlaylists(ctx, services context.Context, scope string, add func(map[string]any)) (string, error) {
 	drives := g.s.drives()
 	for _, lists := range each(ctx, drives, drivePlaylists) {
 		for _, p := range lists {
@@ -405,7 +405,7 @@ func (g *tidalGateway) omniPlaylists(ctx context.Context, scope string, add func
 	var failedMu sync.Mutex
 	var partialErr error
 	var partialProvider string
-	lists := each(ctx, others, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
+	lists := each(services, others, func(ctx context.Context, v *Session) ([]providers.Playlist, error) {
 		lists, err := g.browseLists(ctx, v)
 		if err != nil && len(lists) > 0 {
 			failedMu.Lock()

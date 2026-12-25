@@ -4,7 +4,7 @@
 # stand-in for TIDAL's API, login and media host (tidal-stems-mock.py) with an invented login. tidal-stems-driver.py then does what a DJ
 # does, with real touch events: opens TIDAL, swipes the rows, taps Stems, waits for the render, loads the row again.
 #   bash tools/az01-packer/tidal-stems-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
+# Boards: JP07 JP13 JC11 NH08 (first generation), JP21 NH10 JC11S (32-bit second generation), JP24 RMZ2 (64-bit).
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
 #   TIDAL_CASES='rows plain encrypted small marks loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
@@ -40,6 +40,7 @@ PORT=9100 SONG=${TIDAL_SONG:-24} # seconds: Stems take about as long as the song
 board_spec() {
     case "$1" in
         JP07) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;;
+        JP13) echo 'gen1|fw-5.4.0/SC6000|JP07|4|2|1280x800' ;; # its sound card has the SC5000's name
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|8|2|1280x800' ;;
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
@@ -245,7 +246,7 @@ printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data
 python3 -I "$HERE/tidal-stems-mock.py" $PORT "$W/plain.flac" "$O/tidal.log" $SONG 2> "$O/mock.err" &
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
 # Online, for Engine: ConnMan says so and so does the page it checks.
-python3 -I "$HERE/fake-connman.py" "$R/run/dbus/system_bus_socket" "$O/connman.log" 2> "$O/connman.err" &
+python3 -I "$HERE/fake-connman.py" "$R/run/dbus/system_bus_socket" "$O/connman.log" "$O/network" 2> "$O/connman.err" & # "ready" in <board>/network: an address, but no internet
 { cat "$L/etc/hosts" 2>/dev/null || true; echo '127.0.0.1 ipv4.connman.inmusicbrands.com ipv6.connman.inmusicbrands.com'; } > "$O/hosts"
 mount --bind "$O/hosts" "$R/etc/hosts" 2>/dev/null || cp --remove-destination "$O/hosts" "$R/etc/hosts"
 WORLD=http://127.0.0.1:$PORT sync_args=()

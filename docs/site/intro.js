@@ -555,71 +555,71 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r3 的新内容", "t": "{v} r3 的新內容", "e": "New in {v} r3" },
+    "title": { "s": "{v} r5 的新内容", "t": "{v} r5 的新內容", "e": "New in {v} r5" },
     "items": [
       {
-        "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
-        "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
-        "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
+        "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
+        "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
+        "e": "**Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in."
       },
       {
-        "s": "**变速时声音依然干净**：只要歌曲不按原速播放，官方 Engine 就会加入歌曲里没有的杂音，并削弱高音。现在所有机型都已修复，Key Lock 开或关都一样。",
-        "t": "**變速時聲音依然乾淨**：只要歌曲不按原速播放，官方 Engine 就會加入歌曲裡沒有的雜音，並削弱高音。現在所有機型都已修正，Key Lock 開或關都一樣。",
-        "e": "**Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off."
+        "s": "**没有互联网也能用 CDJ、NAS 和自己的服务器**：只接一根网线也能打开并播放，里面的 WAV、AIFF、ALAC 与 Ogg 歌曲现在也能载入。",
+        "t": "**沒有網際網路也能用 CDJ、NAS 和自己的伺服器**：只接一條網路線也能開啟並播放，裡面的 WAV、AIFF、ALAC 與 Ogg 歌曲現在也能載入。",
+        "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
       },
       {
-        "s": "**联机碟机：新歌立即显示真实波形**：没有分析过的歌曲，另一台碟机几秒内就显示与源碟机相同的大波形。",
-        "t": "**連線播放機：新歌立即顯示真實波形**：沒有分析過的歌曲，另一台播放機幾秒內就顯示與來源播放機相同的大波形。",
-        "e": "**Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds."
+        "s": "**唱机更稳**：快速倒带后歌曲不再跳走，推动变速推子时波形平滑变化，BPM 会随唱片一直降到 0。",
+        "t": "**唱盤更穩**：快速倒帶後歌曲不再跳走，推動變速推桿時波形平滑變化，BPM 會隨唱片一直降到 0。",
+        "e": "**Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0."
       },
       {
-        "s": "**本机制作的 Stems 不再被电脑同步删除**：可以把它们保存在磁盘上我们自己的文件夹里。",
-        "t": "**本機製作的 Stems 不再被電腦同步刪除**：可以把它們儲存在磁碟上我們自己的資料夾裡。",
-        "e": "**Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive."
+        "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
+        "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
+        "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
       }
     ],
     "before": {
-      "title": { "s": "{v} 与 r2 的新内容", "t": "{v} 與 r2 的新內容", "e": "New in {v} and r2" },
+      "title": { "s": "{v}、r2、r3 与 r4 的新内容", "t": "{v}、r2、r3 與 r4 的新內容", "e": "New in {v}, r2, r3 and r4" },
       "items": [
+        {
+          "s": "**连按两次 LOAD，不开 SYNC 也是同一个声音**：两个碟轨从同一个采样开始。官方软件中，第二个碟轨会晚一个采样，两轨叠加时高音变薄。",
+          "t": "**連按兩次 LOAD，不開 SYNC 也是同一個聲音**：兩個碟軌從同一個取樣開始。官方軟體中，第二個碟軌會晚一個取樣，兩軌疊加時高音變薄。",
+          "e": "**LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner."
+        },
+        {
+          "s": "**EQ 旋钮上的 Stems 更顺手**：选择 **只留这一轨** 时，第二个分轨随旋钮逐渐回来；带 Stems 的新歌不再沿用上一首歌的 EQ。",
+          "t": "**EQ 旋鈕上的 Stems 更順手**：選擇 **只留這一軌** 時，第二個分軌隨旋鈕逐漸回來；帶 Stems 的新歌不再沿用上一首歌的 EQ。",
+          "e": "**Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it."
+        },
+        {
+          "s": "**PRIME GO 自动接歌**：Loris Linic 的社区 Mod `Automix DJ`，在 Mod 社区可以下载。",
+          "t": "**PRIME GO 自動接歌**：Loris Linic 的社群 Mod `Automix DJ`，在 Mod 社群可以下載。",
+          "e": "**Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub."
+        },
+        {
+          "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
+          "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
+          "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
+        },
+        {
+          "s": "**变速时声音依然干净**：只要歌曲不按原速播放，官方 Engine 就会加入歌曲里没有的杂音，并削弱高音。现在所有机型都已修复，Key Lock 开或关都一样。",
+          "t": "**變速時聲音依然乾淨**：只要歌曲不按原速播放，官方 Engine 就會加入歌曲裡沒有的雜音，並削弱高音。現在所有機型都已修正，Key Lock 開或關都一樣。",
+          "e": "**Songs stay clean when you change the tempo**: as soon as a song does not play at its own speed, the official Engine adds tones that are not in it and takes treble away. Repaired on every model, with Key Lock on and off."
+        },
+        {
+          "s": "**联机碟机：新歌立即显示真实波形**：没有分析过的歌曲，另一台碟机几秒内就显示与源碟机相同的大波形。",
+          "t": "**連線播放機：新歌立即顯示真實波形**：沒有分析過的歌曲，另一台播放機幾秒內就顯示與來源播放機相同的大波形。",
+          "e": "**Linked players: a new song shows its real waveform at once**: for a song that nobody has analysed the other player has the same large waveform as the source within seconds."
+        },
+        {
+          "s": "**本机制作的 Stems 不再被电脑同步删除**：可以把它们保存在磁盘上我们自己的文件夹里。",
+          "t": "**本機製作的 Stems 不再被電腦同步刪除**：可以把它們儲存在磁碟上我們自己的資料夾裡。",
+          "e": "**Stems made on the deck survive the sync from the computer**: they can go into a folder of our own on the drive."
+        },
         {
           "s": "**同步的碟轨始终对齐**：修复官方 5.4.0 的一个错误，跳转、Hot Cue 或按下 SYNC 之后，同步的碟轨不再慢约 10 毫秒。",
           "t": "**同步的碟軌始終對齊**：修正官方 5.4.0 的一個錯誤，跳轉、Hot Cue 或按下 SYNC 之後，同步的碟軌不再慢約 10 毫秒。",
           "e": "**Synced decks stay exactly together**: a bug of the official 5.4.0 is repaired. After a jump, a hot cue or SYNC the second deck no longer plays about 10 milliseconds late."
-        },
-        {
-          "s": "**新的网页控制台**：五个区域，为手机设计，还可以按名称查找设置。",
-          "t": "**新的網頁主控台**：五個區域，為手機設計，還可以按名稱尋找設定。",
-          "e": "**A new Web Console**: five areas, made for your phone, and you find a setting by its name."
-        },
-        {
-          "s": "**开机更快，我们的画面早早出现**：在一台真实的 SC LIVE 4 上，画面从第 36 秒提前到第 14 秒，准备好的时间从 41 秒缩短到 34 秒。",
-          "t": "**開機更快，我們的畫面早早出現**：在一台真實的 SC LIVE 4 上，畫面從第 36 秒提前到第 14 秒，準備好的時間從 41 秒縮短到 34 秒。",
-          "e": "**A quicker start, with our screen from early on**: on a real SC LIVE 4 our picture comes after 14 seconds instead of 36, and the unit is ready after 34 instead of 41."
-        },
-        {
-          "s": "**DVS 跟得更紧**：BPM 与百分比跟随唱片，波形不再停顿，`曲目起点` 让唱针有安全的落点。",
-          "t": "**DVS 跟得更緊**：BPM 與百分比跟隨唱片，波形不再停頓，`曲目起點` 讓唱針有安全的落點。",
-          "e": "**DVS follows more closely**: BPM and % are those of your record, the waveforms no longer stop, and `Track start` gives the needle a safe place."
-        },
-        {
-          "s": "**DVS 用上了更多机型**：PRIME 4 G2 可接两台唱机，SYSTEM ONE 可接一台；PRIME 4 与 PRIME 4+ 上，为一条碟轨开关 DVS 时，另一条继续播放。",
-          "t": "**DVS 用上了更多機型**：PRIME 4 G2 可接兩台唱盤，SYSTEM ONE 可接一台；PRIME 4 與 PRIME 4+ 上，為一條碟軌開關 DVS 時，另一條繼續播放。",
-          "e": "**DVS on more models**: PRIME 4 G2 takes two turntables, SYSTEM ONE one. On PRIME 4 and PRIME 4+ one deck plays on while you switch DVS for another."
-        },
-        {
-          "s": "**EQ 旋钮也能留下回声**：快速拧到底，分轨消失，回声留在拍子上（带混音台的机型，PRIME 4 G2 与 SYSTEM ONE 除外）。",
-          "t": "**EQ 旋鈕也能留下回聲**：快速轉到底，分軌消失，回聲留在拍子上（帶混音器的機型，PRIME 4 G2 與 SYSTEM ONE 除外）。",
-          "e": "**Echo on the EQ knobs**: turn a knob down quickly and the part goes while its echo stays on the beat (models with a mixer, except PRIME 4 G2 and SYSTEM ONE)."
-        },
-        {
-          "s": "**SC5000 与 SC6000 直接输出 48 kHz**：Engine 内部就以 48 kHz 工作，新选项不再做任何转换。已在真实的 SC5000M 上使用。",
-          "t": "**SC5000 與 SC6000 直接輸出 48 kHz**：Engine 內部就以 48 kHz 工作，新選項不再做任何轉換。已在實體 SC5000M 上使用。",
-          "e": "**48 kHz straight out on SC5000 and SC6000**: the rate Engine works at inside, with no conversion. It runs on a real SC5000M."
-        },
-        {
-          "s": "**SoundCloud、Beatport 和 Spotify 不会再自己退出登录**，网络慢的时候也一样。",
-          "t": "**SoundCloud、Beatport 與 Spotify 不會再自己登出**，網路慢的時候也一樣。",
-          "e": "**SoundCloud, Beatport and Spotify stay signed in**, on a slow line too."
         }
       ]
     },
@@ -673,11 +673,12 @@ window.ENGINEX_INTRO = {
   "support": {
     "title": { "s": "帮助与支持", "t": "協助與支持", "e": "Help and support" },
     "text": {
-      "s": "遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。如果 EngineX 对你有用，也欢迎支持它的开发。",
-      "t": "遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。如果 EngineX 對你有用，也歡迎支持它的開發。",
-      "e": "If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. If EngineX is useful to you, you can support its development."
+      "s": "遇到问题，请在 GitHub Issues 写明机型和版本，并附上网页控制台里的日志。小问题和使用感受：每款机型在 Discussions 都有一个帖子，直接留言即可。如果 EngineX 对你有用，也欢迎支持它的开发。",
+      "t": "遇到問題，請在 GitHub Issues 寫明機型和版本，並附上網頁主控台裡的日誌。小問題和使用感受：每款機型在 Discussions 都有一個貼文，直接留言即可。如果 EngineX 對你有用，也歡迎支持它的開發。",
+      "e": "If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. For questions and small observations, every model has a thread of its own in Discussions: just write a comment. If EngineX is useful to you, you can support its development."
     },
     "issues": { "s": "报告问题", "t": "回報問題", "e": "Report a problem" },
+    "talk": { "s": "按机型交流", "t": "按機型交流", "e": "Talk about your model" },
     "sponsor": { "s": "支持开发", "t": "支持開發", "e": "Support EngineX" },
     "licence": {
       "s": "GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。",

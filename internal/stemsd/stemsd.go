@@ -88,6 +88,9 @@ func Main() {
 		}
 		fmt.Fprintln(os.Stderr, "Stems quality offered:", strings.Join(b.Qualities, ", "))
 	}
+	noSleep := newAwake(os.Stderr)
+	defer noSleep.close()
+	b.Working = noSleep.working
 	server := &http.Server{Addr: *listen, Handler: b, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

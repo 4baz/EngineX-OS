@@ -36,10 +36,11 @@ VERSION_RE = re.compile(r'^\d+(\.\d+){2,4}$')  # same range as az01_packer.py
 APPLETS = ('stream-sync', 'rb-bridge', 'enginex-deemixd', 'stems-processor', 'engine-guardian')
 
 # Mode-C fresh ext4 /data image budget (cmd/enginex-installer/main.go azDataSize = 96 MiB).
-# Single ext4 block group with 4 MiB journal yields 85.79 MiB usable (4 KiB blocks); enforce an
-# 8 MiB safety margin (77 MiB max allocated) and the 64 MiB deck OTA compressed download cap.
+# A fresh image of that size (one ext4 block group, 4 MiB journal) has 22,007 free blocks of 4 KiB, 85.97 MiB: the Go test
+# TestTheBuildKnowsHowMuchAFreshImageHolds holds this number to the installer's own image. 8 MiB of them stay free (77.97 MiB for
+# the package), and the deck's own update downloads 64 MiB compressed at the most.
 MODE_C_IMAGE_BYTES = 96 << 20
-MODE_C_USABLE_BYTES = 85 << 20
+MODE_C_USABLE_BYTES = 22007 * 4096
 MODE_C_MIN_MARGIN_BYTES = 8 << 20
 MODE_C_MAX_ALLOC_BYTES = MODE_C_USABLE_BYTES - MODE_C_MIN_MARGIN_BYTES
 BUNDLE_MAX_COMPRESSED_BYTES = 64 << 20
@@ -95,7 +96,7 @@ def check_mode_c_budget(files: dict, prefix: str, compressed_bytes: int | None =
         fail(
             f'{prefix}: unpacked Mode-C ext4 allocation {alloc / (1 << 20):.2f} MiB exceeds '
             f'budget {MODE_C_MAX_ALLOC_BYTES / (1 << 20):.2f} MiB '
-            f'({MODE_C_IMAGE_BYTES >> 20} MiB Mode-C image, {MODE_C_USABLE_BYTES >> 20} MiB usable, '
+            f'({MODE_C_IMAGE_BYTES >> 20} MiB Mode-C image, {MODE_C_USABLE_BYTES / (1 << 20):.2f} MiB usable, '
             f'{MODE_C_MIN_MARGIN_BYTES >> 20} MiB minimum margin)'
         )
     if compressed_bytes is not None and compressed_bytes > BUNDLE_MAX_COMPRESSED_BYTES:
