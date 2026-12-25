@@ -9,7 +9,8 @@
  *
  * The same question is answered here with the same two calls into Engine. Only where the answer would be "needs the internet", and
  * only for the provider we show our sources in:
- *   - a LOAD: a song with a number of ours (from SC_LS_FIRST_ID up; TIDAL has none there) goes on, stream-sync has it or says why not;
+ *   - a LOAD: a song with a number of ours (from SC_LS_FIRST_ID up; TIDAL has none there) goes on, stream-sync has it or says why not. The
+ *     transfer of its file, for which Engine asks again without naming the song, goes on for SC_LS_TRANSFER_SECONDS after that;
  *   - anything else: the source chosen in settings.conf (scope=) decides, and OmniSource (omni_source=1) shows local drives in every one.
  * TIDAL itself and the other services keep Engine's answer.
  *
@@ -24,6 +25,7 @@
 #include <string.h>
 
 #define SC_LS_FIRST_ID 1900000000LL /* idFirst in pkg/webui/gateway_ids.go */
+#define SC_LS_TRANSFER_SECONDS 10
 
 /* Does this source live in the DJ's own network or on this unit? The ids are uiScopes in pkg/webui. */
 static int sc_ls_scope_local(const char *scope) {

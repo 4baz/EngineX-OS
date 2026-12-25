@@ -8576,6 +8576,13 @@ static uintptr_t net_tidal_vtable;
 static uint32_t net_uri_off;
 static const char *net_settings = UI_ROOT "/settings.conf";
 static __thread const char *net_loading; // the Track this thread asks about in canLoadToDeck
+static int net_approved;                 // when a song of ours was last let onto a deck, in seconds
+
+static int net_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int)t.tv_sec;
+}
 
 static int net_question(void *object, int number) {
     return ((unsigned char (*)(void *))(*(void ***)object)[number])(object) != 0;
@@ -8588,8 +8595,13 @@ static int hook_net_needed(void *controller, void *provider) {
     if (*(uintptr_t *)provider != net_tidal_vtable) return 1;
     if (net_loading) {
         const struct { const char *text; size_t size; } *uri = (const void *)(net_loading + net_uri_off);
-        return !sc_ls_own_uri(uri->text, uri->size);
+        if (!sc_ls_own_uri(uri->text, uri->size)) return 1;
+        __atomic_store_n(&net_approved, net_now(), __ATOMIC_RELAXED);
+        return 0;
     }
+    // Engine asks once more, without the song, when the transfer of a song that was let through begins.
+    const int approved = __atomic_load_n(&net_approved, __ATOMIC_RELAXED);
+    if (approved && net_now() - approved < SC_LS_TRANSFER_SECONDS) return 0;
     return !sc_ls_shown_local(net_settings);
 }
 

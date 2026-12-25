@@ -64,6 +64,7 @@ static void check(const char *path) {
     online = 1;
     assert(needed(&controller, &tidal) == 0 && needed(&controller, &service) == 0 && needed(&controller, NULL) == 0);
 
+    net_approved = 0;
     assert(install_local_sources(base, page));
     net_can_load_original = stand_in_can_load;
 
@@ -88,10 +89,15 @@ static void check(const char *path) {
     unlink(settings);
     assert(needed(&controller, &tidal) == 1);
 
-    // A LOAD goes by the song, not by the source that is open.
+    // A LOAD goes by the song, not by the source that is open, and so does the transfer that follows it. TIDAL's own song before it is still refused.
     choose("scope=tidal\n");
+    assert(!net_approved && load("streaming://TIDAL/Track/77640617") == 6 && !net_approved && needed(&controller, &tidal) == 1);
     assert(load("streaming://TIDAL/Track/1900000000") == 0 && seen_deck == 3);
     assert(load("streaming://TIDAL/Track/2147483647") == 0);
+    assert(needed(&controller, &tidal) == 0 && needed(&controller, &service) == 1);
+    assert(load("streaming://TIDAL/Track/77640617") == 6);
+    net_approved -= SC_LS_TRANSFER_SECONDS;
+    assert(needed(&controller, &tidal) == 1);
     choose("scope=rekordbox\n");
     assert(load("streaming://TIDAL/Track/1899999999") == 6 && load("streaming://TIDAL/Track/77640617") == 6);
     assert(load("streaming://SoundCloud/Track/1900000001") == 6 && load("streaming://TIDAL/Track/") == 6 && load("") == 6);
