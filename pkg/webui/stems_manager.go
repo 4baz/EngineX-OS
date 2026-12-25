@@ -131,6 +131,8 @@ type stemsManagerState struct {
 	// when the libraries were last looked through for old Stems (stems_old.go).
 	waiting     []stemsWaiting
 	sweptMounts *string
+	// run counts the songs of what the deck is making now (stems_progress.go).
+	run stemsRun
 	// leftoverMu lets one delete of left-over files run at a time.
 	leftoverMu sync.Mutex
 
@@ -630,6 +632,9 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			reject("already_queued")
 			continue
 		}
+		if body.Action != stemsActionDelete {
+			st.beginRun()
+		}
 		st.seq++
 		req := stemsRequest{ID: fmt.Sprintf("r%d-%d", time.Now().UnixNano(), st.seq), seq: st.seq, Action: body.Action,
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
@@ -1044,13 +1049,17 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 		out[i].Pin = nil
 		out[i].Making = slices.ContainsFunc(st.waiting, func(w stemsWaiting) bool { return w.id == out[i].ID && w.first && !w.removing })
 	}
-	epoch := st.epochLocked()
+	epoch, progress := st.epochLocked(), st.progress()
 	var polled int64
 	if !st.deckPolled.IsZero() {
 		polled = st.deckPolled.Unix()
 	}
 	st.mu.Unlock()
-	respond(w, map[string]any{"requests": out, "epoch": epoch, "deckPolledAt": polled, "now": now.Unix()})
+	resp := map[string]any{"requests": out, "epoch": epoch, "deckPolledAt": polled, "now": now.Unix()}
+	if progress != nil {
+		resp["progress"] = progress
+	}
+	respond(w, resp)
 }
 
 // epochLocked names this process's request list, made on first use. The caller holds st.mu.

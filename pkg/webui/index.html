@@ -215,6 +215,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    <button type="button" class="pausedHint" data-go="s-deck" data-paused hidden></button>
    <div id="stemsWarn" class="note" role="status" style="display:none"></div>
    <div id="stemsProblems" role="status" style="display:none"></div>
+   <b id="stemsRun" role="status" style="display:block;margin:10px 4px 0" hidden></b>
    <div id="stemsReqs" class="rows" role="status" style="margin:10px 0 3px"></div><button class="to" type="button" id="stemsDone" style="margin:0 0 16px;border-radius:5px 5px 34px 5px" hidden><span><b id="stemsDoneT"></b></span><svg class="i" aria-hidden="true"><use href='#i-dn'/></svg></button>
    <div class="bar" style="margin-top:0"><select id="stemsDriveFilter" data-i18n-aria="stemsMgrDrive"></select><select id="stemsEngineFilter" data-i18n-aria="stemsMgrEngine"></select></div>
    <input id="stemsSearch" class="stemsq" type="search" data-i18n-ph="stemsMgrSearch" data-i18n-aria="stemsMgrSearch" autocomplete="off">
@@ -525,6 +526,9 @@ stemsMgrNoneN:['{0} song(s) without Stems','{0} 首歌曲没有 Stems','{0} 首�
 stemsMgrNoneMost:['{1} songs without Stems, the first {0} are shown. Search to find the others.','{1} 首歌曲没有 Stems，显示前 {0} 首。其余的请用搜索查找。','{1} 首歌曲沒有 Stems，顯示前 {0} 首。其餘的請用搜尋查找。','{1} canciones sin Stems, se muestran las primeras {0}. Busca para encontrar las demás.'],
 stemsMgrNoneEmpty:['Every song has its Stems.','每首歌曲都有 Stems。','每首歌曲都有 Stems。','Todas las canciones tienen sus Stems.'],
 stemsMgrNoneLook:['Looking through the libraries…','正在查看曲库…','正在查看資料庫…','Revisando las bibliotecas…'],
+stemsRunN:['Stems: {0} of {1} songs made','Stems：已制作 {0} / {1} 首','Stems：已製作 {0} / {1} 首','Stems: {0} de {1} canciones hechas'],
+stemsRunMin:['about {0} min left','约剩 {0} 分钟','約剩 {0} 分鐘','quedan unos {0} min'],
+stemsRunHours:['about {0} h {1} min left','约剩 {0} 小时 {1} 分钟','約剩 {0} 小時 {1} 分鐘','quedan unas {0} h {1} min'],
 stemsMgrLookAt:['{0} {1} %','{0} {1}%','{0} {1}%','{0} {1} %'],
 stemsMgrLookFail:['The list could not be read: {0}','无法读取列表：{0}','無法讀取清單：{0}','No se pudo leer la lista: {0}'],
 stemsMgrNoneUnread:['This library cannot be read right now: {0}','目前无法读取这个曲库：{0}','目前無法讀取這個資料庫：{0}','Ahora no se puede leer esta biblioteca: {0}'],
@@ -1187,7 +1191,7 @@ qGrid:['{0} beat grid(s)','{0} 个节拍网格','{0} 個節拍網格','{0} rejil
 qMove:['{0} relocated track(s)','{0} 首重新定位的曲目','{0} 首重新定位的曲目','{0} pista(s) relocalizada(s)'],
 qNext:['They are written the next time the drive is inserted.','下次插入这个盘时写入。','下次插入這個磁碟時寫入。','Se escriben la próxima vez que insertes la unidad.'],
 qNextDeck:['They are written the next time the deck starts.','下次启动碟机时写入。','下次啟動碟機時寫入。','Se escriben la próxima vez que arranque el equipo.'],
-qWhy_time:['The last time {0} were written, then the time was over. The next time goes on from there.','上次写入了 {0} 项，随后时间用完；下次会接着写。','上次寫入了 {0} 項，隨後時間用完；下次會接著寫。','La última vez se escribieron {0} y se acabó el tiempo. La próxima vez continúa desde ahí.'],
+qWhy_time:['The last time {0} were written before the time ran out.','上次写入了 {0} 项，随后时间用完。','上次寫入了 {0} 項，隨後時間用完。','La última vez se escribieron {0} antes de que se acabara el tiempo.'],
 qWhy_in_use:['Not written the last time: another program had the library open.','上次未写入：曲库正被其他程序打开。','上次未寫入：曲庫正被其他程式開啟。','No se escribieron la última vez: otro programa tenía abierta la biblioteca.'],
 qWhy_damaged:['Not written the last time: the library on the drive is damaged.','上次未写入：盘上的曲库已损坏。','上次未寫入：磁碟上的曲庫已損毀。','No se escribieron la última vez: la biblioteca de la unidad está dañada.'],
 qWhy_not_ready:['Not written the last time: the check of the library did not finish.','上次未写入：曲库检查没有完成。','上次未寫入：曲庫檢查沒有完成。','No se escribieron la última vez: la revisión de la biblioteca no terminó.'],
@@ -1930,6 +1934,8 @@ function stemsRequestRow(q){const row=document.createElement('div');row.classNam
 // Every request that did not complete stays listed here, with its reason, for as long as the server keeps the list: the 20 newest
 // requests below would push an early failure of a big batch out of sight.
 function renderStemsProblems(bad,total){const box=$('stemsProblems');box.replaceChildren();box.style.display=bad.length?'':'none';if(!bad.length)return;const head=document.createElement('b');head.textContent=t('stemsMgrProblems',bad.length,total);box.append(head);const rows=document.createElement('div');rows.className='rows';for(const q of bad)rows.append(stemsRequestRow(q));box.append(rows)}
+// #576: how many songs of this run are made, how many are left, and about how long that takes: the mean of the last ones, from the server.
+function renderStemsRun(p){const b=$('stemsRun');b.hidden=!p||!p.left;if(b.hidden){b.textContent='';return}const m=Math.max(1,Math.ceil(p.left*(p.secondsEach||0)/60));b.textContent=t('stemsRunN',p.done,p.done+p.left)+(p.secondsEach?' · '+(m<60?t('stemsRunMin',m):t('stemsRunHours',Math.floor(m/60),m%60)):'')}
 // A failure stays listed until the same track has a later request that is done: a retry that worked clears it, a retry that is still running does not.
 function stemsProblemRows(list){const key=q=>(q.libraryUuid||'')+'|'+q.trackId;return list.filter((q,i)=>(q.status==='failed'||q.status==='skipped')&&!list.slice(i+1).some(r=>key(r)===key(q)&&r.status==='done'))}
 function renderStemsRequests(list){const box=$('stemsReqs');box.replaceChildren();renderStemsProblems(stemsProblemRows(list),list.length);for(const q of list.slice().reverse().slice(0,20))box.append(stemsRequestRow(q));if(list.length>20){const sm=document.createElement('small');sm.textContent=t('stemsMgrRecent',20,list.length);box.append(sm)}if(typeof foldDone==='function')foldDone()}
@@ -1945,10 +1951,10 @@ function stemsRetry(){stemsRefreshFails++;stemsRefreshIn=Math.min(30,3*2**Math.m
 // An acknowledged request is followed until a list shows it, or a list under another epoch confirms the restart: its outcome is then
 // unconfirmed (it may have finished between two refreshes) and is counted. A list of the same epoch that does not show it yet keeps it.
 function stemsAckedSeen(list,ep){if(!ep)return;const ids=new Set(list.map(q=>String(q.id)));for(const [id,e] of [...stemsAcked]){if(ids.has(id)||!e)stemsAcked.delete(id);else if(e!==ep){stemsLost++;stemsAcked.delete(id)}}}
-async function showStemsRequests(){const n=++stemsReqSent;let v;try{v=await api('stems/requests')}catch(e){if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRetry();throw e}if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRefreshFails=0;stemsRefreshIn=0;const list=v.requests||[];const ep=v&&v.epoch?String(v.epoch):'';if(ep&&stemsEpoch&&ep!==stemsEpoch&&stemsLive)stemsLost+=stemsLive;if(ep)stemsEpoch=ep;stemsAckedSeen(list,ep);stemsLive=list.filter(q=>q.status==='pending'||q.status==='running').length;stemsIdleMin=stemsDeckIdleMin(v,list);renderStemsRequests(list);renderStemsWarn();const live=list.some(q=>q.status==='pending'||q.status==='running'||q.making);clearTimeout(stemsPoll);if(live){stemsHadLive=true;stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000)}else if(stemsHadLive){stemsHadLive=false;if(stemsLoaded){try{await loadStemsFiles()}catch(e){stemsHadLive=true;stemsRetry();throw e}}}}
+async function showStemsRequests(){const n=++stemsReqSent;let v;try{v=await api('stems/requests')}catch(e){if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRetry();throw e}if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRefreshFails=0;stemsRefreshIn=0;const list=v.requests||[];const ep=v&&v.epoch?String(v.epoch):'';if(ep&&stemsEpoch&&ep!==stemsEpoch&&stemsLive)stemsLost+=stemsLive;if(ep)stemsEpoch=ep;stemsAckedSeen(list,ep);stemsLive=list.filter(q=>q.status==='pending'||q.status==='running').length;stemsIdleMin=stemsDeckIdleMin(v,list);renderStemsRequests(list);renderStemsRun(v.progress);renderStemsWarn();const live=!!(v.progress&&v.progress.left)||list.some(q=>q.status==='pending'||q.status==='running'||q.making);clearTimeout(stemsPoll);if(live){stemsHadLive=true;stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000)}else if(stemsHadLive){stemsHadLive=false;if(stemsLoaded){try{await loadStemsFiles()}catch(e){stemsHadLive=true;stemsRetry();throw e}}}}
 // The Stems list, unless a newer one was applied while this one was on its way.
 async function loadStemsFiles(){const n=++stemsFilesSent;const v=await stemsLook(()=>api('stems/files'));if(n<stemsFilesApplied)return;stemsFilesApplied=n;lastStemsData=v;renderStemsFiles();if(stemsNoneOn())await loadStemsNone()}
-async function showStemsFiles(){await loadStemsFiles();stemsLoaded=true;await showStemsRequests()}
+async function showStemsFiles(){const files=loadStemsFiles(),reqs=showStemsRequests();reqs.catch(()=>{});await files;stemsLoaded=true;await reqs}
 function ensureStemsLoaded(){if(stemsLoaded||stemsLoading)return;stemsLoading=true;showStemsFiles().catch(()=>{}).finally(()=>{stemsLoading=false})}
 $('stemsAll').onchange=()=>{const on=$('stemsAll').checked;for(const f of filteredStems())if(stemRowPick(f)){if(on)stemsSelected.add(stemKey(f));else stemsSelected.delete(stemKey(f))}renderStemsFiles()};
 $('stemsDriveFilter').onchange=stemsFilter;$('stemsEngineFilter').onchange=stemsFilter;$('stemsSearch').oninput=stemsSearchInput;
