@@ -468,6 +468,50 @@ func TestASongWaitsForItsComputer(t *testing.T) {
 }
 
 // Placeholders are counted, not stored: a minute of them was 85 MB of zeros on a deck.
+// slowEngine takes a block only when it is let.
+type slowEngine struct {
+	slow    atomic.Bool
+	busy    atomic.Bool
+	started chan struct{}
+	let     chan struct{}
+}
+
+func (e *slowEngine) Write(b []byte) (int, error) {
+	if e.slow.Load() {
+		e.busy.Store(true)
+		e.started <- struct{}{}
+		<-e.let
+		e.busy.Store(false)
+	}
+	return len(b), nil
+}
+
+// The end of a session waits for the block that is on its way: it would lie in the middle of what the caller hands Engine next.
+// (That every session does so is for the race detector: TestFramedSessionFailures.)
+func TestTheEndWaitsForTheBlockUnderWay(t *testing.T) {
+	out := &slowEngine{started: make(chan struct{}, 9), let: make(chan struct{})}
+	p := newPipeline(out)
+	p.Write([]byte("session=x\n\n"))
+	p.fromEngine([]byte("numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n"))
+	p.Write([]byte("numReturnChannels=8\n\n"))
+	p.drainApart(nil)
+	p.fromEngine(append([]byte("action=block\nnumSamples=1024\n\n"), make([]byte, 1024*2*4)...))
+	p.fromEngine([]byte("action=done\n\n"))
+	out.slow.Store(true)
+	p.Write(append([]byte("returnFrames=1024\n\n"), make([]byte, 1024*8*4)...)) // the goroutine beside this one hands it on
+	select {
+	case <-out.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Engine never got the block")
+	}
+	time.AfterFunc(100*time.Millisecond, func() { close(out.let) })
+	p.close()
+	p.settle()
+	if out.busy.Load() {
+		t.Fatal("a block is still on its way")
+	}
+}
+
 func TestPlaceholdersTakeNoMemory(t *testing.T) {
 	p := newPipeline(io.Discard)
 	p.Write([]byte("session=x\n\n"))

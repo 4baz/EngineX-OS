@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 var errAACNotVerified = errors.New("stems pipeline: renderer omitted PCM without hook verification")
@@ -66,15 +67,16 @@ type pipeline struct {
 	aac2        bool     // renderer may omit post-window PCM (pcm=0) once the hook verified "V"
 	aacVerified bool
 	hold        bool
-	resumed     bool       // true after switching from aac2 to a plain LAN retry: suppress duplicate greeting to Engine
-	resumeGen   uint64     // incremented on every LAN resume so uploader drops pre-resume buffered chunks
-	local       *separator // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
-	room        *sync.Cond // the uploader's reader waits on it while maxInFlight seconds are with the renderer
-	closed      bool       // the session is over: nobody waits for room any more
-	apart       bool       // what is left for Engine after its last block is written by a goroutine of its own (drain)
-	more        *sync.Cond // it waits on this, and so does who waits for its end
-	broken      func()     // told when Engine takes nothing any more
-	noPackets   bool       // the hook gave up after it had taken packets: placeholders are of no use to Engine any more (hookLeft)
+	resumed     bool          // true after switching from aac2 to a plain LAN retry: suppress duplicate greeting to Engine
+	resumeGen   uint64        // incremented on every LAN resume so uploader drops pre-resume buffered chunks
+	local       *separator    // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
+	room        *sync.Cond    // the uploader's reader waits on it while maxInFlight seconds are with the renderer
+	closed      bool          // the session is over: nobody waits for room any more
+	apart       bool          // what is left for Engine after its last block is written by a goroutine of its own (drain)
+	more        *sync.Cond    // it waits on this, and so does who waits for its end
+	broken      func()        // told when Engine takes nothing any more
+	wrote       chan struct{} // closed when that goroutine has ended
+	noPackets   bool          // the hook gave up after it had taken packets: placeholders are of no use to Engine any more (hookLeft)
 }
 
 // run is a stretch of queued frames: with sound, or placeholders for frames whose packets the hook has (aac2).
@@ -385,7 +387,25 @@ func (p *pipeline) drainApart(broken func()) {
 	p.mu.Lock()
 	p.apart, p.broken = true, broken
 	p.mu.Unlock()
-	go p.drain()
+	p.wrote = make(chan struct{})
+	go func() {
+		defer close(p.wrote)
+		p.drain()
+	}()
+}
+
+// settleWait is how long a session that has ended waits for the block that is on its way to Engine.
+const settleWait = 2 * time.Second
+
+// settle waits, after close, until nobody writes to Engine any more: whatever the caller hands Engine next must not meet the rest of a
+// block. An Engine that takes nothing is not waited for.
+func (p *pipeline) settle() {
+	t := time.NewTimer(settleWait)
+	defer t.Stop()
+	select {
+	case <-p.wrote:
+	case <-t.C:
+	}
 }
 
 // drain hands Engine the frames that are left behind its last block, at Engine's pace, and then its final reply.

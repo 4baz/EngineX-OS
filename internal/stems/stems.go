@@ -138,8 +138,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	defer cancel()
 	sess := &Session{}
 	pipe := newPipeline(out)
-	defer pipe.close()
 	pipe.drainApart(stopAll)
+	defer pipe.settle()
+	defer pipe.close()
 	start := time.Now()
 	link := dialHook() // #197: only with a hook to hand packets to is the renderer asked for Engine's encode
 	defer func() {
