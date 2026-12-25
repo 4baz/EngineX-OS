@@ -52,10 +52,7 @@ func (a *away) needed() bool {
 	return readStemsQuality(a.getenv) == stems.QualityHigh
 }
 
-func (a *away) ofList() bool {
-	_, err := os.Stat(a.list)
-	return err == nil
-}
+func (a *away) ofList() bool { return stems.ListMade(a.list) }
 
 // wouldWait reports whether a song that finds no renderer waits for one.
 func (a *away) wouldWait() bool { return a.ofList() && a.needed() }

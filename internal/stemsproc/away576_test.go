@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,11 +54,16 @@ func newRig576(t *testing.T, settings string, list bool) *rig576 {
 	})
 	r.a.list, r.a.told, r.a.every = filepath.Join(dir, "list"), filepath.Join(dir, "run", "away.json"), 5*time.Millisecond
 	if list {
-		if err := os.WriteFile(r.a.list, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		r.mark(os.Getpid())
 	}
 	return r
+}
+
+// mark says that the service with this number makes a list.
+func (r *rig576) mark(pid int) {
+	if err := os.WriteFile(r.a.list, []byte(strconv.Itoa(pid)), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig576) set(settings string) {
@@ -102,6 +108,23 @@ func (r *rig576) note() *stems.Away {
 	stems.AwayNote = r.a.told
 	defer func() { stems.AwayNote = old }()
 	return stems.WaitsFor()
+}
+
+// The service crashed while it made a list: that list is gone, and nothing takes its mark away until the service runs again. A song that
+// a DJ asks for meanwhile must not wait for twelve hours.
+func TestAMarkOfAServiceThatEndedHoldsNothingUp(t *testing.T) {
+	r := newRig576(t, "stems_target=lan\n", true)
+	r.mark(1 << 30)
+	if local, _ := r.song(); !local {
+		t.Fatal("the computer is away, and the song was not made on the deck")
+	}
+	if r.a.more(awayAnySong) {
+		t.Fatal("in the middle of a song it waits as for a list")
+	}
+	r.mark(os.Getpid())
+	if !r.a.wouldWait() || !r.a.more(awayAnyList) {
+		t.Fatal("the list of a service that runs does not wait")
+	}
 }
 
 func TestASongOfAListWaitsForTheComputer(t *testing.T) {

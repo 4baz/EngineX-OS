@@ -3,6 +3,7 @@ package webui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
@@ -41,7 +42,7 @@ func (st *stemsManagerState) markList(left int) {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(mark), 0o755)
-	if os.WriteFile(mark, nil, 0o644) != nil {
+	if os.WriteFile(mark, []byte(strconv.Itoa(os.Getpid())), 0o644) != nil {
 		st.marked = nil // again at the next look
 	}
 }

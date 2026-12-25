@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // The service and the deck's Stems helper tell each other two things in files (#576).
 var (
-	// ListMark is there while the deck makes songs of a list from the Stems Manager: their Stems wait for the renderer the DJ chose.
+	// ListMark is there while the deck makes songs of a list from the Stems Manager: their Stems wait for the renderer the DJ chose. In it
+	// stands the number of the service's process.
 	ListMark = "/run/enginex/stems-list"
 	// AwayNote is there while a song waits for its renderer.
 	AwayNote = "/run/enginex/stems-away.json"
@@ -28,11 +30,26 @@ func WaitsFor() *Away {
 		return nil
 	}
 	var a Away
-	if json.Unmarshal(b, &a) != nil || a.PID <= 0 {
-		return nil
-	}
-	if _, err := os.Stat("/proc/" + strconv.Itoa(a.PID)); err != nil {
+	if json.Unmarshal(b, &a) != nil || !runs(a.PID) {
 		return nil
 	}
 	return &a
+}
+
+// ListMade reports whether mark (ListMark) says that a list is being made. A service that ended has no list any more, whatever it left there.
+func ListMade(mark string) bool {
+	b, err := os.ReadFile(mark)
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	return err == nil && runs(pid)
+}
+
+func runs(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	return err == nil
 }
