@@ -80,11 +80,20 @@ static inline void tc_synth_sample(const struct tc_synth *s, double cyc, double 
 }
 
 /* A turntable through a phono input: level follows the needle's speed (flat above half speed), channel gain and azimuth
- * errors, surface noise, turntable rumble and mains hum. `level` is the peak at playing speed. */
+ * errors, surface noise, turntable rumble and mains hum. `level` is the peak at playing speed. `input_hz`: the input's sampling
+ * rate, for a record that is spun: the pickup falls off from 20 kHz on, and the converter's filter ends at half the rate, so the tone
+ * gets lost there, and just above it is heard mirrored (#333). 0: an input without an end. */
 struct tc_turntable {
     double level, gain_r, azimuth_cyc, noise, rumble, hum;
     uint32_t rng;
+    double input_hz;
 };
+
+static inline double tc_input_level(double hz, double input_hz) {
+    if (input_hz <= 0.0) return 1.0;
+    const double x = hz / input_hz, pickup = 1.0 / sqrt(1.0 + pow(hz / 20000.0, 4.0)); /* 0.4535 and 0.5465: the usual half-band filter */
+    return x >= 0.5465 ? 0.0 : x <= 0.4535 ? pickup : pickup * (0.5 + 0.5 * cos(M_PI * (x - 0.4535) / 0.093));
+}
 
 static inline double tc_synth_noise(uint32_t *g) {
     double a = 0.0;
@@ -99,6 +108,7 @@ static inline void tc_turntable_sample(const struct tc_synth *s, struct tc_turnt
                                        double time_s, int16_t out[2]) {
     double l, r, unused, a = fabs(speed) * 2.0, still = fabs(speed) < 1e-3 ? 0.0 : 1.0;
     if (a > 1.0) a = 1.0;
+    a *= tc_input_level(fabs(speed) * s->def->resolution, t->input_hz);
     tc_synth_sample(s, cyc, &l, &unused);
     tc_synth_sample(s, cyc + t->azimuth_cyc, &unused, &r);
     double low = t->rumble * still * sin(2.0 * M_PI * 8.0 * time_s) + t->hum * sin(2.0 * M_PI * 50.0 * time_s);

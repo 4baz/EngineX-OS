@@ -45,6 +45,8 @@ struct dvs_tempo {
     double slow;                     /* s on the way from standing to turning, the last time: a needle put down on a turning platter has none */
     double sure;                     /* how far it moved in all, without what may be hum; the reader sets it back, */
     double hums;                     /* and the seconds of that */
+    double air;                      /* s out of hearing in a spin, up to now */
+    uint32_t left;                   /* dvs_motion.left, as far as it is counted: then the needle was in the air all that time */
     double bit, part;                /* the movement in the DVS_TEMPO_BIT samples and in the DVS_TEMPO_MAINS under way */
     double alone;                    /* one DVS_TEMPO_MAINS at a record's speed: noise can do that; counts once the next is as fast */
     unsigned bits, parts;
@@ -61,7 +63,7 @@ struct dvs_tempo {
 };
 
 static inline void dvs_tempo_forget(struct dvs_tempo *t) {
-    t->block = t->sure = t->hums = t->rest = t->slow = t->bit = t->part = t->alone = t->way = t->time = t->since = t->steady = t->told = t->speed = t->moved = 0.0;
+    t->block = t->sure = t->hums = t->air = t->rest = t->slow = t->bit = t->part = t->alone = t->way = t->time = t->since = t->steady = t->told = t->speed = t->moved = 0.0;
     t->fine = t->going = 0;
     t->n = t->bits = t->parts = 0u;
     dvs_motion_stand(&t->motion);
@@ -184,6 +186,12 @@ static inline double dvs_tempo_feed(struct dvs_tempo *t, const int16_t *pcm, uin
         t->block += way;
         dvs_tempo_moved(t, way, rate);
         if (!t->motion.moving) t->rest += 1.0 / (double)rate;
+        if (t->motion.blind) t->air += 1.0 / (double)rate;
+        else if (t->air > 0.0) {
+            if (t->motion.left != t->left) t->hums += t->air;
+            t->air = 0.0;
+        }
+        t->left = t->motion.left;
         t->time += 1.0 / (double)rate;
         if (t->time < DVS_TEMPO_POINT) continue;
         const double step = t->time;

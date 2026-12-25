@@ -35,7 +35,7 @@ def hum(ask, start, end, size, hz, apart, name="/tmp/dvs-scenario.wav"):
 def takes(rows):
     """[needle drops so far, track - record in the middle of it, how much that moved] for every needle count, and for every jump of the track in between."""
     out = []
-    for track, rec, drops, speed, _ in rows:
+    for track, rec, drops, speed, *_ in rows:
         if rec is None or abs(speed) < 0.5:
             continue
         apart = track - rec
