@@ -14700,6 +14700,19 @@ static int folder_list_fd(int fd) {
     return !strcmp(sqlite_basename_ptr(path), "fsm.db") && sqlite_path_has_internal_prefix(path);
 }
 
+// Its journal is kept in RAM (#508). Engine cuts it to nothing after every song ("journal_mode = truncate", set by itself after any
+// setting of ours), and that waits until the memory has taken the pages written a moment before: half of the time a folder needed.
+// The journal is only there to undo a transaction of the running Engine; the next one starts with an empty list. Some 100 KB: the
+// list itself, which grows with every folder, stays where it is. Every call that takes its name has to agree (open, stat, access,
+// unlink): SQLite asks by stat whether the journal is there, and answers "disk I/O error" when it is not.
+static const char *folder_list_journal_ram = "/run/enginex-fsm.db-journal";
+static const char *folder_list_journal(const char *path) {
+    static const char name[] = "/Engine/Engine Library/Database2/fsm.db-journal";
+    const size_t n = path ? strlen(path) : 0, len = sizeof name - 1;
+    if (n <= len || memcmp(path + n - len, name, len) || !build || !hf_on(HF_SQLITE_TUNING) || !sqlite_path_has_internal_prefix(path)) return path;
+    return folder_list_journal_ram;
+}
+
 static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
     if (!disk_dir || !disk_dir[0] || strstr(disk_dir, "/usb") != NULL) return 0;
     const char *base = sqlite_basename_ptr(disk_dir);
@@ -17902,7 +17915,9 @@ __attribute__((noinline)) static int stems_home_gone(const char *path, int rc) {
 }
 
 HF_INTERPOSE(HF_STEMS)
+HF_INTERPOSE(HF_SQLITE_TUNING)
 int unlink(const char *path) {
+    if (is_engine()) path = folder_list_journal(path);
     if (stems_old_keep(path)) return 0;
     static void *cache;
     int (*real)(const char *) = next_symbol(&cache, "unlink");
@@ -18025,7 +18040,7 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     int (*real)(int, const char *, int, ...) = next_symbol(&cache, "openat");
     char mapped[PATH_MAX];
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rbb_fd = -1;
         if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) && rbb_try_open(dirfd, path, flags, mode, &rbb_fd))
             return rbb_fd;
@@ -18416,7 +18431,7 @@ int access(const char *path, int mode) {
     int (*real)(const char *, int) = next_symbol(&access_cache, "access");
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_access(path, mode, real) : real(path, mode);
         return rc < 0 && errno == ENOENT ? stems_home_access(path, mode, real) : rc;
     }
@@ -18566,7 +18581,7 @@ static int stems_stat(void **cache, const char *name, const char *path, struct s
     int (*real)(const char *, struct stat *) = next_symbol(cache, name);
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_stems_stat(name, path, buf, real) : real(path, buf);
         return rc < 0 && errno == ENOENT ? stems_home_stat(path, buf, real) : rc;
     }
