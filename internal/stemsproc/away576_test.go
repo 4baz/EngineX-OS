@@ -161,21 +161,22 @@ func TestWhoDoesNotWait(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig576(t, c.settings, c.list)
-			// Whoever waits is freed by the DJ, who chooses the deck.
+			// Whoever waits is freed by the DJ, who chooses the deck. Whoever does not is through by itself, or r.song says so after ten seconds.
 			var waited atomic.Bool
-			pause := r.a.every
-			freed := time.AfterFunc(20*pause, func() {
-				waited.Store(r.note() != nil)
-				r.set("stems_target=local\n")
-			})
-			defer freed.Stop()
-			start := time.Now()
+			if c.waits {
+				go func() {
+					for end := time.Now().Add(5 * time.Second); r.note() == nil && time.Now().Before(end); time.Sleep(time.Millisecond) {
+					}
+					waited.Store(r.note() != nil)
+					r.set("stems_target=local\n")
+				}()
+			}
 			local, _ := r.song()
 			if !local {
 				t.Fatal("no computer was there, and yet the deck did not make it")
 			}
-			if long := time.Since(start) > 20*pause; long != c.waits || c.waits && !waited.Load() {
-				t.Fatalf("waited %v (note %v), want %v", time.Since(start), waited.Load(), c.waits)
+			if waited.Load() != c.waits {
+				t.Fatalf("waited %v, want %v", waited.Load(), c.waits)
 			}
 			if r.note() != nil {
 				t.Error("the note stays behind")
