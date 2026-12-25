@@ -64,6 +64,9 @@ type stemsRequest struct {
 	token string
 	// Original basename from the catalog, never supplied by the client.
 	outputName string
+	// asked counts how often the deck could not look at it because a song was being loaded, notBefore is the next look (askAgain).
+	asked     int
+	notBefore time.Time
 }
 
 // stemsPin is the full identity of a requested track: its library, its own number, the library's folder and drive, and its audio
@@ -133,6 +136,10 @@ type stemsManagerState struct {
 	sweptMounts *string
 	// run counts the songs of what the deck is making now (stems_progress.go).
 	run stemsRun
+	// marked is what the deck's Stems helper was last told about the list (markList); nil: nothing since the start. yields: the DJ's own
+	// songs stand behind one that waits for its computer.
+	marked *bool
+	yields bool
 	// leftoverMu lets one delete of left-over files run at a time.
 	leftoverMu sync.Mutex
 
@@ -1059,6 +1066,9 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	if progress != nil {
 		resp["progress"] = progress
 	}
+	if a := stems.WaitsFor(); a != nil {
+		resp["waitsFor"] = map[string]any{"who": a.Who, "since": a.Since}
+	}
 	respond(w, resp)
 }
 
@@ -1084,7 +1094,9 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
-	held := func(q stemsRequest) bool { return left > 1 && q.Action != stemsActionDelete }
+	// A song was being loaded at the last look: that is so for the next song of the list, too.
+	loading := slices.ContainsFunc(st.reqs, func(q stemsRequest) bool { return q.Status == "pending" && now.Before(q.notBefore) })
+	held := func(q stemsRequest) bool { return loading || left > 1 && q.Action != stemsActionDelete }
 	want := stemsWanted{}
 	first, firsts := stemsWanted{}, map[string]bool{} // the next songs without Stems, not a whole library of them for each one handed over
 	for i := range st.reqs {
@@ -1108,6 +1120,9 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	scanned := st.seq
 	st.mu.Unlock()
 	s.settleWaiting(left, now)
+	st.mu.Lock()
+	st.markList(left)
+	st.mu.Unlock()
 	if !waiting {
 		respond(w, map[string]any{"request": nil})
 		return
@@ -1354,6 +1369,7 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 			st.reqs[i].Status = body.Status
 			st.reqs[i].Reason = stems.SanitizeProvenanceTag(body.Reason)
 			back = st.endAgain(body.ID, body.Status == "done", time.Now())
+			st.reqs[i].askAgain(body.Status, body.Reason, time.Now())
 			respond(w, map[string]any{"ok": true})
 			return
 		}
