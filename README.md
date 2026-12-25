@@ -320,9 +320,8 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 - **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
 - **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
-- **Turntables with Key Lock**: the song keeps its key while it follows your record. A fast backspin no longer makes it jump, and the BPM goes down with the record to 0.
+- **Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0.
 - **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
-- **`SHIFT` + tap on the small waveform**: a playing deck goes to that place, also with `Needle Lock` on.
 
 ### New in 5.4.0.5, r2, r3 and r4
 
@@ -348,7 +347,6 @@ Repairs after r4. Decks that already show 5.4.0.5 update in `Settings → About 
 - **CDJ, rekordbox, NAS and WebDAV work without internet**: with only a network cable to the CDJ, or on Wi-Fi without internet, Engine 5.4.0 refused to open them and the screen stayed empty. Now they open and play. TIDAL, Deezer and the other services still need the internet, and say so again when you tap them.
 - **WAV, AIFF, ALAC and Ogg songs from the network load**: on 5.4.0 these kinds of files from a CDJ, a computer with rekordbox, a NAS, WebDAV or a cloud drive never did, not even with internet.
 - **Deezer on weak Wi-Fi**: a song goes on where the connection broke instead of starting from zero, and a LOAD no longer begins with a sign-in.
-- **DVS: Key Lock works with a record**: while the record runs steadily, the song keeps its key wherever the turntable's pitch slider stands. A hand on the record, a scratch or a backspin sound like vinyl, as before, and about a second later the key is held again. Everything else is as before, loading a song, CUE and PLAY too. With `SYNC` or `SLIP` on, the key still goes with the record.
 - **DVS: a fast backspin no longer makes the song jump**: spun back fast, the tone of the record becomes too high to hear, and the deck lost its place by several seconds, above all with Traktor records. Now it stays with the record.
 - **DVS: BPM and waveform are steadier**: about half a second after you let go of the pitch slider the number is right, also when the hole of the record is a little off centre, and the waveform glides to its new width. When a record runs out, the BPM goes down with it to 0.00.
 - **Short songs with Stems from a computer are complete**: songs of up to a minute were silent after three seconds, although they counted as done. Please make the Stems of such songs again.

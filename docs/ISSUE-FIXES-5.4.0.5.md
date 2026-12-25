@@ -143,6 +143,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r5: #576 A song goes on where its computer went away, and a list waits for it** | `internal/stems/stems.go`, `internal/stemsproc/away.go`, `pkg/webui/stems_away.go` | 1189 | `55953d529`, `f0f7fe182`, `fc28520f2` | close the laptop in the middle of a list |
 | **r5: #576 A computer does not go to sleep while it makes Stems** | `internal/stemsd/awake.go` | 1190 | `3c3c4543e` | ten songs on a Mac nobody touches |
 | **r5: #576 A song of a list is not lost because the DJ was loading another one** | `pkg/webui/stems_away.go` (`askAgain`) | 1191 | `f0f7fe182` | load songs while a list is made |
+| **r5: #333 A record spun back fast by hand does not make the track jump** | `tools/ui-mod/dvs_motion.h`, `tools/dvs/dvs_decoder.c` | 1192 | `1943088ab` | a first-generation Traktor record, spun back as hard as you can |
+| **r5: #333 The BPM of a deck on a record follows a record that runs out down to 0.00** | `tools/dvs/dvs_tempo.h` (`dvs_tempo_coast`) | 1193 | `293a82464` | motor off with the needle on the record |
+| **r5: #333 #506 The BPM is right half a second after the pitch slider was moved, and the waveform glides** | `tools/dvs/dvs_tempo.h` (`dvs_tempo_learn`), `build_packs.py` (`scDvsGlide1` to `4`) | 1194 | `293a82464` | the slider from 0 to +4 % in one go |
 
 ## 1b. Deferred to the next update
 

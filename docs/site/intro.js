@@ -568,19 +568,14 @@ window.ENGINEX_INTRO = {
         "e": "**A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too."
       },
       {
-        "s": "**唱机 + Key Lock**：跟随唱片时，歌曲可以保持原调。快速倒带后不再跳走，BPM 会随唱片一直降到 0。",
-        "t": "**唱盤 + Key Lock**：跟隨唱片時，歌曲可以保持原調。快速倒帶後不再跳走，BPM 會隨唱片一直降到 0。",
-        "e": "**Turntables with Key Lock**: the song keeps its key while it follows your record. A fast backspin no longer makes it jump, and the BPM goes down with the record to 0."
+        "s": "**唱机更稳**：快速倒带后歌曲不再跳走，推动变速推子时波形平滑变化，BPM 会随唱片一直降到 0。",
+        "t": "**唱盤更穩**：快速倒帶後歌曲不再跳走，推動變速推桿時波形平滑變化，BPM 會隨唱片一直降到 0。",
+        "e": "**Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0."
       },
       {
         "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
         "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
         "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
-      },
-      {
-        "s": "**`SHIFT` + 点小波形**：播放中的碟轨直接跳到那里，开启 `唱针锁定` 时也可以。",
-        "t": "**`SHIFT` + 點小波形**：播放中的碟軌直接跳到那裡，開啟 `唱針鎖定` 時也可以。",
-        "e": "**`SHIFT` + tap on the small waveform**: a playing deck goes to that place, also with `Needle Lock` on."
       }
     ],
     "before": {
