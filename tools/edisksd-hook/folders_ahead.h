@@ -1,6 +1,6 @@
 // Folders of an exFAT or FAT32 drive are read before Engine asks for them (#508).
 //
-// The unit's kernel (6.18.57) reads the first look into a folder as its whole cluster ahead, sector by sector and each one as a
+// At the first look into a folder the unit's kernel (6.18) reads the folder's whole cluster ahead, sector by sector, each sector a
 // request of its own (exfat_dir_readahead, fat_dir_readahead): 256 reads for one folder on a card with 128 KiB clusters, however
 // little is in it. An SD card does about 1,500 reads a second, so a folder takes 0.17 s, and the drive's one lock is held
 // meanwhile. Engine looks into every folder two levels down by itself, and each song of the folder the DJ opened waited for one of
