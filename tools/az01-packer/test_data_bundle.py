@@ -345,6 +345,36 @@ class DataBundleTest(unittest.TestCase):
                            env=bad_env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('LKLFUSE', r.stderr)
+    def test_lklfuse_is_built_once_and_kept_by_everything_it_is_made_of(self):
+        """The same Linux tree was fetched and built again for every release. A damaged copy, other sources or another compiler build anew."""
+        script = Path(__file__).resolve().parents[2] / 'prototypes/hfs-lkl/build_lklfuse.sh'
+        tools, log = self.tmp / 'cross', self.tmp / 'git-was-asked'
+        tools.mkdir()
+        for name, body in {'fake-gcc': 'echo "gcc ${FAKE_GCC:-14.2}"', 'fake-ld': 'echo "ld 2.44"', 'git': 'echo "$*" >> "$GIT_LOG"; exit 99',
+                           'fake-readelf': '[ "$1" = -h ] && echo "  Machine:   ARM"; exit 0'}.items():
+            (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+            (tools / name).chmod(0o755)
+        env = dict(os.environ, PATH='%s:%s' % (tools, os.environ['PATH']), CROSS_COMPILE='fake-', GIT_LOG=str(log), HOME=str(self.tmp),
+                   LKLFUSE_CACHE=str(self.tmp / 'kept'), BUILD_ROOT=str(self.tmp / 'build'), OUTPUT_ROOT=str(self.tmp / 'lkl-out'))
+        run = lambda what, **more: subprocess.run(['bash', str(script), what], env=dict(env, **more), capture_output=True, text=True)
+        key = run('key').stdout.strip()
+        self.assertRegex(key, r'^[0-9a-f]{16}$')
+        self.assertEqual(len({key, run('key', LKL_REF='another').stdout, run('key', FAKE_GCC='15').stdout, run('key', LIBFUSE_REF='x').stdout}), 4)
+        kept = self.tmp / 'kept' / key
+        kept.mkdir(parents=True)
+        (kept / 'lklfuse').write_bytes(b'the program')
+        (kept / 'lklfuse').chmod(0o755)
+        (kept / 'SHA256SUMS').write_text(hashlib.sha256(b'the program').hexdigest() + '  lklfuse\n')
+        r = run('all')
+        self.assertEqual((r.returncode, log.exists()), (0, False), r.stderr)
+        self.assertEqual((self.tmp / 'lkl-out/bin/lklfuse').read_bytes(), b'the program')
+        for why, more in (('other sources', {'LKL_REF': 'another'}), ('a damaged copy', {})):
+            if not more:
+                (kept / 'lklfuse').write_bytes(b'the progra')
+            self.assertNotEqual(run('all', **more).returncode, 0, why)
+            self.assertTrue(log.exists(), why)
+            log.unlink()
+
     def test_apfs_fuse_is_packaged_for_every_gen2_model(self):
         """Read-only APFS: the edisksd hook runs bin/apfs-fuse on 32-bit Gen-2; AZ04 kernels have no FUSE."""
         def elf(machine, cls, dynamic):
