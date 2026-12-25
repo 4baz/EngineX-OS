@@ -63,7 +63,8 @@ PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.
 # Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
 # Addresses of the deck that the old page did not know: address -> what it is for.
-REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager"}
+REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
+                "library/queue/discard": "#505: throws away the edits that wait for a drive's next insertion; the drive list says that they are there"}
 # A task that takes other steps now: (steps, reason). What it sends must still contain what it sent, in order.
 OTHER_STEPS = {
     "a guest signs in": ([["click", '[data-provider="netease"]'], ["click", "#whoGuest"]],

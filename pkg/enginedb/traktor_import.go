@@ -113,8 +113,11 @@ type TraktorReport struct {
 	// NotInEngine counts NAS tracks Engine has no row for yet (never played): play once, import again.
 	NotInEngine int            `json:"notInEngine,omitempty"`
 	Tracks      []TraktorTrack `json:"tracks"`
-	More        int            `json:"more,omitempty"`    // lines left out of Tracks
-	Reasons     map[string]int `json:"reasons,omitempty"` // how many tracks were left out for each reason
+	More        int            `json:"more,omitempty"` // lines left out of Tracks
+	// Left are the skipped tracks once more, with a limit of their own: in Tracks one song of 600 is
+	// hard to find, and beyond its limit it is not there at all (#505).
+	Left    []TraktorTrack `json:"left,omitempty"`
+	Reasons map[string]int `json:"reasons,omitempty"` // how many tracks were left out for each reason
 }
 
 func (r *TraktorReport) add(t TraktorTrack, listed int) {
@@ -123,6 +126,9 @@ func (r *TraktorReport) add(t TraktorTrack, listed int) {
 			r.Reasons = map[string]int{}
 		}
 		r.Reasons[t.Why]++
+	}
+	if t.Result == TraktorSkipped && len(r.Left) < listed {
+		r.Left = append(r.Left, t)
 	}
 	if len(r.Tracks) < listed {
 		r.Tracks = append(r.Tracks, t)
@@ -538,6 +544,7 @@ func parseTraktorJob(f io.ReaderAt, size int64, name string, c traktorCandidate,
 	j.res = offsetengine.TraktorToEngine(facts)
 	j.rate = facts.SampleRate
 	if !j.res.OK || j.res.Delta < 0 || j.rate < 8000 || j.rate > 384000 {
+		j.detail = j.res.Why
 		return j, WhyTimingUnknown
 	}
 	j.delta = j.res.Delta

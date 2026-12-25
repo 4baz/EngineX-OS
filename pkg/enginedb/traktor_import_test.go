@@ -570,3 +570,21 @@ func TestTraktorImportLoopsExact(t *testing.T) {
 		t.Fatalf("pad B name %q", got)
 	}
 }
+
+// The reporter's preview of 632 songs said "skipped 1: timing-unknown" and did not say which (#505).
+// The songs left out are listed once more by themselves, also those beyond the limit of the list.
+func TestTraktorReportNamesTheSongsItLeavesOut(t *testing.T) {
+	f := newTraktorFixture(t, sampleTree(), true)
+	odd := append(tf.ID3Tag(3, tf.PrivFrame("TRAKTOR4", tf.TraktorPayload(*sampleTree(), false))), bytes.Repeat([]byte("no MPEG frames in here "), 400)...)
+	if err := os.WriteFile(filepath.Join(f.root, "Music", "odd.mp3"), odd, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO Track(id,path,filename) VALUES(2,'../Music/odd.mp3','odd.mp3')`)
+	rep, err := ImportTraktor(context.Background(), f.root, TraktorOptions{DryRun: true, MaxListed: 1})
+	if err != nil || rep.Preview != 1 || rep.Skipped != 1 || len(rep.Tracks) != 1 || rep.More != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if len(rep.Left) != 1 || rep.Left[0].Path != "../Music/odd.mp3" || rep.Left[0].Why != WhyTimingUnknown || rep.Left[0].Detail == "" {
+		t.Fatalf("left out: %+v", rep.Left)
+	}
+}
