@@ -14703,7 +14703,8 @@ static int folder_list_fd(int fd) {
 // Its journal is kept in RAM (#508). Engine cuts it to nothing after every song ("journal_mode = truncate", set by itself after any
 // setting of ours), and that waits until the memory has taken the pages written a moment before: half of the time a folder needed.
 // The journal is only there to undo a transaction of the running Engine; the next one starts with an empty list. Some 100 KB: the
-// list itself, which grows with every folder, stays where it is. open, access and unlink are all that SQLite does with it by name.
+// list itself, which grows with every folder, stays where it is. Every call that takes its name has to agree (open, stat, access,
+// unlink): SQLite asks by stat whether the journal is there, and answers "disk I/O error" when it is not.
 static const char *folder_list_journal_ram = "/run/enginex-fsm.db-journal";
 static const char *folder_list_journal(const char *path) {
     static const char name[] = "/Engine/Engine Library/Database2/fsm.db-journal";
@@ -18580,7 +18581,7 @@ static int stems_stat(void **cache, const char *name, const char *path, struct s
     int (*real)(const char *, struct stat *) = next_symbol(cache, name);
     if (!real) { errno = ENOSYS; return -1; }
     if (is_engine()) {
-        path = stems_processor_path(path);
+        path = folder_list_journal(stems_processor_path(path));
         int rc = hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) ? rbb_try_stems_stat(name, path, buf, real) : real(path, buf);
         return rc < 0 && errno == ENOENT ? stems_home_stat(path, buf, real) : rc;
     }

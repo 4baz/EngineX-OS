@@ -1084,7 +1084,9 @@ static void test_folder_list_journal_is_in_ram(const char *root_in) {
         build = how == 2 ? NULL : &engine_builds[0];
         hook_test_engine = how != 3;
         int fd = open(journal, O_RDWR | O_CREAT | O_CLOEXEC, 0600), more = open(other, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        struct stat seen, own;
         assert(fd >= 0 && more >= 0 && access(journal, F_OK) == 0);
+        assert(write(fd, "x", 1) == 1 && !fstat(fd, &own) && !stat(journal, &seen) && seen.st_ino == own.st_ino && seen.st_size == 1);
         assert(raw_access(how ? journal : ram, F_OK) == 0 && raw_access(how ? ram : journal, F_OK) != 0);
         assert(raw_access(other, F_OK) == 0);
         assert(unlink(journal) == 0 && access(journal, F_OK) != 0 && raw_access(ram, F_OK) != 0 && raw_access(journal, F_OK) != 0);
@@ -1099,7 +1101,7 @@ static void test_folder_list_journal_is_in_ram(const char *root_in) {
 #if defined(__arm__) /* SQLite is a part of this program there, as it is of Engine: its calls come by the hook */
     sqlite3 *db = NULL, *reader = NULL;
     assert(sqlite3_open(path, &db) == SQLITE_OK && sqlite3_open(path, &reader) == SQLITE_OK);
-    assert(sqlite3_exec(db, "PRAGMA journal_mode = truncate; CREATE TABLE list(id INTEGER PRIMARY KEY, name TEXT); CREATE INDEX by_name ON list(name)", NULL, NULL, NULL) == SQLITE_OK);
+    assert(sqlite3_exec(db, "CREATE TABLE list(id INTEGER PRIMARY KEY, name TEXT); PRAGMA journal_mode = truncate; CREATE INDEX by_name ON list(name)", NULL, NULL, NULL) == SQLITE_OK);
     for (int i = 0; i < 200; i++) {
         char sql[128];
         snprintf(sql, sizeof sql, "BEGIN IMMEDIATE; INSERT INTO list(name) VALUES('song %d'); %s", i, i % 10 == 9 ? "ROLLBACK" : "COMMIT");
