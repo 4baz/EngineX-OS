@@ -32772,6 +32772,76 @@ assert.deepEqual(order, ['beat jump 0', 'mode CUES']);
 """ % json.dumps(clicked))
 
 
+class ShiftTapOnTheSmallWaveformTest(unittest.TestCase):
+    """#553: Needle Lock lays a guard over the small waveform of a playing deck. With SHIFT held it steps aside, and the official tap area below moves the
+    deck. Real Engine, by real touches and the unit's own SHIFT button: lanes tool shift553.py (SC LIVE 4, SC5000, PRIME 4 G2)."""
+
+    V = "Skins/Embedded/Views/"
+    GUARDS = (V + "WaveformOverviews/WaveformOverviews.qml", V + "Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml")
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        stock = (qrc / rel).read_text(encoding="utf-8")
+        old_root, text = bp.ROOT, stock
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False)[rel]:
+                text = bp.patch(text, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        return stock, text
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_the_guard_steps_aside_while_shift_is_held(self):
+        for rel in self.GUARDS:
+            with self.subTest(rel=rel):
+                stock, text = self.patched(rel)
+                both = [re.search(r"\n\s+enabled: (needleLock .*?)\n\n?\s*(?:readonly property|\})", t, re.S).group(1) for t in (stock, text)]
+                script = """
+const assert = require('node:assert/strict');
+const names = ['needleLock', 'playState', 'externalScratchWheelTouch', 'motorizedPlatterScratch', 'playerViewVisible', 'Config', 'root'];
+const [stock, ours] = %s.map(e => new Function(...names, 'return (' + e + ')'));
+const Config = {device: {hasSideScreens: false}}, held = {scShiftHeld: true}, not = {scShiftHeld: false};
+let cases = 0;
+for (const lock of [true, false]) for (const play of [true, false]) for (const wheel of [true, false]) for (const platter of [true, false]) for (const view of [true, false]) {
+    const a = [lock, play, wheel, platter, view, Config];
+    // without SHIFT, and where our part of the screen is not there: the official rule
+    for (const root of [not, {}, undefined, null]) { assert.equal(ours(...a, root), stock(...a, root)); cases++ }
+    assert.equal(ours(...a, held), false); // SHIFT: no guard, whatever the deck does
+}
+assert.equal(cases, 128);
+assert.equal(stock(true, true, false, false, true, Config), true, 'a playing deck has the guard');
+""" % json.dumps(both)
+                r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_the_controller_tells_the_screen(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        name = re.search(r'scShiftRef: Planck\.createProperty\("(\w+)", false, 1\)', source).group(1)
+        held = re.search(r"readonly property bool scShiftHeld: (.*)", source).group(1)
+        self.assertIn(f'Planck.getProperty("/GUI/Scripted/{name}")', source)
+        controller = "".join(new for _, new in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"])
+        handler = re.search(r"onShiftChanged: (\{.*?\n    \})", controller, re.S).group(1)
+        self.assertEqual(controller.count("onShiftChanged"), 1)
+        script = """
+const assert = require('node:assert/strict');
+let writes = 0, state = false, there = true;
+const translator = {get state() { return state }, set state(v) { state = v; writes++ }};
+const Planck = {getProperty: p => { assert.equal(p, '/GUI/Scripted/%s'); return there ? {translator} : null }};
+const changed = shift => new Function('Planck', 'shift', %s)(Planck, shift);
+const shown = () => new Function('scShiftProp', 'return ' + %s)(there ? {translator} : null);
+changed(true); assert.equal(shown(), true);
+changed(true); assert.equal(writes, 1); // a second controller's SHIFT
+changed(false); assert.equal(shown(), false);
+there = false; changed(true); assert.equal(shown(), false); assert.equal(writes, 2); // no screen yet: nothing, and no error
+""" % (name, json.dumps(handler), json.dumps(held))
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class MicTwoRowsTest(unittest.TestCase):
     """#493: Settings -> Mic offers Mic 2 its own effect. The rows' own expressions, run in Node."""
 
