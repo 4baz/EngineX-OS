@@ -133,6 +133,9 @@ type StemFileInfo struct {
 	// Leftover marks a Stems file that no song in a library uses (pkg/webui stems_manager_leftover.go, #538): the Stems
 	// Manager deletes it itself, by Token.
 	Leftover bool `json:"leftover,omitempty"`
+	// Cut: a computer made these Stems, and the file is far too small for the song. Up to 5.4.0.5 r4 a song of up to a minute got
+	// silent Stems after three seconds and counted as made (#576).
+	Cut bool `json:"cut,omitempty"`
 	// NoStems marks a song without Stems (missing.go, #549): Filename is the name its Stems will have, nothing is on the drive yet.
 	NoStems bool `json:"noStems,omitempty"`
 }
@@ -146,6 +149,15 @@ type TrackMeta struct {
 	Artist             string
 	Album              string
 	TrackPath          string
+	Seconds            int64 // of the song, 0 = not known
+}
+
+// cutBytesPerSecond: Engine writes about 80 KB of Stems for a second of music, and next to nothing for silence.
+const cutBytesPerSecond = 20_000
+
+// isCut: made by a computer, and less than a quarter of what a song of that length has.
+func isCut(f StemFileInfo, seconds int64) bool {
+	return f.Engine == EngineHTDemucs && !f.Fallback && seconds >= 5 && f.SizeBytes > 0 && f.SizeBytes < seconds*cutBytesPerSecond
 }
 
 // ScanOptions configures ScanLibrary.
@@ -720,7 +732,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		if linked {
 			info.BlockedReason = BlockedLinkedDatabase
 		}
-		resolveStemTrack(&info, dbLookup, opts)
+		seconds := resolveStemTrack(&info, dbLookup, opts)
 
 		// Provenance: a render receipt written by stems-processor on this deck
 		// names the EngineX renderer. A stem whose file name carries another
@@ -747,6 +759,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			}
 		}
 		info.EngineLabel = EngineLabel(info.Engine, info.Model, info.Target, info.Host, info.Fallback)
+		info.Cut = isCut(info, seconds)
 
 		files = append(files, info)
 	}
@@ -778,7 +791,8 @@ func ResolveRemovedStem(ctx context.Context, opts ScanOptions, name string, loca
 	return info, info.Renderable
 }
 
-func resolveStemTrack(info *StemFileInfo, dbLookup *trackLookup, opts ScanOptions) {
+// resolveStemTrack fills in the song a Stems file belongs to, and returns its length (0 = not known).
+func resolveStemTrack(info *StemFileInfo, dbLookup *trackLookup, opts ScanOptions) (seconds int64) {
 	if info.OriginTrackID > 0 {
 		if tm, ok := dbLookup.resolve(info.OriginTrackID, info.OriginDatabaseUUID); ok {
 			info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
@@ -794,6 +808,7 @@ func resolveStemTrack(info *StemFileInfo, dbLookup *trackLookup, opts ScanOption
 			info.Album = tm.Album
 			info.TrackPath = tm.TrackPath
 			info.Resolved = true
+			seconds = tm.Seconds
 		}
 	}
 	if (!info.Resolved || (info.Title == "" && info.Artist == "")) && opts.FallbackTrackMeta != nil {
@@ -818,6 +833,7 @@ func resolveStemTrack(info *StemFileInfo, dbLookup *trackLookup, opts ScanOption
 			}
 		}
 	}
+	return seconds
 }
 
 func sameFileStamp(szA, mtA, szB, mtB int64) bool {
@@ -1107,6 +1123,10 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 	var dbUUID sql.NullString
 	_ = db.QueryRowContext(ctx, `SELECT uuid FROM Information LIMIT 1`).Scan(&dbUUID)
 	l.dbUUID = strings.ToLower(strings.TrimSpace(dbUUID.String))
+	seconds, has := "0", 0
+	if db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('Track') WHERE name = 'length'`).Scan(&has) == nil && has > 0 {
+		seconds = "CAST(IFNULL(length, 0) AS INTEGER)"
+	}
 
 	// Deduplicate requested track/origin IDs and query only those rows in bounded
 	// chunks (avoiding full-table scans of large 50k-track USB libraries).
@@ -1165,7 +1185,8 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 			       IFNULL(artist, ''),
 			       IFNULL(album, ''),
 			       IFNULL(path, ''),
-			       IFNULL(filename, '')
+			       IFNULL(filename, ''),
+			       ` + seconds + `
 			FROM Track
 			WHERE id IN (` + ph + `) OR originTrackId IN (` + ph + `)
 		`
@@ -1183,8 +1204,9 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 				album        string
 				relPath      string
 				filename     string
+				length       int64
 			)
-			if err := rows.Scan(&id, &originID, &originUUID, &title, &artist, &album, &relPath, &filename); err != nil {
+			if err := rows.Scan(&id, &originID, &originUUID, &title, &artist, &album, &relPath, &filename, &length); err != nil {
 				l.incomplete = true
 				continue
 			}
@@ -1197,6 +1219,7 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 				Artist:             strings.TrimSpace(artist),
 				Album:              strings.TrimSpace(album),
 				TrackPath:          resolvedPath,
+				Seconds:            length,
 			}
 			if originID > 0 && tm.OriginDatabaseUUID != "" {
 				key := fmt.Sprintf("%d %s", originID, strings.ToLower(tm.OriginDatabaseUUID))

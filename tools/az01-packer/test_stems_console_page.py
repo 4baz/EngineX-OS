@@ -768,6 +768,18 @@ console.log(JSON.stringify(out));process.exit(0)""")
                 self.assertEqual(r[l]["filter"], [["better", t["stemsMgrBetter"][i]], ["none", t["stemsMgrNone"][i]], ["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
         self.assertIn(1, r["search"], r)  # a search in the Console's language finds the translated maker
 
+    def test_stems_that_end_after_a_few_seconds_say_so(self):
+        """#576: they look like every other song in the list."""
+        r = run_node("""
+const base={libraryUuid:'u',artist:'B',drive:'D',sizeBytes:10,renderable:true,engine:'htdemucs',model:'htdemucs'};
+lastStemsData={drives:['D'],engines:['htdemucs'],files:[{...base,trackId:1,title:'whole'},{...base,trackId:2,title:'short',cut:true}]};
+const out={};
+for(const l of ['en','zh-Hans','zh-Hant','es']){lang=l;renderStemsFiles();out[l]=all($('stemsRows')).filter(e=>e.className==='tag cut').map(e=>e.textContent)}
+console.log(JSON.stringify(out));process.exit(0)""")
+        t = i18n_table(page_source())
+        self.assertEqual(r, {l: [t["stemsMgrCut"][i]] for i, l in enumerate(LANGS)})
+        self.assertEqual(len(set(t["stemsMgrCut"]) - {""}), 3)
+
     def test_an_unknown_engine_keeps_the_server_label(self):
         r = run_node("""
 lastStemsData={drives:['D'],engines:['zzz'],files:[{libraryUuid:'u',trackId:1,title:'A',drive:'D',engine:'zzz',engineLabel:'zzz'}]};
