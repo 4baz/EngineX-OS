@@ -1221,6 +1221,11 @@ func (g *tidalGateway) tidalTransport() http.RoundTripper {
 		base = http.DefaultTransport.(*http.Transport).Clone()
 	}
 	base.ResponseHeaderTimeout = headerTimeout
+	dial := base.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
+	}
+	base.DialContext = (&tidalDialer{dial: dial}).DialContext
 	g.proxyTransport = base
 	g.proxyHeaderTimeout = headerTimeout
 	return base
