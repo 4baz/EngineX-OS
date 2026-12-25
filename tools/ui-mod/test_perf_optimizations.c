@@ -1060,12 +1060,74 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
     puts("The folder list is not written out at every transaction, every other database is: PASS");
 }
 
+/* #508: the journal of that list is in RAM, for the Engines we know only, with the feature on only, and no other file's is. SQLite itself
+ * works on it here as Engine has it: truncated after every transaction, looked at by a second connection, undone. */
+static void test_folder_list_journal_is_in_ram(const char *root_in) {
+    char root[200], conf[260], ram[260], dir[512], path[600], journal[620], other[620];
+    snprintf(root, sizeof root, "%.180s/journal", root_in);
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", root);
+    snprintf(ram, sizeof ram, "%s/ram-journal", root);
+    snprintf(dir, sizeof dir, "%s%s", root, ENGINE_DATA);
+    dir[strlen(dir) - 1] = 0;
+    mkdir_p_test(dir);
+    snprintf(path, sizeof path, "%s/fsm.db", dir);
+    snprintf(journal, sizeof journal, "%s-journal", path);
+    snprintf(other, sizeof other, "%s/m.db-journal", dir);
+    sqlite_internal_root_override = root;
+    const char *ram_before = folder_list_journal_ram, *path_before = hf_path;
+    const struct engine_build *build_before = build;
+    folder_list_journal_ram = ram;
+    hf_path = conf;
+    for (int how = 0; how < 4; how++) { /* as shipped, feature off, an Engine nobody checked, another program */
+        write_file_text(conf, how == 1 ? "sqlite-tuning\n" : "");
+        hf_reload();
+        build = how == 2 ? NULL : &engine_builds[0];
+        hook_test_engine = how != 3;
+        int fd = open(journal, O_RDWR | O_CREAT | O_CLOEXEC, 0600), more = open(other, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        assert(fd >= 0 && more >= 0 && access(journal, F_OK) == 0);
+        assert(raw_access(how ? journal : ram, F_OK) == 0 && raw_access(how ? ram : journal, F_OK) != 0);
+        assert(raw_access(other, F_OK) == 0);
+        assert(unlink(journal) == 0 && access(journal, F_OK) != 0 && raw_access(ram, F_OK) != 0 && raw_access(journal, F_OK) != 0);
+        assert(unlink(other) == 0 && raw_access(other, F_OK) != 0);
+        close(fd);
+        close(more);
+    }
+    build = &engine_builds[0];
+    hook_test_engine = 1;
+    write_file_text(conf, "");
+    hf_reload();
+#if defined(__arm__) /* SQLite is a part of this program there, as it is of Engine: its calls come by the hook */
+    sqlite3 *db = NULL, *reader = NULL;
+    assert(sqlite3_open(path, &db) == SQLITE_OK && sqlite3_open(path, &reader) == SQLITE_OK);
+    assert(sqlite3_exec(db, "PRAGMA journal_mode = truncate; CREATE TABLE list(id INTEGER PRIMARY KEY, name TEXT); CREATE INDEX by_name ON list(name)", NULL, NULL, NULL) == SQLITE_OK);
+    for (int i = 0; i < 200; i++) {
+        char sql[128];
+        snprintf(sql, sizeof sql, "BEGIN IMMEDIATE; INSERT INTO list(name) VALUES('song %d'); %s", i, i % 10 == 9 ? "ROLLBACK" : "COMMIT");
+        assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        if (i % 20 == 5) assert(query_i64(reader, "SELECT count(*) FROM list") == query_i64(db, "SELECT count(*) FROM list"));
+    }
+    assert(query_i64(db, "SELECT count(*) FROM list") == 180);
+    assert(raw_access(ram, F_OK) == 0 && raw_access(journal, F_OK) != 0);
+    sqlite3_close(reader);
+    sqlite3_close(db);
+#endif
+    unlink(ram);
+    unlink(conf);
+    hf_path = path_before;
+    hf_reload();
+    build = build_before;
+    folder_list_journal_ram = ram_before;
+    sqlite_internal_root_override = NULL;
+    puts("The folder list's journal is in RAM, no other one is; SQLite writes, reads and undoes with it: PASS");
+}
+
 int main(void) {
     char root[] = "/tmp/perf-opt-test-XXXXXX";
     assert(mkdtemp(root) != NULL);
 
     test_sqlite_adaptive_and_attach_isolation(root);
     test_folder_list_is_not_written_out(root);
+    test_folder_list_journal_is_in_ram(root);
     test_prewarm_crash_proof(root);
     test_sql_prefix_and_hooks(root);
     test_stream_overview_neg_cache(root);
